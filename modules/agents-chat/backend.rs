@@ -10,17 +10,14 @@ pub(super) struct ChatRequest { pub(super) agent: String, pub(super) mode: Mode,
 #[derive(Serialize)]
 pub(super) struct ChatReply { pub(super) text: String, pub(super) usage: Option<TokenUsage> }
 
-pub(super) async fn direct_chat(app: &App, body: ChatRequest) -> Api<ChatReply> {
+pub(super) async fn direct_chat(app: &App, mut body: ChatRequest) -> Api<ChatReply> {
     // Registered for the whole turn so the agent cannot be deleted meanwhile (phase E); refused while it is being deleted.
     let _turn = super::agent_deletion::enter_turn(&body.agent).ok_or_else(|| failure(StatusCode::CONFLICT, "Agente no encontrado o inactivo."))?;
     let agent = chat_storage::get_agent(&body.agent, true).map_err(|_| failure(StatusCode::BAD_REQUEST, "Agente no encontrado o inactivo."))?;
     let provider = agent.provider.as_str();
-    if body.turns.is_empty() || body.turns.len() > 20
-        || body.turns.last().is_none_or(|turn| turn.role != "user")
-        || body.turns.iter().any(|turn| !matches!(turn.role.as_str(), "user" | "assistant") || turn.text.trim().is_empty() || turn.text.len() > 4000)
-        || body.turns.iter().map(|turn| turn.text.len()).sum::<usize>() > 24000 {
-        return Err(failure(StatusCode::BAD_REQUEST, "Mensaje o conversación inválidos."));
-    }
+    // Only the new message can be refused for its size; earlier messages are fitted into the context budget.
+    let mut fitted = fit_context(std::mem::take(&mut body.turns), body.language).map_err(|error| failure(StatusCode::BAD_REQUEST, error.message(body.language)))?;
+    body.turns = std::mem::take(&mut fitted.turns);
     if body.model.as_deref().is_some_and(|m| !valid_model(m)) { return Err(failure(StatusCode::BAD_REQUEST, "Modelo inválido.")); }
     if let Some(effort) = body.effort.as_deref() {
         if body.model.is_none() || !valid_effort(provider, effort) { return Err(failure(StatusCode::BAD_REQUEST, "Nivel de razonamiento inválido para el agente.")); }
@@ -33,7 +30,7 @@ pub(super) async fn direct_chat(app: &App, body: ChatRequest) -> Api<ChatReply> 
     let profile = AgentProfile::of(&agent);
     if matches!(body.mode, Mode::Simulated) {
         let folders = match agent.department_id.clone() { Some(d) => tokio::task::spawn_blocking(move || chat_refs::department_roots(&d).map(|r| r.len()).unwrap_or(0)).await.unwrap_or(0), None => 0 };
-        return Ok(ChatReply { text: format!("{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language)), usage: Some(TokenUsage { input_tokens: Some(0), output_tokens: Some(0), ..Default::default() }) });
+        return Ok(ChatReply { text: format!("{}{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language), fitted.summary(body.language)), usage: Some(TokenUsage { input_tokens: Some(0), output_tokens: Some(0), ..Default::default() }) });
     }
     require_provider(provider)?;
     if let Some(effort) = body.effort.as_deref() {
@@ -53,6 +50,86 @@ pub(super) async fn direct_chat(app: &App, body: ChatRequest) -> Api<ChatReply> 
     let prompt = |files: bool| chat_prompt(&conversation, files);
     let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), flow: None };
     agent_turn(&turn, &prompt).await.map(|(text, usage)| ChatReply { text, usage }).map_err(|message| failure(StatusCode::BAD_GATEWAY, message))
+}
+
+/// Longest new user message, in bytes (the composer and the flow requests use the same limit).
+pub(super) const MAX_MESSAGE_BYTES: usize = 4000;
+/// Budget of the whole conversation sent to the agent (earlier messages plus the new one), in bytes.
+pub(super) const MAX_CONTEXT_BYTES: usize = 24_000;
+/// Longest earlier message kept whole in the context, in bytes; a longer one (an agent reply can reach 16 KB) is cut
+/// in the middle with a visible mark, keeping its start and its end.
+pub(super) const MAX_HISTORY_TURN_BYTES: usize = 6000;
+/// Most earlier messages kept in the context (the newest ones).
+pub(super) const MAX_HISTORY_TURNS: usize = 19;
+/// An older message is only cut to fill what is left of the budget when at least this much is left; otherwise it is left out.
+const MIN_PARTIAL_TURN_BYTES: usize = 600;
+/// Sanity limits on the raw request (a broken client), far above what the app sends.
+const MAX_RAW_TURNS: usize = 200;
+const MAX_RAW_TURN_BYTES: usize = 262_144;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ContextError { Invalid, MessageTooLong }
+impl ContextError {
+    pub(super) fn message(&self, language: Language) -> &'static str {
+        match (self, language) {
+            (ContextError::Invalid, Language::Es) => "Mensaje o conversación inválidos.",
+            (ContextError::Invalid, Language::En) => "Invalid message or conversation.",
+            (ContextError::MessageTooLong, Language::Es) => "Tu mensaje supera el límite de 4000 bytes. Acórtalo o divídelo en varios mensajes.",
+            (ContextError::MessageTooLong, Language::En) => "Your message is over the 4000-byte limit. Shorten it or split it into several messages.",
+        }
+    }
+}
+/// The conversation that goes to the agent, fitted to the budget, and how much of the history was left out or cut.
+pub(super) struct FittedContext { pub(super) turns: Vec<ChatTurn>, pub(super) dropped: usize, pub(super) cut: usize }
+impl FittedContext {
+    /// Simulation: says when the history was trimmed, so the behaviour can be checked for free.
+    fn summary(&self, language: Language) -> String {
+        if self.dropped == 0 && self.cut == 0 { return String::new(); }
+        match language {
+            Language::Es => format!(" Contexto ajustado al presupuesto de {MAX_CONTEXT_BYTES} bytes: {} mensaje(s) anterior(es) omitido(s) y {} recortado(s).", self.dropped, self.cut),
+            Language::En => format!(" Context fitted to the {MAX_CONTEXT_BYTES}-byte budget: {} earlier message(s) left out and {} cut.", self.dropped, self.cut),
+        }
+    }
+}
+fn cut_mark(language: Language) -> &'static str { if matches!(language, Language::Es) { "\n\n[…recortado]\n\n" } else { "\n\n[…truncated]\n\n" } }
+/// Largest char boundary at or below `at`.
+fn floor_boundary(s: &str, mut at: usize) -> usize { at = at.min(s.len()); while !s.is_char_boundary(at) { at -= 1; } at }
+/// Cuts `text` to at most `max` bytes keeping its start (two thirds) and its end, with the mark in between.
+pub(super) fn clip_turn(text: &str, max: usize, language: Language) -> String {
+    if text.len() <= max { return text.to_owned(); }
+    let mark = cut_mark(language);
+    let room = max.saturating_sub(mark.len());
+    let head = floor_boundary(text, room * 2 / 3);
+    let mut tail = text.len() - (room - head);
+    while !text.is_char_boundary(tail) { tail += 1; }
+    format!("{}{mark}{}", text[..head].trim_end(), text[tail..].trim_start())
+}
+/// Checks the conversation and fits it to the budget. Only the new (last) message can make the send fail for its
+/// size; earlier messages never do: blank ones are skipped, long ones are cut, and the oldest are left out first.
+pub(super) fn fit_context(turns: Vec<ChatTurn>, language: Language) -> Result<FittedContext, ContextError> {
+    if turns.is_empty() || turns.len() > MAX_RAW_TURNS
+        || turns.iter().any(|turn| !matches!(turn.role.as_str(), "user" | "assistant") || turn.text.len() > MAX_RAW_TURN_BYTES) {
+        return Err(ContextError::Invalid);
+    }
+    let mut turns = turns;
+    let last = turns.pop().expect("not empty");
+    if last.role != "user" || last.text.trim().is_empty() { return Err(ContextError::Invalid); }
+    if last.text.len() > MAX_MESSAGE_BYTES { return Err(ContextError::MessageTooLong); }
+    let history: Vec<ChatTurn> = turns.into_iter().filter(|turn| !turn.text.trim().is_empty()).collect();
+    let mut budget = MAX_CONTEXT_BYTES - last.text.len();
+    let (mut kept, mut cut) = (Vec::new(), 0);
+    for turn in history.iter().rev().take(MAX_HISTORY_TURNS) {
+        let clipped = clip_turn(&turn.text, MAX_HISTORY_TURN_BYTES, language);
+        let text = if clipped.len() <= budget { clipped } else if budget >= MIN_PARTIAL_TURN_BYTES { clip_turn(&clipped, budget, language) } else { break };
+        if text.len() < turn.text.len() { cut += 1; }
+        budget -= text.len();
+        kept.push(ChatTurn { role: turn.role.clone(), text });
+        if budget < MIN_PARTIAL_TURN_BYTES { break; }
+    }
+    let dropped = history.len() - kept.len();
+    kept.reverse();
+    kept.push(last);
+    Ok(FittedContext { turns: kept, dropped, cut })
 }
 
 /// One live turn of a department agent, shared by the direct chat and the steps of an ordered flow (phase D.1):
@@ -384,5 +461,76 @@ mod references_tests {
     #[test]
     fn the_prompt_note_explains_path_only_references() {
         assert!(chat_refs::REFERENCES_NOTE.contains("cannot open files") && chat_refs::REFERENCES_NOTE.contains("pathOnly"));
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    fn t(role: &str, text: &str) -> ChatTurn { ChatTurn { role: role.into(), text: text.into() } }
+    fn total(turns: &[ChatTurn]) -> usize { turns.iter().map(|t| t.text.len()).sum() }
+
+    #[test]
+    fn a_long_agent_reply_no_longer_blocks_the_next_message() {
+        // The reported case: a 10 KB reply, then a second message in the same conversation.
+        let reply = format!("@ana: {}FIN", "x".repeat(10_000));
+        let got = fit_context(vec![t("user", "You → @ana: informe"), t("assistant", &reply), t("user", "resume")], Language::Es).unwrap();
+        assert_eq!(got.turns.len(), 3);
+        assert_eq!(got.turns[2].text, "resume", "the new message goes untouched");
+        let cut = &got.turns[1].text;
+        assert!(cut.len() <= MAX_HISTORY_TURN_BYTES && cut.contains("[…recortado]") && cut.starts_with("@ana: x") && cut.ends_with("FIN"));
+        assert_eq!((got.dropped, got.cut), (0, 1));
+    }
+
+    #[test]
+    fn the_budget_keeps_the_newest_messages_and_never_fails_for_old_ones() {
+        // 18 earlier messages of 16 KB (the most an agent can answer) plus a full new message.
+        let mut turns: Vec<ChatTurn> = (0..18).map(|i| t(if i % 2 == 0 { "user" } else { "assistant" }, &format!("{i}:{}", "é".repeat(8192)))).collect();
+        turns.push(t("user", &"n".repeat(MAX_MESSAGE_BYTES)));
+        let got = fit_context(turns, Language::En).unwrap();
+        assert!(total(&got.turns) <= MAX_CONTEXT_BYTES, "{}", total(&got.turns));
+        assert_eq!(got.turns.last().unwrap().text.len(), MAX_MESSAGE_BYTES);
+        assert!(got.turns[got.turns.len() - 2].text.starts_with("17:"), "the newest earlier message is kept");
+        assert!(got.turns.iter().take(got.turns.len() - 1).all(|t| t.text.contains("[…truncated]")));
+        assert!(got.dropped > 0 && got.dropped + got.turns.len() - 1 == 18);
+        // Order is kept (oldest kept first).
+        let order: Vec<usize> = got.turns[..got.turns.len() - 1].iter().map(|t| t.text.split(':').next().unwrap().parse().unwrap()).collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn only_the_new_message_can_be_too_long() {
+        assert_eq!(fit_context(vec![t("user", &"a".repeat(MAX_MESSAGE_BYTES + 1))], Language::Es).err(), Some(ContextError::MessageTooLong));
+        assert!(ContextError::MessageTooLong.message(Language::Es).contains("4000 bytes"));
+        assert!(fit_context(vec![t("user", &"a".repeat(MAX_MESSAGE_BYTES))], Language::Es).is_ok());
+        // Earlier user messages longer than 4000 bytes (e.g. with the "You → @ana: " prefix of the general chat) are fine.
+        assert!(fit_context(vec![t("user", &format!("You → @ana: {}", "a".repeat(MAX_MESSAGE_BYTES))), t("assistant", "ok"), t("user", "y")], Language::Es).is_ok());
+    }
+
+    #[test]
+    fn malformed_conversations_are_still_refused() {
+        assert_eq!(fit_context(vec![], Language::Es).err(), Some(ContextError::Invalid));
+        assert_eq!(fit_context(vec![t("assistant", "hola")], Language::Es).err(), Some(ContextError::Invalid));
+        assert_eq!(fit_context(vec![t("user", "   ")], Language::Es).err(), Some(ContextError::Invalid));
+        assert_eq!(fit_context(vec![t("system", "x"), t("user", "y")], Language::Es).err(), Some(ContextError::Invalid));
+        assert_eq!(fit_context(vec![t("assistant", &"x".repeat(MAX_RAW_TURN_BYTES + 1)), t("user", "y")], Language::Es).err(), Some(ContextError::Invalid));
+        assert_eq!(fit_context((0..=MAX_RAW_TURNS).map(|_| t("user", "y")).collect(), Language::Es).err(), Some(ContextError::Invalid));
+        // A blank earlier message is skipped, not refused; more than 20 turns are fine (the newest are kept).
+        let got = fit_context(vec![t("assistant", " "), t("user", "y")], Language::Es).unwrap();
+        assert_eq!(got.turns.len(), 1);
+        let got = fit_context((0..40).map(|_| t("user", "y")).collect(), Language::Es).unwrap();
+        assert_eq!((got.turns.len(), got.dropped), (MAX_HISTORY_TURNS + 1, 39 - MAX_HISTORY_TURNS));
+    }
+
+    #[test]
+    fn clipping_respects_utf8_and_the_limit() {
+        for text in ["ñ".repeat(5000), "😀".repeat(3000), format!("a{}", "€".repeat(4000))] {
+            for max in [600, 601, 602, 603, 1000, MAX_HISTORY_TURN_BYTES] {
+                let cut = clip_turn(&text, max, Language::Es);
+                assert!(cut.len() <= max, "{} > {max}", cut.len());
+                assert!(cut.contains("[…recortado]"));
+            }
+        }
+        assert_eq!(clip_turn("corto", 10, Language::Es), "corto");
     }
 }

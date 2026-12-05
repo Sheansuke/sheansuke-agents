@@ -17,6 +17,9 @@ const PROVIDER_NAMES:Record<string,string>={codex:"Codex",claude:"Claude",antigr
 /** A chat's title; when several chats of the same category share it, a number (1 = oldest) tells them apart. */
 function conversationLabel(c:transport.Conversation,siblings:transport.Conversation[]){const same=siblings.filter(x=>x.title===c.title);if(same.length<2)return c.title;return `${c.title} · ${same.length-same.indexOf(c)}`}
 function elapsedLabel(ms:number){const seconds=Math.floor(ms/1000);return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,"0")}`;}
+/** Longest earlier message sent as context, in characters (the backend cuts it further to fit its budget). */
+const MAX_CONTEXT_MESSAGE_CHARS=32000;
+const clipContext=(text:string)=>text.length>MAX_CONTEXT_MESSAGE_CHARS?text.slice(0,MAX_CONTEXT_MESSAGE_CHARS).replace(/[\ud800-\udbff]$/,""):text;
 export function useAgentChat({departmentId,agents:departmentAgents,catalog:providerCatalog,language,setProblem,setMenu,startFlow,flowError}:{departmentId:string;agents:DepartmentAgent[];catalog:Record<Provider,ModelChoice[]>;language:Language;setProblem:(message:string)=>void;setMenu:(agent:AgentId|null)=>void;
   /** Ordered flow of the department (phase D.1): a message without @mention in the general chat goes there. */
   startFlow?:FlowStarter;flowError?:(error:string)=>string}){
@@ -116,9 +119,10 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     const turn:ChatTurn={role:"user",text};
     const conversationId=activeChats[thread];
     if(!conversationId){setProblem(language==="es"?"Crea una conversación primero.":"Create a conversation first.");return}
-    const previous=messages.filter(m=>m.thread===conversationId&&m.mode===chatMode&&!m.failed).slice(-18).map(m=>({role:m.role,text:thread==="general"?(m.role==="user"?`You → @${m.agentName}: ${m.text}`:`@${m.agentName}: ${m.text}`):m.text}));
+    // Earlier messages travel as context; the backend fits them to its budget (newest kept, long ones cut with a mark),
+    // so an old long reply never blocks a send. Each is capped here only to keep the request small.
+    const previous=messages.filter(m=>m.thread===conversationId&&m.mode===chatMode&&!m.failed).slice(-18).map(m=>({role:m.role,text:clipContext(thread==="general"?(m.role==="user"?`You → @${m.agentName}: ${m.text}`:`@${m.agentName}: ${m.text}`):m.text)}));
     const context=[...previous,turn];
-    while(context.reduce((sum,x)=>sum+new TextEncoder().encode(x.text).length,0)>24000&&context.length>1)context.shift();
     setProblem("");setChatPending(true);setChatAgent(agent);
     const started=performance.now();
     try{
