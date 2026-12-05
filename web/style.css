@@ -984,6 +984,7 @@ button.danger:not(:disabled):hover{background:#912018}
 .mcp-card{display:grid;gap:6px;padding:12px 14px;border:1px solid #d9e3e4;border-radius:14px;background:var(--muted-surface)}
 .mcp-card.is-on{box-shadow:inset 3px 0 0 var(--accent)}
 .mcp-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.mcp-card-head .provider-switch{position:relative;top:auto;right:auto;flex:0 0 42px}
 .mcp-card-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .mcp-card-title b{overflow-wrap:anywhere}
 .mcp-card-command{font-size:.76rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1162,6 +1163,57 @@ p.flow-order-locked{margin:0;padding:6px 8px;border:2px solid #c98a2b;background
 :root[data-theme="dark"] p.flow-order-locked{color:#382f40}
 @media(max-width:680px){.department-scene button.turn-badge{top:45px;right:2px;min-width:24px;height:24px;font-size:.76rem}.flow-scene-banner{left:8px;right:8px;top:46px;max-width:none}.thought.scene-bubble{max-width:180px;max-height:140px}.scene-bubble-stack{max-height:150px}}
 .department-scene .workstation:has(.scene-bubble,.file-approval-bubble) button.turn-badge{top:auto;bottom:2px;right:-14px;z-index:6}
+
+/* Reserve the routing hint while composing and keep the settings close control above its contents. */
+.flow-hint-slot{min-height:3.2em}
+.settings-close{z-index:30}
+.thought.scene-bubble{width:210px;max-width:min(210px,70vw);max-height:none;overflow:visible}
+.scene-bubble-stack{overflow:visible;max-height:none}
+.thought.scene-bubble::after{width:9px;height:9px;bottom:-12px;left:45%;border:2px solid #594657;border-radius:50%;transform:none}
+.thought.scene-bubble::before{content:"";position:absolute;bottom:-19px;left:49%;width:5px;height:5px;border:2px solid #594657;border-radius:50%;background:inherit}
+@media(max-width:680px){.thought.scene-bubble{max-width:min(180px,70vw);max-height:none}.scene-bubble-stack{max-height:none}}
+
+/* Visual refinement: surface contrast establishes hierarchy; elevation is for overlays. */
+:root {
+  --canvas: #f1f3f2;
+  --surface: #fff;
+  --muted-surface: #f4f6f5;
+  --text: #263331;
+  --muted: #526460;
+  --accent: #176f70;
+  --accent-hover: #105c5d;
+  --accent-soft: #e4f1ed;
+  --focus: #126c70;
+  --floating-shadow: 0 8px 24px #203d3620, 0 2px 6px #203d3610;
+}
+:root[data-theme="dark"] {
+  --canvas: #101a1b;
+  --surface: #182526;
+  --muted-surface: #223132;
+  --hover-surface: #304243;
+  --input-surface: #142020;
+  --text: #edf5f2;
+  --muted: #b2c4bf;
+  --accent-soft: #183e3c;
+  --bubble: #263736;
+  --bubble-user: #24504a;
+  --floating-shadow: 0 8px 24px #0007, 0 2px 6px #0004;
+}
+:is(.runs-panel, .department, .chat-panel, .run-details),
+:root[data-theme="dark"] :is(.runs-panel, .department, .chat-panel, .run-details) {
+  box-shadow: none;
+  border-radius: 16px;
+}
+:is(.settings-row, .settings-content-header, .provider-row) { border-color: transparent; }
+:root[data-theme="dark"] :is(.settings-row, .settings-content-header, .provider-row) { border-color: transparent; }
+:is(.provider-card, .provider-config) { border-color: transparent; }
+:root[data-theme="dark"] :is(.provider-card, .provider-config) { border-color: transparent; }
+:is(.chat-message, .chat-message.from-user) { line-height: 1.55; }
+.chat-message strong { font-weight: 650; }
+.chat-messages { gap: 16px; }
+:is(.settings-section, .settings-content) p { line-height: 1.55; }
+.settings-row { padding-block: 14px; }
+:is(.suggestions, .model-suggestions, .agent-menu, .settings-panel, .conversation-drawer) { box-shadow: var(--floating-shadow); }
 :root[data-theme="dark"] .department-scene .scene-config-toggle{color:#382f40}
 .settings-flow-order .flow-order-handle{background:var(--surface,#fff);color:var(--text);border-color:var(--border,#c9d6d9)}
 .settings-flow-order .flow-order button.flow-order-handle:not(:disabled):hover{background:var(--muted-surface,#f1f4f6);color:var(--text)}
