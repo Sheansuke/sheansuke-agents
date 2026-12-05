@@ -1,0 +1,92 @@
+import React,{useEffect,useRef,useState} from "react";
+import {MAX_AGENT_INSTRUCTIONS,type DepartmentAgent,type Language} from "../../../web/types";
+
+const copy={
+  en:{title:"Instructions",of:"Instructions for",close:"Close",
+    hint:"Define its personality, its job, its goal, what it is in charge of and how it works. They are sent to the agent on every run: in direct chat and in its step of the flow.",
+    placeholder:"Role: You are the web team's code reviewer.\nGoal: Every change ships without bugs or tech debt.\nResponsibilities:\n- Review proposals and point out risks.\n- Suggest concrete tests.\nHow you work:\n- Start with a 2-line summary, then the details.\n- If something is unclear, ask before assuming.\nPersonality and tone: Direct, kind and brief.",
+    count:(n:number)=>`${n.toLocaleString("en")} / ${MAX_AGENT_INSTRUCTIONS.toLocaleString("en")} characters`,
+    over:(extra:number)=>`${extra.toLocaleString("en")} characters over the ${MAX_AGENT_INSTRUCTIONS.toLocaleString("en")} limit. Shorten the text to save it.`,
+    save:"Save instructions",saving:"Saving…",discard:"Discard changes",shortcut:"Ctrl+Enter saves.",
+    saved:"Instructions saved. They apply from the next message or step.",cleared:"Instructions removed. The agent uses its default behavior.",
+    unsaved:"Unsaved changes",empty:"No instructions yet: the agent uses its default behavior.",
+    confirmClose:"You have unsaved changes.",discardClose:"Discard and close",keepEditing:"Keep editing",
+    errors:{"instructions.tooLong":`The instructions exceed ${MAX_AGENT_INSTRUCTIONS.toLocaleString("en")} characters.`,"instructions.invalid":"The text contains invisible control characters. Remove them (for example, paste it again as plain text).","instructions.agentNotFound":"This agent no longer exists. Reload the page."} as Record<string,string>,
+    failed:"The instructions could not be saved. Check that the app is still running and try again."},
+  es:{title:"Instrucciones",of:"Instrucciones de",close:"Cerrar",
+    hint:"Define su personalidad, su trabajo, su meta, de qué se encarga y cómo lo hace. Se envían al agente en cada ejecución: en el chat directo y en su paso del flujo.",
+    placeholder:"Rol: Eres la revisora de código del equipo web.\nMeta: Que cada cambio llegue sin errores ni deuda técnica.\nResponsabilidades:\n- Revisar propuestas y señalar riesgos.\n- Proponer pruebas concretas.\nCómo trabajas:\n- Empieza con un resumen de 2 líneas y luego los detalles.\n- Si algo no está claro, pregunta antes de suponer.\nPersonalidad y tono: Directa, amable y breve.",
+    count:(n:number)=>`${n.toLocaleString("es")} / ${MAX_AGENT_INSTRUCTIONS.toLocaleString("es")} caracteres`,
+    over:(extra:number)=>`Sobran ${extra.toLocaleString("es")} caracteres del límite de ${MAX_AGENT_INSTRUCTIONS.toLocaleString("es")}. Acorta el texto para poder guardarlo.`,
+    save:"Guardar instrucciones",saving:"Guardando…",discard:"Descartar cambios",shortcut:"Ctrl+Enter guarda.",
+    saved:"Instrucciones guardadas. Se aplican desde el próximo mensaje o paso.",cleared:"Instrucciones borradas. El agente usa su comportamiento por defecto.",
+    unsaved:"Cambios sin guardar",empty:"Aún sin instrucciones: el agente usa su comportamiento por defecto.",
+    confirmClose:"Tienes cambios sin guardar.",discardClose:"Descartar y cerrar",keepEditing:"Seguir editando",
+    errors:{"instructions.tooLong":`Las instrucciones superan los ${MAX_AGENT_INSTRUCTIONS.toLocaleString("es")} caracteres.`,"instructions.invalid":"El texto tiene caracteres de control invisibles. Quítalos (por ejemplo, pégalo de nuevo como texto sin formato).","instructions.agentNotFound":"Este agente ya no existe. Recarga la página."} as Record<string,string>,
+    failed:"No se pudieron guardar las instrucciones. Comprueba que la app sigue abierta y vuelve a intentarlo."},
+};
+
+/** Same cleaning as the engine: Windows line ends become \n and surrounding blank space is dropped. */
+export function normalizeInstructions(text:string){return text.replace(/\r\n?/g,"\n").trim()}
+/** Characters as the engine counts them (Unicode code points, so an emoji counts once). */
+export function countInstructions(text:string){return Array.from(normalizeInstructions(text)).length}
+
+/**
+ * Editor for an agent's instructions with an explicit save. Used in the scene's agent panel (variant "scene", retro look)
+ * and in Settings > Agents. onSave resolves when saved and rejects with the engine's message (an "instructions.*" code).
+ */
+export function AgentInstructionsEditor({agent,language,disabled=false,onSave,onClose,variant="settings"}:{agent:DepartmentAgent;language:Language;disabled?:boolean;
+  onSave:(id:string,instructions:string)=>Promise<void>;onClose?:()=>void;variant?:"scene"|"settings"}){
+  const c=copy[language];
+  const [draft,setDraft]=useState(agent.instructions);
+  const [saving,setSaving]=useState(false);
+  const [status,setStatus]=useState<""|"saved"|"cleared">("");
+  const [error,setError]=useState("");
+  const [confirming,setConfirming]=useState(false);
+  const area=useRef<HTMLTextAreaElement>(null);
+  const saved=agent.instructions;
+  const dirty=normalizeInstructions(draft)!==saved;
+  // Keep showing what is stored when it changes elsewhere (other panel, duplicate) and nothing is being edited here.
+  const last=useRef(saved);
+  useEffect(()=>{if(last.current!==saved){if(normalizeInstructions(draft)===last.current)setDraft(saved);last.current=saved}},[saved]);
+  useEffect(()=>{area.current?.focus()},[]);
+  const count=countInstructions(draft);
+  const over=count>MAX_AGENT_INSTRUCTIONS;
+  const id=`instructions-${variant}-${agent.id}`;
+  async function save(){
+    if(saving||disabled||over||!dirty)return;
+    setSaving(true);setError("");setStatus("");
+    try{const clean=normalizeInstructions(draft);await onSave(agent.id,clean);setDraft(clean);setStatus(clean?"saved":"cleared");setConfirming(false)}
+    catch(e){const message=e instanceof Error?e.message:String(e);setError(c.errors[message.trim()]??c.failed)}
+    finally{setSaving(false);requestAnimationFrame(()=>area.current?.focus())}
+  }
+  function requestClose(){if(!onClose)return;if(dirty&&!confirming){setConfirming(true);return}onClose()}
+  return <section className={`agent-instructions is-${variant}`} aria-labelledby={`${id}-title`}
+    onKeyDown={e=>{if(e.key==="Escape"&&onClose){e.preventDefault();e.stopPropagation();if(confirming){setConfirming(false);area.current?.focus()}else requestClose()}}}>
+    <div className="agent-instructions-header">
+      <strong id={`${id}-title`}>{c.of} {agent.name}</strong>
+      {onClose&&<button type="button" className="agent-instructions-close" aria-label={c.close} onClick={requestClose}>×</button>}
+    </div>
+    <p id={`${id}-hint`} className="agent-instructions-hint">{c.hint}</p>
+    <label className="visually-hidden" htmlFor={id}>{c.of} {agent.name}</label>
+    <textarea ref={area} id={id} value={draft} rows={variant==="scene"?12:10} spellCheck disabled={disabled} readOnly={saving} aria-busy={saving}
+      placeholder={c.placeholder} aria-describedby={`${id}-hint ${id}-count${error?` ${id}-error`:""}`} aria-invalid={over||!!error}
+      onChange={e=>{setDraft(e.target.value);setStatus("");setError("");setConfirming(false)}}
+      onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();void save()}}}/>
+    <div className="agent-instructions-meta">
+      <small id={`${id}-count`} className={"agent-instructions-count"+(over?" error":"")} aria-live="polite">{over?c.over(count-MAX_AGENT_INSTRUCTIONS):c.count(count)}</small>
+      {dirty&&!over&&<small className="agent-instructions-dirty">● {c.unsaved}</small>}
+    </div>
+    {error&&<small id={`${id}-error`} className="error" role="alert">{error}</small>}
+    {status&&!dirty&&<small className="agent-instructions-saved" role="status">✓ {status==="saved"?c.saved:c.cleared}</small>}
+    {!status&&!dirty&&!saved&&<small className="agent-instructions-empty">{c.empty}</small>}
+    {confirming?<div className="agent-instructions-confirm" role="alert">
+      <span>{c.confirmClose}</span>
+      <span className="inline-actions"><button type="button" className="compact danger" onClick={()=>onClose?.()}>{c.discardClose}</button><button type="button" className="alt compact" onClick={()=>{setConfirming(false);area.current?.focus()}}>{c.keepEditing}</button></span>
+    </div>:<div className="agent-instructions-actions">
+      <button type="button" className="compact" disabled={disabled||saving||over||!dirty} onClick={()=>void save()}>{saving?c.saving:c.save}</button>
+      <button type="button" className="alt compact" disabled={saving||!dirty} onClick={()=>{setDraft(saved);setError("");area.current?.focus()}}>{c.discard}</button>
+      <small className="agent-instructions-shortcut">{c.shortcut}</small>
+    </div>}
+  </section>;
+}

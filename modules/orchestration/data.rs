@@ -1,0 +1,519 @@
+use super::*;
+
+fn sanitize_child(c: &mut Command) {
+    for var in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_SIMPLE",
+        "CODEX_API_KEY",
+    ] {
+        c.env_remove(var);
+    }
+}
+pub(super) async fn child(
+    name: &str,
+    args: &[&str],
+    cwd: &Path,
+    input: Option<&str>,
+) -> Result<String, String> {
+    child_with(name, args, cwd, input, &ChildOptions::default()).await
+}
+
+/// Limits of one CLI run. Turns with file tools may wait for the user's approvals, so they get more time and room.
+pub(super) struct ChildOptions { pub(super) timeout: Duration, pub(super) limit: usize, pub(super) env: Vec<(String, String)> }
+impl Default for ChildOptions { fn default() -> Self { Self { timeout: Duration::from_secs(90), limit: LIMIT, env: Vec::new() } } }
+impl ChildOptions {
+    /// A turn with the app's file tools: up to 30 minutes and 8 MB of output (stream-json carries every tool result).
+    /// CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS (found in phase C.3): Claude Code 2.1.x moves an MCP call still running after
+    /// 120 s to a background task and ends the turn without its result, which lost approvals answered after 2 minutes
+    /// (file tools and app MCPs). Raised to the same limit as the tool timeout. Codex ignores both variables.
+    pub(super) fn with_files() -> Self {
+        let ms = (file_gate::TOOL_TIMEOUT_SECS * 1000).to_string();
+        Self { timeout: Duration::from_secs(30 * 60), limit: 8 * 1024 * 1024, env: vec![("MCP_TOOL_TIMEOUT".into(), ms.clone()), ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".into(), ms)] }
+    }
+}
+
+pub(super) async fn child_with(
+    name: &str,
+    args: &[&str],
+    cwd: &Path,
+    input: Option<&str>,
+    options: &ChildOptions,
+) -> Result<String, String> {
+    let limit = options.limit;
+    let mut c = Command::new(name);
+    #[cfg(windows)]
+    c.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let status_on_stderr = name == "codex" && args == ["login", "status"];
+    c.args(args)
+        .current_dir(cwd)
+        .kill_on_drop(true)
+        .stderr(if status_on_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(if status_on_stderr {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        });
+    sanitize_child(&mut c);
+    for (key, value) in &options.env { c.env(key, value); }
+    c.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let mut c = c
+        .spawn()
+        .map_err(|_| format!("No pude iniciar {name}. Comprueba la instalación y el PATH."))?;
+    let result = tokio::time::timeout(options.timeout, async {
+        if let Some(s) = input {
+            let mut writer = c.stdin.take().ok_or_else(|| io::Error::other("stdin"))?;
+            writer.write_all(s.as_bytes()).await?;
+        }
+        let mut data = Vec::new();
+        if status_on_stderr {
+            c.stderr
+                .take()
+                .ok_or_else(|| io::Error::other("stderr"))?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut data)
+                .await?;
+        } else {
+            c.stdout
+                .take()
+                .ok_or_else(|| io::Error::other("stdout"))?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut data)
+                .await?;
+        }
+        if data.len() > limit {
+            return Err(io::Error::other("Output too large"));
+        }
+        let status = c.wait().await?;
+        Ok::<_, io::Error>((
+            status.success(),
+            String::from_utf8_lossy(&data).into_owned(),
+        ))
+    })
+    .await;
+    match result {
+        Ok(Ok((true, data))) => Ok(data),
+        Ok(Ok((false, _))) => Err(format!(
+            "{name} terminó con un error. Revisa el modelo solicitado, inicio de sesión, red y cupo en su cliente oficial."
+        )),
+        Ok(Err(_)) => Err(format!("No pude leer una respuesta válida de {name}.")),
+        Err(_) => Err(format!(
+            "{name} no respondió antes del límite de {} segundos.", options.timeout.as_secs()
+        )),
+    }
+}
+pub(super) fn output_text(s: &str) -> Result<String, String> {
+    if s.trim().is_empty() || s.len() > 16_384 {
+        Err("La respuesta del agente está vacía o excede el límite.".into())
+    } else {
+        Ok(s.trim().to_owned())
+    }
+}
+#[derive(Debug, Clone, Default, Serialize)]
+pub(super) struct TokenUsage {
+    pub(super) input_tokens: Option<u64>,
+    pub(super) output_tokens: Option<u64>,
+    pub(super) cached_input_tokens: Option<u64>,
+    pub(super) cache_creation_input_tokens: Option<u64>,
+}
+
+pub(super) fn token_usage(value: &Value, agent: &str) -> Option<TokenUsage> {
+    let usage = value.get("usage")?.as_object()?;
+    let input = usage.get("input_tokens").and_then(Value::as_u64);
+    let output = usage.get("output_tokens").and_then(Value::as_u64);
+    let cached = usage.get(if agent == "codex" { "cached_input_tokens" } else { "cache_read_input_tokens" }).and_then(Value::as_u64);
+    let created = usage.get("cache_creation_input_tokens").and_then(Value::as_u64);
+    if input.is_none() && output.is_none() && cached.is_none() && created.is_none() { return None; }
+    Some(TokenUsage { input_tokens: input, output_tokens: output, cached_input_tokens: cached, cache_creation_input_tokens: created })
+}
+
+/// The agent that takes a turn, as the user configured it. Instructions and skills may be empty.
+/// `skills` is the resolved catalog (own skills now; department and folder skills from phase B.3), read once when
+/// the turn or the flow starts.
+#[derive(Debug, Clone, Default)]
+pub(super) struct AgentProfile { pub(super) name: String, pub(super) instructions: String, pub(super) skills: Vec<skill_catalog::CatalogEntry>,
+    /// Set when the turn has the app's file tools (phase C.1): path of each active skill's SKILL.md, keyed by
+    /// "<origin key>/<name>". Skills are then listed with their paths and read on demand instead of pasted.
+    pub(super) skill_paths: Option<HashMap<String, String>> }
+impl AgentProfile {
+    pub(super) fn of(agent: &chat_storage::DepartmentAgent) -> Self {
+        Self { name: agent.name.clone(), instructions: agent.instructions.clone(), skills: skill_store::catalog_for_turn(&agent.id), skill_paths: None }
+    }
+    /// How many active skills go with their full content, as catalog only, or not at all, within `budget`.
+    pub(super) fn skills_summary(&self, budget: usize) -> (usize, usize, usize) {
+        let mut entries = self.skills.clone();
+        skill_catalog::plan_delivery(&mut entries, budget);
+        let count = |d: skill_catalog::Delivery| entries.iter().filter(|e| e.delivery == Some(d)).count();
+        (count(skill_catalog::Delivery::Full), count(skill_catalog::Delivery::CatalogOnly), count(skill_catalog::Delivery::Omitted))
+    }
+}
+
+/// Text handed to the provider as system/developer instructions, or None when the agent has neither instructions
+/// nor active skills. Skills use the standard budget (see `agent_text`).
+pub(super) fn instructions_text(profile: Option<&AgentProfile>) -> Option<String> { agent_text(profile, skill_catalog::SKILLS_PROMPT_BUDGET) }
+
+/// The agent's instructions followed by its skills, with at most `skills_budget` characters of skills.
+/// Until agents have file tools (phase C) a skill cannot be loaded on demand, so the catalog and the content of
+/// active skills travel here, every turn, within the budget; what does not fit goes as catalog only.
+/// The user's text is wrapped and passed as data to the client (file or escaped config value); it is never
+/// run through a shell. Control characters other than line breaks and tabs are dropped as a last guard.
+pub(super) fn agent_text(profile: Option<&AgentProfile>, skills_budget: usize) -> Option<String> {
+    let profile = profile?;
+    let text: String = profile.instructions.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+    let text = text.trim();
+    let instructions = (!text.is_empty()).then(|| format!("# Agent instructions\nYou are the agent \"{name}\" in Sheansuke Agents. The user wrote the instructions below to define your role, personality, goal, responsibilities and way of working. Follow them in every turn, unless they contradict the constraints of the current task (for example: tools are disabled or files must not be modified).\n\n<agent_instructions>\n{text}\n</agent_instructions>", name = profile.name));
+    let skills = match &profile.skill_paths {
+        Some(paths) => skill_catalog::skills_prompt_on_demand(&profile.skills, skills_budget, |e| paths.get(&format!("{}/{}", e.origin_key, e.name)).cloned()),
+        None => skill_catalog::skills_prompt_within(&profile.skills, skills_budget),
+    }
+        .map(|s| s.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect::<String>());
+    match (instructions, skills) {
+        (None, None) => None,
+        (Some(i), None) => Some(i),
+        (None, Some(s)) => Some(s),
+        (Some(i), Some(s)) => Some(format!("{i}\n\n{s}")),
+    }
+}
+
+/// TOML basic string for a `-c key=value` override: every character that TOML does not allow raw is escaped.
+fn toml_basic_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Windows limits a whole command line to 32,767 UTF-16 units; keep the instructions argument well below it.
+const MAX_CODEX_INSTRUCTIONS_ARG: usize = 30_000;
+
+/// Arguments for an isolated `codex exec` turn (no user config, read-only sandbox, no shell or apps).
+/// Instructions travel as Codex's own `developer_instructions` setting, a developer message separate from the
+/// prompt; the prompt itself still goes through stdin (`-`).
+pub(super) fn codex_exec_args(model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = [
+            "-a",
+            "never",
+            "exec",
+            "--ignore-user-config",
+            "--disable", "shell_tool", "--disable", "unified_exec",
+            "--disable", "apps", "--disable", "computer_use", "--disable", "browser_use",
+            "--disable", "view_image", "--disable", "multi_agent",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "-s",
+            "read-only",
+            "--json",
+            "-",
+        ].iter().map(|s| s.to_string()).collect();
+    if let Some(model) = model { args.splice(3..3, ["--model".to_owned(), model.to_owned()]); }
+    if let Some(value) = effort { args.splice(3..3, ["-c".to_owned(), format!("model_reasoning_effort=\"{value}\"")]); }
+    // The whole setting must fit on a Windows command line. Normal text always fits with the full skills budget;
+    // text that needs a lot of escaping (many quotes or backslashes) is retried with less skill content.
+    let budget = skill_catalog::SKILLS_PROMPT_BUDGET;
+    for skills_budget in [budget, budget / 2, budget / 4, 0] {
+        let Some(text) = agent_text(profile, skills_budget) else { return Ok(args) };
+        let setting = format!("developer_instructions={}", toml_basic_string(&text));
+        if setting.encode_utf16().count() <= MAX_CODEX_INSTRUCTIONS_ARG {
+            if skills_budget < budget { eprintln!("[sheansuke] Codex: skills reducidas a {skills_budget} caracteres para caber en la línea de comandos."); }
+            args.splice(3..3, ["-c".to_owned(), setting]);
+            return Ok(args);
+        }
+    }
+    Err("Las instrucciones del agente son demasiado largas para pasarlas a Codex. Acórtalas.".into())
+}
+
+/// File name, inside the turn's private working folder, that holds the instructions for Claude.
+pub(super) const CLAUDE_INSTRUCTIONS_FILE: &str = "agent-instructions.md";
+
+/// Writes the instructions to the turn folder and returns the Claude flags that append them to its system prompt.
+/// A file avoids command-line length limits and any quoting of the user's text. Isolation is unchanged: this only
+/// adds text; --setting-sources "", --strict-mcp-config and the tool limits still apply.
+pub(super) fn claude_instructions_args(cwd: &Path, profile: Option<&AgentProfile>) -> Result<Vec<String>, String> {
+    let Some(text) = instructions_text(profile) else { return Ok(Vec::new()) };
+    let file = cwd.join(CLAUDE_INSTRUCTIONS_FILE);
+    new_file(&file, text.as_bytes()).map_err(|_| "No pude preparar las instrucciones del agente para Claude.".to_owned())?;
+    Ok(vec!["--append-system-prompt-file".to_owned(), file.to_string_lossy().into_owned()])
+}
+
+/// The instructions file is only needed while Claude starts; it is removed afterwards (best effort) so no copy
+/// of the user's text stays in the turn folder.
+pub(super) fn discard_instructions_file(cwd: &Path) { let _ = fs::remove_file(cwd.join(CLAUDE_INSTRUCTIONS_FILE)); }
+
+/// Settings that give Codex the app's file tools (phase C.1) for one turn: the MCP server URL with the turn's token,
+/// a tool timeout long enough for the user's approvals, and "approve" so Codex itself does not ask (it cannot ask
+/// in exec mode and would cancel the call): the app enforces the rules and asks the user inside each call.
+/// The sandbox stays read-only and shell tools stay disabled, so Codex cannot change files any other way.
+pub(super) fn codex_file_args(url: &str) -> Vec<String> {
+    let server = format!("mcp_servers.{}", file_gate::SERVER_NAME);
+    vec!["-c".into(), format!("{server}.url=\"{url}\""), "-c".into(), format!("{server}.tool_timeout_sec={}", file_gate::TOOL_TIMEOUT_SECS), "-c".into(), format!("{server}.default_tools_approval_mode=\"approve\"")]
+}
+
+/// Same, with the app's MCP servers of the turn (phase C.3), served by the app under the file tools URL.
+pub(super) async fn codex_reply_tools(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String]) -> Result<(String, Option<TokenUsage>), String> {
+    let mut args = codex_exec_args(model, effort, profile)?;
+    if let Some(url) = files {
+        let at = args.iter().position(|a| a == "exec").map_or(0, |i| i + 1);
+        let mut extra = codex_file_args(url);
+        extra.extend(app_mcp::codex_args(url, servers, file_gate::TOOL_TIMEOUT_SECS));
+        args.splice(at..at, extra);
+    }
+    let options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() };
+    let status = child("codex", &["login", "status"], cwd, None).await?;
+    if !status.contains("Logged in using ChatGPT") {
+        return Err(
+            "Codex no confirmó una sesión de ChatGPT. No usé una API como alternativa.".into(),
+        );
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = child_with("codex", &args, cwd, Some(prompt), &options)
+    .await?;
+    let mut completed = false;
+    let mut message = None;
+    let mut usage = None;
+    for line in result.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("turn.completed") => { completed = true; usage = token_usage(&v, "codex"); },
+            Some("item.completed") if v["item"]["type"] == "agent_message" => {
+                message = v["item"]["text"].as_str().map(str::to_owned)
+            }
+            _ => (),
+        }
+    }
+    if !completed {
+        return Err("Codex no confirmó que terminó la ejecución.".into());
+    }
+    output_text(message.as_deref().unwrap_or_default()).map(|text| (text, usage))
+}
+pub(super) async fn check_claude_auth(cwd: &Path) -> Result<(), String> {
+    let auth = child("claude", &["auth", "status", "--json"], cwd, None).await?;
+    let auth: Value =
+        serde_json::from_str(&auth).map_err(|_| "No pude verificar la sesión de Claude.")?;
+    if auth["loggedIn"] != true
+        || auth["authMethod"] != "claude.ai"
+        || auth["apiProvider"] != "firstParty"
+        || !matches!(
+            auth["subscriptionType"].as_str(),
+            Some("pro" | "max" | "ultra" | "team" | "enterprise")
+        )
+    {
+        return Err(
+            "Claude no confirmó una suscripción compatible. No usé una API como alternativa."
+                .into(),
+        );
+    }
+    Ok(())
+}
+pub(super) fn valid_model(model: &str) -> bool {
+    !model.is_empty() && model.len() <= 100 && model.as_bytes()[0].is_ascii_alphanumeric()
+        && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.[]".contains(&c))
+}
+#[derive(Serialize)]
+pub struct ModelChoice { pub(super) id: String, pub(super) label: String, pub(super) efforts: Vec<String> }
+pub(super) async fn list_models(agent: &str) -> Result<Vec<ModelChoice>, String> {
+    if agent == "antigravity" {
+        let cwd = std::env::temp_dir();
+        let text = child("agy", &["models"], &cwd, None).await?;
+        return Ok(parse_agy_models(&text));
+    }
+    let mut command = match agent {
+        "codex" => { let mut c = Command::new("codex"); c.args(["app-server", "--listen", "stdio://"]); c },
+        "claude" => { let mut c = Command::new("claude"); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", ""]); c },
+        _ => return Err("Agente desconocido.".into()),
+    };
+    #[cfg(windows)] command.creation_flags(0x08000000);
+    sanitize_child(&mut command);
+    let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().map_err(|_| "No pude iniciar el cliente para consultar modelos.".to_owned())?;
+    let mut stdin = process.stdin.take().ok_or("No pude consultar el cliente.")?;
+    let stdout = process.stdout.take().ok_or("No pude consultar el cliente.")?;
+    let request = if agent == "codex" { json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"sheansuke-agents","version":"0.1.0"}}}) } else { json!({"type":"control_request","request_id":"models-1","request":{"subtype":"initialize"}}) };
+    stdin.write_all(format!("{request}\n").as_bytes()).await.map_err(|_| "No pude consultar el cliente.")?;
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut lines = BufReader::new(stdout.take(1024 * 1024)).lines();
+        while let Some(line) = lines.next_line().await.map_err(|_| "Respuesta inválida del cliente.")? {
+            let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+            if agent == "codex" && value["id"] == 1 {
+                if value.get("error").is_some() { return Err("Codex rechazó la consulta de modelos."); }
+                stdin.write_all(b"{\"method\":\"initialized\",\"params\":{}}\n{\"id\":2,\"method\":\"model/list\",\"params\":{\"limit\":100}}\n").await.map_err(|_| "No pude consultar Codex.")?;
+            } else if agent == "codex" && value["id"] == 2 {
+                return value["result"]["data"].as_array().cloned().ok_or("Codex no devolvió modelos.");
+            } else if agent == "claude" && value["type"] == "control_response" && value["response"]["request_id"] == "models-1" {
+                return value["response"]["response"]["models"].as_array().cloned().ok_or("Claude no devolvió modelos.");
+            }
+        }
+        Err("El cliente terminó sin devolver modelos.")
+    }).await.map_err(|_| "La consulta de modelos agotó el tiempo.")??;
+    Ok(parse_model_choices(agent, result))
+}
+fn parse_agy_models(text: &str) -> Vec<ModelChoice> {
+    let mut models = Vec::new();
+    for line in text.lines() {
+        let Some((id, label)) = line.trim().split_once(char::is_whitespace) else { continue };
+        if !valid_model(id) || label.trim().is_empty() || models.iter().any(|m: &ModelChoice| m.id == id) { continue; }
+        models.push(ModelChoice { id: id.to_owned(), label: label.trim().chars().take(100).collect(), efforts: Vec::new() });
+    }
+    models
+}
+#[cfg(test)]
+mod agy_model_tests {
+    use super::*;
+    #[test]
+    fn parses_documented_model_list_without_inventing_efforts() {
+        let models = parse_agy_models("gemini-4-neon-high   Gemini 4 Neon (High)\ngemini-4-neon-high   duplicate\n--invalid  Invalid\n");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gemini-4-neon-high");
+        assert_eq!(models[0].label, "Gemini 4 Neon (High)");
+        assert!(models[0].efforts.is_empty());
+    }
+}
+pub(super) fn valid_effort(agent: &str, effort: &str) -> bool {
+    match agent {
+        "codex" => matches!(effort, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"),
+        "claude" | "antigravity" => matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
+        _ => false,
+    }
+}
+pub(super) fn parse_model_choices(agent: &str, values: Vec<Value>) -> Vec<ModelChoice> {
+    let mut models = Vec::new();
+    for value in values {
+        if agent == "codex" && value["hidden"] == true { continue; }
+        let id = if agent == "codex" { value["model"].as_str() } else { value["value"].as_str() };
+        let Some(id) = id.filter(|id| valid_model(id) && *id != "default") else { continue; };
+        let label = value["displayName"].as_str().unwrap_or(id);
+        let effort_values = if agent == "codex" { &value["supportedReasoningEfforts"] } else { &value["supportedEffortLevels"] };
+        let efforts = effort_values.as_array().map(|items| items.iter().filter_map(|item| {
+            let effort = if agent == "codex" { item["reasoningEffort"].as_str() } else { item.as_str() }?;
+            valid_effort(agent, effort).then(|| effort.to_owned())
+        }).collect()).unwrap_or_default();
+        if !models.iter().any(|m: &ModelChoice| m.id == id) { models.push(ModelChoice { id:id.to_string(), label:label.chars().take(100).collect(), efforts }); }
+    }
+    models
+}
+
+
+#[derive(Debug, Serialize)]
+pub(super) struct UsageWindow {
+    pub(super) kind: String,
+    pub(super) used_percent: f64,
+    pub(super) window_minutes: Option<u64>,
+    pub(super) resets_at: Option<String>,
+}
+
+pub(super) fn parse_usage_windows(agent: &str, response: &Value) -> Vec<UsageWindow> {
+    let mut windows = Vec::new();
+    if agent == "codex" {
+        let bucket = response.pointer("/rateLimitsByLimitId/codex").filter(|v| v.is_object())
+            .unwrap_or(&response["rateLimits"]);
+        for kind in ["primary", "secondary"] {
+            let item = &bucket[kind];
+            if let Some(percent) = item["usedPercent"].as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+                windows.push(UsageWindow { kind: kind.into(), used_percent: percent, window_minutes: item["windowDurationMins"].as_u64(), resets_at: item["resetsAt"].as_i64().filter(|v| *v > 0).map(|v| v.to_string()) });
+            }
+        }
+    } else if agent == "claude" {
+        for (kind, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
+            let item = &response["rate_limits"][kind];
+            if let Some(percent) = item["utilization"].as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+                windows.push(UsageWindow { kind: kind.into(), used_percent: percent, window_minutes: Some(minutes), resets_at: item["resets_at"].as_str().map(str::to_owned) });
+            }
+        }
+    }
+    windows
+}
+
+pub(super) async fn provider_usage(agent: &str) -> Result<Vec<UsageWindow>, String> {
+    let mut command = match agent {
+        "codex" => { let mut c = Command::new("codex"); c.args(["app-server", "--listen", "stdio://"]); c },
+        "claude" => { let mut c = Command::new("claude"); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", ""]); c },
+        _ => return Err("Unknown agent".into()),
+    };
+    #[cfg(windows)] command.creation_flags(0x08000000);
+    sanitize_child(&mut command);
+    let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().map_err(|_| "Usage unavailable".to_owned())?;
+    let mut stdin = process.stdin.take().ok_or("Usage unavailable")?;
+    let stdout = process.stdout.take().ok_or("Usage unavailable")?;
+    let request = if agent == "codex" { json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"sheansuke-agents","version":"0.1.0"}}}) } else { json!({"type":"control_request","request_id":"usage-init","request":{"subtype":"initialize"}}) };
+    stdin.write_all(format!("{request}\n").as_bytes()).await.map_err(|_| "Usage unavailable")?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut lines = BufReader::new(stdout.take(1024 * 1024)).lines();
+        while let Some(line) = lines.next_line().await.map_err(|_| "Usage unavailable")? {
+            let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+            if agent == "codex" && value["id"] == 1 {
+                if value.get("error").is_some() { return Err("Usage unavailable"); }
+                stdin.write_all(b"{\"method\":\"initialized\",\"params\":{}}\n{\"id\":2,\"method\":\"account/rateLimits/read\"}\n").await.map_err(|_| "Usage unavailable")?;
+            } else if agent == "codex" && value["id"] == 2 {
+                if value.get("error").is_some() { return Err("Usage unavailable"); }
+                return Ok(parse_usage_windows(agent, &value["result"]));
+            } else if agent == "claude" && value["type"] == "control_response" && value["response"]["request_id"] == "usage-init" {
+                if value["response"]["subtype"] == "error" { return Err("Usage unavailable"); }
+                let request = json!({"type":"control_request","request_id":"usage-read","request":{"subtype":"get_usage"}});
+                stdin.write_all(format!("{request}\n").as_bytes()).await.map_err(|_| "Usage unavailable")?;
+            } else if agent == "claude" && value["type"] == "control_response" && value["response"]["request_id"] == "usage-read" {
+                if value["response"]["subtype"] == "error" { return Err("Usage unavailable"); }
+                return Ok(parse_usage_windows(agent, &value["response"]["response"]));
+            }
+        }
+        Err("Usage unavailable")
+    }).await.map_err(|_| "Usage unavailable".to_owned())?.map_err(str::to_owned)
+}
+
+#[cfg(test)]
+mod usage_window_tests {
+    use super::*;
+    #[test]
+    fn provider_windows_keep_distinct_percent_units_and_unknowns() {
+        let codex = parse_usage_windows("codex", &json!({"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":31,"windowDurationMins":300,"resetsAt":1730947200},"secondary":{"usedPercent":75,"windowDurationMins":10080}}}}));
+        assert_eq!(codex.len(), 2); assert_eq!(codex[0].used_percent, 31.0); assert_eq!(codex[0].resets_at.as_deref(), Some("1730947200"));
+        let claude = parse_usage_windows("claude", &json!({"rate_limits":{"five_hour":{"utilization":49.0,"resets_at":"2026-12-04T12:00:00Z"},"seven_day":null}}));
+        assert_eq!(claude.len(), 1); assert_eq!(claude[0].used_percent, 49.0);
+        assert!(parse_usage_windows("claude", &json!({"rate_limits":null})).is_empty());
+        assert!(parse_usage_windows("codex", &json!({"rateLimits":{"primary":{"usedPercent":-1}}})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod usage_probe_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "Read-only provider metadata request; requires authenticated clients and network"]
+    async fn read_only_provider_usage_probe() {
+        for agent in ["codex", "claude"] {
+            match provider_usage(agent).await {
+                Ok(windows) => println!("{agent}: {} usage windows reported", windows.len()),
+                Err(_) => println!("{agent}: usage unavailable"),
+            }
+        }
+    }
+}

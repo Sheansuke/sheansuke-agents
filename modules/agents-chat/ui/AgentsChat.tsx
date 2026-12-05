@@ -1,0 +1,195 @@
+import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
+import type {AgentId,Provider,DepartmentAgent,ModelChoice,ChatMode,ChatTurn,Language,TokenUsage} from "../../../web/types";
+import type {UIStrings} from "../../../web/i18n";
+import {localizeMessage} from "../../../web/i18n";
+import * as transport from "../../../web/transport";
+import {ChatMarkdown} from "./ChatMarkdown";
+import {parseChat,findMentions,selectedPrefix as getSelectedPrefix,mentionAtCaret,insertMention,tokenize,withQuote,splitQuote,ERROR_LENGTH,findReferences,MAX_REFERENCES,ERROR_REFS_MANY,type Quote,type Segment} from "./composer";
+import {useReferences,ReferenceList,ReferenceNotes,ReferenceChip,referenceError} from "./References";
+type ChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;model?:string;effort?:string;role:"user"|"assistant";text:string;failed?:boolean;usage?:TokenUsage|null;elapsedMs?:number;
+  /** Messages of an ordered flow (phase D.1): the user's request (no step) and each agent's result (its step). */
+  flowId?:string;flowStep?:number};
+/** Sends a message without @mention in the general chat to the department's ordered flow (phase D.1); throws the engine's error. */
+export type FlowStarter=(body:{conversationId:string;text:string;references:string[];mode:ChatMode;language:Language})=>Promise<unknown>;
+/** For each chat category (general and each agent with a private chat) keeps the remembered conversation if it still exists, otherwise the newest one. */
+export function pickChats(list:transport.Conversation[],saved:Partial<Record<string,string>>):Partial<Record<"general"|AgentId,string>>{const selected:Partial<Record<"general"|AgentId,string>>={};for(const category of ["general",...list.filter(c=>c.kind==="private"&&c.agent_id).map(c=>c.agent_id!)]){const candidates=list.filter(c=>category==="general"?c.kind==="general":c.kind==="private"&&c.agent_id===category);selected[category]=candidates.find(c=>c.id===saved[category])?.id??candidates[0]?.id}return selected}
+const PROVIDER_NAMES:Record<string,string>={codex:"Codex",claude:"Claude",antigravity:"Antigravity",grok:"Grok",cursor:"Cursor"};
+/** A chat's title; when several chats of the same category share it, a number (1 = oldest) tells them apart. */
+function conversationLabel(c:transport.Conversation,siblings:transport.Conversation[]){const same=siblings.filter(x=>x.title===c.title);if(same.length<2)return c.title;return `${c.title} · ${same.length-same.indexOf(c)}`}
+function elapsedLabel(ms:number){const seconds=Math.floor(ms/1000);return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,"0")}`;}
+export function useAgentChat({departmentId,agents:departmentAgents,catalog:providerCatalog,language,setProblem,setMenu,startFlow,flowError}:{departmentId:string;agents:DepartmentAgent[];catalog:Record<Provider,ModelChoice[]>;language:Language;setProblem:(message:string)=>void;setMenu:(agent:AgentId|null)=>void;
+  /** Ordered flow of the department (phase D.1): a message without @mention in the general chat goes there. */
+  startFlow?:FlowStarter;flowError?:(error:string)=>string}){
+  const agents=departmentAgents.map(agent=>agent.id);
+  const agentNames=Object.fromEntries(departmentAgents.map(agent=>[agent.id,agent.name]));
+  const defaultModels=Object.fromEntries(departmentAgents.filter(agent=>agent.defaultModel).map(agent=>[agent.id,agent.defaultModel!]));
+  const defaultEfforts=Object.fromEntries(departmentAgents.filter(agent=>agent.defaultEffort && providerCatalog[agent.provider].some(model=>model.id===agent.defaultModel&&model.efforts.includes(agent.defaultEffort!))).map(agent=>[agent.id,agent.defaultEffort!]));
+  const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[agent.provider]]));
+  const [selectedModel,setSelectedModel]=useState<{agent:AgentId;id:string;effort?:string}|null>(null);
+  const [effortPicker,setEffortPicker]=useState(false);
+  const [modelPicker,setModelPicker]=useState(false);
+  const [draft,setDraft]=useState("");
+  // Caret position in the message box, so "@" suggestions work anywhere in the text.
+  const [caret,setCaret]=useState(0);
+  const [chatMode,setChatMode]=useState<ChatMode>("simulated");
+  const [messages,setMessages]=useState<ChatMessage[]>([]);
+  const [historyReady,setHistoryReady]=useState(false);
+  const [conversations,setConversations]=useState<transport.Conversation[]>([]);
+  const [activeChats,setActiveChats]=useState<Partial<Record<"general"|AgentId,string>>>({});
+  const [chatListOpen,setChatListOpen]=useState(false);
+  const chatKey=departmentId==="default"?"department-active-chats":`department-active-chats:${departmentId}`;
+  // Department the loaded conversations belong to (null while loading), so a late reload never mixes departments.
+  const loadedDepartment=useRef<string|null>(null);
+  // History and conversations belong to the active department; reload them whenever it changes.
+  useEffect(()=>{if(!departmentId)return;let mounted=true;loadedDepartment.current=null;setHistoryReady(false);Promise.all([transport.chatHistory(),transport.conversations()]).then(([history,list])=>{if(mounted){setMessages(history);setConversations(list);setActiveChats(pickChats(list,JSON.parse(localStorage.getItem(chatKey)??"{}")));loadedDepartment.current=departmentId;setHistoryReady(true)}}).catch(error=>{if(mounted)setProblem(error instanceof Error?error.message:String(error))});return()=>{mounted=false}},[setProblem,departmentId]);
+  useEffect(()=>{if(historyReady)localStorage.setItem(chatKey,JSON.stringify(activeChats))},[activeChats,historyReady]);
+  /** Reloads the history from the engine (the flow posts the agents' results there), keeping the timing and usage shown for this session's replies. */
+  async function reloadHistory(){if(!departmentId||loadedDepartment.current!==departmentId)return;try{const history=await transport.chatHistory();if(loadedDepartment.current!==departmentId)return;setMessages(current=>history.map((m,i)=>{const old=current[i];return old&&old.thread===m.thread&&old.text===m.text&&old.role===m.role?{...m,usage:old.usage,elapsedMs:old.elapsedMs}:m}))}catch{/* keep what is shown */}}
+  // Agents added, duplicated or moved into this department get their private chat in the backend; reload the list so it is there and selected.
+  const agentKey=departmentAgents.map(agent=>agent.id).join(",");
+  useEffect(()=>{if(!departmentId||loadedDepartment.current!==departmentId)return;let mounted=true;transport.conversations().then(list=>{if(mounted&&loadedDepartment.current===departmentId){setConversations(list);setActiveChats(current=>pickChats(list,current))}}).catch(error=>{if(mounted)setProblem(error instanceof Error?error.message:String(error))});return()=>{mounted=false}},[agentKey]);
+  async function newConversation(category:"general"|AgentId){try{const title=language==="es"?"Nueva conversación":"New conversation";const created=await transport.createConversation(category==="general"?"general":"private",category==="general"?null:category,title);setConversations(current=>[created,...current]);setActiveChats(current=>({...current,[category]:created.id}));switchThread(category);setChatListOpen(false)}catch(error){setProblem(error instanceof Error?error.message:String(error))}}
+  function chooseConversation(category:"general"|AgentId,id:string){setActiveChats(current=>({...current,[category]:id}));switchThread(category);setChatListOpen(false)}
+
+  const [thread,setThread]=useState<"general"|AgentId>("general");
+  useEffect(()=>{if(thread!=="general"&&!departmentAgents.some(agent=>agent.id===thread)){setThread("general");setDraft("");setSelectedModel(null);setModelPicker(false);setEffortPicker(false)}},[thread,departmentAgents]);
+  const [chatPending,setChatPending]=useState(false);
+  const [chatAgent,setChatAgent]=useState<AgentId|null>(null);
+  const [choice,setChoice]=useState(0);
+  const input=useRef<HTMLTextAreaElement>(null);
+  const mirror=useRef<HTMLDivElement>(null);
+  const picker=useRef<HTMLDivElement>(null);
+  useEffect(()=>{const list=picker.current;const option=list?.querySelector<HTMLElement>('[aria-selected="true"]');if(!list||!option)return;const top=option.offsetTop;const bottom=top+option.offsetHeight;if(top<list.scrollTop)list.scrollTop=top;else if(bottom>list.scrollTop+list.clientHeight)list.scrollTop=bottom-list.clientHeight;},[choice,modelPicker,effortPicker]);
+  function switchThread(next:"general"|AgentId){setThread(next);setDraft("");setQuote(null);setSelectedModel(null);setEffortPicker(false);setModelPicker(false);setChoice(0);setProblem("")}
+  function openPrivate(agent:AgentId){switchThread(agent);setMenu(null);input.current?.focus()}
+  // Caret to restore right after the next render (a controlled textarea otherwise jumps to the end when its value changes).
+  const pendingCaret=useRef<number|null>(null);
+  useLayoutEffect(()=>{const box=input.current;const position=pendingCaret.current;if(box&&position!==null){pendingCaret.current=null;box.focus();box.setSelectionRange(position,position)}},[draft]);
+  function placeCaret(position:number){setCaret(position);pendingCaret.current=position}
+  // The quote shown above the composer (one at a time: quoting again replaces it). It is sent before the user's text, never parsed for mentions.
+  const [quote,setQuote]=useState<Quote|null>(null);
+  function quoteMessage(next:Quote){setQuote(next);input.current?.focus()}
+  // Inserts "@name " where the "@" being typed is (or at the caret); on an empty box it also offers the model picker, as before.
+  function address(agent:AgentId){const next=insertMention(draft,Math.min(caret,draft.length),agentNames[agent]);setDraft(next.draft);setSelectedModel(null);setEffortPicker(false);setModelPicker(next.draft===`@${agentNames[agent]} `);setChoice(0);setMenu(null);placeCaret(next.caret)}
+  function selectModel(agent:AgentId,model:string){setDraft(`@${agentNames[agent]} @${model} `);setSelectedModel({agent,id:model});setModelPicker(false);setEffortPicker(true);setChoice(0);input.current?.focus()}
+  function selectEffort(agent:AgentId,model:string,effort:string){setDraft(`@${agentNames[agent]} @${model} @${effort} `);setSelectedModel({agent,id:model,effort});setEffortPicker(false);input.current?.focus()}
+  // "#" references: suggestions at the caret and existence checks (draft + visible history of this chat).
+  const refs=useReferences(departmentId,draft,caret,messages.filter(m=>m.thread===activeChats[thread]&&m.role==="user"&&!m.failed).map(m=>splitQuote(m.text)?.body??m.text));
+  function pickReference(entry:transport.ReferenceEntry,open:boolean){const next=refs.choose(entry,open);setDraft(next.draft);refs.setChoice(0);placeCaret(next.caret)}
+  const mention=selectedModel?null:mentionAtCaret(draft,Math.min(caret,draft.length));
+  const suggestions=thread==="general"&&mention?agents.filter(x=>agentNames[x].toLowerCase().startsWith(mention.query.toLowerCase())):[];
+  const targetName=draft.match(/^@([a-z0-9_]{1,24}) /i)?.[1];
+  const targeted=thread==="general"?(targetName?agents.find(id=>agentNames[id].toLowerCase()===targetName.toLowerCase()):undefined):(targetName?(agentNames[thread]??"").toLowerCase()===targetName.toLowerCase()?thread:undefined:thread);
+  const modelQuery=draft.match(/^@([a-z0-9_]{1,24}) @([a-z0-9_.\[\]-]*)$/i)?.[2]?.toLowerCase()??"";
+  const activeModels=modelPicker&&targeted&&agents.includes(targeted)?catalog[targeted].filter(m=>m.id.toLowerCase().startsWith(modelQuery)||m.label.toLowerCase().startsWith(modelQuery)):[];
+  const selectedPrefix=getSelectedPrefix(draft,selectedModel,agentNames);
+  const modelPrefix=selectedModel&&selectedPrefix?`@${agentNames[selectedModel.agent]} @${selectedModel.id} `:null;
+  const effortQuery=selectedModel?draft.slice(`@${agentNames[selectedModel.agent]} @${selectedModel.id} `.length).replace(/^@/,"").toLowerCase():"";
+  const activeEfforts=effortPicker&&selectedModel?(catalog[selectedModel.agent].find(m=>m.id===selectedModel.id)?.efforts??[]).filter(level=>level.startsWith(effortQuery)):[];
+  const mentionPrefix=targeted?draft.match(/^@[a-z0-9_]+(?=\s|$)/i)?.[0]??"":"";
+  // A message in the general chat without any @mention goes to the department's ordered flow (phase D.1).
+  const flowBound=thread==="general"&&!!startFlow&&!selectedModel&&draft.trim()!==""&&(()=>{const found=findMentions(draft,agents,agentNames);return found.agents.length===0&&found.unknown.length===0})();
+  async function sendToFlow(){
+    const text=withQuote(quote,draft.trim());
+    const references=findReferences(draft);
+    if(references.length>MAX_REFERENCES){setProblem(referenceError(ERROR_REFS_MANY,language));return}
+    if(new TextEncoder().encode(text).length>4000){setProblem(ERROR_LENGTH);return}
+    const conversationId=activeChats.general;
+    if(!conversationId||!startFlow){setProblem(language==="es"?"Crea una conversación primero.":"Create a conversation first.");return}
+    setProblem("");setChatPending(true);
+    try{await startFlow({conversationId,text,references,mode:chatMode,language});setDraft("");setQuote(null);setCaret(0);await reloadHistory()}
+    catch(e){const error=e instanceof Error?e.message:String(e);setProblem(error.startsWith("flow.")&&flowError?flowError(error):referenceError(error,language))}
+    finally{setChatPending(false)}
+  }
+  async function send(){
+    if(flowBound){await sendToFlow();return}
+    const privateAgent=thread==="general"?undefined:thread;
+    const parsed=parseChat(draft,selectedModel,defaultModels,defaultEfforts,agents,agentNames,privateAgent);
+    if("error" in parsed){setProblem(parsed.error);return}
+    const {agent,model,effort}=parsed;
+    // Only the user's own text carries references (a quote never adds any), like mentions.
+    const references=findReferences(parsed.text);
+    if(references.length>MAX_REFERENCES){setProblem(referenceError(ERROR_REFS_MANY,language));return}
+    const text=withQuote(quote,parsed.text);
+    if(new TextEncoder().encode(text).length>4000){setProblem(ERROR_LENGTH);return}
+    const agentName=agentNames[agent];
+    const turn:ChatTurn={role:"user",text};
+    const conversationId=activeChats[thread];
+    if(!conversationId){setProblem(language==="es"?"Crea una conversación primero.":"Create a conversation first.");return}
+    const previous=messages.filter(m=>m.thread===conversationId&&m.mode===chatMode&&!m.failed).slice(-18).map(m=>({role:m.role,text:thread==="general"?(m.role==="user"?`You → @${m.agentName}: ${m.text}`:`@${m.agentName}: ${m.text}`):m.text}));
+    const context=[...previous,turn];
+    while(context.reduce((sum,x)=>sum+new TextEncoder().encode(x.text).length,0)>24000&&context.length>1)context.shift();
+    setProblem("");setChatPending(true);setChatAgent(agent);
+    const started=performance.now();
+    try{
+      const userMessage={agent,agentName,thread:conversationId,mode:chatMode,model,effort,...turn};
+      await transport.saveChatMessage(userMessage);
+      setMessages(current=>[...current,userMessage]);setDraft("");setQuote(null);setCaret(0);setSelectedModel(null);setModelPicker(false);setEffortPicker(false);
+      const reply=await transport.chat(agent,chatMode,context,model,effort,language,references);
+      const elapsedMs=performance.now()-started;
+      const response={agent,agentName,thread:conversationId,mode:chatMode,model,effort,role:"assistant" as const,text:reply.text};
+      await transport.saveChatMessage(response);
+      setMessages(current=>[...current,{...response,usage:reply.usage,elapsedMs}]);
+    }catch(e){const error=e instanceof Error?e.message:String(e);setProblem(referenceError(error,language))}finally{setChatPending(false);setChatAgent(null)}
+  }
+  return {flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,mentionPrefix,selectedPrefix,modelPrefix,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send};
+}
+export function AgentsChat({isDeletedAgent,agentProvider,composerHint,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
+  /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */
+  isDeletedAgent?:(id:AgentId)=>boolean;
+  /** Provider of an agent that is no longer in this department (moved or in the lobby); the id is shown otherwise. */
+  agentProvider?:(id:AgentId)=>string|undefined;
+  /** Notices shown above the composer (file approvals). */
+  notices?:React.ReactNode;
+  /** Discreet line under the composer (who a message without @mention goes to, phase D.1). */
+  composerHint?:React.ReactNode;
+  /** Extra content under a message (e.g. buttons to open the files an agent referenced). */
+  messageFooter?:(m:ChatMessage)=>React.ReactNode}){
+  const agents=departmentAgents.map(agent=>agent.id);
+  const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[agent.provider]]));
+  const catalogError=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerErrors[agent.provider]]));
+  const {conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,mentionPrefix,selectedPrefix,modelPrefix,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send}=chat;
+  const messagesViewport=useRef<HTMLDivElement>(null);
+  // Per-message actions: copy the original text (markdown, not the rendered HTML) and quote it in the composer.
+  const [copied,setCopied]=useState<number|null>(null);
+  async function copyText(text:string,index:number){
+    let ok=false;
+    try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);ok=true}}catch{ok=false}
+    if(!ok){const area=document.createElement("textarea");area.value=text;area.setAttribute("readonly","");area.style.position="fixed";area.style.opacity="0";document.body.appendChild(area);area.select();try{ok=document.execCommand("copy")}catch{ok=false}area.remove()}
+    if(ok){setCopied(index);window.setTimeout(()=>setCopied(current=>current===index?null:current),1500)}
+    else window.prompt(language==="es"?"Copia el texto:":"Copy the text:",text);
+  }
+  function quote(m:{role:string;agentName:string;text:string},card:HTMLElement|null){
+    const selection=window.getSelection();
+    const picked=selection&&!selection.isCollapsed&&card&&selection.anchorNode&&card.contains(selection.anchorNode)&&card.contains(selection.focusNode)?selection.toString().trim():"";
+    const name=m.role==="user"?(language==="es"?"Tú":"You"):m.agentName.charAt(0).toUpperCase()+m.agentName.slice(1);
+    const attribution=m.role==="user"?(language==="es"?"Tú escribiste:":"You wrote:"):`${name} ${language==="es"?"dijo:":"said:"}`;
+    chat.quoteMessage({author:name,attribution,text:picked||(splitQuote(m.text)?.body||m.text)});
+  }
+  // Highlighting uses the same mention rule as sending (composer.ts), so what is coloured is who receives the message.
+  const privateAgent=thread==="general"?undefined:thread;
+  const providerOf=(agent:AgentId)=>departmentAgents.find(x=>x.id===agent)?.provider??"";
+  const highlight=(segments:Segment[])=>segments.map((piece,i)=>piece.kind==="plain"?piece.text:<span key={i} className={piece.kind==="mention"?`command-agent provider-${providerOf(piece.agent!)}`:piece.kind==="invalid"||piece.kind==="refMissing"?"command-invalid":"command-ref"} title={piece.kind==="invalid"?(language==="es"?"No es un agente de este departamento o ya hay otro destinatario":"Not an agent of this department, or another agent is already the recipient"):piece.kind==="refMissing"?(language==="es"?"No existe en las carpetas del departamento":"Not found in the department folders"):undefined}>{piece.text}</span>);
+  // Sent messages: existing references become chips (icon + name, path in the tooltip); the rest is highlighted as before.
+  const refs=chat.refs;
+  const historyHighlight=(segments:Segment[])=>segments.map((piece,i)=>piece.kind==="ref"||piece.kind==="refMissing"?<ReferenceChip key={i} piece={piece} refs={refs} language={language}/>:<React.Fragment key={i}>{highlight([piece])}</React.Fragment>);
+  // "Jean - Codex is responding…": who is answering right now (one reply at a time).
+  const responder=departmentAgents.find(agent=>agent.id===chat.chatAgent);
+  const respondingLabel=t.responding.replace("{agent}",responder?responder.name.charAt(0).toUpperCase()+responder.name.slice(1):"?").replace("{provider}",responder?(PROVIDER_NAMES[responder.provider]??responder.provider):"");
+  const visibleMessages=messages.filter(message=>message.thread===activeChats[thread]);
+  useLayoutEffect(()=>{const viewport=messagesViewport.current;if(viewport)viewport.scrollTop=viewport.scrollHeight},[messages,chatPending,thread]);
+  return <section className="chat-panel" aria-label={thread==="general"?t.generalChat:`${t.privateChatWith} ${agentNames[thread]}`}><div className="chat-header"><div><h2>{thread==="general"?t.generalChat:`${t.privateChatWith} ${agentNames[thread]}`}</h2><p>{thread==="general"?t.chatHint:t.privateChatHint}</p><div className="chat-conversation-switch" role="group" aria-label={t.chatConversations}><button type="button" className="compact" aria-pressed={thread==="general"} disabled={chatPending||active} onClick={()=>switchThread("general")}>{t.generalChat}</button>{agents.map(agent=><button type="button" className="compact" key={agent} aria-pressed={thread===agent} disabled={chatPending||active} onClick={()=>switchThread(agent)}>@{agentNames[agent]}</button>)}</div></div><label>{t.mode} <select value={chatMode} disabled={chatPending} onChange={e=>setChatMode(e.target.value as ChatMode)}><option value="simulated">{t.simulationNoUsage}</option><option value="live">{t.realUsage}</option></select></label></div>
+        <div className="conversation-browser"><button type="button" className="alt compact" aria-expanded={chatListOpen} onClick={()=>setChatListOpen(!chatListOpen)}>{language==="es"?"☰ Conversaciones":"☰ Conversations"}</button>{chatListOpen&&<div className="conversation-drawer">{(["general",...agents] as ("general"|AgentId)[]).map(category=><section key={category}><div className="conversation-heading"><strong>{category==="general"?t.generalChat:`@- ${agentNames[category]}`}</strong><button type="button" className="compact" disabled={chatPending||active} onClick={()=>void newConversation(category)}>+</button></div>{conversations.filter(c=>category==="general"?c.kind==="general":c.kind==="private"&&c.agent_id===category).map(c=><button type="button" className="alt compact conversation-item" aria-pressed={activeChats[category]===c.id&&thread===category} disabled={chatPending||active} key={c.id} onClick={()=>chooseConversation(category,c.id)}>{conversationLabel(c,conversations.filter(x=>category==="general"?x.kind==="general":x.kind==="private"&&x.agent_id===category))}</button>)}</section>)}</div>}</div>
+        <div ref={messagesViewport} className="chat-messages" aria-live="polite">{visibleMessages.length===0?<p className="empty-chat">{thread==="general"?t.emptyChat:t.privateChatEmpty}</p>:visibleMessages.map((m,i)=><div key={i} className={"chat-message "+(m.role==="user"?"from-user":"from-agent")}><strong>{m.role==="user"?(m.flowId?`${t.you} → ${language==="es"?"Flujo":"Flow"}`:`${t.you} → @${m.agentName}`):`@${m.agentName}`}{m.flowStep!=null&&<span className="flow-message-step"> · {language==="es"?"paso":"step"} {m.flowStep}</span>} <small>{m.flowId&&m.role==="user"?null:<>· {departmentAgents.find(agent=>agent.id===m.agent)?.provider??(isDeletedAgent?.(m.agent)?<span className="deleted-agent-tag">{language==="es"?"agente eliminado":"deleted agent"}</span>:agentProvider?.(m.agent)??m.agent)} </>}· {m.mode==="live"?t.live:t.simulated} · {t.requestedModel}: {m.model??t.clientDefaultUnknown} · {t.thinkingLevel}: {m.effort??t.clientDefaultUnknown}</small></strong>{m.role==="assistant"&&!m.failed?<ChatMarkdown text={m.text} language={language}/>:(m.failed?<p className="error">{localizeMessage(m.text,language)}</p>:(()=>{const parts=splitQuote(m.text);return <>{parts&&<blockquote className="message-quote">{parts.attribution&&<span className="message-quote-author">{parts.attribution}</span>}<span className="message-quote-text">{parts.quoted}</span></blockquote>}<p>{historyHighlight(tokenize(parts?parts.body:m.text,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}</p></>})())}{showNerdMetrics&&m.role==="assistant"&&!m.failed&&m.elapsedMs!==undefined&&<div className="chat-metrics"><span>{t.responseTime}: {elapsedLabel(m.elapsedMs)}</span><span>{t.tokensIn}: {m.usage?.input_tokens??t.usageUnavailable}</span><span>{t.tokensOut}: {m.usage?.output_tokens??t.usageUnavailable}</span>{m.usage?.cached_input_tokens!=null&&<span>{t.tokensCached}: {m.usage.cached_input_tokens}</span>}{m.usage?.cache_creation_input_tokens!=null&&<span>{t.tokensCacheWrite}: {m.usage.cache_creation_input_tokens}</span>}</div>}{m.role==="assistant"&&!m.failed&&messageFooter?.(m)}{!m.failed&&<div className="message-actions" role="group" aria-label={language==="es"?"Acciones del mensaje":"Message actions"}><button type="button" className="message-action" title={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar":"Copy")} aria-label={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar mensaje":"Copy message")} onClick={()=>void copyText(m.text,i)}>{copied===i?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>:<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>}{copied===i&&<span className="message-action-note">{language==="es"?"Copiado":"Copied"}</span>}</button><button type="button" className="message-action" title={language==="es"?"Citar (o solo lo seleccionado)":"Quote (or just the selection)"} aria-label={language==="es"?"Citar mensaje":"Quote message"} disabled={chatPending||active} onMouseDown={e=>e.preventDefault()} onClick={e=>quote(m,e.currentTarget.closest(".chat-message"))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 11H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/><path d="M19 11h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/></svg></button></div>}</div>)}{chatPending&&<p>{respondingLabel}</p>}</div>
+        {notices}
+        {problem&&<p role="alert" className="error">{localizeMessage(problem,language)}</p>}
+        {chat.quote&&<div className="quote-bar" role="group" aria-label={language==="es"?`Citando a ${chat.quote.author}`:`Quoting ${chat.quote.author}`} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();chat.setQuote(null);input.current?.focus()}}}><svg className="quote-bar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg><strong>{chat.quote.author}</strong><span className="quote-bar-text" title={chat.quote.text}>{chat.quote.text.replace(/\s+/g," ")}</span><button type="button" className="quote-bar-close" aria-label={language==="es"?"Quitar cita":"Remove quote"} title={language==="es"?"Quitar cita (Esc)":"Remove quote (Esc)"} onClick={()=>{chat.setQuote(null);input.current?.focus()}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>}
+        <div className="composer"><ReferenceList refs={refs} language={language} onPick={chat.pickReference}/>{suggestions.length>0&&<div className="suggestions" role="listbox" aria-label={t.availableList}>{suggestions.map((agent,i)=><button type="button" role="option" aria-selected={i===choice%suggestions.length} key={agent} onMouseDown={e=>e.preventDefault()} onClick={()=>address(agent)}><span className="suggestion-name">@{agentNames[agent]}</span>{(()=>{const info=departmentAgents.find(x=>x.id===agent);return info&&<small className={`suggestion-provider provider-${info.provider}`}>{PROVIDER_NAMES[info.provider]??info.provider}{info.defaultModel&&<span className="suggestion-model"> · {info.defaultModel}</span>}</small>})()}</button>)}</div>}
+        {modelPicker&&targeted&&<div ref={picker} className="model-suggestions" role="listbox" aria-label={`${t.modelSetting}: ${agentNames[targeted]}`}><small>{t.messageModelHint}</small>{activeModels.map((model,i)=><button type="button" role="option" aria-selected={i===choice%Math.max(activeModels.length,1)} key={model.id} onMouseDown={e=>e.preventDefault()} onClick={()=>selectModel(targeted,model.id)}>{model.label} <small>{model.id}</small></button>)}{!activeModels.length&&<small>{catalogError[targeted]?localizeMessage(catalogError[targeted]!,language):t.loadingModels}</small>}</div>}
+        {effortPicker&&selectedModel&&activeEfforts.length>0&&<div ref={picker} className="model-suggestions" role="listbox" aria-label={t.thinkingLevel}><small>{t.effortHint}</small>{activeEfforts.map((level,i)=><button type="button" role="option" aria-selected={i===choice%activeEfforts.length} key={level} onMouseDown={e=>e.preventDefault()} onClick={()=>selectEffort(selectedModel.agent,selectedModel.id,level)}>@{level}</button>)}</div>}
+        <div className="composer-input"><div className="composer-mirror" aria-hidden="true" ref={mirror}>{selectedPrefix&&modelPrefix&&selectedModel?<><span className={`command-agent provider-${providerOf(selectedModel.agent)}`}>{mentionPrefix}</span><span className="command-model">{modelPrefix.slice(mentionPrefix.length)}</span>{selectedPrefix.length>modelPrefix.length&&<span className="command-effort">{selectedPrefix.slice(modelPrefix.length)}</span>}{highlight(tokenize(draft.slice(selectedPrefix.length),agents,agentNames,{initial:selectedModel.agent,fixedAgent:privateAgent,refs:refs.status}))}</>:highlight(tokenize(draft,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}{"\n"}</div><textarea ref={input} value={draft} disabled={!historyReady||!activeChats[thread]||chatPending||active} maxLength={4010} placeholder={thread==="general"?t.messagePlaceholder:t.privateChatPlaceholder.replace("{agent}",agentNames[thread])} aria-autocomplete="list" aria-expanded={refs.open} aria-controls={refs.open?"ref-suggestions":undefined} aria-activedescendant={refs.open&&refs.items.length?`ref-option-${refs.choice}`:undefined} aria-label={t.messageLabel} onScroll={e=>{if(mirror.current){mirror.current.scrollTop=e.currentTarget.scrollTop;mirror.current.scrollLeft=e.currentTarget.scrollLeft}}} onSelect={e=>setCaret(e.currentTarget.selectionStart)} onChange={e=>{const value=e.target.value;setDraft(value);setCaret(e.target.selectionStart);setChoice(0);const typedModel=value.match(/^@([a-z0-9_]{1,24}) @([^\s]+) $/i);if(!selectedModel&&typedModel){const agent=agents.find(id=>agentNames[id].toLowerCase()===typedModel[1].toLowerCase());const model=agent?catalog[agent].find(m=>m.id.toLowerCase()===typedModel[2].toLowerCase()):undefined;if(agent&&model){selectModel(agent,model.id);return}}if(selectedModel){const base=`@${agentNames[selectedModel.agent]} @${selectedModel.id} `;const typedEffort=value.startsWith(base)?value.slice(base.length).match(/^@([a-z]+) $/i):null;if(!selectedModel.effort&&typedEffort){const level=(catalog[selectedModel.agent].find(m=>m.id===selectedModel.id)?.efforts??[]).find(x=>x===typedEffort[1].toLowerCase());if(level){selectEffort(selectedModel.agent,selectedModel.id,level);return}}if(!value.startsWith(base)){setSelectedModel(null);setEffortPicker(false)}else if(selectedModel.effort&&!value.startsWith(`${base}@${selectedModel.effort} `)){setSelectedModel({agent:selectedModel.agent,id:selectedModel.id});setEffortPicker(value===base)}else{setEffortPicker(!selectedModel.effort&&(value===base||/^@[a-z]*$/i.test(value.slice(base.length))))}}setModelPicker(/^@[a-z0-9_]{1,24} (?:@[a-z0-9_.\[\]-]*)?$/i.test(value));}} onKeyDown={e=>{if(refs.open){const items=refs.items;const current=items[refs.choice];if(items.length&&e.key==="ArrowDown"){e.preventDefault();refs.setChoice(i=>(i+1)%items.length);return}if(items.length&&e.key==="ArrowUp"){e.preventDefault();refs.setChoice(i=>(i+items.length-1)%items.length);return}if(current&&(e.key==="Enter"||e.key==="Tab")&&!e.shiftKey){e.preventDefault();chat.pickReference(current,false);return}if(current?.kind==="dir"&&e.key==="ArrowRight"&&e.currentTarget.selectionStart===e.currentTarget.selectionEnd){e.preventDefault();chat.pickReference(current,true);return}if(e.key==="Escape"){e.preventDefault();refs.dismiss();return}}const n=suggestions.length||activeModels.length||activeEfforts.length;if(n&&e.key==="ArrowDown"){e.preventDefault();setChoice(i=>(i+1)%n)}else if(n&&e.key==="ArrowUp"){e.preventDefault();setChoice(i=>(i+n-1)%n)}else if(suggestions.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();address(suggestions[choice%suggestions.length])}else if(modelPicker&&targeted&&activeModels.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();selectModel(targeted,activeModels[choice%activeModels.length].id)}else if(effortPicker&&selectedModel&&activeEfforts.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();selectEffort(selectedModel.agent,selectedModel.id,activeEfforts[choice%activeEfforts.length])}else if(e.key==="Escape"){if(!modelPicker&&!effortPicker&&chat.quote)chat.setQuote(null);setModelPicker(false);setEffortPicker(false)}else if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();void send()}}}/></div><button disabled={!historyReady||!activeChats[thread]||chatPending||active||!draft.trim()} onClick={()=>void send()}>{t.send}</button></div>
+        <ReferenceNotes refs={refs} language={language}/>
+        {thread==="general"&&chat.flowBound&&composerHint}
+        <small>{t.chatDisclaimer}</small>
+      </section>;
+}

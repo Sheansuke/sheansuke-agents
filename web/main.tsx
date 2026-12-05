@@ -1,0 +1,157 @@
+import React,{useEffect,useRef,useState} from "react";
+import {createRoot} from "react-dom/client";
+import {DEFAULT_DEPARTMENT,PROVIDERS,type DepartmentAgent,type DepartmentInfo,type Provider,type ModelChoice} from "./types";
+import * as transport from "./transport";
+import {messages as translations} from "./i18n";
+import {Department,DepartmentQuickSettings,DepartmentSwitcher,DepartmentTeam,useDepartmentMenu,useProviderUsage} from "../modules/virtual-department";
+import {AgentsChat,useAgentChat} from "../modules/agents-chat";
+import {AgentInstructionsEditor,DeleteAgentDialog,DepartmentFolders,Settings,useSettings,type SettingsSection} from "../modules/settings";
+import {AgentSkillsEditor,DepartmentSkillsEditor} from "../modules/agent-skills";
+import {ApprovalBubble,ApprovalNotices,FileActivity,useFileApprovals} from "../modules/agent-files";
+import {McpSceneSummary} from "../modules/app-mcps";
+import {ChatDelivery,FlowHint,FlowOrder,FlowOrderFor,FlowPanel,FlowSceneBanner,FlowSceneDelivery,FlowSceneFailure,ReplyReferences,SceneBubbleStack,failedStepAgent,SceneTurnBadge,SceneTurnMenuItem,flowErrorText,isDeliveryMessage,scrollChatToEnd,turnNote,useDelivery,useFlow,useSceneTurns} from "../modules/agent-flow";
+import "./style.css";
+function App(){
+  const {language,setLanguage,theme,setTheme,showNerdMetrics,setShowNerdMetrics}=useSettings();
+  const t=translations[language];
+  const [problem,setProblem]=useState("");
+  const settingsDialog=useRef<HTMLDialogElement>(null);
+  const settingsToggle=useRef<HTMLButtonElement>(null);
+  const [allAgents,setAllAgents]=useState<DepartmentAgent[]>([]);
+  const [agentsLoading,setAgentsLoading]=useState(true);
+  const [agentError,setAgentError]=useState("");
+  const [savingAgent,setSavingAgent]=useState(false);
+  const savingRef=useRef(false);
+  useEffect(()=>{let alive=true;transport.listDepartmentAgents().then(items=>{if(alive){setAllAgents(items);setAgentError("")}}).catch(error=>{if(alive)setAgentError(error instanceof Error?error.message:String(error))}).finally(()=>{if(alive)setAgentsLoading(false)});return()=>{alive=false}},[]);
+  const [departments,setDepartments]=useState<DepartmentInfo[]>([]);
+  useEffect(()=>{let alive=true;transport.listDepartments().then(items=>{if(alive)setDepartments(items)}).catch(error=>{if(alive)setAgentError(error instanceof Error?error.message:String(error))});return()=>{alive=false}},[]);
+  // The engine owns which department is active; the scene and chat show only its present agents.
+  const [activeDepartment,setActiveDepartment]=useState("");
+  useEffect(()=>{let alive=true;transport.activeDepartment().then(id=>{if(alive)setActiveDepartment(id)}).catch(error=>{if(alive){setActiveDepartment(DEFAULT_DEPARTMENT);setAgentError(error instanceof Error?error.message:String(error))}});return()=>{alive=false}},[]);
+  const agents=allAgents.filter(agent=>agent.enabled&&agent.departmentId===activeDepartment);
+  const [settingsSection,setSettingsSection]=useState<SettingsSection>("general");
+  function openSettings(section?:SettingsSection){if(section)setSettingsSection(section);settingsDialog.current?.showModal()}
+  const nameTaken=(departmentId:string|null,name:string,except?:string)=>allAgents.some(agent=>agent.id!==except&&agent.departmentId===departmentId&&agent.name.toLowerCase()===name.toLowerCase());
+  const {menu,setMenu}=useDepartmentMenu();
+  const [providers,setProviders]=useState<transport.ProviderSettings[]>([]);
+  useEffect(()=>{void transport.providerSettings().then(setProviders).catch(e=>setAgentError(String(e)))},[]);
+  const enabledProviders=providers.filter(p=>p.enabled).map(p=>p.id);
+  const {usage,refreshUsage}=useProviderUsage(Array.from(new Set(agents.map(agent=>agent.provider).filter(provider=>enabledProviders.includes(provider)))));
+  const [catalog,setCatalog]=useState<Record<Provider,ModelChoice[]>>({codex:[],claude:[]});
+  const [catalogLoading,setCatalogLoading]=useState<Partial<Record<Provider,boolean>>>({});
+  const [catalogError,setCatalogError]=useState<Partial<Record<Provider,string>>>({});
+  async function refreshModels(provider:Provider){setCatalogLoading(c=>({...c,[provider]:true}));try{const models=await transport.models(provider);setCatalog(c=>({...c,[provider]:models}));setCatalogError(c=>({...c,[provider]:undefined}))}catch(e){setCatalogError(c=>({...c,[provider]:e instanceof Error?e.message:String(e)}))}finally{setCatalogLoading(c=>({...c,[provider]:false}))}}
+  const loadedProviders=useRef(new Set<Provider>());
+  useEffect(()=>{for(const provider of enabledProviders){if(!loadedProviders.current.has(provider)){loadedProviders.current.add(provider);void refreshModels(provider)}}for(const provider of Array.from(loadedProviders.current)){if(!enabledProviders.includes(provider))loadedProviders.current.delete(provider)}},[providers]);
+  async function saveProvider(settings:transport.ProviderSettings){try{await transport.updateProviderSettings(settings);setProviders(current=>current.map(p=>p.id===settings.id?settings:p));setAgentError("")}catch(e){setAgentError(String(e))}}
+  const visibleCatalog=Object.fromEntries(PROVIDERS.map(id=>{const settings=providers.find(p=>p.id===id);return [id,settings?.enabled?catalog[id].filter(model=>settings.selectedModels===null||settings.selectedModels.includes(model.id)):[]]})) as Record<Provider,ModelChoice[]>;
+  async function saveAgents(action:()=>Promise<void>):Promise<boolean>{
+    if(savingRef.current)return false;
+    savingRef.current=true;setSavingAgent(true);
+    try{await action();setAgentError("");return true}
+    catch(error){setAgentError(error instanceof Error?error.message:String(error));return false}
+    finally{savingRef.current=false;setSavingAgent(false)}
+  }
+  async function addAgent(name:string,provider:Provider,departmentId:string|null){
+    if(nameTaken(departmentId,name)){setAgentError(t.agentNameError);return false}
+    return saveAgents(async()=>{const agent=await transport.addDepartmentAgent(name,provider,departmentId);setAllAgents(current=>[...current,agent])});
+  }
+  async function moveAgent(id:string,departmentId:string|null){
+    const agent=allAgents.find(item=>item.id===id);
+    if(!agent)return false;
+    if(nameTaken(departmentId,agent.name,id)){setAgentError(t.agentNameError);return false}
+    return saveAgents(async()=>{const moved=await transport.moveDepartmentAgent(id,departmentId);setAllAgents(current=>current.map(item=>item.id===id?moved:item))});
+  }
+  async function duplicateAgent(id:string,departmentId:string|null,name?:string){
+    const agent=allAgents.find(item=>item.id===id);
+    if(!agent)return false;
+    if(nameTaken(departmentId,name??agent.name)){setAgentError(t.agentNameError);return false}
+    return saveAgents(async()=>{const copy=await transport.duplicateDepartmentAgent(id,departmentId,name);setAllAgents(current=>[...current,copy])});
+  }
+  const departmentNameTaken=(name:string,except?:string)=>departments.some(department=>department.id!==except&&department.name.toLowerCase()===name.trim().toLowerCase());
+  const departmentNameError=language==="es"?"Ya existe un departamento con ese nombre.":"A department with that name already exists.";
+  async function createDepartment(name:string):Promise<DepartmentInfo|null>{
+    if(departmentNameTaken(name)){setAgentError(departmentNameError);return null}
+    let created:DepartmentInfo|null=null;
+    await saveAgents(async()=>{const department=await transport.createDepartment(name);created=department;setDepartments(current=>[...current,department])});
+    return created;
+  }
+  async function renameDepartment(id:string,name:string){
+    if(departmentNameTaken(name,id)){setAgentError(departmentNameError);return false}
+    return saveAgents(async()=>{const department=await transport.renameDepartment(id,name);setDepartments(current=>current.map(item=>item.id===id?department:item))});
+  }
+  async function updateAgent(id:string,change:Partial<Pick<DepartmentAgent,"name"|"enabled"|"defaultModel"|"defaultEffort">>):Promise<boolean>{
+    const existing=allAgents.find(agent=>agent.id===id);
+    if(!existing||savingRef.current)return false;
+    savingRef.current=true;setSavingAgent(true);
+    try{const updated=await transport.updateDepartmentAgent({...existing,...change});setAllAgents(current=>current.map(agent=>agent.id===id?updated:agent));setAgentError("");return true}
+    catch(error){setAgentError(error instanceof Error?error.message:String(error));return false}
+    finally{savingRef.current=false;setSavingAgent(false)}
+  }
+  /** Explicit save of an agent's instructions; errors go back to the editor that asked (it shows them in place). */
+  async function saveInstructions(id:string,instructions:string){const updated=await transport.setAgentInstructions(id,instructions);setAllAgents(current=>current.map(agent=>agent.id===id?updated:agent))}
+  async function renameAgent(id:string,name:string){const clean=name.trim();if(!/^[a-z0-9_]{1,24}$/i.test(clean)||nameTaken(allAgents.find(agent=>agent.id===id)?.departmentId??null,clean,id))return false;return updateAgent(id,{name:clean})}
+  async function setVisible(id:string,enabled:boolean){if(await updateAgent(id,{enabled}))setMenu(null)}
+  async function sendToLobby(id:string){if(await moveAgent(id,null))setMenu(null)}
+  // Permanent deletion (phase E): the engine already removed the agent, its private chat and folder (to the trash).
+  const [deletingAgent,setDeletingAgent]=useState<DepartmentAgent|null>(null);
+  function agentDeleted(id:string){setAllAgents(current=>current.filter(agent=>agent.id!==id));setMenu(null);setAgentError("");void chat.reloadHistory();void flow.refresh()}
+  function agentRestored(agent:DepartmentAgent){setAllAgents(current=>current.some(item=>item.id===agent.id)?current:[...current,agent])}
+  const isDeletedAgent=(id:string)=>!allAgents.some(agent=>agent.id===id);
+  async function setAgentModel(id:string,model:string){await updateAgent(id,{defaultModel:model||null,defaultEffort:null})}
+  async function setAgentEffort(id:string,effort:string){await updateAgent(id,{defaultEffort:effort||null})}
+  // The department's ordered flow (phase D.1): its agents' results arrive in the general chat, so it is reloaded when the flow changes.
+  const reloadChat=useRef<()=>void>(()=>{});
+  const flow=useFlow(activeDepartment||null,()=>reloadChat.current());
+  const chat=useAgentChat({departmentId:activeDepartment,agents,catalog:visibleCatalog,language,setProblem,setMenu,startFlow:flow.start,flowError:error=>flowErrorText(error,language)});
+  reloadChat.current=()=>void chat.reloadHistory();
+  // The old Codex -> Claude runs were replaced by the flow; they no longer lock anything.
+  const active=false,pending=false;
+  // File operations the department's agents wait for the user to approve (scene bubble + chat notice).
+  const fileApprovals=useFileApprovals(activeDepartment||null);
+  const {chatPending,chatAgent}=chat;
+  const departmentLocked=chatPending||flow.unfinished;
+  // Phase D.2: turn badges in the scene and the final delivery bubble.
+  const sceneTurns=useSceneTurns(flow,agents.map(agent=>agent.id));
+  const delivery=useDelivery(flow);
+  async function switchDepartment(id:string){
+    if(departmentLocked)return false;
+    return saveAgents(async()=>{const chosen=await transport.setActiveDepartment(id);setMenu(null);setActiveDepartment(chosen)});
+  }
+  const [departmentShare,setDepartmentShare]=useState(()=>{const saved=Number(localStorage.getItem("department-layout-share"));return Number.isFinite(saved)&&saved>=30&&saved<=76?saved:62});
+  const grid=useRef<HTMLDivElement>(null);
+  useEffect(()=>{localStorage.setItem("department-layout-share",String(departmentShare))},[departmentShare]);
+  function resizePanels(event:React.PointerEvent<HTMLDivElement>){if(!event.currentTarget.hasPointerCapture(event.pointerId))return;const bounds=grid.current?.getBoundingClientRect();if(bounds)setDepartmentShare(Math.max(30,Math.min(76,Math.round((event.clientX-bounds.left)/bounds.width*100))))}
+  return <>
+    <button ref={settingsToggle} className="sidebar-toggle" type="button" aria-label={t.settings} aria-haspopup="dialog" onClick={()=>openSettings()}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M10.59 4.74 10.89 2.26h2.22l.3 2.48 2.73 1.13 1.96-1.54 1.57 1.57-1.54 1.96 1.13 2.73 2.48.3v2.22l-2.48.3-1.13 2.73 1.54 1.96-1.57 1.57-1.96-1.54-2.73 1.13-.3 2.48h-2.22l-.3-2.48-2.73-1.13-1.96 1.54-1.57-1.57 1.54-1.96-1.13-2.73-2.48-.3v-2.22l2.48-.3 1.13-2.73-1.54-1.96 1.57-1.57 1.96 1.54z"/></svg></button>
+    <dialog ref={settingsDialog} className="settings-dialog" aria-label={t.settings} onClose={()=>settingsToggle.current?.focus()} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close()}}>
+      <button type="button" className="settings-close" aria-label={language==="es"?"Cerrar configuración":"Close settings"} onClick={()=>settingsDialog.current?.close()}>×</button>
+      <Settings t={t} language={language} onChange={setLanguage} theme={theme} onThemeChange={setTheme} showNerdMetrics={showNerdMetrics} onNerdMetricsChange={setShowNerdMetrics} section={settingsSection} onSectionChange={setSettingsSection} agents={allAgents} departments={departments} activeDepartmentId={activeDepartment} onAddAgent={addAgent} onMoveAgent={moveAgent} onDuplicateAgent={duplicateAgent} onRestoreAgent={id=>updateAgent(id,{enabled:true})} onRenameAgent={renameAgent} onSaveInstructions={saveInstructions} onCreateDepartment={createDepartment} onRenameDepartment={renameDepartment} onActivateDepartment={switchDepartment} onAgentDeleted={agentDeleted} onAgentRestored={agentRestored} flowOrder={id=>id===activeDepartment?<FlowOrder state={flow} language={language} disabled={savingAgent} sceneOrder={agents.map(agent=>agent.id)}/>:<FlowOrderFor departmentId={id} language={language} disabled={savingAgent}/>} agentsLoading={agentsLoading||savingAgent} providers={providers} onSaveProvider={saveProvider} catalog={catalog} onRefreshModels={refreshModels} catalogLoading={catalogLoading} catalogError={catalogError}/>
+      {agentError&&<p role="alert" className="settings-error">{agentError}</p>}
+    </dialog>
+    {deletingAgent&&<DeleteAgentDialog agent={deletingAgent} language={language} onClose={()=>{const id=deletingAgent.id;setDeletingAgent(null);setTimeout(()=>document.querySelector<HTMLButtonElement>(`[data-agent="${id}"] .agent-label`)?.focus(),0)}} onDeleted={id=>{setDeletingAgent(null);agentDeleted(id);setTimeout(()=>document.querySelector<HTMLElement>(".department-scene .agent-label, .department-team-control button")?.focus(),0)}}/>}
+    <main className="dashboard">
+    <div ref={grid} className="dashboard-grid" style={{gridTemplateColumns:`minmax(0,${departmentShare}fr) 12px minmax(0,${100-departmentShare}fr)`}}>
+      <div className="department-column">
+        <Department agentDanger={agent=><button type="button" className="agent-menu-danger" disabled={savingAgent} aria-haspopup="dialog" onClick={()=>{setMenu(null);setDeletingAgent(agent)}}>{language==="es"?"Eliminar agente…":"Delete agent…"}</button>} agentBadge={agent=><SceneTurnBadge turns={sceneTurns} agentId={agent.id} name={agent.name} language={language} disabled={savingAgent}/>} agentFlowOff={agent=>(sceneTurns.turns[agent.id]?.position??null)===null} agentNote={agent=>turnNote(sceneTurns,agent.id,language)} agentMenuExtra={agent=><SceneTurnMenuItem turns={sceneTurns} agentId={agent.id} language={language} disabled={savingAgent}/>} sceneOverlay={<FlowSceneBanner state={flow} language={language}/>} agentNotice={agent=>{const waiting=fileApprovals.forAgent(agent.id);return <SceneBubbleStack language={language}>{[waiting.length?<ApprovalBubble items={waiting} language={language} onDecide={(id,approve)=>void fileApprovals.decide(id,approve)}/>:null,failedStepAgent(flow)===agent.id?<FlowSceneFailure state={flow} agentId={agent.id} language={language}/>:null,delivery.visible?.agentId===agent.id&&activeDepartment?<FlowSceneDelivery delivery={delivery} agentId={agent.id} departmentId={activeDepartment} language={language} onViewChat={scrollChatToEnd}/>:null]}</SceneBubbleStack>}} instructionsEditor={(agent,close)=><AgentInstructionsEditor variant="scene" agent={agent} language={language} onSave={saveInstructions} onClose={close}/>} skillsEditor={(agent,close)=><AgentSkillsEditor variant="scene" agent={agent} agents={allAgents} departments={departments} language={language} onClose={close}/>} sceneTools={<DepartmentQuickSettings onOpen={()=>setMenu(null)} language={language} department={departments.find(item=>item.id===activeDepartment)} departments={departments} disabled={savingAgent} onRename={renameDepartment} onManage={()=>openSettings("agents")} folders={activeDepartment&&departments.find(item=>item.id===activeDepartment)?<DepartmentFolders key={activeDepartment} department={departments.find(item=>item.id===activeDepartment)!} language={language} disabled={savingAgent}/>:null} skills={activeDepartment&&departments.find(item=>item.id===activeDepartment)?<DepartmentSkillsEditor key={activeDepartment} variant="scene" department={departments.find(item=>item.id===activeDepartment)!} agents={allAgents} departments={departments} language={language} disabled={savingAgent}/>:null} activity={activeDepartment?<FileActivity key={activeDepartment} departmentId={activeDepartment} agents={agents} language={language}/>:null} mcps={<McpSceneSummary language={language} onManage={()=>openSettings("mcps")}/>} flow={activeDepartment?<FlowOrder state={flow} language={language} disabled={savingAgent} sceneOrder={agents.map(agent=>agent.id)}/>:null}/>} everyone={allAgents} departments={departments} activeDepartmentId={activeDepartment} locked={departmentLocked} onMove={moveAgent} onDuplicate={duplicateAgent} switcher={<DepartmentSwitcher language={language} departments={departments} agents={allAgents} activeDepartmentId={activeDepartment} locked={departmentLocked} disabled={!activeDepartment} onSwitch={switchDepartment} onCreate={createDepartment} onManage={()=>openSettings("agents")}/>} t={t} language={language} run={undefined} chatAgent={chatAgent??flow.runningAgent} agents={agents} usage={usage} onRefreshUsage={refreshUsage} onRename={renameAgent} menu={menu} catalog={visibleCatalog} catalogError={catalogError} catalogLoading={catalogLoading} onSetModel={setAgentModel} onSetEffort={setAgentEffort} onRefresh={refreshModels} setMenu={setMenu} onAddress={chat.openPrivate} onRemove={id=>void sendToLobby(id)} disabled={agentsLoading||savingAgent||active||pending||chatPending}/>
+        <DepartmentTeam language={language} t={t} agents={allAgents} departments={departments} activeDepartmentId={activeDepartment} loading={agentsLoading||!activeDepartment} disabled={savingAgent||departmentLocked} error={agentError} onMove={moveAgent} onRestore={id=>updateAgent(id,{enabled:true})} onAdd={addAgent} onManage={()=>openSettings("agents")}/>
+      </div>
+      <div className="workspace-divider" role="separator" aria-orientation="vertical" aria-label={t.resizePanels} aria-valuemin={30} aria-valuemax={76} aria-valuenow={departmentShare} tabIndex={0} onPointerDown={e=>e.currentTarget.setPointerCapture(e.pointerId)} onPointerMove={resizePanels} onKeyDown={e=>{if(e.key==="ArrowLeft"||e.key==="ArrowDown"){e.preventDefault();setDepartmentShare(v=>Math.max(30,v-3))}else if(e.key==="ArrowRight"||e.key==="ArrowUp"){e.preventDefault();setDepartmentShare(v=>Math.min(76,v+3))}}}/>
+      <AgentsChat composerHint={<FlowHint state={flow} language={language}/>} messageFooter={m=>activeDepartment?(isDeliveryMessage(flow,m)?<ChatDelivery state={flow} message={m} departmentId={activeDepartment} language={language}/>:<ReplyReferences text={m.text} departmentId={activeDepartment} language={language}/>):null} notices={<><FlowPanel state={flow} language={language} isDeletedAgent={isDeletedAgent}/><ApprovalNotices state={fileApprovals} language={language}/></>} isDeletedAgent={isDeletedAgent} agentProvider={id=>allAgents.find(agent=>agent.id===id)?.provider} showNerdMetrics={showNerdMetrics} problem={problem} t={t} language={language} chat={chat} catalog={visibleCatalog} catalogError={catalogError} agents={agents} active={active}/>
+    </div>
+  </main></>;
+}
+/** Preferences saved before offices became departments keep working: copy each old "office-…" key once. */
+function migrateLegacyPreferences(){
+  try{
+    for(const key of Object.keys(localStorage)){
+      if(!key.startsWith("office-"))continue;
+      const renamed="department-"+key.slice("office-".length);
+      const value=localStorage.getItem(key);
+      if(localStorage.getItem(renamed)===null&&value!==null)localStorage.setItem(renamed,value);
+      localStorage.removeItem(key);
+    }
+  }catch{/* Storage may be unavailable; defaults apply. */}
+}
+migrateLegacyPreferences();
+createRoot(document.getElementById("root")!).render(<App/>);

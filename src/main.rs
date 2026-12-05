@@ -1,0 +1,663 @@
+use axum::{
+    Json, Router,
+    extract::{Path as UrlPath, State},
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+    routing::{delete, get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    sync::Mutex,
+};
+use tower_http::services::ServeDir;
+use uuid::Uuid;
+
+#[path = "../modules/monitor/backend.rs"] mod monitor;
+#[path = "../modules/orchestration/core.rs"] mod orchestration;
+#[path = "../modules/orchestration/data.rs"] mod agent_clients;
+#[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
+#[path = "../modules/agents-chat/backend.rs"] mod agents_chat;
+#[path = "../modules/agents-chat/storage.rs"] mod chat_storage;
+#[path = "../modules/agents-chat/references.rs"] mod chat_refs;
+#[path = "../modules/agents-chat/deletion.rs"] mod agent_deletion;
+#[path = "../modules/agent-skills/catalog.rs"] mod skill_catalog;
+#[path = "../modules/agent-skills/store.rs"] mod skill_store;
+#[path = "../modules/agent-skills/import.rs"] mod skill_import;
+#[path = "../modules/agent-files/access.rs"] mod file_access;
+#[path = "../modules/agent-files/gate.rs"] mod file_gate;
+#[path = "../modules/app-mcps/store.rs"] mod app_mcp_store;
+#[path = "../modules/app-mcps/proxy.rs"] mod app_mcp;
+use monitor::*;
+use orchestration::*;
+use agent_clients::*;
+use agents_chat::*;
+
+const HOST: &str = "127.0.0.1:4380";
+const LIMIT: usize = 256 * 1024;
+type Failure = (StatusCode, String);
+type Api<T> = Result<T, Failure>;
+type Shared = Arc<App>;
+
+struct App {
+    root: PathBuf,
+    runs: Mutex<HashMap<String, Run>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Run {
+    id: String,
+    mode: Mode,
+    #[serde(default)]
+    language: Language,
+    #[serde(default = "default_agents")]
+    agents: Vec<String>,
+    #[serde(default)]
+    models: HashMap<String, String>,
+    /// Department agent (id) that took each provider step; empty for runs started before agents had instructions.
+    #[serde(default)]
+    agent_ids: HashMap<String, String>,
+    phase: Phase,
+    revision: u32,
+    analysis: Option<String>,
+    proposal: Option<String>,
+    detail: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    Simulated,
+    Live,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Language { En, #[default] Es }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Codex,
+    Claude,
+    Approval,
+    Saved,
+    Failed,
+    Interrupted,
+}
+
+fn default_agents() -> Vec<String> { vec!["codex".into(), "claude".into()] }
+fn failure(code: StatusCode, message: impl Into<String>) -> Failure {
+    (code, message.into())
+}
+fn disk() -> Failure {
+    failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "No pude guardar en la carpeta del prototipo. Revisa permisos y espacio.",
+    )
+}
+
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+fn checked_dir(p: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(p)?;
+    if meta.is_dir() && !is_link(&meta) {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "Directory cannot be a symlink or junction",
+        ))
+    }
+}
+fn ensure_dir(p: &Path) -> io::Result<()> {
+    match fs::create_dir(p) {
+        Ok(_) => checked_dir(p),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => checked_dir(p),
+        Err(e) => Err(e),
+    }
+}
+fn read_small(p: &Path, max: usize) -> io::Result<String> {
+    let meta = fs::symlink_metadata(p)?;
+    if !meta.is_file() || is_link(&meta) || meta.len() > max as u64 {
+        return Err(io::Error::other("Expected a small regular file"));
+    }
+    let mut s = String::new();
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(fs::File::open(p)?, max as u64 + 1),
+        &mut s,
+    )?;
+    if s.len() > max {
+        return Err(io::Error::other("File too large"));
+    }
+    Ok(s)
+}
+fn new_file(p: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+async fn loopback(req: axum::extract::Request, next: Next) -> Response {
+    let h = req.headers();
+    if h.get("host").and_then(|x| x.to_str().ok()) != Some(HOST)
+        || h.get("origin")
+            .is_some_and(|x| x.to_str().ok() != Some("http://127.0.0.1:4380"))
+        || h.get("sec-fetch-site")
+            .is_some_and(|x| matches!(x.to_str(), Ok("cross-site" | "same-site")))
+    {
+        return (StatusCode::FORBIDDEN, "Solo se permite la interfaz local.").into_response();
+    }
+    next.run(req).await
+}
+fn ui_write(headers: &HeaderMap) -> Api<()> {
+    if headers.get("x-sheansuke-ui").and_then(|x| x.to_str().ok()) == Some("v1") {
+        Ok(())
+    } else {
+        Err(failure(
+            StatusCode::FORBIDDEN,
+            "Petición fuera de la interfaz local.",
+        ))
+    }
+}
+async fn list_providers_api() -> Api<Json<Vec<chat_storage::ProviderSettings>>> { chat_storage::list_providers().map(Json).map_err(|_|disk()) }
+async fn update_provider_api(headers:HeaderMap, Json(body):Json<chat_storage::ProviderSettings>) -> Api<StatusCode> {
+    ui_write(&headers)?;
+    chat_storage::update_provider(body).map_err(|_|failure(StatusCode::BAD_REQUEST,"Invalid provider settings"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+fn require_provider(id:&str) -> Api<()> {
+    if chat_storage::provider_enabled(id).map_err(|_|disk())? { Ok(()) } else { Err(failure(StatusCode::FORBIDDEN,"Proveedor deshabilitado en Configuración.")) }
+}
+async fn models_api(UrlPath(agent): UrlPath<String>) -> Api<Json<Vec<ModelChoice>>> {
+    require_provider(&agent)?;
+    list_models(&agent).await.map(Json).map_err(|m| failure(StatusCode::BAD_GATEWAY, m))
+}
+async fn usage_api(UrlPath(agent): UrlPath<String>, headers: HeaderMap) -> Api<Json<Vec<UsageWindow>>> {
+    ui_write(&headers)?;
+    require_provider(&agent)?;
+    provider_usage(&agent).await.map(Json).map_err(|m| failure(StatusCode::BAD_GATEWAY, m))
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct NewDepartmentAgent { name:String, provider:String, #[serde(default)] department_id:Option<String> }
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct AgentDestination { department_id:Option<String>, #[serde(default)] name:Option<String> }
+#[derive(Deserialize)]
+struct NewDepartment { name:String }
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct ActiveDepartment { department_id:String }
+async fn update_agent_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<chat_storage::AgentUpdate>) -> Api<Json<chat_storage::DepartmentAgent>> {
+    ui_write(&headers)?;
+    chat_storage::update_agent(&id,body).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo actualizar el agente."))
+}
+#[derive(Deserialize)]
+struct AgentInstructions { instructions:String }
+/// Instruction errors carry a stable `instructions.*` code the UI translates.
+fn instructions_failure(e:io::Error) -> Failure {
+    let message = e.to_string();
+    if message.starts_with("instructions.") { failure(StatusCode::BAD_REQUEST, message) }
+    else if message=="Agent not found" { failure(StatusCode::NOT_FOUND, "instructions.agentNotFound") }
+    else { disk() }
+}
+async fn agent_instructions_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<AgentInstructions>) -> Api<Json<chat_storage::DepartmentAgent>> {
+    ui_write(&headers)?;
+    chat_storage::set_agent_instructions(&id,&body.instructions).map(Json).map_err(instructions_failure)
+}
+/// Skill errors carry a stable `skill.*` code the UI translates; anything else is a disk problem.
+fn skill_failure(e:io::Error) -> Failure {
+    let message = e.to_string();
+    match message.as_str() {
+        "skill.agentNotFound" | "skill.departmentNotFound" | "skill.notFound" | "skill.targetNotFound" => failure(StatusCode::NOT_FOUND, message),
+        m if m.starts_with("skill.") => failure(StatusCode::BAD_REQUEST, message),
+        _ => { eprintln!("[sheansuke] Error de skills: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "skill.disk") }
+    }
+}
+type SkillsReply = Api<Json<skill_store::AgentSkills>>;
+async fn agent_skills_api(UrlPath(id):UrlPath<String>) -> SkillsReply { skill_store::agent_skills(&id).map(Json).map_err(skill_failure) }
+async fn create_skill_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<skill_store::SkillInput>) -> SkillsReply {
+    ui_write(&headers)?; skill_store::create_skill(&id,&body).map(Json).map_err(skill_failure)
+}
+async fn update_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap, Json(body):Json<skill_store::SkillInput>) -> SkillsReply {
+    ui_write(&headers)?; skill_store::update_skill(&id,&name,&body).map(Json).map_err(skill_failure)
+}
+async fn delete_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap) -> SkillsReply {
+    ui_write(&headers)?; skill_store::delete_skill(&id,&name).map(Json).map_err(skill_failure)
+}
+#[derive(Deserialize)]
+struct SkillSwitch { origin:String, name:String, enabled:bool }
+async fn skill_switch_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<SkillSwitch>) -> SkillsReply {
+    ui_write(&headers)?; skill_store::set_skill_enabled(&id,&body.origin,&body.name,body.enabled).map(Json).map_err(skill_failure)
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct SkillCopy { target_agent_id:String }
+async fn copy_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap, Json(body):Json<SkillCopy>) -> SkillsReply {
+    ui_write(&headers)?; skill_store::copy_skill(&id,&name,&body.target_agent_id).map(Json).map_err(skill_failure)
+}
+/// Step 1 of a .zip import: the body is the zip itself. Nothing is added to the agent yet.
+async fn preview_skill_import_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, body:axum::body::Bytes) -> Api<Json<skill_import::ImportPreview>> {
+    ui_write(&headers)?;
+    let result = tokio::task::spawn_blocking(move || skill_import::preview(skill_store::Owner::Agent(&id),&body)).await.map_err(|_| disk())?;
+    result.map(Json).map_err(skill_failure)
+}
+#[derive(Deserialize)]
+struct SkillImportChoices { choices:Vec<skill_import::ImportChoice> }
+/// Step 2: adds the skills the user chose (import, rename, replace or skip each one).
+async fn commit_skill_import_api(UrlPath((id,token)):UrlPath<(String,String)>, headers:HeaderMap, Json(body):Json<SkillImportChoices>) -> Api<Json<skill_import::ImportResult>> {
+    ui_write(&headers)?; skill_import::commit(skill_store::Owner::Agent(&id),&token,&body.choices).map(Json).map_err(skill_failure)
+}
+async fn cancel_skill_import_api(UrlPath((_id,token)):UrlPath<(String,String)>, headers:HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?; skill_import::cancel(&token).map(|_| Json(json!({"cancelled":true}))).map_err(skill_failure)
+}
+/// "Promote to department skill": copies the agent's skill into its department's folder.
+async fn promote_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap) -> SkillsReply {
+    ui_write(&headers)?; skill_store::promote_skill(&id,&name).map(Json).map_err(skill_failure)
+}
+// Department skills (.agents\skills of the department folder): same operations as an agent's own skills.
+fn department_owner(id:&str) -> skill_store::Owner<'_> { skill_store::Owner::Department(id) }
+async fn department_skills_api(UrlPath(id):UrlPath<String>) -> SkillsReply { skill_store::department_skills(&id).map(Json).map_err(skill_failure) }
+async fn create_department_skill_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<skill_store::SkillInput>) -> SkillsReply {
+    ui_write(&headers)?; skill_store::create_skill_of(department_owner(&id),&body).map(Json).map_err(skill_failure)
+}
+async fn update_department_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap, Json(body):Json<skill_store::SkillInput>) -> SkillsReply {
+    ui_write(&headers)?; skill_store::update_skill_of(department_owner(&id),&name,&body).map(Json).map_err(skill_failure)
+}
+async fn delete_department_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap) -> SkillsReply {
+    ui_write(&headers)?; skill_store::delete_skill_of(department_owner(&id),&name).map(Json).map_err(skill_failure)
+}
+async fn copy_department_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap, Json(body):Json<SkillCopy>) -> SkillsReply {
+    ui_write(&headers)?; skill_store::copy_department_skill(&id,&name,&body.target_agent_id).map(Json).map_err(skill_failure)
+}
+async fn preview_department_skill_import_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, body:axum::body::Bytes) -> Api<Json<skill_import::ImportPreview>> {
+    ui_write(&headers)?;
+    let result = tokio::task::spawn_blocking(move || skill_import::preview(skill_store::Owner::Department(&id),&body)).await.map_err(|_| disk())?;
+    result.map(Json).map_err(skill_failure)
+}
+async fn commit_department_skill_import_api(UrlPath((id,token)):UrlPath<(String,String)>, headers:HeaderMap, Json(body):Json<SkillImportChoices>) -> Api<Json<skill_import::ImportResult>> {
+    ui_write(&headers)?; skill_import::commit(department_owner(&id),&token,&body.choices).map(Json).map_err(skill_failure)
+}
+async fn open_agent_folder_api(UrlPath(id):UrlPath<String>, headers:HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    chat_storage::open_agent_folder(&id).map(|_|Json(json!({"opened":true}))).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo abrir la carpeta del agente."))
+}
+async fn list_agents_api() -> Api<Json<Vec<chat_storage::DepartmentAgent>>> { chat_storage::list_agents().map(Json).map_err(|_| disk()) }
+async fn add_agent_api(headers:HeaderMap, Json(body):Json<NewDepartmentAgent>) -> Api<Json<chat_storage::DepartmentAgent>> {
+    ui_write(&headers)?;
+    chat_storage::add_agent(&body.name,&body.provider,body.department_id.as_deref()).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo agregar el agente."))
+}
+async fn move_agent_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<AgentDestination>) -> Api<Json<chat_storage::DepartmentAgent>> {
+    ui_write(&headers)?;
+    if flow_store::agent_in_unfinished_flow(&id).unwrap_or(false) { return Err(failure(StatusCode::CONFLICT, "flow.locked")); }
+    chat_storage::move_agent(&id,body.department_id.as_deref()).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo mover el agente."))
+}
+async fn duplicate_agent_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<AgentDestination>) -> Api<Json<chat_storage::DepartmentAgent>> {
+    ui_write(&headers)?;
+    chat_storage::duplicate_agent(&id,body.department_id.as_deref(),body.name.as_deref()).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo duplicar el agente."))
+}
+// Permanent deletion of agents (phase E): preview for the confirmation, delete, and the trash of deleted agents.
+fn deletion_failure(e:io::Error) -> Failure {
+    let message = e.to_string();
+    let status = match message.as_str() {
+        "agentDelete.chatting" | "agentDelete.inFlow" | "agentDelete.approvals" | "agentDelete.alreadyExists" | "agentDelete.nameTaken" => StatusCode::CONFLICT,
+        "agentDelete.notFound" | "agentDelete.trashNotFound" => StatusCode::NOT_FOUND,
+        m if m.starts_with("agentDelete.") => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => return disk(),
+    };
+    failure(status, message)
+}
+/// Same operations for the desktop command agent_deletion(action, id) (unused by the web server).
+#[allow(dead_code)]
+fn deletion_action(action:&str, id:&str) -> Result<Value, String> {
+    let value = match action {
+        "preview" => serde_json::to_value(agent_deletion::preview(id).map_err(|e| e.to_string())?),
+        "delete" => serde_json::to_value(agent_deletion::delete(id).map_err(|e| e.to_string())?),
+        "list" => serde_json::to_value(agent_deletion::list().map_err(|e| e.to_string())?),
+        "restore" => serde_json::to_value(agent_deletion::restore(id).map_err(|e| e.to_string())?),
+        "openTrash" => { agent_deletion::open_trash().map_err(|e| e.to_string())?; Ok(json!({"opened":true})) }
+        _ => return Err("agentDelete.invalidAction".into()),
+    };
+    value.map_err(|e| e.to_string())
+}
+async fn delete_preview_api(UrlPath(id):UrlPath<String>) -> Api<Json<agent_deletion::DeletePreview>> {
+    tokio::task::spawn_blocking(move || agent_deletion::preview(&id)).await.map_err(|_| disk())?.map(Json).map_err(deletion_failure)
+}
+async fn delete_agent_api(UrlPath(id):UrlPath<String>, headers:HeaderMap) -> Api<Json<agent_deletion::Deleted>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || agent_deletion::delete(&id)).await.map_err(|_| disk())?.map(Json).map_err(deletion_failure)
+}
+async fn deleted_agents_api() -> Api<Json<agent_deletion::DeletedAgents>> {
+    tokio::task::spawn_blocking(agent_deletion::list).await.map_err(|_| disk())?.map(Json).map_err(deletion_failure)
+}
+async fn restore_deleted_agent_api(UrlPath(trash):UrlPath<String>, headers:HeaderMap) -> Api<Json<chat_storage::DepartmentAgent>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || agent_deletion::restore(&trash)).await.map_err(|_| disk())?.map(Json).map_err(deletion_failure)
+}
+async fn open_deleted_agents_api(headers:HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    agent_deletion::open_trash().map(|_| Json(json!({"opened":true}))).map_err(|_| failure(StatusCode::BAD_REQUEST, "No se pudo abrir la papelera de agentes."))
+}
+async fn list_departments_api() -> Api<Json<Vec<chat_storage::Department>>> { chat_storage::list_departments().map(Json).map_err(|_| disk()) }
+async fn create_department_api(headers:HeaderMap, Json(body):Json<NewDepartment>) -> Api<Json<chat_storage::Department>> {
+    ui_write(&headers)?;
+    chat_storage::create_department(&body.name).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo crear el departamento."))
+}
+async fn rename_department_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<NewDepartment>) -> Api<Json<chat_storage::Department>> {
+    ui_write(&headers)?;
+    chat_storage::rename_department(&id,&body.name).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo renombrar el departamento."))
+}
+async fn open_department_folder_api(UrlPath(id):UrlPath<String>, headers:HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    chat_storage::open_department_folder(&id).map(|_|Json(json!({"opened":true}))).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo abrir la carpeta del departamento."))
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct NewDepartmentFolder { path:String, #[serde(default)] confirm_broad:bool }
+/// Folder errors carry a stable `folder.*` code the UI translates; anything else stays generic.
+fn folder_failure(e:io::Error) -> Failure {
+    let message = e.to_string();
+    if message.starts_with("folder.") { failure(StatusCode::BAD_REQUEST, message) }
+    else if message=="Department not found" { failure(StatusCode::NOT_FOUND, "folder.departmentNotFound") }
+    else { disk() }
+}
+async fn list_department_folders_api(UrlPath(id):UrlPath<String>) -> Api<Json<Vec<chat_storage::DepartmentFolder>>> {
+    chat_storage::list_department_folders(&id).map(Json).map_err(folder_failure)
+}
+async fn add_department_folder_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<NewDepartmentFolder>) -> Api<Json<chat_storage::AddedFolder>> {
+    ui_write(&headers)?;
+    chat_storage::add_department_folder(&id,&body.path,body.confirm_broad).map(Json).map_err(folder_failure)
+}
+async fn remove_department_folder_api(UrlPath((id,folder)):UrlPath<(String,String)>, headers:HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    chat_storage::remove_department_folder(&id,&folder).map(|_|Json(json!({"removed":true}))).map_err(folder_failure)
+}
+#[derive(Deserialize)]
+struct FolderPicker { #[serde(default)] title:String }
+/// Only one native folder picker at a time.
+static PICKING_FOLDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Local web mode: the engine runs on the user's own machine, so it opens the system folder picker itself
+/// (the desktop app uses tauri-plugin-dialog instead). Answers {"path": null} when the user cancels.
+async fn pick_folder_api(headers:HeaderMap, Json(body):Json<FolderPicker>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+        if PICKING_FOLDER.swap(true, Ordering::SeqCst) { return Err(failure(StatusCode::CONFLICT, "folder.pickerBusy")); }
+        let title: String = body.title.chars().filter(|c| !c.is_control()).take(120).collect();
+        let picked = tokio::task::spawn_blocking(move || {
+            let dialog = rfd::FileDialog::new();
+            let dialog = if title.is_empty() { dialog } else { dialog.set_title(title) };
+            dialog.pick_folder()
+        }).await;
+        PICKING_FOLDER.store(false, Ordering::SeqCst);
+        match picked {
+            Ok(path) => Ok(Json(json!({"path": path.map(|p| p.to_string_lossy().into_owned())}))),
+            Err(_) => Err(failure(StatusCode::INTERNAL_SERVER_ERROR, "folder.pickerFailed")),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (&body.title, &PICKING_FOLDER);
+        Err(failure(StatusCode::NOT_IMPLEMENTED, "folder.pickerUnavailable"))
+    }
+}
+async fn active_department_api() -> Api<Json<Value>> { chat_storage::active_department().map(|id|Json(json!({"departmentId":id}))).map_err(|_| disk()) }
+async fn set_active_department_api(headers:HeaderMap, Json(body):Json<ActiveDepartment>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    chat_storage::set_active_department(&body.department_id).map(|id|Json(json!({"departmentId":id}))).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo cambiar de departamento."))
+}
+#[derive(Deserialize)]
+struct NewConversation { kind:String, agent:Option<String>, title:String }
+async fn list_conversations_api() -> Api<Json<Vec<chat_storage::Conversation>>> { chat_storage::list_conversations().map(Json).map_err(|_| disk()) }
+async fn create_conversation_api(headers:HeaderMap, Json(body):Json<NewConversation>) -> Api<Json<chat_storage::Conversation>> {
+    ui_write(&headers)?;
+    chat_storage::create_conversation(&body.kind,body.agent.as_deref(),&body.title).map(Json).map_err(|_|failure(StatusCode::BAD_REQUEST,"Invalid conversation"))
+}
+async fn history_api() -> Api<Json<Vec<chat_storage::StoredMessage>>> {
+    chat_storage::messages().map(Json).map_err(|_| disk())
+}
+async fn save_message_api(headers: HeaderMap, Json(message): Json<chat_storage::StoredMessage>) -> Api<StatusCode> {
+    ui_write(&headers)?;
+    chat_storage::save_message(message).map_err(|_| disk())?;
+    Ok(StatusCode::CREATED)
+}
+/// "#" references: errors carry a stable `refs.*` code the UI translates.
+fn refs_failure(e:io::Error) -> Failure {
+    if e.to_string()=="Department not found" { failure(StatusCode::NOT_FOUND, "refs.departmentNotFound") } else { failure(StatusCode::BAD_REQUEST, "refs.departmentNotFound") }
+}
+#[derive(Deserialize)]
+struct ReferenceQuery { #[serde(default)] q:String }
+/// Suggestions while typing after "#": only files and folders inside the department folder and its assigned folders.
+async fn department_references_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<ReferenceQuery>) -> Api<Json<Vec<chat_refs::Entry>>> {
+    if query.q.chars().count()>chat_refs::MAX_REF_CHARS { return Ok(Json(Vec::new())); }
+    let result = tokio::task::spawn_blocking(move || chat_refs::department_roots(&id).map(|roots| chat_refs::suggest(&roots,&query.q))).await.map_err(|_| disk())?;
+    result.map(Json).map_err(refs_failure)
+}
+#[derive(Deserialize)]
+struct ReferenceCheck { refs:Vec<String> }
+/// Whether each reference exists inside the department's roots (for highlighting and history chips).
+async fn check_references_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<ReferenceCheck>) -> Api<Json<Vec<chat_refs::Resolved>>> {
+    ui_write(&headers)?;
+    if body.refs.len()>chat_refs::MAX_CHECKS { return Err(failure(StatusCode::BAD_REQUEST, "refs.tooMany")); }
+    let result = tokio::task::spawn_blocking(move || chat_refs::department_roots(&id).map(|roots| body.refs.iter().map(|r| chat_refs::resolve(&roots,r)).collect::<Vec<_>>())).await.map_err(|_| disk())?;
+    result.map(Json).map_err(refs_failure)
+}
+/// Approvals the agents of a department are waiting for (file tools, phase C.1).
+async fn file_approvals_api(UrlPath(id): UrlPath<String>) -> Json<Vec<file_gate::ApprovalView>> { Json(file_gate::pending(&id)) }
+#[derive(Deserialize)]
+struct FileDecision { approve: bool }
+async fn decide_file_approval_api(UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(body): Json<FileDecision>) -> Api<StatusCode> {
+    ui_write(&headers)?;
+    file_gate::decide(&id, body.approve).map_err(|code| failure(StatusCode::NOT_FOUND, code))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct ActivityQuery { #[serde(default)] agent: Option<String> }
+async fn file_activity_api(UrlPath(id): UrlPath<String>, axum::extract::Query(query): axum::extract::Query<ActivityQuery>) -> Api<Json<Vec<file_access::LogEntry>>> {
+    tokio::task::spawn_blocking(move || file_gate::activity(&id, query.agent.as_deref().filter(|a| !a.is_empty()))).await.map_err(|_| disk())?.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, code))
+}
+async fn restore_file_api(UrlPath((id, entry)): UrlPath<(String, String)>, headers: HeaderMap) -> Api<Json<file_access::LogEntry>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || file_gate::restore(&id, &entry)).await.map_err(|_| disk())?.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, code))
+}
+/// App MCP servers (phase C.3): GET the overview, POST /api/mcp/{action} for everything else (see app_mcp::action).
+async fn mcp_overview_api() -> Api<Json<Value>> { app_mcp::action("overview", Value::Null).await.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, code)) }
+async fn mcp_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    app_mcp::action(&action, body).await.map(Json).map_err(|code| failure(if code == "mcp.notFound" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, code))
+}
+/// Ordered flows (phase D.1). GET the department's state (order + current or last flow); POST /api/flow/{action}
+/// for setOrder, start, stop, retry, skip and openReference (see orchestration::flow_action).
+async fn flow_state_api(UrlPath(id): UrlPath<String>) -> Api<Json<Value>> { flow_action("state", json!({"departmentId": id})).await.map(Json) }
+async fn flow_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    if action == "state" { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
+    flow_action(&action, body).await.map(Json)
+}
+async fn chat_api(State(app): State<Shared>, headers: HeaderMap, Json(body): Json<ChatRequest>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    Ok(Json(json!({"reply": direct_chat(&app, body).await?})))
+}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::current_dir()?;
+    if !root.join("Cargo.toml").is_file()
+        || !root.join("demo").join("brief.md").is_file()
+        || !root.join("dist").join("index.html").is_file()
+    {
+        return Err(
+            "Ejecuta npm run build y luego cargo run desde la raíz de sheansuke-agents.".into(),
+        );
+    }
+    chat_storage::initialize()?;
+    let runs = load_runs(&root)?;
+    let app = Arc::new(App {
+        root: root.clone(),
+        runs: Mutex::new(runs),
+    });
+    let router = Router::new()
+        .route("/api/runs", get(runs_api))
+        .route("/api/chat", post(chat_api))
+        .route("/api/agents", get(list_agents_api).post(add_agent_api))
+        .route("/api/providers", get(list_providers_api).put(update_provider_api))
+        .route("/api/agents/{id}", axum::routing::put(update_agent_api).delete(delete_agent_api))
+        .route("/api/agents/{id}/delete-preview", get(delete_preview_api))
+        .route("/api/deleted-agents", get(deleted_agents_api))
+        .route("/api/deleted-agents/open-folder", post(open_deleted_agents_api))
+        .route("/api/deleted-agents/{trash}/restore", post(restore_deleted_agent_api))
+        .route("/api/agents/{id}/move", post(move_agent_api))
+        .route("/api/agents/{id}/duplicate", post(duplicate_agent_api))
+        .route("/api/agents/{id}/instructions", axum::routing::put(agent_instructions_api))
+        .route("/api/agents/{id}/skills", get(agent_skills_api).post(create_skill_api))
+        .route("/api/agents/{id}/skill-switches", axum::routing::put(skill_switch_api))
+        .route("/api/agents/{id}/skills/{name}", axum::routing::put(update_skill_api).delete(delete_skill_api))
+        .route("/api/agents/{id}/skills/{name}/copy", post(copy_skill_api))
+        .route("/api/agents/{id}/skills/{name}/promote", post(promote_skill_api))
+        .route("/api/departments/{id}/skills", get(department_skills_api).post(create_department_skill_api))
+        .route("/api/departments/{id}/skills/{name}", axum::routing::put(update_department_skill_api).delete(delete_department_skill_api))
+        .route("/api/departments/{id}/skills/{name}/copy", post(copy_department_skill_api))
+        .route("/api/departments/{id}/skill-imports", post(preview_department_skill_import_api).layer(axum::extract::DefaultBodyLimit::max(skill_import::MAX_ZIP_BYTES + 1)))
+        .route("/api/departments/{id}/skill-imports/{token}", post(commit_department_skill_import_api).delete(cancel_skill_import_api))
+        .route("/api/agents/{id}/skill-imports", post(preview_skill_import_api).layer(axum::extract::DefaultBodyLimit::max(skill_import::MAX_ZIP_BYTES + 1)))
+        .route("/api/agents/{id}/skill-imports/{token}", post(commit_skill_import_api).delete(cancel_skill_import_api))
+        .route("/api/agents/{id}/open-folder", post(open_agent_folder_api))
+        .route("/api/departments", get(list_departments_api).post(create_department_api))
+        .route("/api/departments/active", get(active_department_api).put(set_active_department_api))
+        .route("/api/departments/{id}", axum::routing::put(rename_department_api))
+        .route("/api/departments/{id}/open-folder", post(open_department_folder_api))
+        .route("/api/folders/pick", post(pick_folder_api))
+        .route("/api/departments/{id}/folders", get(list_department_folders_api).post(add_department_folder_api))
+        .route("/api/departments/{id}/folders/{folder}", delete(remove_department_folder_api))
+        .route("/api/departments/{id}/references", get(department_references_api))
+        .route("/api/departments/{id}/references/check", post(check_references_api))
+        .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
+        .route("/api/departments/{id}/flow", get(flow_state_api))
+        .route("/api/flow/{action}", post(flow_action_api))
+        .route("/api/file-approvals/{id}", post(decide_file_approval_api))
+        .route("/api/departments/{id}/file-activity", get(file_activity_api))
+        .route("/api/departments/{id}/file-activity/{entry}/restore", post(restore_file_api))
+        .route("/api/mcp", get(mcp_overview_api))
+        .route("/api/mcp/{action}", post(mcp_action_api))
+        .route("/api/chat/history", get(history_api).post(save_message_api))
+        .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
+        .route("/api/models/{agent}", get(models_api))
+        .route("/api/usage/{agent}", post(usage_api))
+        .route("/api/runs/{id}/events", get(events))
+        .fallback_service(ServeDir::new(root.join("dist")))
+        .layer(middleware::from_fn(loopback))
+        .with_state(app);
+    let listener = tokio::net::TcpListener::bind(HOST).await?;
+    println!("Sheansuke Agents | http://{HOST}");
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+async fn runs_api(state: State<Shared>) -> Json<Vec<Run>> {
+    runs(state).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn make_app() -> App {
+        let root = std::env::temp_dir().join(format!("sheansuke-test-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("demo")).unwrap();
+        fs::write(root.join("demo/brief.md"), "Brief sintético").unwrap();
+        let runs = load_runs(&root).unwrap();
+        App { root, runs: Mutex::new(runs) }
+    }
+    #[test]
+    fn old_runs_stay_readable_and_a_run_cut_by_a_restart_is_marked_interrupted() {
+        let app = make_app();
+        let id = Uuid::new_v4().to_string();
+        let folder = app.root.join(".sheansuke/runs").join(&id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("0002.json"), serde_json::to_vec(&json!({"id": id, "mode": "simulated", "phase": "approval", "revision": 2, "analysis": null, "proposal": "old", "detail": "x"})).unwrap()).unwrap();
+        let other = Uuid::new_v4().to_string();
+        fs::create_dir_all(app.root.join(".sheansuke/runs").join(&other)).unwrap();
+        fs::write(app.root.join(".sheansuke/runs").join(&other).join("0001.json"), serde_json::to_vec(&json!({"id": other, "mode": "live", "phase": "claude", "revision": 1, "analysis": null, "proposal": null, "detail": "x"})).unwrap()).unwrap();
+        let runs = load_runs(&app.root).unwrap();
+        assert_eq!(runs[&id].proposal.as_deref(), Some("old"));
+        assert_eq!(runs[&other].phase, Phase::Interrupted);
+        fs::remove_dir_all(&app.root).unwrap();
+    }
+    #[tokio::test]
+    async fn chat_simulation_and_validation_do_not_run_agents() {
+        let app = make_app();
+        let turn = || ChatTurn { role: "user".into(), text: "Hola".into() };
+        let reply = direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.unwrap();
+        assert!(reply.text.contains("Simulación"));
+        assert_eq!(reply.usage.unwrap().input_tokens, Some(0));
+        let english = direct_chat(&app, ChatRequest { references:Vec::new(), agent:"claude".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], effort:None, model:None }).await.unwrap();
+        assert!(english.text.contains("Simulation"));
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"otro".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:Some("--dangerously-bypass".into()) }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:Some("model-1".into()) }).await.is_ok());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"claude".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:Some("sonnet".into()), effort:Some("ultra".into()) }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:None, effort:Some("high".into()) }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:Some("model-1".into()), effort:Some("high".into()) }).await.is_ok());
+        assert!(!app.root.join(".sheansuke/chat").exists());
+        fs::remove_dir_all(&app.root).unwrap();
+    }
+    #[tokio::test]
+    #[ignore = "Requires installed clients; queries metadata without inference"]
+    async fn live_client_model_catalogs() {
+        for agent in ["codex", "claude"] {
+            let models = list_models(agent).await.unwrap();
+            assert!(!models.is_empty(), "{agent} returned an empty catalog");
+            assert!(models.iter().all(|m| valid_model(&m.id)));
+        }
+    }
+    #[test]
+    fn model_catalog_respects_provider_capabilities() {
+        let codex = parse_model_choices("codex", vec![json!({"model":"model-1","displayName":"Model 1","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"},{"reasoningEffort":"unsafe-value"}]}), json!({"model":"hidden","hidden":true})]);
+        assert_eq!(codex.len(), 1);
+        assert_eq!(codex[0].efforts, vec!["low", "high"]);
+        let claude = parse_model_choices("claude", vec![json!({"value":"sonnet","displayName":"Sonnet","supportedEffortLevels":["medium","max","ultra"]}),json!({"value":"haiku","displayName":"Haiku"})]);
+        assert_eq!(claude[0].efforts, vec!["medium", "max"]);
+        assert!(claude[1].efforts.is_empty());
+    }
+    #[test]
+    fn legacy_runs_keep_spanish_default() {
+        let run: Run = serde_json::from_value(json!({"id":"test", "mode":"simulated", "phase":"approval", "revision":1, "analysis":null, "proposal":"old proposal", "detail":"existing"})).unwrap();
+        assert_eq!(run.language, Language::Es);
+        assert_eq!(run.proposal.as_deref(), Some("old proposal"));
+    }
+    #[test]
+    fn model_names_are_validated() {
+        assert!(valid_model("sonnet[1m]"));
+        assert!(!valid_model("--model=other"));
+    }
+}

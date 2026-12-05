@@ -1,0 +1,28 @@
+[package]
+name = "sheansuke-agents"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+async-stream = "0.3"
+tower-http = { version = "0.6", features = ["fs"] }
+
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# HTTP MCP servers configured in the app (phase C.3). rustls with ring: no OpenSSL or extra build tools on Windows.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[dev-dependencies]
+# Only for tests: checks that agent instructions reach Codex as a valid TOML value.
+toml = "0.9"
+
+[target."cfg(windows)".dependencies]
+rfd = { version = "0.18", default-features = false }
+# DPAPI for the MCP secrets (phase C.3).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

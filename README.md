@@ -1,0 +1,129 @@
+# Sheansuke Agents · MVP 0
+
+Orquestador local de demostración: Rust/Axum/Tokio, React/TypeScript/Vite.
+No necesita Notion ni Roblox Studio. No modifica la escena ni otras carpetas.
+Datos y entregables locales en .sheansuke/runs (ignorados en Git).
+No se reintentan llamadas a agentes automáticamente. Si se cierra el motor
+durante una ejecución, esta aparecerá como interrumpida; las propuestas listas
+se pueden aprobar tras volver a abrirlo. La demo guarda estado en JSON.
+
+> Estado: MVP en desarrollo activo. Las funciones descritas aquí pueden cambiar
+> y no todas están verificadas fuera del equipo de desarrollo.
+
+## Requisitos
+
+- Windows 10/11 con WebView2 Runtime (para la app de escritorio).
+- Rust estable con Cargo (edición 2024).
+- Node.js y npm.
+- Opcional, para el modo real: los clientes oficiales de Codex y Claude Code
+  autenticados y disponibles en el PATH.
+
+Compilación rápida (web local): `npm ci`, `npm run build` y `cargo run`
+(detalles abajo en «Web local para desarrollo»).
+
+## Aplicación de escritorio (Windows)
+
+Abre `src-tauri/target/release/sheansuke-agents-desktop.exe` con doble clic,
+conservando la carpeta `demo` que está junto al ejecutable. También se puede
+generar un instalador con `npm run desktop:build`; el instalador queda en
+`src-tauri/target/release/bundle/nsis/`. Se necesita WebView2 Runtime.
+La ventana incorpora el motor mediante IPC y no inicia el servidor HTTP.
+
+La app guarda su brief de trabajo, MCP de demostración y ejecuciones en
+`%LOCALAPPDATA%/com.sheansuke.agents/`. La primera vez copia los archivos de
+`demo`; no sobrescribe el brief existente. El historial de escritorio es
+independiente del historial web en `.sheansuke/runs`. El plan se crea en
+`%LOCALAPPDATA%/com.sheansuke.agents/.sheansuke/runs/<id>/artifacts/plan.md`
+únicamente tras aprobar. El departamento es opcional y la lista mantiene los controles.
+Evita abrir más de una instancia: el motor de escritorio bloquea la segunda.
+
+Para desarrollar escritorio, instala las dependencias con `npm install` y ejecuta
+`npm run desktop:dev`. Tauri inicia Vite en `127.0.0.1:5173` automáticamente;
+los cambios de React y CSS se actualizan en la ventana sin reconstruir `dist`.
+Si el puerto está ocupado, libera el 5173 antes de iniciar. Para cambios en Rust,
+reinicia el comando si Tauri no detecta el archivo compartido. La compilación de
+producción sigue disponible con `npm run desktop:build`.
+El modo real necesita los clientes oficiales autenticados y disponibles en el
+PATH de Windows; consume cupo y no usa claves de API como alternativa.
+
+## Language / Idioma
+
+Open **Settings** in the app header to switch between English and Spanish. The
+selection is stored locally and applies to interface labels and simulated replies.
+In live direct chat, agents are instructed to answer in the language of the
+user’s latest message unless asked otherwise. The existing brief workflow still
+uses the interface language. Existing messages and saved plans are not translated.
+Desktop and the local web app store preferences separately.
+
+Abre **Configuración** en la cabecera para cambiar entre inglés y español. La
+preferencia se guarda localmente y se aplica a la interfaz y las respuestas
+simuladas. En el chat real, se indica a los agentes que respondan en el idioma
+del último mensaje del usuario, salvo que se les pida otro. El flujo existente
+del brief sigue usando el idioma de la interfaz. Los mensajes y planes guardados
+no se traducen; escritorio y web guardan sus preferencias por separado.
+
+## Departamento y chat
+
+El departamento muestra los agentes seleccionados para las próximas ejecuciones.
+Abre las opciones de un agente con clic derecho o el botón de su nombre para
+escribirle o removerlo; puedes agregarlo de nuevo. Removerlo no modifica una
+ejecución anterior. Con ambos agentes se mantiene el orden Codex → Claude;
+con uno solo, su resultado queda pendiente de aprobación antes de crear el plan.
+El orden libre y la configuración de instrucciones y skills aún no existen.
+En el menú de cada agente puedes elegir su modelo predeterminado o mantener el
+del cliente. Los modelos se consultan en los clientes locales; son catálogos,
+no una garantía de acceso del plan. Se pueden actualizar desde el menú. El
+modelo seleccionado se registra en las nuevas ejecuciones y se aplica mediante
+la opción `--model` del cliente, sin cambiar la configuración oficial.
+
+Para usar otro modelo solo en un mensaje, escribe o selecciona `@codex` o
+`@claude` y escoge un modelo en la lista que aparece después del espacio. Si
+continúas escribiendo sin elegir uno se usa el modelo predeterminado del agente.
+La selección temporal solo afecta a ese mensaje. Tras elegir un modelo,
+puedes elegir un nivel de razonamiento para ese mensaje entre los anunciados
+por el cliente. Si no eliges uno, se usa el predeterminado. Antes de una
+consulta real se vuelve a comprobar que el modelo admita el nivel elegido. Si un modelo no está disponible,
+el cliente devuelve un error y la app no lo sustituye automáticamente.
+
+En el chat escribe `@codex` o `@claude` y un mensaje. La mención se completa
+con los agentes presentes en el departamento. El modo simulado responde con un
+mensaje de prueba sin llamar a los clientes. El modo real usa las sesiones
+oficiales y puede consumir cupo; no usa claves API como alternativa. El chat
+es de texto y no concede herramientas para modificar archivos. Su historial es
+independiente por agente y modo, limitado y solo vive en la sesión de la ventana.
+Una respuesta fallida no se reintenta automáticamente. Las conversaciones no
+se comparten con el flujo del brief ni lo aprueban automáticamente.
+
+## Web local para desarrollo
+
+
+
+Desde la raíz del proyecto:
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+cargo run
+```
+
+Abre http://127.0.0.1:4380. Primero prueba el modo simulado. El modo real
+usa los clientes locales ya autenticados de Codex y Claude Code; cuenta
+contra los cupos de sus planes. No almacena tokens y elimina las variables
+de API de los procesos hijos. La demo usa el modelo predeterminado de cada
+cliente; todavía no incluye un selector ni certifica modelos específicos.
+El MCP local solo describe la carpeta sintética. No usa MCP productivos.
+El flujo produce texto; solo el motor escribe el archivo tras la aprobación.
+No apunta a proyectos, documentos o servicios reales. No expongas el puerto
+fuera de tu máquina. Para detenerlo, Ctrl+C.
+
+## Prueba de aceptación
+
+1. Inicia una ejecución. El brief leído es demo/brief.md.
+2. Revisa el análisis y la propuesta. Todavía no existe artifacts/plan.md.
+3. Recarga la página, vuelve a abrir la ejecución y aprueba.
+4. Comprueba que aparece artifacts/plan.md dentro de la ejecución.
+5. Repite en modo real para probar el traspaso Codex → Claude y el MCP local.
+
+Fuera de alcance: múltiples proyectos, Notion, Roblox Studio, API de edición
+libre, sincronización entre equipos y memoria autónoma.
+

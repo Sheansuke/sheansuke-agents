@@ -1,0 +1,52 @@
+# Build output (reproducible: npm run build / cargo build)
+/target/
+/target-web-check/
+/src-tauri/target/
+/src-tauri/gen/schemas/
+/dist/
+/dist-*/
+/node_modules/
+
+# Local app data: runs, chats, approvals
+/.sheansuke/
+
+# Local backups, scratch builds and working artifacts (not source)
+/_respaldo-*/
+/_tmp*/
+*.tgz
+*.zip
+*.diff
+*.patch
+*.orig
+*.rej
+*turnos-escena*/
+*orquestacion-d1*/
+screenshots/
+*.screenshot.png
+
+# Databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Secrets and environment
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+
+# Logs and temp files
+*.log
+npm-debug.log*
+*.tmp
+*.temp
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp
