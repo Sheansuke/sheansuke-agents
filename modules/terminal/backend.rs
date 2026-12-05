@@ -81,6 +81,7 @@ pub(super) fn shells() -> Vec<Shell> {
     FOUND.get_or_init(detect).clone()
 }
 
+#[cfg(windows)]
 fn on_path(exe: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|dir| dir.join(exe)).find(|p| p.is_file())
@@ -134,6 +135,8 @@ fn wsl_distros(wsl: &Path) -> Vec<String> {
 }
 
 /// Parses the output of "wsl -l -q": UTF-16LE (sometimes UTF-8), one distribution per line.
+/// Only called on Windows, but kept on every platform so its tests run everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn parse_wsl_list(bytes: &[u8]) -> Vec<String> {
     let text = if bytes.len() >= 2 && bytes.len() % 2 == 0 && bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count() * 2 >= bytes.len() / 2 {
         String::from_utf16_lossy(&bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
