@@ -141,6 +141,17 @@ pub(super) fn latest_in(db: &Connection, department: &str) -> io::Result<Option<
     };
     id.map(|id| load_in(db, &id)).transpose()
 }
+/// Every department with its latest flow (the unfinished one, otherwise the most recent), for the status of all
+/// departments shown in the switcher and the scene. One connection for the whole read.
+pub(super) fn latest_of_all() -> io::Result<Vec<(String, Option<Flow>)>> {
+    let db = super::chat_storage::open_db()?;
+    let ids: Vec<String> = {
+        let mut q = db.prepare("SELECT id FROM departments ORDER BY rowid").map_err(db_err)?;
+        let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+    };
+    ids.into_iter().map(|id| { let flow = latest_in(&db, &id)?; Ok((id, flow)) }).collect()
+}
 pub(super) fn latest(department: &str) -> io::Result<Option<Flow>> { latest_in(&super::chat_storage::open_db()?, department) }
 
 pub(super) struct NewFlow<'a> { pub department: &'a str, pub conversation: &'a str, pub mode: &'a str, pub language: &'a str, pub request: &'a str, pub references: &'a [String] }

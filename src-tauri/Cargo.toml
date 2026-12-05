@@ -18,6 +18,8 @@ tower-http = { version = "0.6", features = ["fs"] }
 
 rusqlite = { version = "0.32", features = ["bundled"] }
 tauri-plugin-dialog = "2"
+# Desktop notifications (window.Notification bridge to Windows toasts).
+tauri-plugin-notification = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # HTTP MCP servers configured in the app (phase C.3). rustls with ring: no OpenSSL or extra build tools on Windows.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

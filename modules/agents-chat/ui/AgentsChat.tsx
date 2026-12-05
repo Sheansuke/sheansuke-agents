@@ -9,6 +9,8 @@ import {useReferences,ReferenceList,ReferenceNotes,ReferenceChip,referenceError}
 type ChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;model?:string;effort?:string;role:"user"|"assistant";text:string;failed?:boolean;usage?:TokenUsage|null;elapsedMs?:number;
   /** Messages of an ordered flow (phase D.1): the user's request (no step) and each agent's result (its step). */
   flowId?:string;flowStep?:number};
+/** A direct reply that arrived (or failed), in whichever department it was asked. */
+export type DirectChatEvent={seq:number;departmentId:string;agentName:string;ok:boolean;text:string};
 /** Sends a message without @mention in the general chat to the department's ordered flow (phase D.1); throws the engine's error. */
 export type FlowStarter=(body:{conversationId:string;text:string;references:string[];mode:ChatMode;language:Language})=>Promise<unknown>;
 /** For each chat category (general and each agent with a private chat) keeps the remembered conversation if it still exists, otherwise the newest one. */
@@ -56,8 +58,16 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
 
   const [thread,setThread]=useState<"general"|AgentId>("general");
   useEffect(()=>{if(thread!=="general"&&!departmentAgents.some(agent=>agent.id===thread)){setThread("general");setDraft("");setSelectedModel(null);setModelPicker(false);setEffortPicker(false)}},[thread,departmentAgents]);
-  const [chatPending,setChatPending]=useState(false);
-  const [chatAgent,setChatAgent]=useState<AgentId|null>(null);
+  // Requests waiting for an answer, by department (a direct reply keeps going if the user opens another department;
+  // "" = a flow being started). Only the active department's request locks its composer.
+  const [pendingIn,setPendingIn]=useState<Record<string,AgentId|"">>({});
+  const chatPending=departmentId in pendingIn;
+  const chatAgent=pendingIn[departmentId]||null;
+  const beginPending=(department:string,agent:AgentId|"")=>setPendingIn(current=>({...current,[department]:agent}));
+  const endPending=(department:string)=>setPendingIn(current=>{const next={...current};delete next[department];return next});
+  // Last direct reply (or failure), in any department, for desktop notifications.
+  const [directEvent,setDirectEvent]=useState<DirectChatEvent|null>(null);
+  const directSeq=useRef(0);
   const [choice,setChoice]=useState(0);
   const input=useRef<HTMLTextAreaElement>(null);
   const mirror=useRef<HTMLDivElement>(null);
@@ -99,10 +109,11 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     if(new TextEncoder().encode(text).length>4000){setProblem(ERROR_LENGTH);return}
     const conversationId=activeChats.general;
     if(!conversationId||!startFlow){setProblem(language==="es"?"Crea una conversación primero.":"Create a conversation first.");return}
-    setProblem("");setChatPending(true);
+    const origin=departmentId;
+    setProblem("");beginPending(origin,"");
     try{await startFlow({conversationId,text,references,mode:chatMode,language});setDraft("");setQuote(null);setCaret(0);await reloadHistory()}
     catch(e){const error=e instanceof Error?e.message:String(e);setProblem(error.startsWith("flow.")&&flowError?flowError(error):referenceError(error,language))}
-    finally{setChatPending(false)}
+    finally{endPending(origin)}
   }
   async function send(){
     if(flowBound){await sendToFlow();return}
@@ -123,7 +134,10 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     // so an old long reply never blocks a send. Each is capped here only to keep the request small.
     const previous=messages.filter(m=>m.thread===conversationId&&m.mode===chatMode&&!m.failed).slice(-18).map(m=>({role:m.role,text:clipContext(thread==="general"?(m.role==="user"?`You → @${m.agentName}: ${m.text}`:`@${m.agentName}: ${m.text}`):m.text)}));
     const context=[...previous,turn];
-    setProblem("");setChatPending(true);setChatAgent(agent);
+    // The department the request belongs to: the reply is saved in its chat even if the user opens another department meanwhile.
+    const origin=departmentId;
+    const here=()=>loadedDepartment.current===origin;
+    setProblem("");beginPending(origin,agent);
     const started=performance.now();
     try{
       const userMessage={agent,agentName,thread:conversationId,mode:chatMode,model,effort,...turn};
@@ -133,10 +147,12 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
       const elapsedMs=performance.now()-started;
       const response={agent,agentName,thread:conversationId,mode:chatMode,model,effort,role:"assistant" as const,text:reply.text};
       await transport.saveChatMessage(response);
-      setMessages(current=>[...current,{...response,usage:reply.usage,elapsedMs}]);
-    }catch(e){const error=e instanceof Error?e.message:String(e);setProblem(referenceError(error,language))}finally{setChatPending(false);setChatAgent(null)}
+      // Shown only if its department is still on screen; otherwise it appears when that department is opened again.
+      setMessages(current=>here()?[...current,{...response,usage:reply.usage,elapsedMs}]:current);
+      setDirectEvent({seq:++directSeq.current,departmentId:origin,agentName,ok:true,text:reply.text});
+    }catch(e){const error=e instanceof Error?e.message:String(e);if(here())setProblem(referenceError(error,language));setDirectEvent({seq:++directSeq.current,departmentId:origin,agentName,ok:false,text:referenceError(error,language)})}finally{endPending(origin)}
   }
-  return {flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,mentionPrefix,selectedPrefix,modelPrefix,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send};
+  return {directEvent,flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,mentionPrefix,selectedPrefix,modelPrefix,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send};
 }
 export function AgentsChat({isDeletedAgent,agentProvider,composerHint,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
   /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */

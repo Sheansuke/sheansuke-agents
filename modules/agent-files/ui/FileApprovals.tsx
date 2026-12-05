@@ -3,6 +3,7 @@ import {createPortal} from "react-dom";
 import type {Language} from "../../../web/types";
 import type {FileActivityEntry,FileApproval,FileOp,FileReason} from "./types";
 import {decideFileApproval,fileActivity,fileApprovals,restoreFile} from "./api";
+import {backgroundPollAllowed} from "../../notifications/ui/notify";
 
 const copy={
   es:{
@@ -57,7 +58,7 @@ export function useFileApprovals(departmentId:string|null){
     setItems([]);
     if(!departmentId)return;
     void refresh();
-    const timer=setInterval(()=>{if(document.visibilityState==="visible")void refresh()},1500);
+    const timer=setInterval(()=>{if(backgroundPollAllowed())void refresh()},1500);
     return()=>clearInterval(timer);
   },[departmentId,refresh]);
   const decide=useCallback(async(id:string,approve:boolean)=>{

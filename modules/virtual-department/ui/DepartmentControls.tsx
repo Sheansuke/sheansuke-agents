@@ -5,19 +5,23 @@ import {usePopover,moveMenuFocus} from "../../../web/popover";
 
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude"};
 const copy={
-  en:{switchDepartment:"Switch department",current:"Current department",departments:"Departments",newDepartment:"New department",departmentName:"Department name",create:"Create and open",cancel:"Cancel",manage:"Manage departments and agents…",busy:"Wait for the current chat or run to finish before switching.",
+  en:{switchDepartment:"Switch department",current:"Current department",departments:"Departments",newDepartment:"New department",departmentName:"Department name",create:"Create and open",cancel:"Cancel",manage:"Manage departments and agents…",busy:"Wait for the current step to finish before switching.",
     agentCount:(n:number)=>n===1?"1 agent":`${n} agents`,
     team:"Agents",addAgent:"Add agent",teamOf:"Agents of",here:"In this department",hereEmpty:"Nobody here yet.",lobby:"In the lobby",lobbyEmpty:"The lobby is empty.",elsewhere:"In other departments",
     sendToLobby:"Send to lobby",bring:"Bring here",showAgain:"Show",hidden:"hidden",createNew:"Create a new agent",name:"Name",provider:"Provider",create2:"Create here",nameTaken:"Name already used here",
     empty:"This department is empty. Use “Add agent” to bring someone in.",loading:"Loading agents…",manageAgents:"Open agent settings",close:"Close"},
-  es:{switchDepartment:"Cambiar de departamento",current:"Departamento actual",departments:"Departamentos",newDepartment:"Nuevo departamento",departmentName:"Nombre del departamento",create:"Crear y abrir",cancel:"Cancelar",manage:"Administrar departamentos y agentes…",busy:"Espera a que termine el chat o la ejecución en curso para cambiar de departamento.",
+  es:{switchDepartment:"Cambiar de departamento",current:"Departamento actual",departments:"Departamentos",newDepartment:"Nuevo departamento",departmentName:"Nombre del departamento",create:"Crear y abrir",cancel:"Cancelar",manage:"Administrar departamentos y agentes…",busy:"Espera a que termine la acción en curso para cambiar de departamento.",
     agentCount:(n:number)=>n===1?"1 agente":`${n} agentes`,
     team:"Agentes",addAgent:"Agregar agente",teamOf:"Agentes de",here:"En este departamento",hereEmpty:"Todavía no hay nadie.",lobby:"En el lobby",lobbyEmpty:"El lobby está vacío.",elsewhere:"En otros departamentos",
     sendToLobby:"Enviar al lobby",bring:"Traer aquí",showAgain:"Mostrar",hidden:"oculto",createNew:"Crear un agente nuevo",name:"Nombre",provider:"Proveedor",create2:"Crear aquí",nameTaken:"Ese nombre ya se usa aquí",
     empty:"Este departamento está vacío. Usa «Agregar agente» para traer a alguien.",loading:"Cargando agentes…",manageAgents:"Abrir ajustes de agentes",close:"Cerrar"},
 };
 
-export function DepartmentSwitcher({language,departments,agents,activeDepartmentId,locked,disabled,onSwitch,onCreate,onManage}:{language:Language;departments:DepartmentInfo[];agents:DepartmentAgent[];activeDepartmentId:string;locked:boolean;disabled:boolean;onSwitch:(id:string)=>Promise<boolean>;onCreate:(name:string)=>Promise<DepartmentInfo|null>;onManage:()=>void}){
+export function DepartmentSwitcher({language,departments,agents,activeDepartmentId,locked,disabled,onSwitch,onCreate,onManage,statusOf,attention}:{language:Language;departments:DepartmentInfo[];agents:DepartmentAgent[];activeDepartmentId:string;locked:boolean;disabled:boolean;onSwitch:(id:string)=>Promise<boolean>;onCreate:(name:string)=>Promise<DepartmentInfo|null>;onManage:()=>void;
+  /** What each department reports (flow working, approval, failure, finished): shown next to its name. */
+  statusOf?:(id:string)=>React.ReactNode;
+  /** Mark on the closed switcher when another department needs the user. */
+  attention?:React.ReactNode}){
   const c=copy[language];
   const menu=usePopover();
   const [creating,setCreating]=useState(false);
@@ -29,12 +33,12 @@ export function DepartmentSwitcher({language,departments,agents,activeDepartment
   async function create(e:React.FormEvent){e.preventDefault();const clean=name.trim();if(!clean||clean.length>40)return;const department=await onCreate(clean);if(department&&await onSwitch(department.id)){setName("");setCreating(false);menu.close()}}
   return <div className="department-switcher">
     <button ref={menu.trigger} type="button" className="department-switcher-toggle" aria-haspopup="menu" aria-expanded={menu.open} aria-label={`${c.switchDepartment}. ${c.current}: ${active?departmentDisplayName(active,language):""}`} disabled={disabled} onClick={toggle}>
-      <span className="department-switcher-icon" aria-hidden="true">▦</span><span className="department-switcher-name">{active?departmentDisplayName(active,language):"…"}</span><span className="department-switcher-caret" aria-hidden="true">▾</span>
+      <span className="department-switcher-icon" aria-hidden="true">▦</span><span className="department-switcher-name">{active?departmentDisplayName(active,language):"…"}</span><span className="department-switcher-caret" aria-hidden="true">▾</span>{attention}
     </button>
     {menu.open&&<div ref={menu.panel} className="popover-menu department-switcher-menu" role="menu" aria-label={c.departments} onKeyDown={e=>{menu.onPanelKeyDown(e);if(!creating)moveMenuFocus(e)}}>
       {locked&&<p className="popover-note" role="note">{c.busy}</p>}
       {departments.map(department=><button key={department.id} type="button" role="menuitemradio" aria-checked={department.id===activeDepartmentId} disabled={locked&&department.id!==activeDepartmentId} onClick={()=>void choose(department.id)}>
-        <span className="menu-check" aria-hidden="true">{department.id===activeDepartmentId?"✓":""}</span><span className="menu-text">{departmentDisplayName(department,language)}</span><small>{c.agentCount(count(department.id))}</small>
+        <span className="menu-check" aria-hidden="true">{department.id===activeDepartmentId?"✓":""}</span><span className="menu-text">{departmentDisplayName(department,language)}{statusOf?.(department.id)}</span><small>{c.agentCount(count(department.id))}</small>
       </button>)}
       <hr role="separator"/>
       {creating?<form className="department-switcher-create" onSubmit={e=>void create(e)}>

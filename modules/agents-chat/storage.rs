@@ -442,8 +442,14 @@ pub(super) struct Conversation {
 pub(super) fn open_db() -> io::Result<Connection> { open() }
 fn open() -> io::Result<Connection> {
     let path = app_root()?.join("sheansukeagens.db");
-    let db = Connection::open(path).map_err(io::Error::other)?;
+    let mut db = Connection::open(path).map_err(io::Error::other)?;
     db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;").map_err(io::Error::other)?;
+    // Several departments can run flows at once, each writing from its own connection. WAL lets readers and the writer
+    // work together, and IMMEDIATE transactions take the write lock when they begin: a transaction that reads and then
+    // writes (create a flow, save a step) waits its turn (busy_timeout) instead of failing at once with "database is
+    // locked", which is what DEFERRED transactions do when two of them try to upgrade to writers.
+    let _: String = db.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)).map_err(io::Error::other)?;
+    db.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     Ok(db)
 }
 
@@ -533,8 +539,9 @@ pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
     }
     let mut db=open()?;
     let tx=db.transaction().map_err(io::Error::other)?;
-    let department=active_department_in(&tx)?;
-    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN agents a ON a.id=?2 AND a.department_id=c.department_id AND a.enabled=1 WHERE c.id=?1 AND c.department_id=?3 AND (c.kind='general' OR c.agent_id=a.id))",rusqlite::params![m.thread,m.agent,department],|r|r.get(0)).map_err(io::Error::other)?;
+    // Checked against the chat's own department, not the active one: a direct reply that arrives after the user
+    // switched to another department is still saved in the chat it belongs to.
+    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN agents a ON a.id=?2 AND a.department_id=c.department_id AND a.enabled=1 WHERE c.id=?1 AND (c.kind='general' OR c.agent_id=a.id))",rusqlite::params![m.thread,m.agent],|r|r.get(0)).map_err(io::Error::other)?;
     if !valid { return Err(io::Error::other("Invalid conversation or agent")); }
     tx.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",rusqlite::params![uuid::Uuid::new_v4().to_string(),m.thread,m.role,m.agent,m.agent_name,m.text,m.mode,m.model,m.effort]).map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)

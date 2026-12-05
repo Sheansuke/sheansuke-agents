@@ -204,6 +204,7 @@ async fn usage_for_agent(agent: String) -> Result<serde_json::Value, String> { e
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let root = app.path().app_local_data_dir()?;
             fs::create_dir_all(root.join("demo"))?;

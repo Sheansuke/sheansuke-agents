@@ -6,6 +6,7 @@ import {AgentsManager,type AgentsManagerProps} from "./AgentsManager";
 import type {ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
 import {McpServers} from "../../app-mcps";
+import {NotificationSettings} from "../../notifications";
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude"};
 const providerIcons: Record<Provider,string> = {codex:openaiIcon,claude:claudeIcon};
 type Theme = "light" | "dark";
@@ -36,6 +37,7 @@ export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetric
         <div className="settings-row"><label htmlFor="language-setting">{t.language}</label><select id="language-setting" value={language} onChange={e=>onChange(e.target.value as Language)}><option value="en">English</option><option value="es">Español</option></select></div>
         <div className="settings-row"><label htmlFor="theme-setting">{t.theme}</label><select id="theme-setting" value={theme} onChange={e=>onThemeChange(e.target.value as Theme)}><option value="light">{t.lightTheme}</option><option value="dark">{t.darkTheme}</option></select></div>
         <div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" type="checkbox" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div>
+        <NotificationSettings language={language}/>
       </div>:section==="providers"?<div className="settings-section"><h2>{language==="es"?"Proveedores":"Providers"}</h2>
         <div className="provider-list">{providers.map(p=><div key={p.id} className="provider-card">
           <details className="provider-details"><summary className="provider-summary">

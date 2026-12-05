@@ -497,9 +497,10 @@ async fn mcp_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Js
 /// Ordered flows (phase D.1). GET the department's state (order + current or last flow); POST /api/flow/{action}
 /// for setOrder, start, stop, retry, skip and openReference (see orchestration::flow_action).
 async fn flow_state_api(UrlPath(id): UrlPath<String>) -> Api<Json<Value>> { flow_action("state", json!({"departmentId": id})).await.map(Json) }
+async fn flow_summary_api() -> Api<Json<Value>> { flow_action("summary", json!({})).await.map(Json) }
 async fn flow_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
-    if action == "state" { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
+    if action == "state" || action == "summary" { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
     flow_action(&action, body).await.map(Json)
 }
 async fn chat_api(State(app): State<Shared>, headers: HeaderMap, Json(body): Json<ChatRequest>) -> Api<Json<Value>> {
@@ -561,6 +562,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
         .route("/api/departments/{id}/flow", get(flow_state_api))
         .route("/api/flow/{action}", post(flow_action_api))
+        .route("/api/flows/summary", get(flow_summary_api))
         .route("/api/file-approvals/{id}", post(decide_file_approval_api))
         .route("/api/departments/{id}/file-activity", get(file_activity_api))
         .route("/api/departments/{id}/file-activity/{entry}/restore", post(restore_file_api))

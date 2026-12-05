@@ -18,3 +18,8 @@ export const startFlow=(body:{departmentId:string;conversationId:string;text:str
 export const flowCommand=(command:"stop"|"retry"|"skip",flowId:string)=>action<{flow:Flow}>(command,{flowId});
 /** Shows a "#" reference of the department in the system file browser (a file is selected, never opened). */
 export const openReference=(departmentId:string,ref:string)=>action<{opened:boolean}>("openReference",{departmentId,ref});
+/** Latest flow and waiting approvals of every department (the switcher and scene status, desktop notifications). */
+export async function flowSummary():Promise<{departments:import("./departments").DepartmentSummary[]}>{
+  if(isTauri())return invoke("agent_flow",{action:"summary",body:{}});
+  const r=await fetch("/api/flows/summary");if(!r.ok)throw await fail(r);return r.json();
+}

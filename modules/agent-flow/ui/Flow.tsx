@@ -5,6 +5,7 @@ import {findReferences} from "../../agents-chat";
 import type {Flow,FlowOrderEntry,FlowStep,FlowStepStatus} from "./types";
 import {flowCommand,flowState,openReference,setFlowOrder,startFlow} from "./api";
 import {activate,activateAllInSceneOrder,deactivate,moveTo} from "./turns";
+import {backgroundPollAllowed} from "../../notifications/ui/notify";
 
 /** Ordered flow of a department (phase D.1): the engine runs it; this UI shows its progress and sends the user's
  * choices. The scene's turn badges, greyed agents and bubbles (phase D.2) live in Scene.tsx. */
@@ -84,7 +85,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
   const refresh=useCallback(async()=>{const id=current.current;if(!id)return;try{const state=await flowState(id);if(current.current===id){setOrder(state.order);apply(state.flow)}}catch{/* engine restarting: keep what is shown */}},[apply]);
   useEffect(()=>{setOrder([]);setFlow(null);seen.current="";setError("");if(departmentId)void refresh()},[departmentId,refresh]);
   const live=unfinished(flow);
-  useEffect(()=>{if(!departmentId)return;const timer=setInterval(()=>{if(document.visibilityState==="visible")void refresh()},live?1000:5000);return()=>clearInterval(timer)},[departmentId,live,refresh]);
+  useEffect(()=>{if(!departmentId)return;const timer=setInterval(()=>{if(backgroundPollAllowed())void refresh()},live?1000:5000);return()=>clearInterval(timer)},[departmentId,live,refresh]);
   async function run<T>(work:()=>Promise<T>):Promise<T|undefined>{setBusy(true);setError("");try{return await work()}catch(e){setError(e instanceof Error?e.message:String(e));return undefined}finally{setBusy(false)}}
   return {order,flow,error,setError,busy,unfinished:live,refresh,
     active:order.filter(e=>e.position!==null),

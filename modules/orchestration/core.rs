@@ -288,13 +288,30 @@ fn view(flow: Flow) -> Value {
     value
 }
 
+/// What the status of all departments needs from a flow: no request text and no full results (only an excerpt of the
+/// delivery), so polling every department stays light.
+fn brief(flow: Flow) -> Value {
+    let full = view(flow);
+    let steps = full["steps"].as_array().cloned().unwrap_or_default();
+    let step = |s: &Value| json!({"position": s["position"], "agentId": s["agentId"], "agentName": s["agentName"], "status": s["status"], "error": s["error"]});
+    let current = steps.iter().find(|s| matches!(s["status"].as_str(), Some("running" | "waitingApproval"))).map(step);
+    let failed = steps.iter().find(|s| s["status"] == "failed").map(step);
+    let delivery = steps.iter().rev().find(|s| s["status"] == "done").map(|s| {
+        let result = s["result"].as_str().unwrap_or_default();
+        let excerpt: String = result.chars().take(400).collect();
+        json!({"position": s["position"], "agentName": s["agentName"], "excerpt": excerpt, "cut": result.chars().count() > 400})
+    });
+    json!({"id": full["id"], "status": full["status"], "mode": full["mode"], "error": full["error"], "revision": full["revision"], "updatedAt": full["updatedAt"],
+        "total": steps.len(), "done": steps.iter().filter(|s| s["status"] == "done").count(), "current": current, "failed": failed, "delivery": delivery})
+}
+
 fn text_field<'a>(body: &'a Value, key: &str) -> Api<&'a str> { body.get(key).and_then(Value::as_str).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "flow.invalidRequest")) }
 
 async fn blocking_store<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + Send + 'static) -> Api<T> {
     tokio::task::spawn_blocking(f).await.map_err(|_| disk())?.map_err(flow_failure)
 }
 
-/// Everything about flows: "state" {departmentId} -> {order, flow}; "setOrder" {departmentId, agentIds};
+/// Everything about flows: "state" {departmentId} -> {order, flow}; "summary" {} -> {departments: [{departmentId, flow, approvals}]}; "setOrder" {departmentId, agentIds};
 /// "start" {departmentId, conversationId, text, references, mode, language}; "stop" | "retry" | "skip" {flowId};
 /// "openReference" {departmentId, ref}.
 pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
@@ -303,6 +320,16 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             let department = text_field(&body, "departmentId")?.to_owned();
             let (order, flow) = blocking_store(move || Ok((flow_store::order(&department)?, flow_store::latest(&department)?))).await?;
             Ok(json!({"order": order, "flow": flow.map(view)}))
+        }
+        // Status of every department at once (latest flow + approvals waiting), polled by the UI so a department can
+        // report its progress and its end while the user works in another one.
+        "summary" => {
+            let all = blocking_store(flow_store::latest_of_all).await?;
+            let departments: Vec<Value> = all.into_iter().map(|(id, flow)| {
+                let approvals = serde_json::to_value(file_gate::pending(&id)).unwrap_or(json!([]));
+                json!({"departmentId": id, "flow": flow.map(brief), "approvals": approvals})
+            }).collect();
+            Ok(json!({"departments": departments}))
         }
         "setOrder" => {
             let department = text_field(&body, "departmentId")?.to_owned();

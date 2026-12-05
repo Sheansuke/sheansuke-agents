@@ -1,0 +1,85 @@
+import {useEffect,useRef} from "react";
+import type {Language} from "../../../web/types";
+import {notificationPrefs,notify,plainExcerpt,primeDesktopPermission} from "./notify";
+
+/** Shapes read from the department status and chat hooks (structural, so this module imports none of them). */
+type FlowBriefLike={id:string;status:string;failed:{position:number;agentName:string}|null;current:{position:number;agentName:string}|null;delivery:{agentName:string;excerpt:string}|null};
+type ApprovalLike={id:string;agentName:string;op:string;path:string};
+type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[]};
+type DirectLike={seq:number;departmentId:string;agentName:string;ok:boolean;text:string};
+
+const copy={
+  es:{
+    reply:(agent:string)=>`${agent} respondió`,replyFailed:(agent:string)=>`${agent} no pudo responder`,replyBody:"Su respuesta está en el chat.",
+    flowDone:(dept:string)=>dept?`Flujo terminado · ${dept}`:"Flujo terminado",flowDelivered:(agent:string)=>`${agent} entregó el resultado.`,
+    flowFailed:(dept:string)=>dept?`El flujo se detuvo · ${dept}`:"El flujo se detuvo",failedStep:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedStep:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
+    flowFailedHint:"Reintenta, pasa al siguiente o detenlo.",
+    approval:(agent:string)=>`${agent} espera tu aprobación`,approvals:(n:number)=>`${n} operaciones esperan tu aprobación`,approvalBody:"Acéptala o recházala en la app.",
+    ops:{list:"Ver el contenido de",read:"Leer",find:"Buscar en",write:"Escribir",edit:"Editar",createFolder:"Crear la carpeta",move:"Mover",delete:"Borrar (a la papelera)",restore:"Restaurar",mcp:"Usar la herramienta MCP",ask:"Pide permiso para",agentDelete:"Eliminar el agente",agentRestore:"Restaurar el agente"} as Record<string,string>,
+  },
+  en:{
+    reply:(agent:string)=>`${agent} replied`,replyFailed:(agent:string)=>`${agent} could not reply`,replyBody:"The reply is in the chat.",
+    flowDone:(dept:string)=>dept?`Flow finished · ${dept}`:"Flow finished",flowDelivered:(agent:string)=>`${agent} delivered the result.`,
+    flowFailed:(dept:string)=>dept?`The flow stopped · ${dept}`:"The flow stopped",failedStep:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedStep:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
+    flowFailedHint:"Retry, pass to the next or stop it.",
+    approval:(agent:string)=>`${agent} is waiting for your approval`,approvals:(n:number)=>`${n} operations are waiting for your approval`,approvalBody:"Accept or reject it in the app.",
+    ops:{list:"See the content of",read:"Read",find:"Search in",write:"Write",edit:"Edit",createFolder:"Create the folder",move:"Move",delete:"Delete (to the trash)",restore:"Restore",mcp:"Use the MCP tool",ask:"Asks to",agentDelete:"Delete the agent",agentRestore:"Restore the agent"} as Record<string,string>,
+  },
+};
+
+/** Watches every department (latest flow and approvals, from the status polled for the switcher) and the direct
+ * chat, and notifies the changes that need the user while the app is not in focus: a direct reply (or its failure), a
+ * flow that finished or stopped on a failure, and new approvals. Each notification names its department. Intermediate
+ * flow steps are not notified (only the delivery). */
+export function useDesktopNotifications({language,departmentName,summaries,direct}:{language:Language;
+  /** Display name of a department by id. */
+  departmentName:(id:string)=>string;summaries:SummaryLike[]|null;direct:DirectLike|null}){
+  const c=copy[language];
+  useEffect(()=>{primeDesktopPermission()},[]);
+
+  // Direct chat: a reply arrived (or failed), in whichever department it was asked.
+  const lastDirect=useRef(0);
+  useEffect(()=>{
+    if(!direct||direct.seq===lastDirect.current)return;
+    lastDirect.current=direct.seq;
+    const where=departmentName(direct.departmentId);
+    const excerpt=notificationPrefs().excerpt;
+    if(direct.ok)notify("reply",withDepartment(c.reply(direct.agentName),where),excerpt?plainExcerpt(direct.text,language)||c.replyBody:c.replyBody,{tag:"reply-"+direct.departmentId});
+    else notify("reply",withDepartment(c.replyFailed(direct.agentName),where),excerpt?plainExcerpt(direct.text,language):"",{tag:"reply-"+direct.departmentId});
+  },[direct?.seq]);
+
+  // Flows and approvals of every department: only changes between two polls (nothing found finished on load).
+  const before=useRef<SummaryLike[]|null>(null);
+  useEffect(()=>{
+    if(!summaries)return;
+    const old=before.current;before.current=summaries;
+    if(!old)return;
+    const excerpt=notificationPrefs().excerpt;
+    const fresh:{department:string;items:ApprovalLike[]}[]=[];
+    for(const now of summaries){
+      const was=old.find(s=>s.departmentId===now.departmentId);
+      if(!was)continue;
+      const where=departmentName(now.departmentId);
+      const flow=now.flow;
+      if(flow&&was.flow?.id===flow.id&&was.flow.status==="running"&&flow.status!=="running"){
+        if(flow.status==="done"){
+          const last=flow.delivery;
+          const body=last?(excerpt&&last.excerpt?`${last.agentName}: ${plainExcerpt(last.excerpt,language)}`:c.flowDelivered(last.agentName)):"";
+          notify("flowDone",c.flowDone(where),body,{tag:"flow-"+flow.id});
+        }else if(flow.status==="failed"||flow.status==="interrupted"){
+          const step=flow.failed??flow.current;
+          const what=step?(flow.status==="interrupted"?c.interruptedStep(step.position,step.agentName):c.failedStep(step.position,step.agentName)):"";
+          notify("flowFailed",c.flowFailed(where),[what,c.flowFailedHint].filter(Boolean).join(" "),{tag:"flow-"+flow.id});
+        }
+      }
+      const known=new Set(was.approvals.map(a=>a.id));
+      const items=now.approvals.filter(a=>!known.has(a.id));
+      if(items.length)fresh.push({department:where,items});
+    }
+    if(!fresh.length)return;
+    const all=fresh.flatMap(f=>f.items);
+    if(all.length===1){const a=all[0];notify("approval",withDepartment(c.approval(a.agentName),fresh[0].department),excerpt?`${c.ops[a.op]??a.op}: ${a.path}`:c.approvalBody,{tag:"approval"})}
+    else notify("approval",withDepartment(c.approvals(all.length),fresh.map(f=>f.department).join(", ")),excerpt?Array.from(new Set(all.map(a=>a.agentName))).join(", "):c.approvalBody,{tag:"approval"});
+  },[summaries]);
+}
+const withDepartment=(title:string,department:string)=>department?`${title} · ${department}`:title;
