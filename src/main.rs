@@ -44,6 +44,9 @@ use uuid::Uuid;
 #[path = "../modules/agent-files/gate.rs"] mod file_gate;
 #[path = "../modules/app-mcps/store.rs"] mod app_mcp_store;
 #[path = "../modules/app-mcps/proxy.rs"] mod app_mcp;
+#[path = "../modules/terminal/backend.rs"] mod terminal;
+#[path = "../modules/terminal/web.rs"] mod terminal_web;
+#[path = "../modules/agent-output/log.rs"] mod agent_output;
 use monitor::*;
 use orchestration::*;
 use agent_clients::*;
@@ -573,6 +576,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/models/{agent}", get(models_api))
         .route("/api/usage/{agent}", post(usage_api))
         .route("/api/runs/{id}/events", get(events))
+        .route("/api/terminals", get(terminal_web::list_api).post(terminal_web::create_api))
+        .route("/api/terminals/shells", get(terminal_web::shells_api))
+        .route("/api/terminals/token", post(terminal_web::token_api))
+        .route("/api/terminals/{id}", axum::routing::put(terminal_web::rename_api).delete(terminal_web::close_api))
+        .route("/api/terminals/{id}/socket", get(terminal_web::socket_api))
+        .route("/api/output", get(terminal_web::output_api))
         .fallback_service(ServeDir::new(root.join("dist")))
         .layer(middleware::from_fn(loopback))
         .with_state(app);
@@ -583,6 +592,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
+    terminal::close_all();
     Ok(())
 }
 async fn runs_api(state: State<Shared>) -> Json<Vec<Run>> {

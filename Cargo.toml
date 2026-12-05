@@ -4,13 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
 async-stream = "0.3"
 tower-http = { version = "0.6", features = ["fs"] }
+# The user's terminals in the bottom panel: ConPTY on Windows, a Unix pty elsewhere.
+portable-pty = "0.9"
+# Keeps each terminal's screen so a view that attaches later (reload, reopened panel) gets it exactly.
+vt100 = "0.18"
 
 
 rusqlite = { version = "0.32", features = ["bundled"] }

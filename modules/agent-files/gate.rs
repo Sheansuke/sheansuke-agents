@@ -89,6 +89,18 @@ pub(super) struct ApprovalView {
 
 struct Pending { view: ApprovalView, token: String, reply: oneshot::Sender<bool> }
 
+/// Output panel entry for an approval (the general activity log of the bottom panel).
+fn approval_event(view: &ApprovalView, kind: &str, level: &'static str) {
+    let op = serde_json::to_value(view.op).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    super::agent_output::push(super::agent_output::Event::new("approval", format!("{kind}.{op}"), level)
+        .department(view.department_id.clone()).agent(view.agent_id.clone(), view.agent_name.clone()).detail(&view.path));
+}
+/// Registers an approval the user has to decide and reports it in the Output log.
+fn wait_for_user(gate: &Gate, id: String, pending: Pending) {
+    approval_event(&pending.view, "approval.requested", "warning");
+    gate.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, pending);
+}
+
 pub(super) struct Gate {
     port: u16,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -175,6 +187,7 @@ pub(super) fn pending(department: &str) -> Vec<ApprovalView> {
 pub(super) fn decide(id: &str, approve: bool) -> Result<(), String> {
     let gate = GATE.get().ok_or("files.approvalNotFound")?;
     let pending = gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(id).ok_or("files.approvalNotFound")?;
+    approval_event(&pending.view, if approve { "approval.approved" } else { "approval.rejected" }, if approve { "success" } else { "warning" });
     pending.reply.send(approve).map_err(|_| "files.approvalNotFound".to_owned())
 }
 
@@ -268,7 +281,7 @@ async fn ask_tool(gate: &Arc<Gate>, session: &Arc<Session>, path: String, reason
         created_at: now, expires_at: now + APPROVAL_TIMEOUT.as_millis() as u64, flow_id: session.flow.as_ref().map(|f| f.flow_id.clone()),
     };
     let (reply, answer) = oneshot::channel();
-    gate.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Pending { view, token: session.token.clone(), reply });
+    wait_for_user(gate, id.clone(), Pending { view, token: session.token.clone(), reply });
     let decision = tokio::time::timeout(APPROVAL_TIMEOUT, answer).await;
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     match decision { Ok(Ok(true)) => super::app_mcp::Decision::Approved, Ok(Ok(false)) | Ok(Err(_)) => super::app_mcp::Decision::Rejected, Err(_) => super::app_mcp::Decision::Expired }
@@ -443,7 +456,7 @@ async fn ask(gate: &Arc<Gate>, session: &Arc<Session>, op: Op, target: &Target, 
         created_at: now, expires_at: now + APPROVAL_TIMEOUT.as_millis() as u64, flow_id: session.flow.as_ref().map(|f| f.flow_id.clone()),
     };
     let (reply, answer) = oneshot::channel();
-    gate.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Pending { view, token: session.token.clone(), reply });
+    wait_for_user(gate, id.clone(), Pending { view, token: session.token.clone(), reply });
     let decision = tokio::time::timeout(APPROVAL_TIMEOUT, answer).await;
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     match decision { Ok(Ok(true)) => Approval::Approved, Ok(Ok(false)) | Ok(Err(_)) => Approval::Rejected, Err(_) => Approval::Expired }
@@ -507,7 +520,7 @@ pub(super) async fn request_approval(gate: &Arc<Gate>, session: &Arc<Session>, a
         created_at: now, expires_at: now + APPROVAL_TIMEOUT.as_millis() as u64, flow_id: session.flow.as_ref().map(|f| f.flow_id.clone()),
     };
     let (reply, answer) = oneshot::channel();
-    gate.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Pending { view, token: session.token.clone(), reply });
+    wait_for_user(gate, id.clone(), Pending { view, token: session.token.clone(), reply });
     let decision = tokio::time::timeout(APPROVAL_TIMEOUT, answer).await;
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     let approval = match decision { Ok(Ok(true)) => Approval::Approved, Ok(Ok(false)) | Ok(Err(_)) => Approval::Rejected, Err(_) => Approval::Expired };

@@ -61,6 +61,11 @@ fn spawn_driver(flow: String) {
 
 enum StepEnd { Done(String), Failed(String), Stopped }
 
+/// Output log of the bottom panel: which step of which department's flow is working or ended.
+fn report_step(flow: &Flow, step: &flow_store::Step, kind: &str, level: &'static str, detail: impl AsRef<str>) {
+    agent_output::push(agent_output::Event::new("flow", kind, level).department(flow.department_id.clone()).agent(step.agent_id.clone(), step.agent_name.clone()).detail(detail));
+}
+
 async fn drive(flow_id: &str, ctl: &Control) -> io::Result<()> {
     // A stale command from before this driver must not act on the first step.
     let _ = ctl.take();
@@ -69,12 +74,15 @@ async fn drive(flow_id: &str, ctl: &Control) -> io::Result<()> {
         if flow.status != "running" { return Ok(()); }
         let Some(step) = flow.steps.iter().find(|s| s.status == "pending").cloned() else {
             flow_store::finish_in(&flow_store::db()?, flow_id)?;
+            agent_output::push(agent_output::Event::new("flow", "flow.finished", "success").department(flow.department_id.clone()).detail(flow.steps.len().to_string()));
             return Ok(());
         };
+        let total = flow.steps.len();
+        report_step(&flow, &step, "flow.stepStarted", "info", format!("{}/{total}", step.position));
         match run_step(&flow, step.position, ctl).await {
-            StepEnd::Done(text) => flow_store::step_done_in(&mut flow_store::db()?, flow_id, step.position, &text)?,
-            StepEnd::Failed(error) => { flow_store::step_failed_in(&flow_store::db()?, flow_id, step.position, &error)?; return Ok(()); }
-            StepEnd::Stopped => { flow_store::stop_in(&flow_store::db()?, flow_id)?; return Ok(()); }
+            StepEnd::Done(text) => { flow_store::step_done_in(&mut flow_store::db()?, flow_id, step.position, &text)?; report_step(&flow, &step, "flow.stepDone", "success", format!("{}/{total}", step.position)); }
+            StepEnd::Failed(error) => { flow_store::step_failed_in(&flow_store::db()?, flow_id, step.position, &error)?; report_step(&flow, &step, "flow.stepFailed", "error", error); return Ok(()); }
+            StepEnd::Stopped => { flow_store::stop_in(&flow_store::db()?, flow_id)?; report_step(&flow, &step, "flow.stopped", "warning", format!("{}/{total}", step.position)); return Ok(()); }
         }
     }
 }
@@ -361,6 +369,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                     return Ok(json!({"flow": view(blocking_store(move || flow_store::load(&id)).await?)}));
                 }
             }
+            agent_output::push(agent_output::Event::new("flow", "flow.started", "info").department(flow.department_id.clone()).detail(flow.steps.len().to_string()));
             spawn_driver(flow.id.clone());
             Ok(json!({"flow": view(flow)}))
         }

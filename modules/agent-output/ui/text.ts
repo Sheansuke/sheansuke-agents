@@ -1,0 +1,96 @@
+import type {Language} from "../../../web/types";
+import type {OutputEntry} from "./api";
+
+type Words={
+  who:(e:OutputEntry)=>string;
+  ops:Record<string,string>;outcomes:Record<string,string>;
+  kinds:Record<string,(e:OutputEntry,who:string)=>string>;
+  file:(who:string,op:string,detail:string,outcome:string)=>string;
+  mcp:(who:string,detail:string,outcome:string)=>string;
+  ask:(who:string,detail:string,outcome:string)=>string;
+  requested:(who:string,op:string,detail:string)=>string;
+  approved:(op:string,detail:string)=>string;rejected:(op:string,detail:string)=>string;
+  fallback:(e:OutputEntry)=>string;
+};
+const en:Words={
+  who:e=>e.agentName||e.agentId||"An agent",
+  ops:{list:"listed",read:"read",find:"searched",write:"wrote",edit:"edited",createFolder:"created the folder",move:"moved",delete:"deleted",restore:"restored",agentDelete:"deleted the agent",agentRestore:"restored the agent",mcp:"MCP call",ask:"request"},
+  outcomes:{done:"",failed:" (failed)",rejected:" (rejected)",expired:" (no answer in time)"},
+  kinds:{
+    "chat.simulated":(_,w)=>`${w} replied in simulation`,
+    "chat.started":(e,w)=>`${w} is replying${e.detail?` (${e.detail})`:""}`,
+    "chat.done":(_,w)=>`${w} replied`,
+    "chat.failed":(e,w)=>`${w}'s reply failed${e.detail?`: ${e.detail}`:""}`,
+    "flow.started":e=>`Flow started (${e.detail??"?"} ${e.detail==="1"?"step":"steps"})`,
+    "flow.stepStarted":(e,w)=>`${w} is working on step ${e.detail??""}`,
+    "flow.stepDone":(e,w)=>`${w} finished step ${e.detail??""}`,
+    "flow.stepFailed":(e,w)=>`${w}'s step failed${e.detail?`: ${e.detail}`:""}`,
+    "flow.stopped":e=>`Flow stopped at step ${e.detail??""}`,
+    "flow.finished":()=>"Flow finished",
+  },
+  file:(w,op,d,o)=>`${w} ${op} ${d}${o}`,
+  mcp:(w,d,o)=>`${w} called ${d}${o}`,
+  ask:(w,d,o)=>`${w} asked for approval: ${d}${o}`,
+  requested:(w,op,d)=>`${w} is waiting for your approval: ${op} ${d}`,
+  approved:(op,d)=>`You approved: ${op} ${d}`,rejected:(op,d)=>`You rejected: ${op} ${d}`,
+  fallback:e=>`${e.kind}${e.detail?` · ${e.detail}`:""}`,
+};
+const es:Words={
+  who:e=>e.agentName||e.agentId||"Un agente",
+  ops:{list:"listó",read:"leyó",find:"buscó en",write:"escribió",edit:"editó",createFolder:"creó la carpeta",move:"movió",delete:"eliminó",restore:"restauró",agentDelete:"eliminó el agente",agentRestore:"restauró el agente",mcp:"llamada MCP",ask:"petición"},
+  outcomes:{done:"",failed:" (falló)",rejected:" (rechazado)",expired:" (sin respuesta a tiempo)"},
+  kinds:{
+    "chat.simulated":(_,w)=>`${w} respondió en simulación`,
+    "chat.started":(e,w)=>`${w} está respondiendo${e.detail?` (${e.detail})`:""}`,
+    "chat.done":(_,w)=>`${w} respondió`,
+    "chat.failed":(e,w)=>`Falló la respuesta de ${w}${e.detail?`: ${e.detail}`:""}`,
+    "flow.started":e=>`Flujo iniciado (${e.detail??"?"} ${e.detail==="1"?"paso":"pasos"})`,
+    "flow.stepStarted":(e,w)=>`${w} trabaja en el paso ${e.detail??""}`,
+    "flow.stepDone":(e,w)=>`${w} terminó el paso ${e.detail??""}`,
+    "flow.stepFailed":(e,w)=>`Falló el paso de ${w}${e.detail?`: ${e.detail}`:""}`,
+    "flow.stopped":e=>`Flujo detenido en el paso ${e.detail??""}`,
+    "flow.finished":()=>"Flujo terminado",
+  },
+  file:(w,op,d,o)=>`${w} ${op} ${d}${o}`,
+  mcp:(w,d,o)=>`${w} llamó a ${d}${o}`,
+  ask:(w,d,o)=>`${w} pidió aprobación: ${d}${o}`,
+  requested:(w,op,d)=>`${w} espera tu aprobación: ${op} ${d}`,
+  approved:(op,d)=>`Aprobaste: ${op} ${d}`,rejected:(op,d)=>`Rechazaste: ${op} ${d}`,
+  fallback:e=>`${e.kind}${e.detail?` · ${e.detail}`:""}`,
+};
+const words=(language:Language)=>language==="es"?es:en;
+
+/** The entry as a sentence in the UI language (the engine only sends codes and names). */
+export function describe(entry:OutputEntry,language:Language):string{
+  const w=words(language),who=w.who(entry),detail=entry.detail??"";
+  const known=w.kinds[entry.kind];
+  if(known)return known(entry,who);
+  const [source,a,b]=entry.kind.split(".");
+  if(source==="approval"&&(a==="requested"||a==="approved"||a==="rejected")){
+    const op=w.ops[b]??b??"";
+    if(a==="requested")return w.requested(who,op,detail);
+    return a==="approved"?w.approved(op,detail):w.rejected(op,detail);
+  }
+  if(b!==undefined&&(source==="file"||source==="mcp"||source==="approval"||source==="agents")){
+    const outcome=w.outcomes[b]??"";
+    if(a==="mcp")return w.mcp(who,detail,outcome);
+    if(a==="ask")return w.ask(who,detail,outcome);
+    if(a==="agentDelete"||a==="agentRestore")return `${w.ops[a]} ${detail}${outcome}`;
+    return w.file(who,w.ops[a]??a,detail,outcome);
+  }
+  return w.fallback(entry);
+}
+
+const ui={
+  en:{title:"Output",empty:"Nothing yet. What the agents do (replies, flow steps, files, MCP calls, approvals) appears here while the app is open.",
+    scope:"Show",thisDepartment:"This department",allDepartments:"All departments",clear:"Clear",follow:"Follow new entries",
+    dropped:"Older entries were dropped: only the newest 2000 are kept.",unavailable:"The activity log is not available right now.",
+    sources:{chat:"Chat",flow:"Flow",file:"Files",mcp:"MCP",approval:"Approval",agents:"Agents"} as Record<string,string>,
+    levels:{info:"Info",success:"Done",warning:"Attention",error:"Error"} as Record<string,string>,newEntries:(n:number)=>`${n} new`},
+  es:{title:"Output",empty:"Aún no hay nada. Lo que hacen los agentes (respuestas, pasos de flujos, archivos, llamadas MCP, aprobaciones) aparece aquí mientras la app está abierta.",
+    scope:"Mostrar",thisDepartment:"Este departamento",allDepartments:"Todos los departamentos",clear:"Limpiar",follow:"Seguir las nuevas entradas",
+    dropped:"Se descartaron entradas antiguas: solo se guardan las 2000 más recientes.",unavailable:"El registro de actividad no está disponible ahora.",
+    sources:{chat:"Chat",flow:"Flujo",file:"Archivos",mcp:"MCP",approval:"Aprobación",agents:"Agentes"} as Record<string,string>,
+    levels:{info:"Info",success:"Hecho",warning:"Atención",error:"Error"} as Record<string,string>,newEntries:(n:number)=>`${n} nuevas`},
+};
+export const outputText=(language:Language)=>ui[language];

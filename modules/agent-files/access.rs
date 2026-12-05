@@ -577,7 +577,19 @@ pub(super) struct LogEntry {
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
+/// Every logged operation also appears in the bottom panel's Output log (in memory, without contents).
+fn report(entry: &LogEntry) {
+    let op = serde_json::to_value(entry.op).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let outcome = serde_json::to_value(entry.outcome).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let source = match entry.op { Op::Mcp => "mcp", Op::Ask => "approval", Op::AgentDelete | Op::AgentRestore => "agents", _ => "file" };
+    let level = match entry.outcome { Outcome::Done => if entry.op.writes() { "success" } else { "info" }, Outcome::Failed => "error", Outcome::Rejected | Outcome::Expired => "warning" };
+    let agent = if entry.agent_id == "user" { (String::new(), String::new()) } else { (entry.agent_id.clone(), entry.agent_name.clone()) };
+    let detail = match &entry.to { Some(to) => format!("{} → {to}", entry.path), None => entry.path.clone() };
+    super::agent_output::push(super::agent_output::Event::new(source, format!("{source}.{op}.{outcome}"), level).department(entry.department_id.clone()).agent(agent.0, agent.1).detail(detail));
+}
+
 pub(super) fn append_log(scope: &Scope, entry: &LogEntry) {
+    report(entry);
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let result = (|| -> io::Result<()> {
         if let Some(parent) = scope.log_file.parent() { fs::create_dir_all(parent)?; }
@@ -591,6 +603,7 @@ pub(super) fn append_log(scope: &Scope, entry: &LogEntry) {
 
 /// Same as append_log, for callers without a Scope (agent deletion, phase E).
 pub(super) fn append_log_file(file: &Path, entry: &LogEntry) {
+    report(entry);
     match serde_json::to_string(entry) { Ok(line) => append_log_line(file, &line), Err(e) => eprintln!("[sheansuke] No se pudo escribir el registro: {e}") }
 }
 /// Appends one JSON line to a log file (same lock and rotation as the file activity log).

@@ -28,7 +28,11 @@ pub(super) async fn direct_chat(app: &App, mut body: ChatRequest) -> Api<ChatRep
     }
     let attachments = reference_attachments(&agent, &body.references).await?;
     let profile = AgentProfile::of(&agent);
+    // Output log of the bottom panel: that the agent works and how it ended, never what was said.
+    let report = |kind: &str, level: &'static str, detail: &str| agent_output::push(agent_output::Event::new("chat", kind, level)
+        .department(agent.department_id.clone().unwrap_or_default()).agent(agent.id.clone(), agent.name.clone()).detail(detail));
     if matches!(body.mode, Mode::Simulated) {
+        report("chat.simulated", "info", provider);
         let folders = match agent.department_id.clone() { Some(d) => tokio::task::spawn_blocking(move || chat_refs::department_roots(&d).map(|r| r.len()).unwrap_or(0)).await.unwrap_or(0), None => 0 };
         return Ok(ChatReply { text: format!("{}{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language), fitted.summary(body.language)), usage: Some(TokenUsage { input_tokens: Some(0), output_tokens: Some(0), ..Default::default() }) });
     }
@@ -49,7 +53,10 @@ pub(super) async fn direct_chat(app: &App, mut body: ChatRequest) -> Api<ChatRep
     let conversation = serde_json::to_string(&body.turns.iter().enumerate().map(|(i, turn)| if i == last && !attachments.is_empty() { json!({"role":turn.role,"text":turn.text,"references":attachments}) } else { json!({"role":turn.role,"text":turn.text}) }).collect::<Vec<_>>()).map_err(|_| disk())?;
     let prompt = |files: bool| chat_prompt(&conversation, files);
     let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), flow: None };
-    agent_turn(&turn, &prompt).await.map(|(text, usage)| ChatReply { text, usage }).map_err(|message| failure(StatusCode::BAD_GATEWAY, message))
+    report("chat.started", "info", provider);
+    let result = agent_turn(&turn, &prompt).await;
+    match &result { Ok(_) => report("chat.done", "success", provider), Err(message) => report("chat.failed", "error", message) }
+    result.map(|(text, usage)| ChatReply { text, usage }).map_err(|message| failure(StatusCode::BAD_GATEWAY, message))
 }
 
 /// Longest new user message, in bytes (the composer and the flow requests use the same limit).
