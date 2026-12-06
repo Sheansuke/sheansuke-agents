@@ -2,10 +2,12 @@
  * notifications show so a department can report its progress and its end while the user works in another one.
  * Tests: node --experimental-strip-types --test modules/agent-flow/ui/departments.test.ts */
 
-export type FlowBriefStep={position:number;agentId:string;agentName:string;status:string;error:string|null};
+export type FlowBriefStep={position:number;stage?:number;agentId:string;agentName:string;status:string;error:string|null;summary?:string|null};
 /** A department's latest flow, without the request text or full results (GET /api/flows/summary). */
 export type FlowBrief={id:string;status:"running"|"failed"|"interrupted"|"done"|"stopped";mode:"simulated"|"live";error:string|null;revision:number;updatedAt:string;
-  total:number;done:number;current:FlowBriefStep|null;failed:FlowBriefStep|null;delivery:{position:number;agentName:string;excerpt:string;cut:boolean}|null};
+  total:number;done:number;
+  /** Number of stages, and every step working now (several in a parallel stage). */
+  stages?:number;working?:FlowBriefStep[];current:FlowBriefStep|null;failed:FlowBriefStep|null;delivery:{position:number;agentName:string;excerpt:string;cut:boolean}|null};
 export type SummaryApproval={id:string;agentId:string;agentName:string;op:string;path:string;flowId?:string|null};
 export type DepartmentSummary={departmentId:string;flow:FlowBrief|null;approvals:SummaryApproval[]};
 

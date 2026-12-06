@@ -31,8 +31,10 @@ pub(super) async fn child(
 }
 
 /// Limits of one CLI run. Turns with file tools may wait for the user's approvals, so they get more time and room.
-pub(super) struct ChildOptions { pub(super) timeout: Duration, pub(super) limit: usize, pub(super) env: Vec<(String, String)> }
-impl Default for ChildOptions { fn default() -> Self { Self { timeout: Duration::from_secs(90), limit: LIMIT, env: Vec::new() } } }
+pub(super) struct ChildOptions { pub(super) timeout: Duration, pub(super) limit: usize, pub(super) env: Vec<(String, String)>,
+    /// Report the run's live activity (each output line, and silences) in the Output log for this agent.
+    pub(super) watch: Option<agent_activity::Watch> }
+impl Default for ChildOptions { fn default() -> Self { Self { timeout: Duration::from_secs(90), limit: LIMIT, env: Vec::new(), watch: None } } }
 impl ChildOptions {
     /// A turn with the app's file tools: up to 30 minutes and 8 MB of output (stream-json carries every tool result).
     /// CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS (found in phase C.3): Claude Code 2.1.x moves an MCP call still running after
@@ -40,8 +42,9 @@ impl ChildOptions {
     /// (file tools and app MCPs). Raised to the same limit as the tool timeout. Codex ignores both variables.
     pub(super) fn with_files() -> Self {
         let ms = (file_gate::TOOL_TIMEOUT_SECS * 1000).to_string();
-        Self { timeout: Duration::from_secs(30 * 60), limit: 8 * 1024 * 1024, env: vec![("MCP_TOOL_TIMEOUT".into(), ms.clone()), ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".into(), ms)] }
+        Self { timeout: Duration::from_secs(30 * 60), limit: 8 * 1024 * 1024, env: vec![("MCP_TOOL_TIMEOUT".into(), ms.clone()), ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS".into(), ms)], watch: None }
     }
+    pub(super) fn watched(mut self, watch: Option<agent_activity::Watch>) -> Self { self.watch = watch; self }
 }
 
 pub(super) async fn child_with(
@@ -59,11 +62,9 @@ pub(super) async fn child_with(
     c.args(args)
         .current_dir(cwd)
         .kill_on_drop(true)
-        .stderr(if status_on_stderr {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        // stderr is always read: for `codex login status` it is the answer; otherwise its last lines go with an error
+        // so a failed run says why (before, every failure was the same generic text).
+        .stderr(Stdio::piped())
         .stdout(if status_on_stderr {
             Stdio::null()
         } else {
@@ -79,6 +80,17 @@ pub(super) async fn child_with(
     let mut c = c
         .spawn()
         .map_err(|_| format!("No pude iniciar {name}. Comprueba la instalación y el PATH."))?;
+    // Drained in the background (a full pipe would block the CLI); only the tail is kept.
+    let stderr_tail = if status_on_stderr { None } else { c.stderr.take().map(|mut pipe| tokio::spawn(async move {
+        let mut tail: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = pipe.read(&mut buf).await {
+            if n == 0 { break; }
+            tail.extend_from_slice(&buf[..n]);
+            if tail.len() > 2 * STDERR_TAIL { tail.drain(..tail.len() - STDERR_TAIL); }
+        }
+        tail
+    })) };
     let result = tokio::time::timeout(options.timeout, async {
         if let Some(s) = input {
             let mut writer = c.stdin.take().ok_or_else(|| io::Error::other("stdin"))?;
@@ -92,6 +104,18 @@ pub(super) async fn child_with(
                 .take(limit as u64 + 1)
                 .read_to_end(&mut data)
                 .await?;
+        } else if let Some(watch) = &options.watch {
+            // Line by line, so each event reaches the Output log while the run goes on.
+            use tokio::io::AsyncBufReadExt;
+            let tracker = agent_activity::Tracker::start(watch.clone(), name);
+            let mut reader = tokio::io::BufReader::new(c.stdout.take().ok_or_else(|| io::Error::other("stdout"))?.take(limit as u64 + 1));
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if reader.read_until(b'\n', &mut line).await? == 0 { break; }
+                data.extend_from_slice(&line);
+                tracker.line(&line);
+            }
         } else {
             c.stdout
                 .take()
@@ -110,16 +134,46 @@ pub(super) async fn child_with(
         ))
     })
     .await;
+    if result.is_err() { let _ = c.start_kill(); }
+    let detail = match stderr_tail {
+        Some(task) if !matches!(result, Ok(Ok((true, _)))) => {
+            // A process the CLI started can keep the pipe open: wait briefly, then stop reading.
+            let abort = task.abort_handle();
+            let tail = tokio::time::timeout(Duration::from_secs(2), task).await.ok().and_then(Result::ok);
+            abort.abort();
+            tail.map(|t| stderr_detail(&t)).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
     match result {
         Ok(Ok((true, data))) => Ok(data),
         Ok(Ok((false, _))) => Err(format!(
-            "{name} terminó con un error. Revisa el modelo solicitado, inicio de sesión, red y cupo en su cliente oficial."
+            "{name} terminó con un error. Revisa el modelo solicitado, inicio de sesión, red y cupo en su cliente oficial.{detail}"
         )),
-        Ok(Err(_)) => Err(format!("No pude leer una respuesta válida de {name}.")),
+        Ok(Err(_)) => Err(format!("No pude leer una respuesta válida de {name}.{detail}")),
         Err(_) => Err(format!(
-            "{name} no respondió antes del límite de {} segundos.", options.timeout.as_secs()
+            "{name} no respondió antes del límite de {} segundos.{detail}", options.timeout.as_secs()
         )),
     }
+}
+
+/// Bytes of a CLI's stderr kept for an error message.
+const STDERR_TAIL: usize = 2048;
+
+/// The last lines of a CLI's stderr, as one short note for an error (empty when it wrote nothing). Lines that look
+/// like they carry a credential are left out.
+pub(super) fn stderr_detail(tail: &[u8]) -> String {
+    let text = String::from_utf8_lossy(tail);
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).filter(|l| {
+        let low = l.to_ascii_lowercase();
+        !["token", "api_key", "apikey", "authorization", "bearer", "secret", "password"].iter().any(|k| low.contains(k))
+    }).collect();
+    let mut kept: Vec<&str> = lines.iter().rev().take(6).copied().collect();
+    kept.reverse();
+    let joined = kept.join(" | ");
+    if joined.is_empty() { return String::new(); }
+    let cut: String = joined.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
+    format!(" Detalle del CLI: {cut}")
 }
 pub(super) fn output_text(s: &str) -> Result<String, String> {
     if s.trim().is_empty() || s.len() > 16_384 {
@@ -228,6 +282,12 @@ pub(super) fn codex_exec_args(model: Option<&str>, effort: Option<&str>, profile
             "--disable", "shell_tool", "--disable", "unified_exec",
             "--disable", "apps", "--disable", "computer_use", "--disable", "browser_use",
             "--disable", "view_image", "--disable", "multi_agent",
+            // `--disable multi_agent` is deprecated and no longer removes the sub-agent tools and prompts (~2.5k
+            // tokens per turn, codex-cli 0.172); this setting does.
+            "-c", "agents.enabled=false",
+            // The turn folder lives under the app's root: without this, Codex would send the AGENTS.md of the folders
+            // above it (the app's own project instructions in development) to every agent.
+            "-c", "project_doc_max_bytes=0",
             "--ephemeral",
             "--skip-git-repo-check",
             "-s",
@@ -279,32 +339,76 @@ pub(super) fn codex_file_args(url: &str) -> Vec<String> {
 }
 
 /// Same, with the app's MCP servers of the turn (phase C.3), served by the app under the file tools URL.
-pub(super) async fn codex_reply_tools(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String]) -> Result<(String, Option<TokenUsage>), String> {
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn codex_reply_tools(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>) -> Result<(String, Option<TokenUsage>), String> {
+    codex_reply_thread(cwd, prompt, model, effort, profile, files, servers, watch, CodexThread::Ephemeral).await.map(|r| (r.text, r.usage))
+}
+
+/// How a Codex turn relates to a saved Codex session (the chat sessions of agents_chat::codex_sessions).
+#[derive(Clone, Copy)]
+pub(super) enum CodexThread<'a> {
+    /// Nothing is kept (flows, isolated turns): `--ephemeral`.
+    Ephemeral,
+    /// Starts a session that later turns can resume.
+    New,
+    /// Continues this saved session: same prefix, so the provider's prompt cache applies.
+    Resume(&'a str),
+}
+/// A Codex reply. On a resumed session `usage` is Codex's total for the whole session, not for this turn.
+pub(super) struct CodexReply { pub(super) text: String, pub(super) usage: Option<TokenUsage>, pub(super) thread_id: Option<String> }
+
+/// Whether a failed resume never reached the model (the saved session is gone), so a fresh turn can replace it.
+pub(super) fn codex_session_missing(error: &str) -> bool { error.contains("no rollout found") || error.contains("thread/resume failed") }
+
+/// The extra settings of every app Codex turn that depend on the Codex provider setting: without the personal
+/// config the user's skills catalog is left out (the agent's own skills travel in developer_instructions).
+fn codex_profile_args(personal: bool) -> Vec<String> {
+    if personal { Vec::new() } else { vec!["-c".into(), "skills.include_instructions=false".into()] }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, thread: CodexThread<'_>) -> Result<CodexReply, String> {
     let mut args = codex_exec_args(model, effort, profile)?;
+    let at = args.iter().position(|a| a == "exec").map_or(0, |i| i + 1);
+    let personal = codex_home::personal_config();
+    let mut extra = codex_profile_args(personal);
     if let Some(url) = files {
-        let at = args.iter().position(|a| a == "exec").map_or(0, |i| i + 1);
-        let mut extra = codex_file_args(url);
+        extra.extend(codex_file_args(url));
         extra.extend(app_mcp::codex_args(url, servers, file_gate::TOOL_TIMEOUT_SECS));
-        args.splice(at..at, extra);
     }
-    let options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() };
-    let status = child("codex", &["login", "status"], cwd, None).await?;
+    args.splice(at..at, extra);
+    if !matches!(thread, CodexThread::Ephemeral) { args.retain(|a| a != "--ephemeral"); }
+    if let CodexThread::Resume(id) = thread {
+        // `codex exec [options] resume <id> -`: the options stay the same as the first turn's, so the prefix matches.
+        let last = args.len() - 1;
+        args.splice(last..last, ["resume".to_owned(), id.to_owned()]);
+    }
+    let home = codex_home::prepare(personal)?;
+    let env: Vec<(String, String)> = home.iter().map(|h| ("CODEX_HOME".to_owned(), h.to_string_lossy().into_owned())).collect();
+    let mut options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
+    options.env.extend(env.iter().cloned());
+    let status = child_with("codex", &["login", "status"], cwd, None, &ChildOptions { env, ..ChildOptions::default() }).await;
+    let status = match status { Ok(s) => s, Err(e) => { codex_home::after_run(home.as_deref()); return Err(e); } };
     if !status.contains("Logged in using ChatGPT") {
+        codex_home::after_run(home.as_deref());
         return Err(
             "Codex no confirmó una sesión de ChatGPT. No usé una API como alternativa.".into(),
         );
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = child_with("codex", &args, cwd, Some(prompt), &options)
-    .await?;
+    let result = child_with("codex", &args, cwd, Some(prompt), &options).await;
+    codex_home::after_run(home.as_deref());
+    let result = result?;
     let mut completed = false;
     let mut message = None;
     let mut usage = None;
+    let mut thread_id = None;
     for line in result.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         match v["type"].as_str() {
+            Some("thread.started") => thread_id = v["thread_id"].as_str().map(str::to_owned),
             Some("turn.completed") => { completed = true; usage = token_usage(&v, "codex"); },
             Some("item.completed") if v["item"]["type"] == "agent_message" => {
                 message = v["item"]["text"].as_str().map(str::to_owned)
@@ -315,7 +419,7 @@ pub(super) async fn codex_reply_tools(cwd: &Path, prompt: &str, model: Option<&s
     if !completed {
         return Err("Codex no confirmó que terminó la ejecución.".into());
     }
-    output_text(message.as_deref().unwrap_or_default()).map(|text| (text, usage))
+    output_text(message.as_deref().unwrap_or_default()).map(|text| CodexReply { text, usage, thread_id })
 }
 pub(super) async fn check_claude_auth(cwd: &Path) -> Result<(), String> {
     let auth = child("claude", &["auth", "status", "--json"], cwd, None).await?;
@@ -515,5 +619,44 @@ mod usage_probe_tests {
                 Err(_) => println!("{agent}: usage unavailable"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stderr_tests {
+    use super::stderr_detail;
+    #[test]
+    fn errors_carry_the_last_stderr_lines_without_credentials() {
+        assert_eq!(stderr_detail(b""), "");
+        assert_eq!(stderr_detail(b"\n  \n"), "");
+        let text = (1..=10).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n") + "\nAuthorization: Bearer abc\nerror: model not found\n";
+        let d = stderr_detail(text.as_bytes());
+        assert!(d.starts_with(" Detalle del CLI: "));
+        assert!(d.ends_with("error: model not found") && d.contains("line 10") && !d.contains("line 4"), "{d}");
+        assert!(!d.contains("Bearer"), "credential lines are dropped");
+        assert!(stderr_detail("x".repeat(5000).as_bytes()).chars().count() < 640, "kept short");
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_run_says_what_the_cli_wrote_on_stderr() {
+        let dir = std::env::temp_dir();
+        let err = super::child("sh", &["-c", "echo working; echo 'error: unknown model' >&2; exit 3"], &dir, None).await.unwrap_err();
+        assert!(err.contains("terminó con un error") && err.ends_with("Detalle del CLI: error: unknown model"), "{err}");
+        let ok = super::child("sh", &["-c", "echo hi; echo noise >&2"], &dir, None).await.unwrap();
+        assert_eq!(ok.trim(), "hi");
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_watched_run_shows_its_events_in_the_output_log_while_it_runs() {
+        let tag = uuid::Uuid::new_v4().to_string();
+        let before = super::agent_output::since(0, None).last;
+        let watch = super::agent_activity::Watch { department: "dep-watch".into(), agent_id: tag.clone(), agent_name: "yon".into() };
+        let options = super::ChildOptions::default().watched(Some(watch));
+        // Any CLI other than codex is read as Claude stream-json.
+        let script = r#"echo '{"type":"system","subtype":"init"}'; echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__files__read","input":{"path":"a.md"}}]}}'; printf '{"type":"turn.completed"}'"#;
+        let out = super::child_with("sh", &["-c", script], &std::env::temp_dir(), None, &options).await.unwrap();
+        assert!(out.ends_with("{\"type\":\"turn.completed\"}"), "the whole output is still returned: {out}");
+        let kinds: Vec<String> = super::agent_output::since(before, Some("dep-watch")).entries.into_iter().filter(|e| e.agent_id.as_deref() == Some(tag.as_str())).map(|e| format!("{}={}", e.kind, e.detail.unwrap_or_default())).collect();
+        assert_eq!(kinds, vec!["activity.started=".to_owned(), "activity.tool=read · a.md".to_owned()]);
     }
 }

@@ -4,7 +4,7 @@ import type {UIStrings} from "../../../web/i18n";
 import {localizeMessage} from "../../../web/i18n";
 import * as transport from "../../../web/transport";
 import {ChatMarkdown} from "./ChatMarkdown";
-import {parseChat,findMentions,selectedPrefix as getSelectedPrefix,mentionAtCaret,insertMention,tokenize,withQuote,splitQuote,ERROR_LENGTH,findReferences,MAX_REFERENCES,ERROR_REFS_MANY,type Quote,type Segment} from "./composer";
+import {parseChat,findMentions,selectedPrefix as getSelectedPrefix,mentionAtCaret,insertMention,agentHandle,tokenize,withQuote,splitQuote,ERROR_LENGTH,findReferences,MAX_REFERENCES,ERROR_REFS_MANY,type Quote,type Segment} from "./composer";
 import {useReferences,ReferenceList,ReferenceNotes,ReferenceChip,referenceError} from "./References";
 type ChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;model?:string;effort?:string;role:"user"|"assistant";text:string;failed?:boolean;usage?:TokenUsage|null;elapsedMs?:number;
   /** Messages of an ordered flow (phase D.1): the user's request (no step) and each agent's result (its step). */
@@ -83,23 +83,23 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   const [quote,setQuote]=useState<Quote|null>(null);
   function quoteMessage(next:Quote){setQuote(next);input.current?.focus()}
   // Inserts "@name " where the "@" being typed is (or at the caret); on an empty box it also offers the model picker, as before.
-  function address(agent:AgentId){const next=insertMention(draft,Math.min(caret,draft.length),agentNames[agent]);setDraft(next.draft);setSelectedModel(null);setEffortPicker(false);setModelPicker(next.draft===`@${agentNames[agent]} `);setChoice(0);setMenu(null);placeCaret(next.caret)}
-  function selectModel(agent:AgentId,model:string){setDraft(`@${agentNames[agent]} @${model} `);setSelectedModel({agent,id:model});setModelPicker(false);setEffortPicker(true);setChoice(0);input.current?.focus()}
-  function selectEffort(agent:AgentId,model:string,effort:string){setDraft(`@${agentNames[agent]} @${model} @${effort} `);setSelectedModel({agent,id:model,effort});setEffortPicker(false);input.current?.focus()}
+  function address(agent:AgentId){const next=insertMention(draft,Math.min(caret,draft.length),agentNames[agent]);setDraft(next.draft);setSelectedModel(null);setEffortPicker(false);setModelPicker(next.draft===`@${agentHandle(agentNames[agent])} `);setChoice(0);setMenu(null);placeCaret(next.caret)}
+  function selectModel(agent:AgentId,model:string){setDraft(`@${agentHandle(agentNames[agent])} @${model} `);setSelectedModel({agent,id:model});setModelPicker(false);setEffortPicker(true);setChoice(0);input.current?.focus()}
+  function selectEffort(agent:AgentId,model:string,effort:string){setDraft(`@${agentHandle(agentNames[agent])} @${model} @${effort} `);setSelectedModel({agent,id:model,effort});setEffortPicker(false);input.current?.focus()}
   // "#" references: suggestions at the caret and existence checks (draft + visible history of this chat).
   const refs=useReferences(departmentId,draft,caret,messages.filter(m=>m.thread===activeChats[thread]&&m.role==="user"&&!m.failed).map(m=>splitQuote(m.text)?.body??m.text));
   function pickReference(entry:transport.ReferenceEntry,open:boolean){const next=refs.choose(entry,open);setDraft(next.draft);refs.setChoice(0);placeCaret(next.caret)}
   const mention=selectedModel?null:mentionAtCaret(draft,Math.min(caret,draft.length));
-  const suggestions=thread==="general"&&mention?agents.filter(x=>agentNames[x].toLowerCase().startsWith(mention.query.toLowerCase())):[];
-  const targetName=draft.match(/^@([a-z0-9_]{1,24}) /i)?.[1];
-  const targeted=thread==="general"?(targetName?agents.find(id=>agentNames[id].toLowerCase()===targetName.toLowerCase()):undefined):(targetName?(agentNames[thread]??"").toLowerCase()===targetName.toLowerCase()?thread:undefined:thread);
-  const modelQuery=draft.match(/^@([a-z0-9_]{1,24}) @([a-z0-9_.\[\]-]*)$/i)?.[2]?.toLowerCase()??"";
+  const suggestions=thread==="general"&&mention?agents.filter(x=>agentHandle(agentNames[x]).startsWith(mention.query.toLowerCase())||agentNames[x].toLowerCase().startsWith(mention.query.toLowerCase())):[];
+  const targetName=draft.match(/^@([\p{L}\p{N}_-]{1,24}) /iu)?.[1]?.toLowerCase();
+  const targeted=thread==="general"?(targetName?agents.find(id=>agentHandle(agentNames[id])===targetName):undefined):(targetName?agentHandle(agentNames[thread]??"")===targetName?thread:undefined:thread);
+  const modelQuery=draft.match(/^@([\p{L}\p{N}_-]{1,24}) @([a-z0-9_.\[\]-]*)$/iu)?.[2]?.toLowerCase()??"";
   const activeModels=modelPicker&&targeted&&agents.includes(targeted)?catalog[targeted].filter(m=>m.id.toLowerCase().startsWith(modelQuery)||m.label.toLowerCase().startsWith(modelQuery)):[];
   const selectedPrefix=getSelectedPrefix(draft,selectedModel,agentNames);
-  const modelPrefix=selectedModel&&selectedPrefix?`@${agentNames[selectedModel.agent]} @${selectedModel.id} `:null;
-  const effortQuery=selectedModel?draft.slice(`@${agentNames[selectedModel.agent]} @${selectedModel.id} `.length).replace(/^@/,"").toLowerCase():"";
+  const modelPrefix=selectedModel&&selectedPrefix?`@${agentHandle(agentNames[selectedModel.agent])} @${selectedModel.id} `:null;
+  const effortQuery=selectedModel?draft.slice(`@${agentHandle(agentNames[selectedModel.agent])} @${selectedModel.id} `.length).replace(/^@/,"").toLowerCase():"";
   const activeEfforts=effortPicker&&selectedModel?(catalog[selectedModel.agent].find(m=>m.id===selectedModel.id)?.efforts??[]).filter(level=>level.startsWith(effortQuery)):[];
-  const mentionPrefix=targeted?draft.match(/^@[a-z0-9_]+(?=\s|$)/i)?.[0]??"":"";
+  const mentionPrefix=targeted?draft.match(/^@[\p{L}\p{N}_-]+(?=\s|$)/iu)?.[0]??"":"";
   // A message in the general chat without any @mention goes to the department's ordered flow (phase D.1).
   const flowBound=thread==="general"&&!!startFlow&&!selectedModel&&draft.trim()!==""&&(()=>{const found=findMentions(draft,agents,agentNames);return found.agents.length===0&&found.unknown.length===0})();
   async function sendToFlow(){
@@ -143,7 +143,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
       const userMessage={agent,agentName,thread:conversationId,mode:chatMode,model,effort,...turn};
       await transport.saveChatMessage(userMessage);
       setMessages(current=>[...current,userMessage]);setDraft("");setQuote(null);setCaret(0);setSelectedModel(null);setModelPicker(false);setEffortPicker(false);
-      const reply=await transport.chat(agent,chatMode,context,model,effort,language,references);
+      const reply=await transport.chat(agent,chatMode,context,model,effort,language,references,conversationId);
       const elapsedMs=performance.now()-started;
       const response={agent,agentName,thread:conversationId,mode:chatMode,model,effort,role:"assistant" as const,text:reply.text};
       await transport.saveChatMessage(response);
@@ -154,7 +154,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   }
   return {directEvent,flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,mentionPrefix,selectedPrefix,modelPrefix,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send};
 }
-export function AgentsChat({isDeletedAgent,agentProvider,composerHint,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
+export function AgentsChat({isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
   /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */
   isDeletedAgent?:(id:AgentId)=>boolean;
   /** Provider of an agent that is no longer in this department (moved or in the lobby); the id is shown otherwise. */
@@ -163,6 +163,8 @@ export function AgentsChat({isDeletedAgent,agentProvider,composerHint,messageFoo
   notices?:React.ReactNode;
   /** Discreet line under the composer (who a message without @mention goes to, phase D.1). */
   composerHint?:React.ReactNode;
+  /** Shown right above the composer in the general chat (flow mode tabs). */
+  composerTabs?:React.ReactNode;
   /** Extra content under a message (e.g. buttons to open the files an agent referenced). */
   messageFooter?:(m:ChatMessage)=>React.ReactNode}){
   const agents=departmentAgents.map(agent=>agent.id);
@@ -204,6 +206,7 @@ export function AgentsChat({isDeletedAgent,agentProvider,composerHint,messageFoo
         {notices}
         {problem&&<p role="alert" className="error">{localizeMessage(problem,language)}</p>}
         {chat.quote&&<div className="quote-bar" role="group" aria-label={language==="es"?`Citando a ${chat.quote.author}`:`Quoting ${chat.quote.author}`} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();chat.setQuote(null);input.current?.focus()}}}><svg className="quote-bar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg><strong>{chat.quote.author}</strong><span className="quote-bar-text" title={chat.quote.text}>{chat.quote.text.replace(/\s+/g," ")}</span><button type="button" className="quote-bar-close" aria-label={language==="es"?"Quitar cita":"Remove quote"} title={language==="es"?"Quitar cita (Esc)":"Remove quote (Esc)"} onClick={()=>{chat.setQuote(null);input.current?.focus()}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>}
+        {thread==="general"&&composerTabs}
         <div className="composer"><ReferenceList refs={refs} language={language} onPick={chat.pickReference}/>{suggestions.length>0&&<div className="suggestions" role="listbox" aria-label={t.availableList}>{suggestions.map((agent,i)=><button type="button" role="option" aria-selected={i===choice%suggestions.length} key={agent} onMouseDown={e=>e.preventDefault()} onClick={()=>address(agent)}><span className="suggestion-name">@{agentNames[agent]}</span>{(()=>{const info=departmentAgents.find(x=>x.id===agent);return info&&<small className={`suggestion-provider provider-${info.provider}`}>{PROVIDER_NAMES[info.provider]??info.provider}{info.defaultModel&&<span className="suggestion-model"> · {info.defaultModel}</span>}</small>})()}</button>)}</div>}
         {modelPicker&&targeted&&<div ref={picker} className="model-suggestions" role="listbox" aria-label={`${t.modelSetting}: ${agentNames[targeted]}`}><small>{t.messageModelHint}</small>{activeModels.map((model,i)=><button type="button" role="option" aria-selected={i===choice%Math.max(activeModels.length,1)} key={model.id} onMouseDown={e=>e.preventDefault()} onClick={()=>selectModel(targeted,model.id)}>{model.label} <small>{model.id}</small></button>)}{!activeModels.length&&<small>{catalogError[targeted]?localizeMessage(catalogError[targeted]!,language):t.loadingModels}</small>}</div>}
         {effortPicker&&selectedModel&&activeEfforts.length>0&&<div ref={picker} className="model-suggestions" role="listbox" aria-label={t.thinkingLevel}><small>{t.effortHint}</small>{activeEfforts.map((level,i)=><button type="button" role="option" aria-selected={i===choice%activeEfforts.length} key={level} onMouseDown={e=>e.preventDefault()} onClick={()=>selectEffort(selectedModel.agent,selectedModel.id,level)}>@{level}</button>)}</div>}

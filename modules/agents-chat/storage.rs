@@ -135,7 +135,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -151,6 +151,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_department_folders(db)?;
     migrate_agent_instructions(db)?;
     migrate_flows(db)?;
+    migrate_flow_stages(db)?;
     Ok(())
 }
 
@@ -385,6 +386,25 @@ fn migrate_flows(db: &mut Connection) -> io::Result<()> {
     tx.commit().map_err(io::Error::other)
 }
 
+/// Version 11 (parallel stages): the flow becomes ordered stages. Agents of the same stage work at the same time and
+/// the next stage starts when all of them ended. `agents.flow_stage` groups the active agents (flow_position stays
+/// their order, also inside a stage); every existing step and active agent becomes its own stage, so flows saved
+/// before keep working as a chain. `flow_steps.summary` keeps the very short summary each agent reports.
+fn migrate_flow_stages(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(io::Error::other)?;
+    if version >= 11 { return Ok(()); }
+    let tx = db.transaction().map_err(io::Error::other)?;
+    tx.execute_batch("
+        ALTER TABLE agents ADD COLUMN flow_stage INTEGER CHECK(flow_stage IS NULL OR flow_stage >= 1);
+        UPDATE agents SET flow_stage=flow_position WHERE flow_position IS NOT NULL;
+        ALTER TABLE flow_steps ADD COLUMN stage INTEGER NOT NULL DEFAULT 1 CHECK(stage >= 1);
+        UPDATE flow_steps SET stage=position;
+        ALTER TABLE flow_steps ADD COLUMN summary TEXT;
+        PRAGMA user_version=11;
+    ").map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)
+}
+
 /// Longest instructions an agent can keep, in characters (Unicode scalar values, as the UI counts them).
 pub(super) const MAX_INSTRUCTIONS_CHARS: usize = 8000;
 
@@ -405,6 +425,14 @@ pub(super) struct ProviderSettings {
     pub id: String,
     pub enabled: bool,
     pub selected_models: Option<Vec<String>>,
+    /// Codex only: app agents use the user's personal Codex home (global AGENTS.md, personal skills) instead of the
+    /// app's isolated one (see orchestration/codex_home.rs). Kept in app_state; false for other providers.
+    #[serde(default)]
+    pub personal_config: bool,
+    /// Codex only, with personal_config off: the app's Codex home keeps its own login instead of sharing the user's
+    /// (copied in, renewed copy written back). Kept in app_state.
+    #[serde(default)]
+    pub own_login: bool,
 }
 
 pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
@@ -413,9 +441,41 @@ pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
     let rows = q.query_map([], |r| {
         let raw: Option<String> = r.get(2)?;
         let selected_models = raw.map(|json| serde_json::from_str(&json).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))).transpose()?;
-        Ok(ProviderSettings{id:r.get(0)?,enabled:r.get(1)?,selected_models})
+        Ok(ProviderSettings{id:r.get(0)?,enabled:r.get(1)?,selected_models,personal_config:false,own_login:false})
     }).map_err(io::Error::other)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
+    let mut all = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
+    let personal = app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY)?;
+    let own = app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY)?;
+    for p in all.iter_mut().filter(|p| p.id == "codex") { p.personal_config = personal; p.own_login = own; }
+    Ok(all)
+}
+
+/// A yes/no app setting kept in app_state ("true"/"false"); false when missing.
+pub(super) fn app_flag(key:&str) -> io::Result<bool> { app_flag_in(&open()?, key) }
+fn app_flag_in(db:&Connection, key:&str) -> io::Result<bool> {
+    let has_state:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state')",[],|r|r.get(0)).map_err(io::Error::other)?;
+    if !has_state { return Ok(false); }
+    let value:Option<String>=db.query_row("SELECT value FROM app_state WHERE key=?1",[key],|r|r.get(0))
+        .map(Some).or_else(|e| if matches!(e,rusqlite::Error::QueryReturnedNoRows) {Ok(None)} else {Err(e)}).map_err(io::Error::other)?;
+    Ok(value.as_deref()==Some("true"))
+}
+fn set_app_flag_in(db:&Connection, key:&str, value:bool) -> io::Result<()> {
+    db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[key,if value {"true"} else {"false"}]).map_err(io::Error::other)?;
+    Ok(())
+}
+
+/// A message of a conversation, for the Codex chat sessions (only what came after a given message is read).
+pub(super) struct ChatDeltaMessage { pub rowid:i64, pub role:String, pub agent_id:String, pub agent_name:String, pub text:String, pub flow:bool }
+/// The kind of a conversation ("general" or "private") and its messages of `mode` saved after the message `after`
+/// (a rowid; 0 for all), oldest first, at most `limit` of the newest.
+pub(super) fn conversation_after(conversation:&str, mode:&str, after:i64, limit:usize) -> io::Result<(String, Vec<ChatDeltaMessage>)> {
+    let db = open()?;
+    let kind:String = db.query_row("SELECT kind FROM conversations WHERE id=?1",[conversation],|r|r.get(0)).map_err(io::Error::other)?;
+    let mut q = db.prepare("SELECT rowid,role,agent_id,agent_name,body,flow_id IS NOT NULL FROM messages WHERE conversation_id=?1 AND mode=?2 AND rowid>?3 ORDER BY rowid DESC LIMIT ?4").map_err(io::Error::other)?;
+    let rows = q.query_map(rusqlite::params![conversation,mode,after,limit as i64], |r| Ok(ChatDeltaMessage{rowid:r.get(0)?,role:r.get(1)?,agent_id:r.get(2)?,agent_name:r.get(3)?,text:r.get(4)?,flow:r.get(5)?})).map_err(io::Error::other)?;
+    let mut list = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
+    list.reverse();
+    Ok((kind, list))
 }
 
 pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
@@ -426,6 +486,11 @@ pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
     let selected = settings.selected_models.map(|models| serde_json::to_string(&models)).transpose().map_err(io::Error::other)?;
     let changed = open()?.execute("UPDATE providers SET enabled=?1,selected_models=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?3",rusqlite::params![settings.enabled,selected,settings.id]).map_err(io::Error::other)?;
     if changed != 1 { return Err(io::Error::other("Provider not found")); }
+    if settings.id == "codex" {
+        let db = open()?;
+        set_app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY, settings.personal_config)?;
+        set_app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY, settings.own_login)?;
+    }
     Ok(())
 }
 
@@ -534,7 +599,7 @@ pub(super) fn messages() -> io::Result<Vec<StoredMessage>> {
 pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
     if !matches!(m.role.as_str(),"user"|"assistant")
        || !matches!(m.mode.as_str(),"simulated"|"live") || m.text.trim().is_empty() || m.text.len()>262144
-       || m.agent_name.is_empty() || m.agent_name.len()>24 {
+       || m.agent_name.is_empty() || m.agent_name.chars().count()>24 {
         return Err(io::Error::other("Invalid message"));
     }
     let mut db=open()?;
@@ -786,7 +851,18 @@ const AGENT_COLUMNS: &str = "id,department_id,name,provider,enabled,default_mode
 fn agent_row(r:&rusqlite::Row) -> rusqlite::Result<DepartmentAgent> {
     Ok(DepartmentAgent{id:r.get(0)?,department_id:r.get(1)?,name:r.get(2)?,provider:r.get(3)?,enabled:r.get(4)?,default_model:r.get(5)?,default_effort:r.get(6)?,instructions:r.get(7)?,folder:String::new(),flow_position:r.get(8)?}).map(|mut a| { a.folder = agent_folder(&a.id); a })
 }
-fn valid_agent_name(name:&str) -> bool { !name.is_empty() && name.len()<=24 && name.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_') }
+/// Agent names are display labels: 1-24 characters of letters (accents included), numbers, single spaces, "_" or "-",
+/// without spaces at the ends. Callers pass the name through `clean_agent_name` first.
+fn valid_agent_name(name:&str) -> bool {
+    let count=name.chars().count();
+    (1..=24).contains(&count) && name.trim()==name && !name.contains("  ")
+        && name.chars().all(|c|c.is_alphanumeric()||c==' '||c=='_'||c=='-')
+}
+/// Trims the ends and collapses inner runs of blanks into one space ("  director   visual " -> "director visual").
+pub(super) fn clean_agent_name(name:&str) -> String { name.split_whitespace().collect::<Vec<_>>().join(" ") }
+/// The handle used for @mentions and test markers: the name in lowercase with spaces as "_" ("Director Visual" -> "director_visual").
+/// Two agents of the same department (or of the lobby) can never share a handle, so a mention always names one agent.
+pub(super) fn agent_handle(name:&str) -> String { clean_agent_name(name).to_lowercase().replace(' ',"_") }
 
 /// Every agent of every department. Disabled agents were removed from their department scene but are kept,
 /// so callers must check `enabled` before presenting an agent as present in a department.
@@ -800,8 +876,14 @@ fn department_exists(db:&Connection, department_id:&str) -> io::Result<bool> {
     db.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)",[department_id],|r|r.get(0)).map_err(io::Error::other)
 }
 /// Names are unique per department, and separately within the lobby (`department_id` None).
-pub(super) fn name_taken(db:&Connection, department_id:Option<&str>, name:&str) -> io::Result<bool> {
-    db.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE department_id IS ?1 AND name=?2 COLLATE NOCASE)",rusqlite::params![department_id,name],|r|r.get(0)).map_err(io::Error::other)
+/// Compared by handle, so "Director Visual", "director visual" and "director_visual" are the same name.
+pub(super) fn name_taken(db:&Connection, department_id:Option<&str>, name:&str) -> io::Result<bool> { name_taken_except(db,department_id,name,None) }
+fn name_taken_except(db:&Connection, department_id:Option<&str>, name:&str, except:Option<&str>) -> io::Result<bool> {
+    let wanted=agent_handle(name);
+    let mut q=db.prepare("SELECT id,name FROM agents WHERE department_id IS ?1").map_err(io::Error::other)?;
+    let rows=q.query_map(rusqlite::params![department_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(io::Error::other)?;
+    for row in rows { let (id,other)=row.map_err(io::Error::other)?; if Some(id.as_str())!=except && agent_handle(&other)==wanted { return Ok(true); } }
+    Ok(false)
 }
 fn valid_destination(db:&Connection, department_id:Option<&str>) -> io::Result<bool> {
     match department_id { None => Ok(true), Some(id) => department_exists(db,id) }
@@ -809,6 +891,7 @@ fn valid_destination(db:&Connection, department_id:Option<&str>) -> io::Result<b
 /// `department_id` None creates the agent in the lobby; an agent never falls into the default department implicitly.
 pub(super) fn add_agent(name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_in(&db, name, provider, department_id)?; refresh_folder_labels(&db); Ok(a) }
 fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
+    let name=&clean_agent_name(name);
     if !matches!(provider,"codex"|"claude"|"antigravity"|"grok"|"cursor") || !valid_agent_name(name) {
         return Err(io::Error::other("Invalid agent name or provider"));
     }
@@ -840,7 +923,7 @@ fn move_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>) -> io:
     let agent=find_agent(&tx,id)?;
     if agent.department_id.as_deref()==department_id || !valid_destination(&tx,department_id)? { return Err(io::Error::other("Invalid destination")); }
     if name_taken(&tx,department_id,&agent.name)? { return Err(io::Error::other("Agent name already exists there")); }
-    tx.execute("UPDATE agents SET department_id=?1,enabled=1,flow_position=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?2",rusqlite::params![department_id,id]).map_err(io::Error::other)?;
+    tx.execute("UPDATE agents SET department_id=?1,enabled=1,flow_position=NULL,flow_stage=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?2",rusqlite::params![department_id,id]).map_err(io::Error::other)?;
     if let Some(department)=department_id {
         tx.execute("UPDATE conversations SET department_id=?1 WHERE kind='private' AND agent_id=?2",[department,id]).map_err(io::Error::other)?;
         // Only an agent that never had a private chat gets a new one; its old chats came along above.
@@ -860,7 +943,7 @@ fn duplicate_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>, n
 fn duplicate_agent_with_skills_in(db:&mut Connection, skills_root:Option<&Path>, id:&str, department_id:Option<&str>, name:Option<&str>) -> io::Result<DepartmentAgent> {
     let tx=db.transaction().map_err(io::Error::other)?;
     let source=find_agent(&tx,id)?;
-    let name=name.map(str::trim).unwrap_or(&source.name).to_owned();
+    let name=clean_agent_name(name.unwrap_or(&source.name));
     if !valid_agent_name(&name) { return Err(io::Error::other("Invalid agent name")); }
     if !valid_destination(&tx,department_id)? { return Err(io::Error::other("Invalid destination")); }
     if name_taken(&tx,department_id,&name)? { return Err(io::Error::other("Agent name already exists there")); }
@@ -890,9 +973,11 @@ pub(super) fn get_agent(id:&str, enabled_only:bool) -> io::Result<DepartmentAgen
     let department=active_department_in(&db)?;
     db.query_row(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE department_id=?3 AND id=?1 AND (?2=0 OR enabled=1)"),rusqlite::params![id,enabled_only,department],agent_row).map_err(io::Error::other)
 }
-pub(super) fn update_agent(id:&str, update:AgentUpdate) -> io::Result<DepartmentAgent> {
-    let db=open()?;
-    let agent=find_agent(&db,id)?;
+pub(super) fn update_agent(id:&str, update:AgentUpdate) -> io::Result<DepartmentAgent> { let db=open()?; let a=update_agent_in(&db, id, update)?; refresh_folder_labels(&db); Ok(a) }
+fn update_agent_in(db:&Connection, id:&str, update:AgentUpdate) -> io::Result<DepartmentAgent> {
+    let agent=find_agent(db,id)?;
+    let update=AgentUpdate{name:clean_agent_name(&update.name),..update};
+    if name_taken_except(db,agent.department_id.as_deref(),&update.name,Some(id))? { return Err(io::Error::other("Agent name already exists there")); }
     if !valid_agent_name(&update.name) ||
         update.default_model.as_deref().is_some_and(|m|!super::valid_model(m)) ||
         update.default_effort.as_deref().is_some_and(|e|update.default_model.is_none()||!super::valid_effort(&agent.provider,e)) {
@@ -900,8 +985,7 @@ pub(super) fn update_agent(id:&str, update:AgentUpdate) -> io::Result<Department
     }
     let changed=db.execute("UPDATE agents SET name=?1,enabled=?2,default_model=?3,default_effort=?4,updated_at=CURRENT_TIMESTAMP WHERE id=?5",rusqlite::params![update.name,update.enabled,update.default_model,update.default_effort,id]).map_err(io::Error::other)?;
     if changed!=1 {return Err(io::Error::other("Agent not found"));}
-    refresh_folder_labels(&db);
-    find_agent(&db,id)
+    find_agent(db,id)
 }
 
 
@@ -1016,7 +1100,29 @@ mod department_tests {
         migrate_agent_instructions(&mut db).unwrap();
         migrate_flows(&mut db).unwrap();
         migrate_flows(&mut db).unwrap();
+        migrate_flow_stages(&mut db).unwrap();
+        migrate_flow_stages(&mut db).unwrap();
         db
+    }
+    #[test]
+    fn stage_migration_turns_every_active_agent_and_step_into_its_own_stage() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA user_version=0;").unwrap();
+        prepare(&mut db).unwrap();
+        // Back to a version 10 database with a chain and a saved flow.
+        db.execute_batch("ALTER TABLE agents DROP COLUMN flow_stage; ALTER TABLE flow_steps DROP COLUMN summary; ALTER TABLE flow_steps DROP COLUMN stage; PRAGMA user_version=10;
+            INSERT INTO departments(id,name) VALUES('d1','Uno');
+            INSERT INTO conversations(id,department_id,kind,title) VALUES('g1','d1','general','General');
+            INSERT INTO agents(id,department_id,name,provider,flow_position) VALUES('a','d1','ana','claude',2),('b','d1','beto','codex',1),('c','d1','caro','codex',NULL);
+            INSERT INTO flows(id,department_id,conversation_id,mode,language,request,status) VALUES('f','d1','g1','simulated','es','x','done');
+            INSERT INTO flow_steps(flow_id,position,agent_id,agent_name,provider,status) VALUES('f',1,'b','beto','codex','done'),('f',2,'a','ana','claude','done');").unwrap();
+        prepare(&mut db).unwrap();
+        let stages: Vec<(String, Option<i64>)> = db.prepare("SELECT id, flow_stage FROM agents ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(stages, vec![("a".into(), Some(2)), ("b".into(), Some(1)), ("c".into(), None)]);
+        let steps: Vec<(i64, i64)> = db.prepare("SELECT position, stage FROM flow_steps ORDER BY position").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(steps, vec![(1, 1), (2, 2)]);
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, 11);
     }
     #[test]
     fn department_migration_renames_the_schema_and_keeps_the_data() {
@@ -1069,6 +1175,28 @@ mod department_tests {
         assert_eq!(active_department_in(&db).unwrap(), DEFAULT_DEPARTMENT, "a missing department falls back to the default one");
     }
     #[test]
+    fn agent_names_allow_spaces_and_accents_and_stay_unique_by_handle() {
+        let mut db = database();
+        let a = add_agent_in(&db, "  Director   visual ", "claude", Some(DEFAULT_DEPARTMENT)).unwrap();
+        assert_eq!(a.name, "Director visual", "blanks are trimmed and collapsed");
+        assert_eq!(agent_handle(&a.name), "director_visual");
+        assert!(add_agent_in(&db, "director_visual", "codex", Some(DEFAULT_DEPARTMENT)).is_err(), "same handle = same name");
+        assert!(add_agent_in(&db, "DIRECTOR VISUAL", "codex", Some(DEFAULT_DEPARTMENT)).is_err());
+        let accent = add_agent_in(&db, "Ñandú 2", "codex", Some(DEFAULT_DEPARTMENT)).unwrap();
+        assert!(add_agent_in(&db, "ñandú 2", "codex", Some(DEFAULT_DEPARTMENT)).is_err(), "case-insensitive beyond ASCII");
+        for bad in ["", "   ", "ana@dev", "a.b", "x/y", "abcdefghijklmnopqrstuvwxy"] { assert!(add_agent_in(&db, bad, "codex", None).is_err(), "{bad:?}"); }
+        assert_eq!(add_agent_in(&db, "ñññññññññññññññññññññññ1", "codex", None).unwrap().name.chars().count(), 24, "24 characters, not bytes");
+        let renamed = update_agent_in_test(&db, &accent.id, "el pepe");
+        assert_eq!(renamed.unwrap().name, "el pepe");
+        assert!(update_agent_in_test(&db, &accent.id, "director  Visual").is_err(), "rename cannot take another agent's handle");
+        assert!(update_agent_in_test(&db, &a.id, "director_VISUAL").is_ok(), "an agent can change its own name's case or spacing");
+        let copy = duplicate_agent_in(&mut db, &a.id, Some(DEFAULT_DEPARTMENT), Some(" director visual 2 ")).unwrap();
+        assert_eq!(copy.name, "director visual 2");
+    }
+    fn update_agent_in_test(db:&Connection, id:&str, name:&str) -> io::Result<DepartmentAgent> {
+        update_agent_in(db, id, AgentUpdate { name: name.into(), enabled: true, default_model: None, default_effort: None })
+    }
+    #[test]
     fn agents_move_between_lobby_and_departments_and_duplicate() {
         let mut db = database();
         let second = create_department_in(&mut db, "Second").unwrap();
@@ -1087,7 +1215,7 @@ mod department_tests {
         assert!(duplicate_agent_in(&mut db, "old", Some("default"), None).is_err(), "name already used there");
         let twin = duplicate_agent_in(&mut db, "old", Some(&second.id), Some("jean_2")).unwrap();
         assert_eq!((twin.name.as_str(), twin.department_id.as_deref()), ("jean_2", Some(second.id.as_str())), "a renamed copy fits in the same department");
-        assert!(duplicate_agent_in(&mut db, "old", Some(&second.id), Some("bad name")).is_err(), "copy names are validated");
+        assert!(duplicate_agent_in(&mut db, "old", Some(&second.id), Some("bad/name")).is_err(), "copy names are validated");
         assert!(duplicate_agent_in(&mut db, "old", Some(&second.id), Some("JEAN_2")).is_err(), "copy names are unique per department");
         assert!(move_agent_in(&mut db, "old", Some("default")).is_err(), "name already used there");
         assert_eq!(list_agents_in(&db).unwrap().len(), 3);

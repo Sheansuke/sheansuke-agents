@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {Flow,FlowOrderEntry} from "./types";
+import type {Flow,FlowOrderEntry,FlowStages} from "./types";
 
 /** Engine calls for the ordered flows (phase D.1). Errors carry a "flow.*" (or "refs.*") code. */
 const headers={"Content-Type":"application/json","X-Sheansuke-UI":"v1"};
@@ -12,10 +12,11 @@ export async function flowState(departmentId:string):Promise<{order:FlowOrderEnt
   if(isTauri())return invoke("agent_flow",{action:"state",body:{departmentId}});
   const r=await fetch("/api/departments/"+encodeURIComponent(departmentId)+"/flow");if(!r.ok)throw await fail(r);return r.json();
 }
-/** agentIds: the active agents in order; every other agent of the department becomes inactive. */
-export const setFlowOrder=(departmentId:string,agentIds:string[])=>action<{order:FlowOrderEntry[]}>("setOrder",{departmentId,agentIds});
+/** stages: the active agents of each stage, in order; every other agent of the department becomes inactive. */
+export const setFlowStages=(departmentId:string,stages:FlowStages)=>action<{order:FlowOrderEntry[]}>("setOrder",{departmentId,stages});
 export const startFlow=(body:{departmentId:string;conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:"es"|"en"})=>action<{flow:Flow}>("start",body);
-export const flowCommand=(command:"stop"|"retry"|"skip",flowId:string)=>action<{flow:Flow}>(command,{flowId});
+/** position: one failed step (retry / skip); without it, every failed step. */
+export const flowCommand=(command:"stop"|"retry"|"skip",flowId:string,position?:number)=>action<{flow:Flow}>(command,position===undefined?{flowId}:{flowId,position});
 /** Shows a "#" reference of the department in the system file browser (a file is selected, never opened). */
 export const openReference=(departmentId:string,ref:string)=>action<{opened:boolean}>("openReference",{departmentId,ref});
 /** Latest flow and waiting approvals of every department (the switcher and scene status, desktop notifications). */

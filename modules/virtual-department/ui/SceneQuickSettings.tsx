@@ -3,7 +3,7 @@ import type {Language,DepartmentAgent,DepartmentInfo} from "../../../web/types";
 import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
 import {usePopover} from "../../../web/popover";
 
-const AGENT_NAME=/^[a-z0-9_]{1,24}$/i;
+import {cleanAgentName,validAgentName,sameAgentName,freeAgentName} from "../../agents-chat";
 const LOBBY="__lobby__";
 const copy={
   en:{configure:"Configure",configureFor:"Configure department",settingsOf:"Department settings:",close:"Close",name:"Name",rename:"Rename",save:"Save",cancel:"Cancel",
@@ -85,8 +85,8 @@ export function AgentOrganize({language,t,agent,everyone,departments,activeDepar
   onMove:(id:string,departmentId:string|null)=>Promise<boolean>;onDuplicate:(id:string,departmentId:string|null,name:string)=>Promise<boolean>;onMoved:()=>void}){
   const c=copy[language];
   const others=departments.filter(item=>item.id!==activeDepartmentId);
-  const nameIn=(target:string|null)=>(value:string)=>everyone.some(item=>item.departmentId===target&&item.name.toLowerCase()===value.toLowerCase());
-  const freeName=(target:string|null)=>{const taken=nameIn(target);if(!taken(agent.name))return agent.name;for(let n=2;n<100;n++){const base=agent.name.slice(0,24-String(n).length-1);const candidate=`${base}_${n}`;if(!taken(candidate))return candidate}return ""};
+  const nameIn=(target:string|null)=>(value:string)=>everyone.some(item=>item.departmentId===target&&sameAgentName(item.name,value));
+  const freeName=(target:string|null)=>freeAgentName(agent.name,nameIn(target));
   const [moveTarget,setMoveTarget]=useState(others[0]?.id??"");
   const [moveError,setMoveError]=useState("");
   const [copyTarget,setCopyTarget]=useState<string>(activeDepartmentId);
@@ -100,8 +100,8 @@ export function AgentOrganize({language,t,agent,everyone,departments,activeDepar
   async function move(e:React.FormEvent){e.preventDefault();if(!moveTarget||moveTaken)return;setMoveError("");if(await onMove(agent.id,moveTarget))onMoved();else setMoveError(c.moveFailed)}
   async function duplicate(e:React.FormEvent){
     e.preventDefault();setDone("");
-    const clean=copyName.trim();
-    if(!AGENT_NAME.test(clean)||nameIn(target)(clean)){setCopyError(t.agentNameError);return}
+    const clean=cleanAgentName(copyName);
+    if(!validAgentName(clean)||nameIn(target)(clean)){setCopyError(t.agentNameError);return}
     if(await onDuplicate(agent.id,target,clean)){setDone(c.duplicated(clean,target===null?c.lobby:departmentDisplayName(departments.find(item=>item.id===target)??{id:target,name:target},language)));setCopyError("");setCopyName(freeName(target))}
     else setCopyError(c.duplicateFailed);
   }

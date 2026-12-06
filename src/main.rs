@@ -33,6 +33,8 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/core.rs"] mod orchestration;
 #[path = "../modules/orchestration/data.rs"] mod agent_clients;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
+#[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
+#[path = "../modules/agents-chat/codex_sessions.rs"] mod codex_sessions;
 #[path = "../modules/agents-chat/backend.rs"] mod agents_chat;
 #[path = "../modules/agents-chat/storage.rs"] mod chat_storage;
 #[path = "../modules/agents-chat/references.rs"] mod chat_refs;
@@ -47,6 +49,7 @@ use uuid::Uuid;
 #[path = "../modules/terminal/backend.rs"] mod terminal;
 #[path = "../modules/terminal/web.rs"] mod terminal_web;
 #[path = "../modules/agent-output/log.rs"] mod agent_output;
+#[path = "../modules/agent-output/activity.rs"] mod agent_activity;
 use monitor::*;
 use orchestration::*;
 use agent_clients::*;
@@ -493,6 +496,11 @@ async fn restore_file_api(UrlPath((id, entry)): UrlPath<(String, String)>, heade
 }
 /// App MCP servers (phase C.3): GET the overview, POST /api/mcp/{action} for everything else (see app_mcp::action).
 async fn mcp_overview_api() -> Api<Json<Value>> { app_mcp::action("overview", Value::Null).await.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, code)) }
+/// Codex provider: the app's own Codex login (status, login, copy); see codex_home.
+async fn codex_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    codex_home::action(&action).await.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, &code))
+}
 async fn mcp_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
     app_mcp::action(&action, body).await.map(Json).map_err(|code| failure(if code == "mcp.notFound" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, code))
@@ -571,6 +579,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/file-activity/{entry}/restore", post(restore_file_api))
         .route("/api/mcp", get(mcp_overview_api))
         .route("/api/mcp/{action}", post(mcp_action_api))
+        .route("/api/codex-login/{action}", post(codex_login_api))
         .route("/api/chat/history", get(history_api).post(save_message_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
         .route("/api/models/{agent}", get(models_api))
@@ -629,17 +638,17 @@ mod tests {
     async fn chat_simulation_and_validation_do_not_run_agents() {
         let app = make_app();
         let turn = || ChatTurn { role: "user".into(), text: "Hola".into() };
-        let reply = direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.unwrap();
+        let reply = direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.unwrap();
         assert!(reply.text.contains("Simulación"));
         assert_eq!(reply.usage.unwrap().input_tokens, Some(0));
-        let english = direct_chat(&app, ChatRequest { references:Vec::new(), agent:"claude".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], effort:None, model:None }).await.unwrap();
+        let english = direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"claude".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], effort:None, model:None }).await.unwrap();
         assert!(english.text.contains("Simulation"));
-        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"otro".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.is_err());
-        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:Some("--dangerously-bypass".into()) }).await.is_err());
-        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:Some("model-1".into()) }).await.is_ok());
-        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"claude".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:Some("sonnet".into()), effort:Some("ultra".into()) }).await.is_err());
-        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:None, effort:Some("high".into()) }).await.is_err());
-        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), agent:"codex".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:Some("model-1".into()), effort:Some("high".into()) }).await.is_ok());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"otro".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:Some("--dangerously-bypass".into()) }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:Some("model-1".into()) }).await.is_ok());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"claude".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:Some("sonnet".into()), effort:Some("ultra".into()) }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"codex".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:None, effort:Some("high".into()) }).await.is_err());
+        assert!(direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"codex".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], model:Some("model-1".into()), effort:Some("high".into()) }).await.is_ok());
         assert!(!app.root.join(".sheansuke/chat").exists());
         fs::remove_dir_all(&app.root).unwrap();
     }

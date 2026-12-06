@@ -5,7 +5,7 @@ import type {FlowState} from "./Flow";
 import {flowErrorText,useFoundReferences} from "./Flow";
 import {openReference} from "./api";
 import type {FlowStepStatus} from "./types";
-import {activeIds,finalDelivery,flowProgress,rememberDismissed,sceneTurns,summarize,toggle,type SceneTurn} from "./turns";
+import {finalDeliveries,flowProgress,rememberDismissed,sceneTurns,stageOfStep,summarize,toggleStage,type SceneTurn} from "./turns";
 
 /** Phase D.2: the ordered flow inside the retro scene: turn badges, greyed agents, the flow banner and the
  * failure / final delivery bubbles. The engine (phase D.1) is the source of truth; this only shows and sends. */
@@ -24,6 +24,7 @@ const copy={
     departmentFolder:"Abrir carpeta del departamento",viewChat:"Ver en el chat",close:"Cerrar",openFailed:"No se pudo abrir.",
     filesNote:"Los archivos se muestran seleccionados en su carpeta; la app no los ejecuta.",
     stack:(n:number)=>`${n} avisos de este agente`,
+    parallel:"a la vez con otros",parallelShort:"a la vez",stage:(n:number,k:number)=>`etapa ${n}/${k}`,
   },
   en:{
     turn:(n:number)=>`Turn ${n}`,off:"No turn",offLong:"Not in the flow",
@@ -39,6 +40,7 @@ const copy={
     departmentFolder:"Open department folder",viewChat:"View in chat",close:"Close",openFailed:"It could not be opened.",
     filesNote:"Files are shown selected in their folder; the app never runs them.",
     stack:(n:number)=>`${n} notices from this agent`,
+    parallel:"at the same time as others",parallelShort:"at once",stage:(n:number,k:number)=>`stage ${n}/${k}`,
   },
 };
 
@@ -49,10 +51,11 @@ function readDismissed():string[]{try{const v=JSON.parse(localStorage.getItem(DI
 /** Turns of the department's agents for the scene, plus the toggle the badges and the agent menu use. */
 export function useSceneTurns(state:FlowState,agentIds:string[]){
   const turns=sceneTurns(state.order,state.flow,agentIds);
-  const ids=activeIds(state.order).filter(id=>agentIds.includes(id));
+  const stages=state.stages.map(s=>s.filter(id=>agentIds.includes(id))).filter(s=>s.length>0);
   const locked=state.unfinished;
-  return {turns,locked,activeCount:ids.length,nextTurn:ids.length+1,
-    toggle(agentId:string){if(locked||state.busy)return;void state.saveOrder(toggle(ids,agentId))}};
+  return {turns,locked,activeCount:stages.flat().length,nextTurn:stages.length+1,
+    /** Activating adds the agent as a new last stage; removing renumbers the stages after it. */
+    toggle(agentId:string){if(locked||state.busy)return;void state.saveStages(toggleStage(stages,agentId))}};
 }
 export type SceneTurns=ReturnType<typeof useSceneTurns>;
 
@@ -64,8 +67,8 @@ export function SceneTurnBadge({turns,agentId,name,language,disabled}:{turns:Sce
   const state=turn.status;
   const label=turn.position===null
     ?(turns.locked?`${name}: ${c.offLong}. ${c.locked}.`:c.activateAs(name,turns.nextTurn))
-    :state?`${c.turn(turn.position)}: ${name} · ${c.status[state]}${turns.locked?`. ${c.locked}.`:""}`:c.deactivate(name,turn.position);
-  return <button type="button" className={`turn-badge${turn.position===null?" is-off":" is-on"}${state?` is-${state}`:""}`} aria-label={label} title={label}
+    :state?`${c.turn(turn.position)}${turn.parallel?` (${c.parallel})`:""}: ${name} · ${c.status[state]}${turns.locked?`. ${c.locked}.`:""}`:`${c.deactivate(name,turn.position)}${turn.parallel?` · ${c.parallel}`:""}`;
+  return <button type="button" className={`turn-badge${turn.position===null?" is-off":" is-on"}${state?` is-${state}`:""}${turn.parallel?" is-parallel":""}`} aria-label={label} title={label}
     aria-disabled={blocked||undefined} onClick={e=>{e.stopPropagation();if(!blocked)turns.toggle(agentId)}}>
     {turn.position===null?<span aria-hidden="true">+</span>:<><span aria-hidden="true">{turn.position}</span>{state&&STATUS_GLYPH[state]&&<i aria-hidden="true">{STATUS_GLYPH[state]}</i>}</>}
   </button>;
@@ -76,7 +79,8 @@ export function turnNote(turns:SceneTurns,agentId:string,language:Language):stri
   const c=copy[language];const turn=turns.turns[agentId];
   if(!turn||turn.position===null)return c.off;
   // "Working" already comes from the plate itself while the step runs.
-  return turn.status&&turn.status!=="running"?`${c.turn(turn.position)} · ${c.plate[turn.status]}`:c.turn(turn.position);
+  const base=turn.parallel?`${c.turn(turn.position)} ‖`:c.turn(turn.position);
+  return turn.status&&turn.status!=="running"?`${base} · ${c.plate[turn.status]}`:base;
 }
 
 /** Control in the agent's scene menu, same action as the badge. */
@@ -97,13 +101,14 @@ export function FlowSceneBanner({state,language}:{state:FlowState;language:Langu
   const c=copy[language];
   const flow=state.flow;
   if(!flow||!state.unfinished)return null;
-  const {done,total,current}=flowProgress(flow);
-  const now=flow.status==="failed"?c.bannerPaused:flow.status==="interrupted"?c.bannerInterrupted:current?c.bannerNow(current.agentName,c.status[current.status]):"";
+  const {done,total,current,working,stage,stages}=flowProgress(flow);
+  const names=working.filter(s=>s.status!=="failed").map(s=>s.agentName).join(", ");
+  const now=flow.status==="failed"?c.bannerPaused:flow.status==="interrupted"?c.bannerInterrupted:current?c.bannerNow(names||current.agentName,c.status[current.status]):"";
   return <div className={`flow-scene-banner is-${flow.status}`} role="status" aria-live="polite">
     <span className="flow-scene-banner-lock" aria-hidden="true">🔒</span>
-    <span><b>{c.banner(done,total)}</b>{now&&<> · {now}</>}</span>
+    <span><b>{c.banner(done,total)}</b>{stages<total&&stage!==null&&<> · {c.stage(stage,stages)}</>}{now&&<> · {now}</>}</span>
     <small>{c.locked}</small>
-    <span className="flow-scene-banner-steps" aria-hidden="true">{flow.steps.map(s=><i key={s.position} className={`is-${s.status}`}>{s.position}</i>)}</span>
+    <span className="flow-scene-banner-steps" aria-hidden="true">{flow.steps.map(s=><i key={s.position} className={`is-${s.status}`}>{stageOfStep(s)}</i>)}</span>
   </div>;
 }
 
@@ -114,8 +119,8 @@ export function FlowSceneFailure({state,agentId,language}:{state:FlowState;agent
   const flow=state.flow;
   useEffect(()=>setOpen(false),[flow?.id]);
   if(!flow||!(flow.status==="failed"||flow.status==="interrupted"))return null;
-  const step=flow.steps.find(s=>s.status==="failed");
-  if(!step||step.agentId!==agentId)return null;
+  const step=flow.steps.find(s=>s.status==="failed"&&s.agentId===agentId);
+  if(!step)return null;
   const detail=step.error==="flow.interrupted"||flow.status==="interrupted"?c.interrupted:step.error?flowErrorText(step.error,language):c.noDetail;
   return <span className="thought scene-bubble flow-failure-bubble" role="group" aria-label={`${c.failed}. ${c.failedStep(step.position,step.agentName)}`}>
     <b>⚠ {c.failed}</b>
@@ -123,8 +128,8 @@ export function FlowSceneFailure({state,agentId,language}:{state:FlowState;agent
     {open&&<span className="scene-bubble-details">{detail}<br/><small>{c.attempts(step.attempts)}</small></span>}
     <span className="file-approval-bubble-actions">
       <button type="button" className="alt" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?c.hideDetails:c.details}</button>
-      <button type="button" disabled={state.busy} onClick={()=>void state.command("retry")}>{c.retry}</button>
-      <button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("skip")}>{c.skip}</button>
+      <button type="button" disabled={state.busy} onClick={()=>void state.command("retry",step.position)}>{c.retry}</button>
+      <button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("skip",step.position)}>{c.skip}</button>
       <button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stop}</button>
     </span>
   </span>;
@@ -150,20 +155,25 @@ export function DeliveryActions({text,departmentId,language,compact}:{text:strin
   </span>;
 }
 
-/** The finished flow's delivery: true until the user closes it (remembered per flow). */
+/** The finished flow's deliveries (one per agent of a parallel last stage): shown until the user closes them
+ * (remembered per flow; closing one bubble closes the flow's delivery). */
 export function useDelivery(state:FlowState){
-  const delivery=finalDelivery(state.flow);
+  const deliveries=finalDeliveries(state.flow);
+  const delivery=deliveries[0]??null;
   const [dismissed,setDismissed]=useState<string[]>(readDismissed);
-  const visible=delivery&&!dismissed.includes(delivery.flowId)?delivery:null;
-  return {delivery,visible,dismiss(){if(!delivery)return;const next=rememberDismissed(dismissed,delivery.flowId);setDismissed(next);try{localStorage.setItem(DISMISSED_KEY,JSON.stringify(next))}catch{/* not kept */}}};
+  const shown=delivery&&!dismissed.includes(delivery.flowId)?deliveries:[];
+  return {delivery,deliveries,visible:shown[0]??null,
+    /** The visible delivery of an agent, if it delivered. */
+    visibleFor:(agentId:string)=>shown.find(d=>d.agentId===agentId)??null,
+    dismiss(){if(!delivery)return;const next=rememberDismissed(dismissed,delivery.flowId);setDismissed(next);try{localStorage.setItem(DISMISSED_KEY,JSON.stringify(next))}catch{/* not kept */}}};
 }
 export type DeliveryState=ReturnType<typeof useDelivery>;
 
 /** Bubble over the last agent's desk when the flow finished: summary + what it references. */
 export function FlowSceneDelivery({delivery,agentId,departmentId,language,onViewChat}:{delivery:DeliveryState;agentId:string;departmentId:string;language:Language;onViewChat:()=>void}){
   const c=copy[language];
-  const d=delivery.visible;
-  if(!d||d.agentId!==agentId)return null;
+  const d=delivery.visibleFor(agentId);
+  if(!d)return null;
   return <span className="thought scene-bubble flow-delivery-bubble" role="group" aria-label={`${c.delivered} ${c.deliveredBy(d.agentName)}`}>
     <b>★ {c.delivered}</b>
     <span className="scene-bubble-summary">{summarize(d.result,140)}</span>
@@ -186,8 +196,8 @@ export function SceneBubbleStack({children,language}:{children:React.ReactNode[]
 /** Header of the final delivery in the chat (under the last agent's message), with the same buttons as the bubble. */
 export function ChatDelivery({state,message,departmentId,language}:{state:FlowState;message:{flowId?:string;flowStep?:number;agent?:string};departmentId:string;language:Language}){
   const c=copy[language];
-  const d=finalDelivery(state.flow);
-  if(!d||message.flowId!==d.flowId||message.flowStep!==d.position)return null;
+  const d=finalDeliveries(state.flow).find(x=>message.flowId===x.flowId&&message.flowStep===x.position);
+  if(!d)return null;
   return <div className="chat-delivery" role="group" aria-label={c.deliveredBy(d.agentName)}>
     <strong><span aria-hidden="true">★</span> {c.deliveredBy(d.agentName)}</strong>
     <DeliveryActions text={d.result} departmentId={departmentId} language={language}/>
@@ -205,13 +215,14 @@ export function scrollChatToEnd(){
 
 /** True for the last agent's message of the department's finished flow (the chat shows ChatDelivery for it). */
 export function isDeliveryMessage(state:FlowState,message:{flowId?:string;flowStep?:number}):boolean{
-  const d=finalDelivery(state.flow);
-  return !!d&&message.flowId===d.flowId&&message.flowStep===d.position;
+  return finalDeliveries(state.flow).some(d=>message.flowId===d.flowId&&message.flowStep===d.position);
 }
 
-/** Agent whose failed step holds the flow (failure bubble over its desk), or null. */
-export function failedStepAgent(state:FlowState):string|null{
+/** Agents whose failed step holds the flow (failure bubble over their desks; several in a parallel stage). */
+export function failedStepAgents(state:FlowState):string[]{
   const flow=state.flow;
-  if(!flow||!(flow.status==="failed"||flow.status==="interrupted"))return null;
-  return flow.steps.find(s=>s.status==="failed")?.agentId??null;
+  if(!flow||!(flow.status==="failed"||flow.status==="interrupted"))return [];
+  return flow.steps.filter(s=>s.status==="failed").map(s=>s.agentId);
 }
+/** The first agent whose failed step holds the flow, or null. */
+export function failedStepAgent(state:FlowState):string|null{return failedStepAgents(state)[0]??null}

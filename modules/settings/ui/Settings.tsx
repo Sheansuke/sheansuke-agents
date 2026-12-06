@@ -3,6 +3,8 @@ import claudeIcon from "../../../web/assets/claude.png";
 import openaiIcon from "../../../web/assets/openai.png";
 import type {ModelChoice,Language,Provider} from "../../../web/types";
 import {AgentsManager,type AgentsManagerProps} from "./AgentsManager";
+import {CodexPersonalConfig} from "./CodexPersonalConfig";
+import {ComingSoonProviders} from "./ComingSoonProviders";
 import type {ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
 import {McpServers} from "../../app-mcps";
@@ -49,9 +51,11 @@ export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetric
             {catalogError[p.id]&&<p role="alert" className="provider-error">{catalogError[p.id]}</p>}
             <label className="provider-model"><input type="checkbox" checked={p.selectedModels===null} onChange={e=>void onSaveProvider({...p,selectedModels:e.target.checked?null:catalog[p.id].map(m=>m.id)})}/><span>{language==="es"?"Todos los modelos":"All models"}</span></label>
             {p.selectedModels!==null&&catalog[p.id].map(m=><label className="provider-model" key={m.id}><input type="checkbox" checked={p.selectedModels!.includes(m.id)} onChange={e=>void onSaveProvider({...p,selectedModels:e.target.checked?[...p.selectedModels!,m.id]:p.selectedModels!.filter(x=>x!==m.id)})}/><span>{m.label}</span></label>)}</>}
+            {p.id==="codex"&&<CodexPersonalConfig provider={p} language={language} onSave={settings=>void onSaveProvider(settings)}/>}
           </div></details>
           <label className="provider-switch"><input type="checkbox" role="switch" checked={p.enabled} aria-label={`${language==="es"?"Permitir uso de":"Allow use of"} ${providerNames[p.id]}`} onChange={e=>void onSaveProvider({...p,enabled:e.target.checked})}/><span aria-hidden="true"/></label>
         </div>)}</div>
+        <ComingSoonProviders language={language}/>
       </div>:section==="mcps"?<McpServers language={language}/>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} {...agentProps}/>}
     </div>
   </div>;

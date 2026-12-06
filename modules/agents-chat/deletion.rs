@@ -269,10 +269,10 @@ pub(super) fn list_in(root: &Path) -> DeletedAgents {
     DeletedAgents { total_bytes: size_of(&folder), folder: folder.to_string_lossy().into_owned(), items }
 }
 
-/// A free name in the lobby: the original one, otherwise name_2, name_3… (agent names are at most 24 characters).
+/// A free name in the lobby: the original one, otherwise name_2, name_3… ("name 2" when the name has spaces; agent names are at most 24 characters).
 fn free_lobby_name(db: &Connection, name: &str) -> io::Result<String> {
     for n in 1..1000 {
-        let candidate = if n == 1 { name.to_owned() } else { let suffix = format!("_{n}"); format!("{}{suffix}", &name[..name.len().min(24 - suffix.len())]) };
+        let candidate = if n == 1 { name.to_owned() } else { let suffix = if name.contains(' ') { format!(" {n}") } else { format!("_{n}") }; format!("{}{suffix}", name.chars().take(24 - suffix.len()).collect::<String>().trim_end()) };
         if !super::chat_storage::name_taken(db, None, &candidate)? { return Ok(candidate); }
     }
     Err(code("nameTaken"))

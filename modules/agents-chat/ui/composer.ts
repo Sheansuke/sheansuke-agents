@@ -1,8 +1,27 @@
 import type {AgentId,AgentEfforts,AgentModels} from "../../../web/types";
 export type SelectedModel={agent:AgentId;id:string;effort?:string};
+
+/**
+ * Agent names are free labels ("Director visual", "el pepe 2"): 1–24 letters (accents too), numbers, single spaces, "_" or "-".
+ * In chat an agent is mentioned by its handle: the name in lowercase with spaces as "_" ("@director_visual").
+ * The backend applies the same rules (storage.rs clean_agent_name / valid_agent_name / agent_handle).
+ */
+export const cleanAgentName=(name:string)=>name.trim().split(/\s+/).filter(Boolean).join(" ");
+export const validAgentName=(name:string)=>{const clean=cleanAgentName(name);const count=Array.from(clean).length;return count>=1&&count<=24&&/^[\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*$/u.test(clean)};
+export const agentHandle=(name:string)=>cleanAgentName(name).toLowerCase().replace(/ /g,"_");
+/** Same name for uniqueness: "Director Visual", "director visual" and "director_visual" collide (they share a handle). */
+export const sameAgentName=(a:string,b:string)=>agentHandle(a)===agentHandle(b);
+/** A free copy name: the name itself, otherwise "name 2" (or "name_2" for names without spaces), "name 3"… */
+export function freeAgentName(name:string,taken:(candidate:string)=>boolean):string{
+  if(!taken(name))return name;
+  const glue=name.includes(" ")?" ":"_";
+  for(let n=2;n<100;n++){const suffix=`${glue}${n}`;const base=Array.from(name).slice(0,24-suffix.length).join("").trimEnd();const candidate=`${base}${suffix}`;if(!taken(candidate))return candidate}
+  return "";
+}
+const handleOf=(names:Record<AgentId,string>,id:AgentId)=>agentHandle(names[id]??"");
 export function selectedPrefix(draft:string, selected:SelectedModel|null,names:Record<AgentId,string>):string|null {
   if(!selected)return null;
-  const prefix=`@${names[selected.agent]} @${selected.id} ${selected.effort?`@${selected.effort} `:""}`;
+  const prefix=`@${handleOf(names,selected.agent)} @${selected.id} ${selected.effort?`@${selected.effort} `:""}`;
   return draft.startsWith(prefix)?prefix:null;
 }
 
@@ -10,7 +29,7 @@ export function selectedPrefix(draft:string, selected:SelectedModel|null,names:R
  * A mention is "@name" at the start of the text or after a blank, ending at a blank, the end of the text or punctuation.
  * So "ana@mail.com" and "x@ana" are not mentions, while "hola @ana, ¿puedes…?" is.
  */
-const MENTION=/(^|\s)@([a-z0-9_]{1,24})(?=$|[\s.,;:!?¡¿)\]}"'])/gi;
+const MENTION=/(^|\s)@([\p{L}\p{N}_-]{1,24})(?=$|[\s.,;:!?¡¿)\]}"'])/giu;
 
 /** Ranges of quoted lines ("> …"). Mentions inside a quote are only text: quoting a message never adds a recipient. */
 function quotedRanges(text:string):[number,number][]{
@@ -26,7 +45,7 @@ export function findMentions(text:string,agents:AgentId[],names:Record<AgentId,s
   const quoted=quotedRanges(text);
   for(const match of text.matchAll(MENTION)){
     if(inQuote(quoted,match.index!+match[1].length))continue;
-    const agent=agents.find(id=>(names[id]??"").toLowerCase()===match[2].toLowerCase());
+    const agent=agents.find(id=>handleOf(names,id)===match[2].toLowerCase());
     if(agent){if(!found.includes(agent))found.push(agent)}else unknown.push(match[2]);
   }
   return {agents:found,unknown};
@@ -34,19 +53,19 @@ export function findMentions(text:string,agents:AgentId[],names:Record<AgentId,s
 
 /** The "@partial" being typed right before the caret (after a blank or at the start), for the agent suggestions. */
 export function mentionAtCaret(draft:string,caret:number):{start:number;query:string}|null{
-  const match=draft.slice(0,caret).match(/(^|\s)@([a-z0-9_]*)$/i);
+  const match=draft.slice(0,caret).match(/(^|\s)@([\p{L}\p{N}_-]*)$/iu);
   if(!match)return null;
   return {start:caret-match[2].length-1,query:match[2]};
 }
 
-/** Replaces the "@partial" before the caret with "@name " and returns the new text and caret position. */
+/** Replaces the "@partial" before the caret with "@handle " (from the agent's name) and returns the new text and caret position. */
 export function insertMention(draft:string,caret:number,name:string):{draft:string;caret:number}{
   const at=mentionAtCaret(draft,caret);
   const start=at?at.start:caret;
   const before=draft.slice(0,start);
   const glue=before&&!/\s$/.test(before)?" ":"";
   const rest=draft.slice(caret).replace(/^\s+/,"");
-  const inserted=`${glue}@${name} `;
+  const inserted=`${glue}@${agentHandle(name)} `;
   return {draft:before+inserted+rest,caret:before.length+inserted.length};
 }
 
@@ -77,9 +96,9 @@ export function parseChat(draft:string,selected:SelectedModel|null,defaults:Agen
     agent=all[0];
   }
   if(!agents.includes(agent))return {error:ERROR_UNKNOWN};
-  const name=names[agent]??"";
-  const leading=body.trimStart().match(/^@([a-z0-9_]{1,24})(?:\s+|$)/i);
-  const text=(leading&&leading[1].toLowerCase()===name.toLowerCase()?body.trimStart().slice(leading[0].length):body).trim();
+  const handle=handleOf(names,agent);
+  const leading=body.trimStart().match(/^@([\p{L}\p{N}_-]{1,24})(?:\s+|$)/iu);
+  const text=(leading&&leading[1].toLowerCase()===handle?body.trimStart().slice(leading[0].length):body).trim();
   if(!text||new TextEncoder().encode(text).length>4000)return {error:ERROR_LENGTH};
   const explicit=prefix&&selected?.agent===agent?selected.id:undefined;
   const model=explicit??defaults[agent];
@@ -96,7 +115,7 @@ export function parseChat(draft:string,selected:SelectedModel|null,defaults:Agen
  * In a private chat (`fixedAgent`) only mentions of that agent are highlighted; other @words are plain text, as they are sent.
  */
 export type Segment={text:string;kind:"plain"|"mention"|"invalid"|"ref"|"refMissing";agent?:AgentId;ref?:string};
-const TOKEN=/(^|\s)(?:@([a-z0-9_]{1,24})(?=$|[\s.,;:!?¡¿)\]}"'])|#"([^"\n]{1,300})"|#([^\s#@"]{0,299}[^\s#@".,;:!?¡¿)\]}']))/gi;
+const TOKEN=/(^|\s)(?:@([\p{L}\p{N}_-]{1,24})(?=$|[\s.,;:!?¡¿)\]}"'])|#"([^"\n]{1,300})"|#([^\s#@"]{0,299}[^\s#@".,;:!?¡¿)\]}']))/giu;
 export type RefState="valid"|"missing"|"pending";
 export function tokenize(text:string,agents:AgentId[],names:Record<AgentId,string>,options:{initial?:AgentId;fixedAgent?:AgentId;refs?:(ref:string)=>RefState}={}):Segment[]{
   const segments:Segment[]=[];let last=0;let target=options.fixedAgent??options.initial;
@@ -110,7 +129,7 @@ export function tokenize(text:string,agents:AgentId[],names:Record<AgentId,strin
     const ref=match[3]??match[4];
     if(ref!==undefined){if(options.refs?.(ref)==="missing")kind="refMissing";push(text.slice(last,start),"plain");segments.push({text:token,kind,ref});last=start+token.length;continue}
     if(match[2]!==undefined){
-      agent=agents.find(id=>(names[id]??"").toLowerCase()===match[2].toLowerCase());
+      agent=agents.find(id=>handleOf(names,id)===match[2].toLowerCase());
       if(options.fixedAgent){kind=agent===options.fixedAgent?"mention":"plain";if(kind==="plain")agent=undefined}
       else if(!agent)kind="invalid";
       else if(!target){target=agent;kind="mention"}

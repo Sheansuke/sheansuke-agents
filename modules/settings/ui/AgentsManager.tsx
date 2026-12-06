@@ -7,10 +7,10 @@ import {AgentInstructionsEditor} from "./AgentInstructions";
 import {AgentSkillsEditor,DepartmentSkillsEditor} from "../../agent-skills";
 import {AgentFolder} from "./AgentFolder";
 import {DeleteAgentDialog,DeletedAgentsPanel} from "./DeleteAgent";
+import {cleanAgentName,validAgentName,sameAgentName} from "../../agents-chat";
 
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude"};
 const LOBBY="__lobby__";
-const AGENT_NAME=/^[a-z0-9_]{1,24}$/i;
 
 export type AgentsManagerProps={
   agents:DepartmentAgent[];departments:DepartmentInfo[];activeDepartmentId:string;
@@ -63,7 +63,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   const others=destinations.filter(item=>item.id!==(agent.departmentId??LOBBY));
   const departmentTargets=others.filter(item=>item.id!==LOBBY);
   const run=(action:()=>void,restoreFocus=true)=>{menu.close(restoreFocus);action()};
-  async function saveName(e:React.FormEvent){e.preventDefault();const clean=draft.trim();if(clean===agent.name){setEditing(false);return}if(!AGENT_NAME.test(clean)||!await onRename(clean)){setInvalid(true);return}setEditing(false)}
+  async function saveName(e:React.FormEvent){e.preventDefault();const clean=cleanAgentName(draft);if(clean===agent.name){setEditing(false);return}if(!validAgentName(clean)||!await onRename(clean)){setInvalid(true);return}setEditing(false)}
   return <li className={"agent-card"+(agent.enabled?"":" is-hidden")+(instructionsOpen||skillsOpen||folderOpen?" is-editing-instructions":"")}>
     <span className={`agent-avatar provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>
     {editing?<form className="agent-card-rename" onSubmit={e=>void saveName(e)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setEditing(false);menu.trigger.current?.focus()}}}>
@@ -109,7 +109,7 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
   const inSpace=(id:string)=>agents.filter(agent=>(agent.departmentId??LOBBY)===id);
   const members=inSpace(space);
   const lobby=inSpace(LOBBY);
-  const takenHere=(name:string)=>members.some(agent=>agent.name.toLowerCase()===name.toLowerCase());
+  const takenHere=(name:string)=>members.some(agent=>sameAgentName(agent.name,name));
 
   const [creatingDepartment,setCreatingDepartment]=useState(false);
   const [departmentName,setDepartmentName]=useState("");
@@ -125,7 +125,7 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
   const [invalid,setInvalid]=useState(false);
   async function submitAgent(e:React.FormEvent){
     e.preventDefault();
-    if(!AGENT_NAME.test(name)){setInvalid(true);return}
+    if(!validAgentName(name)){setInvalid(true);return}
     if(await run(()=>onAddAgent(name,provider,space===LOBBY?null:space))){setName("");setInvalid(false)}
   }
   const title=space===LOBBY?c.lobbyFull:department?departmentDisplayName(department,language):"";
@@ -169,7 +169,7 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
         {department&&<DepartmentSkillsEditor key={`skills-${department.id}`} department={department} agents={agents} departments={departments} language={language} disabled={disabled}/>}
         <form className="agent-create" onSubmit={e=>void submitAgent(e)} aria-labelledby="agent-create-title">
           <strong id="agent-create-title">{c.addTitle}</strong>
-          <label className="agent-create-name">{c.name}<input value={name} maxLength={24} disabled={disabled} placeholder="ana_dev" onChange={e=>{setName(e.target.value);setInvalid(false)}} aria-invalid={invalid||takenHere(name)} aria-describedby="new-agent-hint"/></label>
+          <label className="agent-create-name">{c.name}<input value={name} maxLength={24} disabled={disabled} placeholder="director visual" onChange={e=>{setName(e.target.value);setInvalid(false)}} aria-invalid={invalid||takenHere(name)} aria-describedby="new-agent-hint"/></label>
           <fieldset className="provider-choice"><legend>{c.provider}</legend>{PROVIDERS.map(id=><label key={id} className={`provider-pill provider-${id}`}><input type="radio" name="new-agent-provider" value={id} checked={provider===id} disabled={disabled} onChange={()=>setProvider(id)}/><span>{providerNames[id]}</span></label>)}</fieldset>
           <button type="submit" disabled={disabled||!name.trim()||takenHere(name)}>{c.add}</button>
           <small id="new-agent-hint" className={invalid||takenHere(name)?"error":undefined}>{invalid||takenHere(name)?t.agentNameError:t.agentNameHint}</small>

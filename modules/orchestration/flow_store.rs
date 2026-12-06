@@ -2,6 +2,11 @@
 //! flow with its steps, results and the configuration each step used. Everything lives in the app database (schema
 //! version 10, see chat_storage::migrate_flows), so a restart leaves each flow in a coherent state.
 //!
+//! Since version 11 the order is made of STAGES: the agents of one stage work at the same time and the next stage
+//! starts when all of them ended. A chain is one agent per stage (the behaviour before), "all at once" is a single
+//! stage, and any mix is allowed. `position` stays the unique number of a step (1..n, in stage order) and `stage`
+//! groups them (1..k).
+//!
 //! Errors that the UI shows carry a stable `flow.*` code (translated in modules/agent-flow/ui).
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -20,12 +25,16 @@ fn db_err(e: rusqlite::Error) -> io::Error { io::Error::other(e) }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct OrderEntry { pub agent_id: String, pub name: String, pub provider: String, pub position: Option<i64> }
+pub(super) struct OrderEntry { pub agent_id: String, pub name: String, pub provider: String, pub position: Option<i64>,
+    /// Stage of an active agent (1..k; agents with the same stage work at the same time). None when inactive.
+    pub stage: Option<i64> }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Step {
     pub position: i64,
+    /// Stage of the step (1..k): steps of the same stage run at the same time.
+    pub stage: i64,
     pub agent_id: String,
     pub agent_name: String,
     pub provider: String,
@@ -33,6 +42,8 @@ pub(super) struct Step {
     /// step's agent waits for an approval (that state lives in memory with the approval itself).
     pub status: String,
     pub result: Option<String>,
+    /// Very short summary the agent reported for the overall state (the details went to the next stage).
+    pub summary: Option<String>,
     pub error: Option<String>,
     /// Configuration the last attempt used (JSON: name, provider, model, effort, instructions, skills).
     pub snapshot: Option<serde_json::Value>,
@@ -62,6 +73,13 @@ pub(super) struct Flow {
 impl Flow {
     pub(super) fn unfinished(&self) -> bool { matches!(self.status.as_str(), "running" | "failed" | "interrupted") }
     pub(super) fn step(&self, position: i64) -> Option<&Step> { self.steps.iter().find(|s| s.position == position) }
+    /// Number of stages (the last stage number).
+    pub(super) fn stages(&self) -> i64 { self.steps.iter().map(|s| s.stage).max().unwrap_or(0) }
+    /// Steps of one stage, in order.
+    pub(super) fn stage_steps(&self, stage: i64) -> impl Iterator<Item = &Step> { self.steps.iter().filter(move |s| s.stage == stage) }
+    /// The stage the flow is at: the first one with a step not ended yet (pending, running or failed). None when every
+    /// step ended (done, skipped or stopped).
+    pub(super) fn current_stage(&self) -> Option<i64> { self.steps.iter().filter(|s| matches!(s.status.as_str(), "pending" | "running" | "failed")).map(|s| s.stage).min() }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -69,12 +87,22 @@ impl Flow {
 
 /// The present agents of a department: the active ones first in their order (1, 2, 3…), then the inactive ones.
 pub(super) fn order_in(db: &Connection, department: &str) -> io::Result<Vec<OrderEntry>> {
-    let mut q = db.prepare("SELECT id, name, provider, flow_position FROM agents WHERE department_id=?1 AND enabled=1 ORDER BY flow_position IS NULL, flow_position, rowid").map_err(db_err)?;
-    let rows = q.query_map([department], |r| Ok(OrderEntry { agent_id: r.get(0)?, name: r.get(1)?, provider: r.get(2)?, position: r.get(3)? })).map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, name, provider, flow_position, flow_stage FROM agents WHERE department_id=?1 AND enabled=1 ORDER BY flow_position IS NULL, rowid").map_err(db_err)?;
+    let rows = q.query_map([department], |r| Ok(OrderEntry { agent_id: r.get(0)?, name: r.get(1)?, provider: r.get(2)?, position: r.get(3)?, stage: r.get(4)? })).map_err(db_err)?;
     let mut out = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
-    // Positions shown are always 1..n, even if a hidden agent kept an old number.
-    let mut n = 0;
-    for entry in out.iter_mut() { if entry.position.is_some() { n += 1; entry.position = Some(n); } }
+    // Active agents by stage, then by position; an active agent without a stage (older data) is its own stage after them.
+    let key = |e: &OrderEntry| match e.position { None => (2, 0, 0), Some(p) => match e.stage { Some(st) => (0, st, p), None => (1, p, 0) } };
+    out.sort_by_key(key);
+    // Numbers shown are always 1..n (positions) and 1..k (stages), even if a hidden agent kept old ones.
+    let (mut n, mut k, mut last) = (0, 0, None);
+    for entry in out.iter_mut() {
+        if entry.position.is_none() { entry.stage = None; continue; }
+        let group = match entry.stage { Some(st) => (0, st), None => (1, entry.position.unwrap_or_default()) };
+        if last != Some(group) { k += 1; last = Some(group); }
+        n += 1;
+        entry.position = Some(n);
+        entry.stage = Some(k);
+    }
     Ok(out)
 }
 pub(super) fn order(department: &str) -> io::Result<Vec<OrderEntry>> { order_in(&super::chat_storage::open_db()?, department) }
@@ -82,10 +110,13 @@ pub(super) fn order(department: &str) -> io::Result<Vec<OrderEntry>> { order_in(
 /// Active agents in order (the steps a new flow would have).
 pub(super) fn active_in(db: &Connection, department: &str) -> io::Result<Vec<OrderEntry>> { Ok(order_in(db, department)?.into_iter().filter(|e| e.position.is_some()).collect()) }
 
-/// Sets which agents are active and their order: `agent_ids` in order; every other agent of the department becomes
-/// inactive. Refused while the department has an unfinished flow ("flow.locked"), with an unknown, hidden or foreign
-/// agent ("flow.agentNotInDepartment") or a repeated one ("flow.duplicateAgent").
-pub(super) fn set_order_in(db: &mut Connection, department: &str, agent_ids: &[String]) -> io::Result<Vec<OrderEntry>> {
+/// Sets which agents are active, their stages and their order: `stages` in order, each with its agents (empty stages are
+/// left out); every other agent of the department becomes inactive. A chain is one agent per stage. Refused while the
+/// department has an unfinished flow ("flow.locked"), with an unknown, hidden or foreign agent
+/// ("flow.agentNotInDepartment") or a repeated one ("flow.duplicateAgent").
+pub(super) fn set_stages_in(db: &mut Connection, department: &str, stages: &[Vec<String>]) -> io::Result<Vec<OrderEntry>> {
+    let stages: Vec<&Vec<String>> = stages.iter().filter(|s| !s.is_empty()).collect();
+    let agent_ids: Vec<String> = stages.iter().flat_map(|s| s.iter().cloned()).collect();
     let tx = db.transaction().map_err(db_err)?;
     let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [department], |r| r.get(0)).map_err(db_err)?;
     if !exists { return Err(code("departmentNotFound")); }
@@ -95,15 +126,24 @@ pub(super) fn set_order_in(db: &mut Connection, department: &str, agent_ids: &[S
         let present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND department_id=?2 AND enabled=1)", params![id, department], |r| r.get(0)).map_err(db_err)?;
         if !present { return Err(code("agentNotInDepartment")); }
     }
-    tx.execute("UPDATE agents SET flow_position=NULL WHERE department_id=?1", [department]).map_err(db_err)?;
-    for (i, id) in agent_ids.iter().enumerate() {
-        tx.execute("UPDATE agents SET flow_position=?1 WHERE id=?2", params![i as i64 + 1, id]).map_err(db_err)?;
+    tx.execute("UPDATE agents SET flow_position=NULL, flow_stage=NULL WHERE department_id=?1", [department]).map_err(db_err)?;
+    let mut position = 0;
+    for (k, stage) in stages.iter().enumerate() {
+        for id in stage.iter() {
+            position += 1;
+            tx.execute("UPDATE agents SET flow_position=?1, flow_stage=?2 WHERE id=?3", params![position, k as i64 + 1, id]).map_err(db_err)?;
+        }
     }
     let out = order_in(&tx, department)?;
     tx.commit().map_err(db_err)?;
     Ok(out)
 }
-pub(super) fn set_order(department: &str, agent_ids: &[String]) -> io::Result<Vec<OrderEntry>> { set_order_in(&mut super::chat_storage::open_db()?, department, agent_ids) }
+/// A chain: one agent per stage, in this order (the order of phase D.1).
+#[allow(dead_code)]
+pub(super) fn set_order_in(db: &mut Connection, department: &str, agent_ids: &[String]) -> io::Result<Vec<OrderEntry>> {
+    set_stages_in(db, department, &agent_ids.iter().map(|id| vec![id.clone()]).collect::<Vec<_>>())
+}
+pub(super) fn set_stages(department: &str, stages: &[Vec<String>]) -> io::Result<Vec<OrderEntry>> { set_stages_in(&mut super::chat_storage::open_db()?, department, stages) }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Flows
@@ -115,11 +155,11 @@ fn flow_row(r: &rusqlite::Row) -> rusqlite::Result<Flow> {
         status: r.get(7)?, error: r.get(8)?, revision: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?, steps: Vec::new() })
 }
 fn steps_in(db: &Connection, flow: &str) -> io::Result<Vec<Step>> {
-    let mut q = db.prepare("SELECT position, agent_id, agent_name, provider, status, result, error, snapshot, steering, attempts, started_at, finished_at FROM flow_steps WHERE flow_id=?1 ORDER BY position").map_err(db_err)?;
+    let mut q = db.prepare("SELECT position, agent_id, agent_name, provider, status, result, error, snapshot, steering, attempts, started_at, finished_at, stage, summary FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
     let rows = q.query_map([flow], |r| {
         let snapshot: Option<String> = r.get(7)?;
         Ok(Step { position: r.get(0)?, agent_id: r.get(1)?, agent_name: r.get(2)?, provider: r.get(3)?, status: r.get(4)?, result: r.get(5)?, error: r.get(6)?,
-            snapshot: snapshot.and_then(|s| serde_json::from_str(&s).ok()), steering: r.get(8)?, attempts: r.get(9)?, started_at: r.get(10)?, finished_at: r.get(11)? })
+            snapshot: snapshot.and_then(|s| serde_json::from_str(&s).ok()), steering: r.get(8)?, attempts: r.get(9)?, started_at: r.get(10)?, finished_at: r.get(11)?, stage: r.get(12)?, summary: r.get(13)? })
     }).map_err(db_err)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
 }
@@ -156,7 +196,7 @@ pub(super) fn latest(department: &str) -> io::Result<Option<Flow>> { latest_in(&
 
 pub(super) struct NewFlow<'a> { pub department: &'a str, pub conversation: &'a str, pub mode: &'a str, pub language: &'a str, pub request: &'a str, pub references: &'a [String] }
 
-/// Creates a flow with one pending step per active agent, in order, and saves the user's request in the shared chat,
+/// Creates a flow with one pending step per active agent, in order and with its stage, and saves the user's request in the shared chat,
 /// all in one transaction. Refused when the department already has an unfinished flow ("flow.busy"), has no active
 /// agent ("flow.noAgents"), or the chat is not the department's shared chat ("flow.invalidConversation").
 pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> {
@@ -172,7 +212,7 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
     tx.execute("INSERT INTO flows(id, department_id, conversation_id, mode, language, request, refs, status) VALUES(?1,?2,?3,?4,?5,?6,?7,'running')",
         params![id, new.department, new.conversation, new.mode, new.language, new.request.trim(), refs]).map_err(db_err)?;
     for s in &steps {
-        tx.execute("INSERT INTO flow_steps(flow_id, position, agent_id, agent_name, provider, status) VALUES(?1,?2,?3,?4,?5,'pending')", params![id, s.position, s.agent_id, s.name, s.provider]).map_err(db_err)?;
+        tx.execute("INSERT INTO flow_steps(flow_id, position, stage, agent_id, agent_name, provider, status) VALUES(?1,?2,?3,?4,?5,?6,'pending')", params![id, s.position, s.stage.unwrap_or(s.position.unwrap_or(1)), s.agent_id, s.name, s.provider]).map_err(db_err)?;
     }
     // The user's request, addressed to the flow. agent_id/agent_name are the first step's agent (columns are required).
     tx.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode, flow_id) VALUES(?1,?2,'user',?3,?4,?5,?6,?7)",
@@ -194,12 +234,13 @@ pub(super) fn step_started_in(db: &Connection, flow: &str, position: i64, snapsh
         params![flow, position, snapshot.to_string()]).map_err(db_err)?;
     touch(db, flow)
 }
-/// A step finished: its result is kept and posted in the shared chat under the agent's name.
-pub(super) fn step_done_in(db: &mut Connection, flow: &str, position: i64, text: &str) -> io::Result<()> {
+/// A step finished: its result (and the agent's short summary) is kept and the result is posted in the shared chat
+/// under the agent's name.
+pub(super) fn step_done_in(db: &mut Connection, flow: &str, position: i64, text: &str, summary: Option<&str>) -> io::Result<()> {
     let tx = db.transaction().map_err(db_err)?;
     let f = load_in(&tx, flow)?;
     let step = f.step(position).ok_or_else(|| code("notFound"))?.clone();
-    tx.execute("UPDATE flow_steps SET status='done', result=?3, error=NULL, finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND position=?2", params![flow, position, text]).map_err(db_err)?;
+    tx.execute("UPDATE flow_steps SET status='done', result=?3, summary=?4, error=NULL, finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND position=?2", params![flow, position, text, summary]).map_err(db_err)?;
     let model = step.snapshot.as_ref().and_then(|s| s["model"].as_str().map(str::to_owned));
     let effort = step.snapshot.as_ref().and_then(|s| s["effort"].as_str().map(str::to_owned));
     tx.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode, model, effort, flow_id, flow_step) VALUES(?1,?2,'assistant',?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -207,7 +248,8 @@ pub(super) fn step_done_in(db: &mut Connection, flow: &str, position: i64, text:
     touch(&tx, flow)?;
     tx.commit().map_err(db_err)
 }
-/// A step failed: the flow stops there and waits for the user.
+/// A step failed: the flow waits for the user at that step (the other agents of its stage keep working, and the next
+/// stage does not start until the user retries, passes on or stops).
 pub(super) fn step_failed_in(db: &Connection, flow: &str, position: i64, error: &str) -> io::Result<()> {
     db.execute("UPDATE flow_steps SET status='failed', error=?3, finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND position=?2", params![flow, position, error]).map_err(db_err)?;
     db.execute("UPDATE flows SET status='failed', error=?2 WHERE id=?1 AND status='running'", params![flow, error]).map_err(db_err)?;
@@ -225,14 +267,21 @@ pub(super) fn finish_in(db: &Connection, flow: &str) -> io::Result<()> {
     db.execute("UPDATE flows SET status='done', error=NULL WHERE id=?1 AND status='running'", [flow]).map_err(db_err)?;
     touch(db, flow)
 }
-/// The failed or interrupted step goes again (`skip` false), or is passed over so the next agent continues with what
-/// there is (`skip` true). The flow runs again. Refused when the flow is not waiting for that choice ("flow.notPaused").
-pub(super) fn resume_in(db: &Connection, flow: &str, skip: bool) -> io::Result<Flow> {
+/// A failed or interrupted step goes again (`skip` false), or is passed over so the next stage continues with what
+/// there is (`skip` true). `position` picks one step; None applies to every failed step. The flow runs again once no
+/// failed step is left. Refused when the flow is not waiting for that choice ("flow.notPaused").
+pub(super) fn resume_in(db: &Connection, flow: &str, position: Option<i64>, skip: bool) -> io::Result<Flow> {
     let f = load_in(db, flow)?;
     if !matches!(f.status.as_str(), "failed" | "interrupted") { return Err(code("notPaused")); }
-    let step = f.steps.iter().find(|s| s.status == "failed").ok_or_else(|| code("notPaused"))?;
-    db.execute("UPDATE flow_steps SET status=?3 WHERE flow_id=?1 AND position=?2", params![flow, step.position, if skip { "skipped" } else { "pending" }]).map_err(db_err)?;
-    db.execute("UPDATE flows SET status='running', error=NULL WHERE id=?1", [flow]).map_err(db_err)?;
+    let chosen: Vec<i64> = f.steps.iter().filter(|s| s.status == "failed" && position.is_none_or(|p| p == s.position)).map(|s| s.position).collect();
+    if chosen.is_empty() { return Err(code("notPaused")); }
+    for p in &chosen {
+        db.execute("UPDATE flow_steps SET status=?3 WHERE flow_id=?1 AND position=?2", params![flow, p, if skip { "skipped" } else { "pending" }]).map_err(db_err)?;
+    }
+    let still_failed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM flow_steps WHERE flow_id=?1 AND status='failed')", [flow], |r| r.get(0)).map_err(db_err)?;
+    if !still_failed { db.execute("UPDATE flows SET status='running', error=NULL WHERE id=?1", [flow]).map_err(db_err)?; }
+    // Other steps still wait for a choice: the flow stays paused, but the chosen ones run meanwhile.
+    else { db.execute("UPDATE flows SET status='failed' WHERE id=?1 AND status='interrupted'", [flow]).map_err(db_err)?; }
     touch(db, flow)?;
     load_in(db, flow)
 }
@@ -244,9 +293,10 @@ pub(super) fn add_steering_in(db: &Connection, flow: &str, position: i64, text: 
     db.execute("UPDATE flow_steps SET steering=?3 WHERE flow_id=?1 AND position=?2", params![flow, position, next]).map_err(db_err)?;
     touch(db, flow)
 }
-/// The running flow in which this agent is working now or still has to work (for "@agent" steering).
+/// The unfinished flow in which this agent is working now or still has to work (for "@agent" steering). A flow paused
+/// by another agent's failure still takes steering for the agents of its stage that keep working.
 pub(super) fn busy_step_in(db: &Connection, agent: &str) -> io::Result<Option<(String, i64, String)>> {
-    db.query_row("SELECT s.flow_id, s.position, s.status FROM flow_steps s JOIN flows f ON f.id=s.flow_id WHERE f.status='running' AND s.agent_id=?1 AND s.status IN ('pending','running') ORDER BY f.rowid DESC LIMIT 1",
+    db.query_row("SELECT s.flow_id, s.position, s.status FROM flow_steps s JOIN flows f ON f.id=s.flow_id WHERE (f.status='running' OR (f.status='failed' AND s.status='running')) AND s.agent_id=?1 AND s.status IN ('pending','running') ORDER BY f.rowid DESC LIMIT 1",
         [agent], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(db_err)
 }
 /// Whether an agent takes part in an unfinished flow (it cannot be moved out of its department meanwhile).
@@ -267,23 +317,30 @@ pub(super) fn recover_in(db: &Connection) -> io::Result<usize> {
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
     for id in &ids {
-        let running: Option<i64> = db.query_row("SELECT position FROM flow_steps WHERE flow_id=?1 AND status='running'", [id], |r| r.get(0)).optional().map_err(db_err)?;
-        // Between two steps there is no running step: the next pending one is marked failed so it can be retried.
-        let at = match running { Some(p) => Some(p), None => db.query_row("SELECT MIN(position) FROM flow_steps WHERE flow_id=?1 AND status='pending'", [id], |r| r.get(0)).map_err(db_err)? };
-        match at {
-            Some(p) => { db.execute("UPDATE flow_steps SET status='failed', error='flow.interrupted', finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND position=?2", params![id, p]).map_err(db_err)?; db.execute("UPDATE flows SET status='interrupted', error='flow.interrupted' WHERE id=?1", [id]).map_err(db_err)?; }
+        // The stage the flow was at: every step of it that was working or about to start is marked failed so it can
+        // be retried (between two stages, that is the whole next stage). Steps already done keep their result.
+        let stage: Option<i64> = db.query_row("SELECT MIN(stage) FROM flow_steps WHERE flow_id=?1 AND status IN ('pending','running','failed')", [id], |r| r.get(0)).map_err(db_err)?;
+        match stage {
+            Some(st) => {
+                db.execute("UPDATE flow_steps SET status='failed', error='flow.interrupted', finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND stage=?2 AND status IN ('pending','running')", params![id, st]).map_err(db_err)?;
+                db.execute("UPDATE flows SET status='interrupted', error='flow.interrupted' WHERE id=?1", [id]).map_err(db_err)?;
+            }
             None => { db.execute("UPDATE flows SET status='done' WHERE id=?1", [id]).map_err(db_err)?; }
         }
         touch(db, id)?;
     }
+    // A flow paused by a failure while other agents of its stage still worked: those are interrupted too.
+    db.execute("UPDATE flow_steps SET status='failed', error='flow.interrupted', finished_at=CURRENT_TIMESTAMP WHERE status='running' AND flow_id IN (SELECT id FROM flows WHERE status='failed')", []).map_err(db_err)?;
     Ok(ids.len())
 }
 
-/// Results of the steps before `position` in a flow (for the agents' flow_results tool): done steps with their
-/// result, skipped or failed ones with their state.
-pub(super) fn previous_results(flow: &str, position: i64) -> io::Result<Vec<Step>> {
-    let f = load(flow)?;
-    Ok(f.steps.into_iter().filter(|s| s.position < position).collect())
+/// Results of the steps of the stages before the one of `position` (for the agents' flow_results tool): done steps
+/// with their result, skipped or failed ones with their state. Agents of the same stage never read each other.
+pub(super) fn previous_results(flow: &str, position: i64) -> io::Result<Vec<Step>> { previous_results_in(&super::chat_storage::open_db()?, flow, position) }
+pub(super) fn previous_results_in(db: &Connection, flow: &str, position: i64) -> io::Result<Vec<Step>> {
+    let f = load_in(db, flow)?;
+    let stage = f.step(position).map(|s| s.stage).unwrap_or(position);
+    Ok(f.steps.into_iter().filter(|s| s.stage < stage).collect())
 }
 
 /// Opens the database for a write done by the engine (same connection settings as every other caller).
@@ -337,16 +394,16 @@ mod tests {
         step_started_in(&db, &flow.id, 1, &serde_json::json!({"model": "m1"})).unwrap();
         assert_eq!(busy_step_in(&db, "b").unwrap().map(|x| x.2), Some("running".into()));
         assert_eq!(busy_step_in(&db, "a").unwrap().map(|x| x.2), Some("pending".into()));
-        step_done_in(&mut db, &flow.id, 1, "resultado uno").unwrap();
+        step_done_in(&mut db, &flow.id, 1, "resultado uno", None).unwrap();
         step_started_in(&db, &flow.id, 2, &serde_json::json!({})).unwrap();
         step_failed_in(&db, &flow.id, 2, "boom").unwrap();
         let failed = load_in(&db, &flow.id).unwrap();
         assert_eq!((failed.status.as_str(), failed.steps[1].status.as_str()), ("failed", "failed"));
         assert!(busy_step_in(&db, "a").unwrap().is_none(), "a paused flow takes no steering");
-        assert_eq!(resume_in(&db, &flow.id, false).unwrap().steps[1].status, "pending");
-        assert_eq!(resume_in(&db, &flow.id, false).unwrap_err().to_string(), "flow.notPaused");
+        assert_eq!(resume_in(&db, &flow.id, None, false).unwrap().steps[1].status, "pending");
+        assert_eq!(resume_in(&db, &flow.id, None, false).unwrap_err().to_string(), "flow.notPaused");
         step_started_in(&db, &flow.id, 2, &serde_json::json!({})).unwrap();
-        step_done_in(&mut db, &flow.id, 2, "final").unwrap();
+        step_done_in(&mut db, &flow.id, 2, "final", None).unwrap();
         finish_in(&db, &flow.id).unwrap();
         let done = load_in(&db, &flow.id).unwrap();
         assert_eq!((done.status.as_str(), done.steps[1].attempts), ("done", 2));
@@ -372,7 +429,7 @@ mod tests {
         assert_eq!((interrupted.status.as_str(), interrupted.steps[0].status.as_str(), interrupted.steps[0].error.as_deref()), ("interrupted", "failed", Some("flow.interrupted")));
         assert_eq!(recover_in(&db).unwrap(), 0, "nothing left running");
         // Pass on: step 1 skipped, the flow runs again from step 2.
-        let resumed = resume_in(&db, &flow.id, true).unwrap();
+        let resumed = resume_in(&db, &flow.id, None, true).unwrap();
         assert_eq!((resumed.status.as_str(), resumed.steps[0].status.as_str(), resumed.steps[1].status.as_str()), ("running", "skipped", "pending"));
         step_started_in(&db, &flow.id, 2, &serde_json::json!({})).unwrap();
         stop_in(&db, &flow.id).unwrap();
@@ -383,7 +440,7 @@ mod tests {
         // Restart between two steps: the next pending step is the one marked to retry.
         let next = create_in(&mut db, &new("d1", "g1", "otro")).unwrap();
         step_started_in(&db, &next.id, 1, &serde_json::json!({})).unwrap();
-        step_done_in(&mut db, &next.id, 1, "uno").unwrap();
+        step_done_in(&mut db, &next.id, 1, "uno", None).unwrap();
         recover_in(&db).unwrap();
         let between = load_in(&db, &next.id).unwrap();
         assert_eq!((between.status.as_str(), between.steps[1].status.as_str()), ("interrupted", "failed"));
@@ -393,8 +450,75 @@ mod tests {
     fn migration_keeps_existing_agents_messages_and_runs_untouched() {
         let db = database();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 10);
-        let (agents, positions): (i64, i64) = db.query_row("SELECT COUNT(*), COUNT(flow_position) FROM agents", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(version, 11);
+        let (agents, positions): (i64, i64) = db.query_row("SELECT COUNT(*), COUNT(flow_position) + COUNT(flow_stage) FROM agents", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((agents, positions), (5, 0));
+    }
+
+    fn stages(xs: &[&[&str]]) -> Vec<Vec<String>> { xs.iter().map(|s| ids(s)).collect() }
+
+    #[test]
+    fn stages_are_saved_numbered_and_copied_into_new_flows() {
+        let mut db = database();
+        let order = set_stages_in(&mut db, "d1", &stages(&[&["c"], &[], &["a", "b"]])).unwrap();
+        assert_eq!(order.iter().map(|e| (e.agent_id.as_str(), e.position, e.stage)).collect::<Vec<_>>(), vec![("c", Some(1), Some(1)), ("a", Some(2), Some(2)), ("b", Some(3), Some(2))], "empty stages are left out and numbers stay 1..k");
+        assert_eq!(set_stages_in(&mut db, "d1", &stages(&[&["a"], &["a"]])).unwrap_err().to_string(), "flow.duplicateAgent", "each agent once per flow, also across stages");
+        // A chain (the older API) is one agent per stage.
+        let chain = set_order_in(&mut db, "d1", &ids(&["b", "a"])).unwrap();
+        assert_eq!(chain.iter().map(|e| e.stage).collect::<Vec<_>>(), vec![Some(1), Some(2), None]);
+        // All at once: a single stage.
+        set_stages_in(&mut db, "d1", &stages(&[&["a", "b", "c"]])).unwrap();
+        let flow = create_in(&mut db, &new("d1", "g1", "todos")).unwrap();
+        assert_eq!(flow.steps.iter().map(|s| (s.position, s.stage)).collect::<Vec<_>>(), vec![(1, 1), (2, 1), (3, 1)]);
+        assert_eq!((flow.stages(), flow.current_stage()), (1, Some(1)));
+        // A hidden agent keeps its stage, the others are renumbered around it.
+        stop_in(&db, &flow.id).unwrap();
+        set_stages_in(&mut db, "d1", &stages(&[&["a"], &["b"], &["c"]])).unwrap();
+        db.execute("UPDATE agents SET enabled=0 WHERE id='b'", []).unwrap();
+        assert_eq!(active_in(&db, "d1").unwrap().iter().map(|e| (e.agent_id.as_str(), e.stage)).collect::<Vec<_>>(), vec![("a", Some(1)), ("c", Some(2))]);
+    }
+
+    #[test]
+    fn a_parallel_stage_pauses_on_one_failure_and_resumes_per_step() {
+        let mut db = database();
+        set_stages_in(&mut db, "d1", &stages(&[&["a", "b"], &["c"]])).unwrap();
+        let flow = create_in(&mut db, &new("d1", "g1", "paralelo")).unwrap();
+        step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        step_started_in(&db, &flow.id, 2, &serde_json::json!({})).unwrap();
+        step_failed_in(&db, &flow.id, 1, "boom").unwrap();
+        // b still works in the paused flow and still takes steering.
+        assert_eq!(busy_step_in(&db, "b").unwrap().map(|x| x.1), Some(2));
+        assert!(busy_step_in(&db, "c").unwrap().is_none(), "the next stage takes no steering while the flow is paused");
+        step_done_in(&mut db, &flow.id, 2, "B", Some("hizo B")).unwrap();
+        let paused = load_in(&db, &flow.id).unwrap();
+        assert_eq!((paused.status.as_str(), paused.current_stage()), ("failed", Some(1)), "the stage is not over while a step failed");
+        assert_eq!(paused.steps[1].summary.as_deref(), Some("hizo B"));
+        assert_eq!(resume_in(&db, &flow.id, Some(3), false).unwrap_err().to_string(), "flow.notPaused", "only a failed step can be chosen");
+        let resumed = resume_in(&db, &flow.id, Some(1), true).unwrap();
+        assert_eq!((resumed.status.as_str(), resumed.current_stage()), ("running", Some(2)));
+        assert_eq!(previous_results_in(&db, &flow.id, 3).unwrap().len(), 2, "the next stage reads the whole previous stage");
+        assert!(previous_results_in(&db, &flow.id, 2).unwrap().is_empty(), "agents of the same stage never read each other");
+        // Two failures: resuming one keeps the flow paused until the other is decided.
+        let mut db2 = database();
+        set_stages_in(&mut db2, "d1", &stages(&[&["a", "b"]])).unwrap();
+        let f2 = create_in(&mut db2, &new("d1", "g1", "dos fallos")).unwrap();
+        step_failed_in(&db2, &f2.id, 1, "x").unwrap();
+        step_failed_in(&db2, &f2.id, 2, "y").unwrap();
+        assert_eq!(resume_in(&db2, &f2.id, Some(2), false).unwrap().status, "failed");
+        assert_eq!(resume_in(&db2, &f2.id, None, false).unwrap().status, "running");
+    }
+
+    #[test]
+    fn a_restart_interrupts_the_whole_current_stage() {
+        let mut db = database();
+        set_stages_in(&mut db, "d1", &stages(&[&["a"], &["b", "c"]])).unwrap();
+        let flow = create_in(&mut db, &new("d1", "g1", "x")).unwrap();
+        step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        step_done_in(&mut db, &flow.id, 1, "A", None).unwrap();
+        // Between stages: both steps of stage 2 are marked to retry.
+        recover_in(&db).unwrap();
+        let f = load_in(&db, &flow.id).unwrap();
+        assert_eq!(f.steps.iter().map(|s| s.status.as_str()).collect::<Vec<_>>(), vec!["done", "failed", "failed"]);
+        assert_eq!(resume_in(&db, &flow.id, None, false).unwrap().steps.iter().filter(|s| s.status == "pending").count(), 2);
     }
 }

@@ -1,6 +1,7 @@
 //! The general activity log shown in the bottom panel's "Output" tab: what the agents are doing across every department
 //! (chat turns, flow steps, file tools, MCP calls, approvals). It lives in memory only, since the app started, and keeps
-//! the newest MAX_ENTRIES. Entries carry codes and names, never message contents; the UI writes the localized text.
+//! the newest MAX_ENTRIES. Entries carry codes and names; only the live activity of a run ("activity" source, see
+//! activity.rs) carries short excerpts of what the model shows (thinking, plan, messages). The UI writes the text.
 
 use serde::Serialize;
 use std::{collections::VecDeque, sync::Mutex};

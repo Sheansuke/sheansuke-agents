@@ -1,7 +1,8 @@
-import React,{useLayoutEffect,useState} from "react";
+import React,{useLayoutEffect,useRef,useState} from "react";
 import {PROVIDERS,type Language,type DepartmentAgent,type DepartmentInfo,type Provider} from "../../../web/types";
 import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
+import {validAgentName,sameAgentName} from "../../agents-chat";
 
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude"};
 const copy={
@@ -61,6 +62,7 @@ export function DepartmentTeam({language,t,agents,departments,activeDepartmentId
   const [name,setName]=useState("");
   const [provider,setProvider]=useState<Provider>("codex");
   const [invalid,setInvalid]=useState(false);
+  const nameInput=useRef<HTMLInputElement>(null);
   // Open towards the side of the window with more room, and never past its edge.
   const [placement,setPlacement]=useState<{up:boolean;maxHeight:number}>({up:true,maxHeight:560});
   useLayoutEffect(()=>{if(!panel.open)return;function place(){const box=panel.trigger.current?.getBoundingClientRect();if(!box)return;const above=box.top-16,below=window.innerHeight-box.bottom-16;setPlacement({up:above>=below,maxHeight:Math.max(220,Math.min(560,Math.max(above,below)))})}place();window.addEventListener("resize",place);return()=>window.removeEventListener("resize",place)},[panel.open]);
@@ -70,10 +72,11 @@ export function DepartmentTeam({language,t,agents,departments,activeDepartmentId
   const present=here.filter(agent=>agent.enabled);
   const lobby=agents.filter(agent=>agent.departmentId===null);
   const elsewhere=agents.filter(agent=>agent.departmentId!==null&&agent.departmentId!==activeDepartmentId);
-  const taken=(value:string)=>here.some(agent=>agent.name.toLowerCase()===value.trim().toLowerCase());
+  const taken=(value:string)=>here.some(agent=>sameAgentName(agent.name,value));
   const departmentOf=(id:string|null)=>{const found=departments.find(item=>item.id===id);return found?departmentDisplayName(found,language):""};
   async function act(action:()=>Promise<boolean>){await action();panel.keepFocus()}
-  async function create(e:React.FormEvent){e.preventDefault();if(!/^[a-z0-9_]{1,24}$/i.test(name)||taken(name)){setInvalid(true);return}if(await onAdd(name,provider,activeDepartmentId)){setName("");setInvalid(false)}}
+  // Stays open after creating: the name is cleared, the provider kept and focus returns to the name, so Enter creates the next one right away.
+  async function create(e:React.FormEvent){e.preventDefault();if(disabled)return;if(!validAgentName(name)||taken(name)){setInvalid(true);nameInput.current?.focus();return}if(await onAdd(name,provider,activeDepartmentId)){setName("");setInvalid(false)}requestAnimationFrame(()=>nameInput.current?.focus())}
   const row=(agent:DepartmentAgent,detail:string,action:React.ReactNode)=><li key={agent.id}><span className={`agent-avatar small provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span><span className="team-identity"><strong>{agent.name}</strong><small>{detail}</small></span>{action}</li>;
   return <div className="add-agents department-team">
     <span className="department-team-summary">{loading?c.loading:present.length===0?c.empty:<>{present.map(agent=><span key={agent.id} className="team-chip"><span className={`agent-avatar tiny provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>{agent.name}</span>)}</>}</span>
@@ -96,7 +99,7 @@ export function DepartmentTeam({language,t,agents,departments,activeDepartmentId
         <form className="team-create" onSubmit={e=>void create(e)}>
           <h3>{c.createNew}</h3>
           <div className="team-create-fields">
-            <label>{c.name}<input value={name} maxLength={24} placeholder="ana_dev" disabled={disabled} onChange={e=>{setName(e.target.value);setInvalid(false)}} aria-invalid={invalid} aria-describedby="team-create-hint"/></label>
+            <label>{c.name}<input ref={nameInput} value={name} maxLength={24} placeholder="director visual" readOnly={disabled} aria-disabled={disabled} onChange={e=>{setName(e.target.value);setInvalid(false)}} aria-invalid={invalid} aria-describedby="team-create-hint"/></label>
             <label>{c.provider}<select value={provider} disabled={disabled} onChange={e=>setProvider(e.target.value as Provider)}>{PROVIDERS.map(id=><option key={id} value={id}>{providerNames[id]}</option>)}</select></label>
             <button type="submit" disabled={disabled||!name.trim()}>{c.create2}</button>
           </div>

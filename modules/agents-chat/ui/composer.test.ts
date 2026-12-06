@@ -143,3 +143,21 @@ test("references: caret detection, insertion with quotes and entering folders",(
   for(const ref of ["resources/brief.md","a b.md","ends.","x#y","dir/"]){assert.deepEqual(findReferences(formatReference(ref)+" fin"),[ref],ref)}
   assert.equal(MAX_REFERENCES,10);
 });
+
+import {cleanAgentName,validAgentName,agentHandle,sameAgentName,freeAgentName} from "./composer.ts";
+test("agent names are free labels and mentions use their handle",()=>{
+  assert.equal(cleanAgentName("  director   visual "),"director visual");
+  for(const ok of ["director visual","el pepe 2","Ñandú","ana_dev","qa-bot","a"])assert.ok(validAgentName(ok),ok);
+  for(const bad of [""," ","x".repeat(25),"ana@dev","hola.mundo","a/b"])assert.ok(!validAgentName(bad),bad);
+  assert.ok(validAgentName("tab\tok"),"blanks are collapsed to one space");
+  assert.equal(agentHandle("Director Visual"),"director_visual");
+  assert.ok(sameAgentName("director visual","Director_Visual"));
+  assert.equal(freeAgentName("el pepe",n=>n==="el pepe"),"el pepe 2");
+  assert.equal(freeAgentName("ana",n=>n==="ana"),"ana_2");
+  const names={a:"Director Visual",b:"Ñandú",c:"ana"};
+  assert.deepEqual(findMentions("hola @director_visual, ¿y @ñandú?",["a","b","c"],names),{agents:["a","b"],unknown:[]});
+  assert.deepEqual(insertMention("hola @dir",9,"Director Visual"),{draft:"hola @director_visual ",caret:22});
+  const parsed=parseChat("@director_visual haz el logo",null,{},{},["a","c"],names);
+  assert.ok(!("error" in parsed)&&parsed.agent==="a"&&parsed.text==="haz el logo");
+  assert.equal(tokenize("@ñandú hola",["b"],names)[0].kind,"mention");
+});

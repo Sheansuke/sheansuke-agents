@@ -2,10 +2,11 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
-import type {Flow,FlowOrderEntry,FlowStep,FlowStepStatus} from "./types";
-import {flowCommand,flowState,openReference,setFlowOrder,startFlow} from "./api";
-import {activate,activateAllInSceneOrder,deactivate,moveTo} from "./turns";
+import type {Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus} from "./types";
+import {flowCommand,flowState,openReference,setFlowStages,startFlow} from "./api";
+import {activateStage,allAtOnce,chain,deactivateStage,flatten,flowStages,joinStage,moveAgent,newStageAt,sameStages,stageIndexOf,stageOfStep,stagesOf,stagesText} from "./turns";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
+import {rememberCustom} from "./FlowMode";
 
 /** Ordered flow of a department (phase D.1): the engine runs it; this UI shows its progress and sends the user's
  * choices. The scene's turn badges, greyed agents and bubbles (phase D.2) live in Scene.tsx. */
@@ -15,15 +16,16 @@ const copy={
     flow:"Flujo",title:(done:number,total:number)=>`Flujo del departamento · ${done}/${total}`,
     flowStatus:{running:"En curso",failed:"Detenido por un fallo",interrupted:"Interrumpido",done:"Terminado",stopped:"Detenido"},
     stepStatus:{pending:"Pendiente",running:"Trabajando…",waitingApproval:"Espera tu aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} satisfies Record<FlowStepStatus,string>,
-    stop:"Detener flujo",stopAll:"Detener todo",retry:"Reintentar paso",skip:"Pasar al siguiente",details:"Ver detalles",hideDetails:"Ocultar detalles",close:"Cerrar",
+    stop:"Detener flujo",stopAll:"Detener todo",retry:"Reintentar paso",skip:"Pasar al siguiente",retryAll:"Reintentar los que fallaron",skipAll:"Pasar todos al siguiente",retryOne:(name:string)=>`Reintentar a ${name}`,skipOne:(name:string)=>`Pasar a ${name} al siguiente`,
+    stageOf:(n:number,k:number)=>`etapa ${n}/${k}`,parallelTag:"a la vez",stillWorking:(names:string)=>`${names} sigue${names.includes(",")?"n":""} trabajando.`,details:"Ver detalles",hideDetails:"Ocultar detalles",close:"Cerrar",
     failedAt:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedAt:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
     request:"Petición",attempts:(n:number)=>n===1?"1 intento":`${n} intentos`,model:"Modelo",defaultModel:"predeterminado del cliente",indications:"Tus indicaciones",
-    skipHint:"«Pasar al siguiente» da al siguiente agente el último resultado disponible.",
+    skipHint:"«Pasar al siguiente» da a la siguiente etapa los resultados disponibles.",
     simulated:"simulado",live:"real",
-    order:"Orden del flujo",orderHint:"Los mensajes sin @mención en el chat general van a los agentes activos, en este orden: cada uno pasa su resultado al siguiente y el último entrega. Con @nombre hablas solo con ese agente.",
+    order:"Orden del flujo",orderHint:"Los mensajes sin @mención en el chat general van a los agentes activos, por etapas: los de una misma etapa trabajan a la vez, cada etapa recibe los resultados de la anterior y la última entrega. Con @nombre hablas solo con ese agente.",
     active:"Activos",inactive:"Inactivos",activate:"Activar",remove:"Quitar",up:"Subir",down:"Bajar",none:"Ningún agente activo: activa al menos uno para usar el flujo.",
     noAgents:"Este departamento no tiene agentes.",locked:"Hay un flujo sin terminar: el orden no se puede cambiar hasta que termine o lo detengas.",saving:"Guardando…",
-    hintFlow:(names:string)=>`Flujo: ${names}`,hintSolo:(name:string)=>`Responderá ${name} (único agente activo)`,hintNone:"Sin agentes activos: actívalos en Configurar › Orden del flujo, o menciona a uno con @.",
+    hintFlow:(names:string)=>`Flujo: ${names}`,hintAllAtOnce:(names:string)=>`Todos a la vez: ${names}`,hintSolo:(name:string)=>`Responderá ${name} (único agente activo)`,hintNone:"Sin agentes activos: actívalos en Configurar › Orden del flujo, o menciona a uno con @.",
     hintBusy:"Hay un flujo en curso: usa @nombre para dar indicaciones a un agente.",hintPaused:"El flujo está detenido por un fallo: reintenta, pasa al siguiente o detenlo antes de enviar otro.",
     bubbleFailed:"Mi paso falló.",openRef:"Abrir",refsTitle:"Archivos y carpetas mencionados",openFailed:"No se pudo abrir.",
   },
@@ -31,15 +33,16 @@ const copy={
     flow:"Flow",title:(done:number,total:number)=>`Department flow · ${done}/${total}`,
     flowStatus:{running:"Running",failed:"Stopped by a failure",interrupted:"Interrupted",done:"Finished",stopped:"Stopped"},
     stepStatus:{pending:"Pending",running:"Working…",waitingApproval:"Waiting for your approval",done:"Done",failed:"Failed",skipped:"Skipped",stopped:"Stopped"} satisfies Record<FlowStepStatus,string>,
-    stop:"Stop flow",stopAll:"Stop all",retry:"Retry step",skip:"Pass to the next",details:"View details",hideDetails:"Hide details",close:"Close",
+    stop:"Stop flow",stopAll:"Stop all",retry:"Retry step",skip:"Pass to the next",retryAll:"Retry the failed ones",skipAll:"Pass them all on",retryOne:(name:string)=>`Retry ${name}`,skipOne:(name:string)=>`Pass ${name} on`,
+    stageOf:(n:number,k:number)=>`stage ${n}/${k}`,parallelTag:"at once",stillWorking:(names:string)=>`${names} ${names.includes(",")?"are":"is"} still working.`,details:"View details",hideDetails:"Hide details",close:"Close",
     failedAt:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedAt:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
     request:"Request",attempts:(n:number)=>n===1?"1 attempt":`${n} attempts`,model:"Model",defaultModel:"client default",indications:"Your indications",
-    skipHint:"“Pass to the next” gives the next agent the latest available result.",
+    skipHint:"“Pass to the next” gives the next stage the results available.",
     simulated:"simulated",live:"live",
-    order:"Flow order",orderHint:"Messages without an @mention in the general chat go to the active agents, in this order: each one hands its result to the next and the last one delivers. With @name you talk to that agent only.",
+    order:"Flow order",orderHint:"Messages without an @mention in the general chat go to the active agents, in stages: the agents of one stage work at the same time, each stage receives the results of the previous one and the last one delivers. With @name you talk to that agent only.",
     active:"Active",inactive:"Inactive",activate:"Activate",remove:"Remove",up:"Move up",down:"Move down",none:"No active agent: activate at least one to use the flow.",
     noAgents:"This department has no agents.",locked:"A flow is unfinished: the order cannot change until it ends or you stop it.",saving:"Saving…",
-    hintFlow:(names:string)=>`Flow: ${names}`,hintSolo:(name:string)=>`${name} will answer (only active agent)`,hintNone:"No active agents: activate them in Configure › Flow order, or mention one with @.",
+    hintFlow:(names:string)=>`Flow: ${names}`,hintAllAtOnce:(names:string)=>`All at once: ${names}`,hintSolo:(name:string)=>`${name} will answer (only active agent)`,hintNone:"No active agents: activate them in Configure › Flow order, or mention one with @.",
     hintBusy:"A flow is running: use @name to give an agent indications.",hintPaused:"The flow stopped on a failure: retry, pass on or stop it before sending another.",
     bubbleFailed:"My step failed.",openRef:"Open",refsTitle:"Files and folders mentioned",openFailed:"It could not be opened.",
   },
@@ -60,6 +63,7 @@ export function flowErrorText(error:string,language:Language):string{
     "flow.providerDisabled":["El proveedor de este agente está desactivado en Configuración.","This agent's provider is disabled in Settings."],
     "flow.agentNotInDepartment":["Ese agente no está en este departamento.","That agent is not in this department."],
     "flow.duplicateAgent":["Cada agente aparece una sola vez en el flujo. Para repetir un rol, duplica el agente.","Each agent appears once in the flow. To repeat a role, duplicate the agent."],
+    "files.claimedInStage":["Otro agente de la misma etapa ya escribió ese archivo; cada uno escribe en su propia carpeta.","Another agent of the same stage already wrote that file; each one writes in its own folder."],
     "flow.invalidConversation":["El flujo solo se lanza desde el chat general del departamento.","A flow only starts from the department's general chat."],
     "flow.steeringTooLong":["Las indicaciones para este paso son demasiado largas.","The indications for this step are too long."],
     "refs.missing":["Ya no existe en las carpetas del departamento.","It no longer exists in the department folders."],
@@ -87,23 +91,33 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
   const live=unfinished(flow);
   useEffect(()=>{if(!departmentId)return;const timer=setInterval(()=>{if(backgroundPollAllowed())void refresh()},live?1000:5000);return()=>clearInterval(timer)},[departmentId,live,refresh]);
   async function run<T>(work:()=>Promise<T>):Promise<T|undefined>{setBusy(true);setError("");try{return await work()}catch(e){setError(e instanceof Error?e.message:String(e));return undefined}finally{setBusy(false)}}
-  return {order,flow,error,setError,busy,unfinished:live,refresh,
+  async function saveStages(stages:FlowStages){if(!current.current)return;const id=current.current;const before=order;
+    const at:Record<string,[number,number]>={};let n=0;stages.filter(s=>s.length).forEach((s,k)=>s.forEach(agent=>{n+=1;at[agent]=[n,k+1]}));
+    setOrder(order.map(e=>({...e,position:at[e.agentId]?.[0]??null,stage:at[e.agentId]?.[1]??null})).sort((a,b)=>(a.position??1e9)-(b.position??1e9)));
+    await run(async()=>{try{const r=await setFlowStages(id,stages);if(current.current===id)setOrder(r.order)}catch(e){if(current.current===id)setOrder(before);throw e}})}
+  return {departmentId,order,flow,error,setError,busy,unfinished:live,refresh,
     active:order.filter(e=>e.position!==null),
+    /** The saved stages (agent ids of each stage, in order). */
+    stages:stagesOf(order),
     runningAgent:flow&&flow.status==="running"?flow.steps.find(s=>s.status==="running"||s.status==="waitingApproval")?.agentId??null:null,
-    /** Shows the new order at once (D.2: badges and drag feel immediate) and puts back the engine's order if it refuses. */
-    async saveOrder(agentIds:string[]){if(!current.current)return;const id=current.current;const before=order;
-      setOrder(order.map(e=>{const i=agentIds.indexOf(e.agentId);return {...e,position:i<0?null:i+1}}).sort((a,b)=>(a.position??1e9)-(b.position??1e9)));
-      await run(async()=>{try{const r=await setFlowOrder(id,agentIds);if(current.current===id)setOrder(r.order)}catch(e){if(current.current===id)setOrder(before);throw e}})},
+    /** Every agent working now (several in a parallel stage, also while another agent of the stage failed). */
+    runningAgents:flow&&live?flow.steps.filter(s=>s.status==="running"||s.status==="waitingApproval").map(s=>s.agentId):[],
+    /** Shows the new stages at once (badges and drag feel immediate) and puts back the engine's order if it refuses. */
+    saveStages,
+    /** A chain in this order (one agent per stage). */
+    async saveOrder(agentIds:string[]){await saveStages(agentIds.map(id=>[id]))},
     /** Throws the engine's error (the chat shows it where the message was typed). */
     async start(body:{conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:Language}){if(!current.current)throw Error("flow.invalidRequest");const r=await startFlow({departmentId:current.current,...body});apply(r.flow);void refresh();return r.flow},
-    async command(kind:"stop"|"retry"|"skip"){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id);apply(r.flow)});void refresh()},
+    /** position: one failed step of a parallel stage; without it, every failed step. */
+    async command(kind:"stop"|"retry"|"skip",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},
   };
 }
 export type FlowState=ReturnType<typeof useFlow>;
 
 function stepIcon(status:FlowStepStatus){return {pending:"○",running:"◐",waitingApproval:"🔐",done:"✓",failed:"✕",skipped:"↷",stopped:"■"}[status]}
 
-/** Progress of the department's flow above the chat composer, with its actions. Finished flows can be closed. */
+/** Progress of the department's flow above the chat composer, with its actions. Finished flows can be closed.
+ * Steps are grouped by stage: the agents of one stage share their number and work at the same time. */
 export function FlowPanel({state,language,isDeletedAgent}:{state:FlowState;language:Language;
   /** Phase E: steps of agents deleted later keep their name and provider and are labelled "deleted agent". */
   isDeletedAgent?:(id:string)=>boolean}){
@@ -114,101 +128,133 @@ export function FlowPanel({state,language,isDeletedAgent}:{state:FlowState;langu
   useEffect(()=>{setDetails(false)},[flow?.id]);
   if(!flow||(!state.unfinished&&closed===flow.id))return null;
   const done=flow.steps.filter(s=>s.status==="done").length;
-  const failed=flow.steps.find(s=>s.status==="failed");
+  const failed=flow.steps.filter(s=>s.status==="failed");
+  const working=flow.steps.filter(s=>s.status==="running"||s.status==="waitingApproval");
   const paused=flow.status==="failed"||flow.status==="interrupted";
+  const groups=flowStages(flow);
+  const stages=groups.length;
+  const chainOnly=stages===flow.steps.length;
   return <section className={`flow-panel is-${flow.status}`} aria-label={c.flow} aria-live="polite">
     <div className="flow-panel-head"><strong>{c.title(done,flow.steps.length)}</strong><span className={`flow-badge is-${flow.status}`}>{c.flowStatus[flow.status]} · {flow.mode==="live"?c.live:c.simulated}</span></div>
-    <ol className="flow-steps">{flow.steps.map(s=><li key={s.position} className={`flow-step is-${s.status}`} aria-current={s.status==="running"||s.status==="waitingApproval"?"step":undefined}>
-      <span className="flow-step-number" aria-hidden="true">{s.position}</span>
-      <span className="flow-step-name"><b>{s.agentName}</b> <small className={`provider-${s.provider}`}>{PROVIDERS[s.provider]??s.provider}</small>{isDeletedAgent?.(s.agentId)&&<small className="deleted-agent-tag"> · {language==="es"?"agente eliminado":"deleted agent"}</small>}</span>
+    <ol className="flow-steps">{groups.map(group=>group.map((s,i)=><li key={s.position} className={`flow-step is-${s.status}${group.length>1?" is-parallel":""}${group.length>1&&i>0?" is-parallel-next":""}`} aria-current={s.status==="running"||s.status==="waitingApproval"?"step":undefined}>
+      <span className="flow-step-number" aria-hidden="true">{stageOfStep(s)}</span>
+      <span className="flow-step-name"><b>{s.agentName}</b> <small className={`provider-${s.provider}`}>{PROVIDERS[s.provider]??s.provider}</small>{group.length>1&&<small className="flow-step-parallel"> · ‖ {c.parallelTag}</small>}{!chainOnly&&<span className="visually-hidden"> · {c.stageOf(stageOfStep(s),stages)}</span>}{isDeletedAgent?.(s.agentId)&&<small className="deleted-agent-tag"> · {language==="es"?"agente eliminado":"deleted agent"}</small>}
+        {s.status==="done"&&s.summary&&<small className="flow-step-summary">{s.summary}</small>}</span>
       <span className="flow-step-status"><span aria-hidden="true">{stepIcon(s.status)}</span> {c.stepStatus[s.status]}</span>
-    </li>)}</ol>
-    {paused&&failed&&<p className="flow-panel-error" role="alert">{flow.status==="interrupted"?c.interruptedAt(failed.position,failed.agentName):c.failedAt(failed.position,failed.agentName)} {failed.error&&failed.error!=="flow.interrupted"&&<span>{flowErrorText(failed.error,language)}</span>}</p>}
+    </li>))}</ol>
+    {paused&&failed.map(f=><div key={f.position} className="flow-panel-error" role="alert">
+      <p>{flow.status==="interrupted"?c.interruptedAt(f.position,f.agentName):c.failedAt(f.position,f.agentName)} {f.error&&f.error!=="flow.interrupted"&&<span>{flowErrorText(f.error,language)}</span>}</p>
+      {failed.length>1&&<span className="flow-panel-step-actions"><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("retry",f.position)}>{c.retryOne(f.agentName)}</button><button type="button" className="alt compact" disabled={state.busy} onClick={()=>void state.command("skip",f.position)}>{c.skipOne(f.agentName)}</button></span>}
+    </div>)}
+    {paused&&working.length>0&&<small className="flow-panel-working">{c.stillWorking(working.map(s=>s.agentName).join(", "))}</small>}
     {details&&<div className="flow-panel-details">
       <p><small>{c.request}</small><br/>{flow.request}</p>
-      {flow.steps.filter(s=>s.attempts>0||s.error||s.steering).map(s=><p key={s.position}><b>{s.position}. {s.agentName}</b> · {c.attempts(s.attempts)} · {c.model}: {s.snapshot?.model??c.defaultModel}{s.error&&<><br/><code>{flowErrorText(s.error,language)}</code></>}{s.steering&&<><br/><small>{c.indications}:</small> {s.steering}</>}</p>)}
+      {flow.steps.filter(s=>s.attempts>0||s.error||s.steering).map(s=><p key={s.position}><b>{s.position}. {s.agentName}</b>{!chainOnly&&<> · {c.stageOf(stageOfStep(s),stages)}</>} · {c.attempts(s.attempts)} · {c.model}: {s.snapshot?.model??c.defaultModel}{s.summary&&<><br/><small>{s.summary}</small></>}{s.error&&<><br/><code>{flowErrorText(s.error,language)}</code></>}{s.steering&&<><br/><small>{c.indications}:</small> {s.steering}</>}</p>)}
       {paused&&<small>{c.skipHint}</small>}
     </div>}
     {state.error&&<small role="alert" className="error">{flowErrorText(state.error,language)}</small>}
     <div className="flow-panel-actions">
       {flow.status==="running"&&<button type="button" className="compact danger" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stop}</button>}
-      {paused&&<><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("retry")}>{c.retry}</button><button type="button" className="alt compact" disabled={state.busy} onClick={()=>void state.command("skip")}>{c.skip}</button><button type="button" className="alt compact danger" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stopAll}</button></>}
+      {paused&&<><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("retry")}>{failed.length>1?c.retryAll:c.retry}</button><button type="button" className="alt compact" disabled={state.busy} onClick={()=>void state.command("skip")}>{failed.length>1?c.skipAll:c.skip}</button><button type="button" className="alt compact danger" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stopAll}</button></>}
       <button type="button" className="alt compact" aria-expanded={details} onClick={()=>setDetails(!details)}>{details?c.hideDetails:c.details}</button>
       {!state.unfinished&&<button type="button" className="alt compact" onClick={()=>setClosed(flow.id)}>{c.close}</button>}
     </div>
   </section>;
 }
 
-/** Bubble over the desk of the agent whose step failed (instead of its thought bubble). */
+/** Bubble over the desk of an agent whose step failed (instead of its thought bubble). Its buttons act on that step
+ * only (in a parallel stage several agents can fail at once). */
 export function FlowFailureBubble({state,agentId,language}:{state:FlowState;agentId:string;language:Language}){
   const c=copy[language];
   const flow=state.flow;
   if(!flow||!(flow.status==="failed"||flow.status==="interrupted"))return null;
-  const step=flow.steps.find(s=>s.status==="failed");
-  if(!step||step.agentId!==agentId)return null;
+  const step=flow.steps.find(s=>s.status==="failed"&&s.agentId===agentId);
+  if(!step)return null;
   return <span className="thought file-approval-bubble flow-failure-bubble" role="group" aria-label={c.bubbleFailed}>
     <span>{c.bubbleFailed}</span>
     <span className="file-approval-bubble-op" title={step.error??""}>{step.error?flowErrorText(step.error,language):""}</span>
-    <span className="file-approval-bubble-actions"><button type="button" disabled={state.busy} onClick={()=>void state.command("retry")}>{c.retry}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("skip")}>{c.skip}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stopAll}</button></span>
+    <span className="file-approval-bubble-actions"><button type="button" disabled={state.busy} onClick={()=>void state.command("retry",step.position)}>{c.retry}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("skip",step.position)}>{c.skip}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stopAll}</button></span>
   </span>;
 }
 
 const orderCopy={
-  es:{handle:(name:string,n:number)=>`Turno ${n}: ${name}. Arrastra, o usa las flechas arriba y abajo para moverlo`,moved:(name:string,n:number)=>`${name} ahora tiene el turno ${n}.`,
-    activateAll:"Activar todos (de izquierda a derecha)",lockedTitle:"Hay un flujo en curso",lockedBody:"La activación y el orden se desbloquean cuando termine o lo detengas (también si está detenido por un fallo).",dragHint:"Arrastra las filas por el asa ⠿ (o enfócala y usa ↑ ↓) para cambiar el orden. Activar añade al agente al final."},
-  en:{handle:(name:string,n:number)=>`Turn ${n}: ${name}. Drag, or use the up and down arrows to move it`,moved:(name:string,n:number)=>`${name} now has turn ${n}.`,
-    activateAll:"Activate all (left to right)",lockedTitle:"A flow is running",lockedBody:"Activation and order unlock when it ends or you stop it (also while it is stopped by a failure).",dragHint:"Drag rows by the ⠿ handle (or focus it and use ↑ ↓) to change the order. Activating adds the agent at the end."},
+  es:{handle:(name:string,n:number)=>`Etapa ${n}: ${name}. Arrastra a otra etapa o a un hueco, o usa las flechas arriba y abajo para moverlo`,moved:(name:string,n:number,shared:boolean)=>`${name} ahora está en la etapa ${n}${shared?" (a la vez con otros)":""}.`,
+    activateAll:"Activar todos (de izquierda a derecha)",lockedTitle:"Hay un flujo en curso",lockedBody:"La activación y el orden se desbloquean cuando termine o lo detengas (también si está detenido por un fallo).",
+    dragHint:"Arrastra un agente (asa ⠿) sobre otra etapa para que trabajen a la vez, o a un hueco para darle su propia etapa. Con el teclado: enfoca el asa y usa ↑ ↓. Activar añade al agente como última etapa.",
+    stage:(n:number)=>`Etapa ${n}`,parallel:(k:number)=>`${k} a la vez`,newStage:"Soltar aquí: etapa nueva",
+    shortcuts:"Atajos",chain:"Cadena",chainHint:"Uno detrás de otro, en el orden actual",allAtOnce:"Todos a la vez",allAtOnceHint:"Todos los activos en una sola etapa",
+    earlier:(name:string)=>`Mover antes: ${name}`,later:(name:string)=>`Mover después: ${name}`},
+  en:{handle:(name:string,n:number)=>`Stage ${n}: ${name}. Drag onto another stage or a gap, or use the up and down arrows to move it`,moved:(name:string,n:number,shared:boolean)=>`${name} is now in stage ${n}${shared?" (at the same time as others)":""}.`,
+    activateAll:"Activate all (left to right)",lockedTitle:"A flow is running",lockedBody:"Activation and order unlock when it ends or you stop it (also while it is stopped by a failure).",
+    dragHint:"Drag an agent (⠿ handle) onto another stage so they work at the same time, or onto a gap to give it its own stage. With the keyboard: focus the handle and use ↑ ↓. Activating adds the agent as the last stage.",
+    stage:(n:number)=>`Stage ${n}`,parallel:(k:number)=>`${k} at once`,newStage:"Drop here: new stage",
+    shortcuts:"Shortcuts",chain:"Chain",chainHint:"One after another, in the current order",allAtOnce:"All at once",allAtOnceHint:"Every active agent in a single stage",
+    earlier:(name:string)=>`Move earlier: ${name}`,later:(name:string)=>`Move later: ${name}`},
 };
 
-/** Active agents and their order, with drag-and-drop, keyboard and ↑↓ (inside Configure and in Settings, phase D.2).
- * sceneOrder: the agents left to right in the scene, for "activate all". */
+/** Active agents in stages, with drag-and-drop between stages and gaps, keyboard, ↑↓ and the "Chain" / "All at once"
+ * shortcuts (inside Configure and in Settings). sceneOrder: the agents left to right in the scene, for "activate all". */
 export function FlowOrder({state,language,disabled,sceneOrder}:{state:FlowState;language:Language;disabled?:boolean;sceneOrder?:string[]}){
   const c=copy[language];const o=orderCopy[language];
-  const active=state.order.filter(e=>e.position!==null);
+  const stages=state.stages;
+  const entry=(id:string)=>state.order.find(e=>e.agentId===id);
   const inactive=state.order.filter(e=>e.position===null);
+  const activeCount=flatten(stages).length;
   const locked=state.unfinished||!!disabled;
-  const ids=active.map(e=>e.agentId);
   const [dragging,setDragging]=useState<string|null>(null);
-  const [over,setOver]=useState<number|null>(null);
+  const [over,setOver]=useState<string|null>(null);
   const [announce,setAnnounce]=useState("");
   const refocus=useRef<string|null>(null);
   const list=useRef<HTMLOListElement>(null);
   useEffect(()=>{if(refocus.current){const id=refocus.current;refocus.current=null;list.current?.querySelector<HTMLButtonElement>(`[data-flow-handle="${CSS.escape(id)}"]`)?.focus()}});
-  const save=(next:string[])=>void state.saveOrder(next);
-  const reorder=(from:number,to:number,keepFocus?:boolean)=>{const next=moveTo(ids,from,to);if(next.join()===ids.join())return;const name=active[from]?.name??"";if(keepFocus)refocus.current=ids[from];setAnnounce(o.moved(name,to+1));save(next)};
-  const move=(i:number,delta:number)=>reorder(i,i+delta,true);
   const blocked=locked||state.busy;
+  const save=(next:FlowStages,moved?:string,keepFocus?:boolean)=>{
+    if(sameStages(next,stages))return;
+    if(moved){const i=stageIndexOf(next,moved);setAnnounce(o.moved(entry(moved)?.name??"",i+1,(next[i]?.length??0)>1));if(keepFocus)refocus.current=moved}else setAnnounce("");
+    void state.saveStages(next)};
+  const dropOn=(target:string)=>{const id=dragging;setDragging(null);setOver(null);if(!id||blocked)return;
+    if(target.startsWith("stage:"))save(joinStage(stages,id,Number(target.slice(6))),id);else save(newStageAt(stages,id,Number(target.slice(4))),id)};
+  const zone=(key:string)=>({
+    onDragOver:(ev:React.DragEvent)=>{if(!dragging||blocked)return;ev.preventDefault();ev.dataTransfer.dropEffect="move";if(over!==key)setOver(key)},
+    onDrop:(ev:React.DragEvent)=>{ev.preventDefault();ev.stopPropagation();dropOn(key)},
+  });
+  const gap=(i:number)=><li key={`gap-${i}`} className={"flow-stage-gap"+(dragging?" is-visible":"")+(over===`gap:${i}`?" is-drop-target":"")} aria-hidden="true" {...zone(`gap:${i}`)}>{dragging&&<span>{o.newStage}</span>}</li>;
   return <section className={"flow-order"+(state.unfinished?" is-locked":"")} aria-labelledby="flow-order-title">
     <div className="space-folders-heading"><strong id="flow-order-title">{c.order}</strong><small>{c.orderHint}</small></div>
     {state.unfinished&&<p className="flow-order-locked" role="status"><span aria-hidden="true">🔒</span> <b>{o.lockedTitle}.</b> {o.lockedBody}</p>}
     {state.order.length===0?<small>{c.noAgents}</small>:<>
       <small className="flow-order-label">{c.active}</small>
-      {active.length===0&&<small>{c.none}</small>}
-      {active.length>1&&!locked&&<small className="flow-order-hint">{o.dragHint}</small>}
-      <ol ref={list} className="flow-order-list" onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))setOver(null)}}>{active.map((e,i)=><li key={e.agentId}
-        className={"flow-order-row is-active"+(dragging===e.agentId?" is-dragging":"")+(over===i&&dragging&&dragging!==e.agentId?" is-drop-target":"")}
-        draggable={!blocked} onDragStart={ev=>{setDragging(e.agentId);ev.dataTransfer.effectAllowed="move";ev.dataTransfer.setData("text/plain",e.agentId)}}
-        onDragOver={ev=>{if(!dragging)return;ev.preventDefault();ev.dataTransfer.dropEffect="move";if(over!==i)setOver(i)}}
-        onDrop={ev=>{ev.preventDefault();const from=ids.indexOf(dragging??ev.dataTransfer.getData("text/plain"));setDragging(null);setOver(null);if(from>=0)reorder(from,i)}}
-        onDragEnd={()=>{setDragging(null);setOver(null)}}>
-        <button type="button" className="flow-order-handle" data-flow-handle={e.agentId} aria-disabled={blocked||undefined} aria-label={o.handle(e.name,e.position??i+1)} title={blocked&&state.unfinished?o.lockedTitle:o.handle(e.name,e.position??i+1)}
-          onKeyDown={ev=>{if(blocked)return;if(ev.key==="ArrowUp"){ev.preventDefault();move(i,-1)}else if(ev.key==="ArrowDown"){ev.preventDefault();move(i,1)}else if(ev.key==="Home"){ev.preventDefault();reorder(i,0,true)}else if(ev.key==="End"){ev.preventDefault();reorder(i,active.length-1,true)}}}><span aria-hidden="true">⠿</span></button>
-        <span className="flow-order-number" aria-hidden="true">{e.position}</span>
-        <span className="flow-order-name"><b>{e.name}</b> <small>{PROVIDERS[e.provider]??e.provider}</small></span>
-        <span className="flow-order-actions">
-          <button type="button" className="alt compact" disabled={blocked||i===0} aria-label={`${c.up}: ${e.name}`} title={c.up} onClick={()=>move(i,-1)}>↑</button>
-          <button type="button" className="alt compact" disabled={blocked||i===active.length-1} aria-label={`${c.down}: ${e.name}`} title={c.down} onClick={()=>move(i,1)}>↓</button>
-          <button type="button" className="alt compact" disabled={blocked} aria-label={`${c.remove}: ${e.name}`} onClick={()=>{setAnnounce("");save(deactivate(ids,e.agentId))}}>{c.remove}</button>
-        </span>
-      </li>)}</ol>
+      {activeCount===0&&<small>{c.none}</small>}
+      {activeCount>1&&<div className="flow-order-shortcuts" role="group" aria-label={o.shortcuts}>
+        <button type="button" className="alt compact" disabled={blocked||sameStages(chain(stages),stages)} title={o.chainHint} onClick={()=>{rememberCustom(state.departmentId,stages);save(chain(stages))}}><span aria-hidden="true">1→2→3</span> {o.chain}</button>
+        <button type="button" className="alt compact" disabled={blocked||sameStages(allAtOnce(stages),stages)} title={o.allAtOnceHint} onClick={()=>{rememberCustom(state.departmentId,stages);save(allAtOnce(stages))}}><span aria-hidden="true">‖</span> {o.allAtOnce}</button>
+      </div>}
+      {activeCount>1&&!locked&&<small className="flow-order-hint">{o.dragHint}</small>}
+      <ol ref={list} className={"flow-stages"+(dragging?" is-dragging":"")} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))setOver(null)}}>
+        {stages.flatMap((stage,i)=>[gap(i),<li key={`stage-${stage[0]}`} className={"flow-stage"+(stage.length>1?" is-parallel":"")+(over===`stage:${i}`?" is-drop-target":"")} aria-label={o.stage(i+1)+(stage.length>1?` · ${o.parallel(stage.length)}`:"")} {...zone(`stage:${i}`)}>
+          <div className="flow-stage-head" aria-hidden="true"><span className="flow-order-number">{i+1}</span><b>{o.stage(i+1)}</b>{stage.length>1&&<small>‖ {o.parallel(stage.length)}</small>}</div>
+          <ul className="flow-order-list">{stage.map(id=>{const e=entry(id);if(!e)return null;return <li key={id}
+            className={"flow-order-row is-active"+(dragging===id?" is-dragging":"")}
+            draggable={!blocked} onDragStart={ev=>{setDragging(id);ev.dataTransfer.effectAllowed="move";ev.dataTransfer.setData("text/plain",id)}}
+            onDragEnd={()=>{setDragging(null);setOver(null)}}>
+            <button type="button" className="flow-order-handle" data-flow-handle={id} aria-disabled={blocked||undefined} aria-label={o.handle(e.name,i+1)} title={blocked&&state.unfinished?o.lockedTitle:o.handle(e.name,i+1)}
+              onKeyDown={ev=>{if(blocked)return;if(ev.key==="ArrowUp"){ev.preventDefault();save(moveAgent(stages,id,-1),id,true)}else if(ev.key==="ArrowDown"){ev.preventDefault();save(moveAgent(stages,id,1),id,true)}else if(ev.key==="Home"){ev.preventDefault();save(newStageAt(stages,id,0),id,true)}else if(ev.key==="End"){ev.preventDefault();save(newStageAt(stages,id,stages.length),id,true)}}}><span aria-hidden="true">⠿</span></button>
+            <span className="flow-order-name"><b>{e.name}</b> <small>{PROVIDERS[e.provider]??e.provider}</small></span>
+            <span className="flow-order-actions">
+              <button type="button" className="alt compact" disabled={blocked||sameStages(moveAgent(stages,id,-1),stages)} aria-label={o.earlier(e.name)} title={o.earlier(e.name)} onClick={()=>save(moveAgent(stages,id,-1),id)}>↑</button>
+              <button type="button" className="alt compact" disabled={blocked||sameStages(moveAgent(stages,id,1),stages)} aria-label={o.later(e.name)} title={o.later(e.name)} onClick={()=>save(moveAgent(stages,id,1),id)}>↓</button>
+              <button type="button" className="alt compact" disabled={blocked} aria-label={`${c.remove}: ${e.name}`} onClick={()=>save(deactivateStage(stages,id))}>{c.remove}</button>
+            </span>
+          </li>})}</ul>
+        </li>]).concat(stages.length?[gap(stages.length)]:[])}
+      </ol>
       {inactive.length>0&&<><small className="flow-order-label">{c.inactive}</small>
       <ul className="flow-order-list">{inactive.map(e=><li key={e.agentId} className="flow-order-row is-inactive">
         <span className="flow-order-handle is-empty" aria-hidden="true"/>
-        <span className="flow-order-number" aria-hidden="true">–</span>
         <span className="flow-order-name"><b>{e.name}</b> <small>{PROVIDERS[e.provider]??e.provider}</small></span>
-        <span className="flow-order-actions"><button type="button" className="compact" disabled={blocked} aria-label={`${c.activate}: ${e.name}`} onClick={()=>save(activate(ids,e.agentId))}>{c.activate}</button></span>
+        <span className="flow-order-actions"><button type="button" className="compact" disabled={blocked} aria-label={`${c.activate}: ${e.name}`} onClick={()=>save(activateStage(stages,e.agentId))}>{c.activate}</button></span>
       </li>)}</ul>
-      {inactive.length>1&&sceneOrder&&<button type="button" className="alt compact flow-order-all" disabled={blocked} onClick={()=>save(activateAllInSceneOrder(ids,sceneOrder.filter(id=>state.order.some(e=>e.agentId===id))))}>{o.activateAll}</button>}</>}
+      {inactive.length>1&&sceneOrder&&<button type="button" className="alt compact flow-order-all" disabled={blocked} onClick={()=>save(sceneOrder.filter(id=>inactive.some(e=>e.agentId===id)).reduce((acc,id)=>activateStage(acc,id),stages))}>{o.activateAll}</button>}</>}
     </>}
     <span className="visually-hidden" role="status" aria-live="polite">{announce}</span>
     {state.busy&&<small>{c.saving}</small>}
@@ -222,16 +268,18 @@ export function FlowOrderFor({departmentId,language,disabled}:{departmentId:stri
   return <FlowOrder state={state} language={language} disabled={disabled}/>;
 }
 
-/** Discreet line under the composer: who a message without @mention goes to. */
+/** Discreet line under the composer: who a message without @mention goes to ("ana → beto + caro → dani"). */
 export function FlowHint({state,language}:{state:FlowState;language:Language}){
   const c=copy[language];
   const flow=state.flow;
+  const nameOf=(id:string)=>state.order.find(e=>e.agentId===id)?.name??"?";
   let text:string;
   if(flow&&flow.status==="running")text=c.hintBusy;
   else if(flow&&(flow.status==="failed"||flow.status==="interrupted"))text=c.hintPaused;
   else if(state.active.length===0)text=c.hintNone;
   else if(state.active.length===1)text=c.hintSolo(state.active[0].name);
-  else text=c.hintFlow(state.active.map(e=>e.name).join(" → "));
+  else if(state.stages.length===1)text=c.hintAllAtOnce(state.stages[0].map(nameOf).join(" + "));
+  else text=c.hintFlow(stagesText(state.stages,nameOf));
   return <small className="flow-hint" aria-live="polite">⇢ {text}</small>;
 }
 

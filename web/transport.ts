@@ -18,8 +18,9 @@ export function watch(id:string, update:(run:Run)=>void, report:(message:string)
 }
 
 /** references: "#" references of the last message; the engine resolves them inside the agent's department and attaches them. */
-export async function chat(agent:AgentId, mode:ChatMode, turns:ChatTurn[], model:string|undefined, effort:string|undefined, language:Language, references:string[]=[]):Promise<ChatReply>{
-  const body={agent,mode,turns,model,effort,language,references};
+export async function chat(agent:AgentId, mode:ChatMode, turns:ChatTurn[], model:string|undefined, effort:string|undefined, language:Language, references:string[]=[], conversation?:string):Promise<ChatReply>{
+  // conversation: the chat the message was saved in; Codex agents continue their session of that chat.
+  const body={agent,mode,turns,model,effort,language,references,conversation};
   if(isTauri()) return invoke("chat_agent",{body});
   const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});
   if(!r.ok)throw new Error(await r.text());
@@ -144,10 +145,20 @@ export async function updateDepartmentAgent(agent:DepartmentAgent):Promise<Depar
  const r=await fetch("/api/agents/"+encodeURIComponent(agent.id),{method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text());return r.json();
 }
 
-export type ProviderSettings={id:Provider;enabled:boolean;selectedModels:string[]|null};
+export type ProviderSettings={id:Provider;enabled:boolean;selectedModels:string[]|null;
+  /** Codex only: app agents use the user's personal Codex config (global AGENTS.md, personal skills). Default false. */
+  personalConfig?:boolean;
+  /** Codex only, with personalConfig off: the app's Codex folder keeps its own sign-in instead of sharing yours. */
+  ownLogin?:boolean};
 export async function providerSettings():Promise<ProviderSettings[]> {
  const all:ProviderSettings[]=isTauri()?await invoke("provider_settings"):await (async()=>{const r=await fetch("/api/providers");if(!r.ok)throw Error("Cannot load providers");return r.json()})();
  return all.filter(p=>isProvider(p.id));
+}
+/** The app's own Codex login (used while "personal config" is off). */
+export type CodexLogin={loggedIn:boolean;personalLoginAvailable:boolean;home:string;loginRunning:boolean;loginUrl:string|null;loginError:string|null};
+export async function codexLogin(action:"status"|"login"):Promise<CodexLogin>{
+ if(isTauri())return invoke("codex_login",{action});
+ const r=await fetch(`/api/codex-login/${action}`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!r.ok)throw Error(await r.text());return r.json();
 }
 export async function updateProviderSettings(body:ProviderSettings):Promise<void> {
  if(isTauri())return invoke("update_provider_settings",{body});

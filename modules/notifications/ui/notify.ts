@@ -56,11 +56,15 @@ export function backgroundPollAllowed():boolean{
   return notificationPrefs().enabled&&notificationSupport()==="granted";
 }
 
-/** Shows a notification when enabled for that event, permitted, and the app is not in focus. force skips the focus and
+/** Shows a notification when enabled for that event, permitted, and the app is not in focus (or the event is from
+ * another department). force skips the focus and
  * event checks (the settings' "Send a test" button). Clicking it brings the app's tab or window forward. */
-export function notify(event:NotificationEvent,title:string,body:string,options:{tag?:string;force?:boolean}={}):boolean{
+export function notify(event:NotificationEvent,title:string,body:string,options:{tag?:string;force?:boolean;
+  /** The event belongs to a department the user is not looking at: notified even while the app is in focus, since
+   * nothing on screen shows it (only the small badges of the switcher). */
+  otherDepartment?:boolean}={}):boolean{
   const prefs=notificationPrefs();
-  if(!options.force&&(!prefs.enabled||!prefs.events[event]||appInFocus()))return false;
+  if(!options.force&&(!prefs.enabled||!prefs.events[event]||(appInFocus()&&!options.otherDepartment)))return false;
   if(notificationSupport()!=="granted")return false;
   try{
     const n=new window.Notification(title,{body:body.slice(0,240),tag:options.tag??event}) as Notification|undefined;
