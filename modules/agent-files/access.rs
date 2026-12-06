@@ -160,40 +160,106 @@ fn valid_part(part: &str) -> bool {
     !RESERVED.contains(&part.split('.').next().unwrap_or("").to_lowercase().as_str())
 }
 
+/// Added to path errors so the agent knows what to do next.
+pub(super) const PATH_HINT: &str = "Call list_roots to see your folders, then pass \"alias/path\" (for example \"resources/brief.md\"), \"\" or \".\" for the department folder, or a full path";
+fn bad_path(detail: impl std::fmt::Display) -> FileError { FileError::new("invalidPath", format!("{detail}. {PATH_HINT}")) }
+
+/// Leading "./" (or ".\") parts and a lone "." mean "here": the department folder.
+fn strip_here(mut text: &str) -> &str {
+    loop {
+        if text == "." { return ""; }
+        match text.strip_prefix("./").or_else(|| text.strip_prefix(".\\")) {
+            Some(rest) => text = rest.trim_start_matches(['/', '\\']),
+            None => return text,
+        }
+    }
+}
+/// The user's home folder (USERPROFILE on Windows, HOME elsewhere).
+fn home_dir() -> Option<PathBuf> { std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| p.is_absolute()) }
+/// "~" and "~/…" (or "~\…") become a full path in the user's home folder, so the usual approval rules apply to it.
+/// "~name" is not expanded (it is an ordinary name).
+fn expand_home(text: &str, home: Option<PathBuf>) -> Result<Option<String>, FileError> {
+    let rest = if text == "~" { "" } else if let Some(r) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) { r } else { return Ok(None) };
+    let home = home.ok_or_else(|| bad_path("\"~\" cannot be used here (no home folder is known)"))?;
+    let mut out = home.to_string_lossy().into_owned();
+    let rest = rest.trim_start_matches(['/', '\\']);
+    if !rest.is_empty() { out.push(std::path::MAIN_SEPARATOR); out.push_str(rest); }
+    Ok(Some(out))
+}
+/// "C:\…" or "C:/…".
+fn looks_like_drive(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/' || b[2] == b'\\')
+}
+
 /// The lexical path the agent means: an absolute local path, or a path relative to the roots ("alias/…", or the
-/// department folder when the first part is not an alias). Network, device and drive-relative paths are refused.
+/// department folder when the first part is not an alias). "", "." and "./…" mean the department folder; "~" the
+/// user's home folder; "/" and "\" are both accepted as separators. ".." and device names are refused anywhere, and
+/// so are network, device and drive-relative paths.
 fn lexical(scope: &Scope, given: &str) -> Result<PathBuf, FileError> {
+    lexical_with(scope, given, home_dir())
+}
+fn lexical_with(scope: &Scope, given: &str, home: Option<PathBuf>) -> Result<PathBuf, FileError> {
     let text = given.trim();
-    if text.is_empty() { return Err(FileError::new("invalidPath", "empty path")); }
-    if text.chars().count() > MAX_PATH_CHARS || text.chars().any(char::is_control) { return Err(FileError::new("invalidPath", "path too long or with control characters")); }
-    let path = Path::new(text);
+    if text.chars().count() > MAX_PATH_CHARS || text.chars().any(char::is_control) { return Err(bad_path("path too long or with control characters")); }
+    let text = strip_here(text);
+    if text.is_empty() { return Ok(scope.own_folder.clone()); }
+    let expanded = expand_home(text, home)?;
+    let text = expanded.as_deref().unwrap_or(text);
+    if !cfg!(windows) && looks_like_drive(text) { return Err(bad_path(format!("\"{text}\" is a Windows path, but this computer is not Windows: use a path like /home/name/folder"))); }
+    // Outside Windows a backslash is taken as a separator too (agents often mix both styles).
+    let text: std::borrow::Cow<str> = if cfg!(windows) { text.into() } else { text.replace('\\', "/").into() };
+    let path = Path::new(text.as_ref());
     if path.is_absolute() || text.starts_with('\\') || text.starts_with('/') {
-        if cfg!(windows) && (text.starts_with("\\\\") || text.starts_with("//")) { return Err(FileError::new("invalidPath", "network and device paths are not supported")); }
+        if cfg!(windows) && (text.starts_with("\\\\") || text.starts_with("//")) { return Err(bad_path("network and device paths (\\\\server\\…) are not supported")); }
         let mut out = PathBuf::new();
         for component in path.components() {
             match component {
                 Component::Prefix(prefix) => match prefix.kind() {
                     std::path::Prefix::Disk(_) => out.push(prefix.as_os_str()),
-                    _ => return Err(FileError::new("invalidPath", "network and device paths are not supported")),
+                    _ => return Err(bad_path("network and device paths are not supported")),
                 },
                 Component::RootDir => out.push(component.as_os_str()),
                 Component::Normal(part) => {
                     let part = part.to_string_lossy();
-                    if !valid_part(&part) { return Err(FileError::new("invalidPath", format!("invalid name \"{part}\""))); }
+                    if !valid_part(&part) { return Err(bad_path(format!("invalid name \"{part}\" (\":\", \"*\", \"?\", \"<\", \">\", \"|\", quotes and device names such as con or nul are not allowed)"))); }
                     out.push(part.as_ref());
                 }
-                Component::CurDir | Component::ParentDir => return Err(FileError::new("invalidPath", "\".\" and \"..\" are not allowed")),
+                Component::CurDir => {}
+                Component::ParentDir => return Err(bad_path("\"..\" is not allowed")),
             }
         }
-        if !out.is_absolute() { return Err(FileError::new("invalidPath", "use a full path such as C:\\folder\\file.txt")); }
+        if !out.is_absolute() { return Err(bad_path("on Windows a full path needs its drive letter (C:\\folder\\file.txt); for a department path drop the leading slash")); }
         return Ok(out);
     }
-    let parts = chat_refs::components(text).ok_or_else(|| FileError::new("invalidPath", "use \"alias/path\" or a full path; \"..\", \":\" and device names are not allowed"))?;
+    // Relative: empty and "." parts are skipped ("a//b", "a/./b"), ".." is refused by components().
+    let normal = text.replace('\\', "/");
+    let clean: Vec<&str> = normal.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    if clean.is_empty() { return Ok(scope.own_folder.clone()); }
+    if clean.contains(&"..") { return Err(bad_path("\"..\" is not allowed")); }
+    let parts = chat_refs::components(&clean.join("/")).ok_or_else(|| bad_path(format!("invalid path \"{given}\": \":\", \"*\", \"?\", \"<\", \">\", \"|\", quotes and device names such as con or nul are not allowed", given = given.trim())))?;
     let first = parts[0].to_lowercase();
     let root = scope.read_only.iter().chain(scope.roots.iter()).find(|r| !r.alias.is_empty() && r.alias.to_lowercase() == first);
     let (base, rest) = match root { Some(r) => (r.path.clone(), &parts[1..]), None => (scope.own_folder.clone(), &parts[..]) };
     Ok(rest.iter().fold(base, |p, part| p.join(part)))
 }
+
+/// The prefix to put before a name listed or found under `given`, so the agent can pass the result back as is:
+/// "" for the department folder, otherwise the path as written with "/" separators and a trailing "/".
+pub(super) fn reuse_prefix(given: &str) -> String {
+    let text = strip_here(given.trim());
+    let text = if cfg!(windows) { text.replace('/', "\\") } else { text.replace('\\', "/") };
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let text = text.trim_end_matches(sep);
+    if text.is_empty() || text == "." { String::new() } else { format!("{text}{sep}") }
+}
+
+/// "<path> does not exist" with what to do next.
+fn missing(given: &str) -> FileError {
+    let shown = if given.trim().is_empty() { "the department folder".to_owned() } else { format!("\"{}\"", given.trim()) };
+    FileError::new("notFound", format!("{shown} does not exist. Call list on its parent folder (\"\" lists the department folder) or find to locate it"))
+}
+fn not_a_folder(given: &str) -> FileError { FileError::new("notAFolder", format!("\"{}\" is a file, not a folder: use read for files", given.trim())) }
 
 /// Follows links: an existing path is canonicalized; a new one keeps its missing tail on top of the real path of its
 /// deepest existing folder (so a link anywhere above it is followed too).
@@ -270,8 +336,8 @@ pub(super) struct Listed { pub path: String, pub kind: &'static str, #[serde(ski
 
 /// A folder's content, `depth` levels deep (links are shown, never followed; heavy folders are not entered).
 pub(super) fn list(target: &Target, depth: usize) -> Result<(Vec<Listed>, bool), FileError> {
-    if !target.exists { return Err(FileError::new("notFound", target.given.clone())); }
-    if !target.is_dir { return Err(FileError::new("notAFolder", target.given.clone())); }
+    if !target.exists { return Err(missing(&target.given)); }
+    if !target.is_dir { return Err(not_a_folder(&target.given)); }
     let depth = depth.clamp(1, MAX_LIST_DEPTH);
     let mut out = Vec::new();
     let mut queue = VecDeque::from([(target.path.clone(), String::new(), 1usize)]);
@@ -312,7 +378,7 @@ pub(super) fn read_text_file(path: &Path, max: u64) -> Result<String, FileError>
 
 /// One page of a text file: characters `offset`..`offset+limit` and the total.
 pub(super) fn read(target: &Target, offset: usize, limit: usize) -> Result<(String, usize, usize), FileError> {
-    if !target.exists { return Err(FileError::new("notFound", target.given.clone())); }
+    if !target.exists { return Err(missing(&target.given)); }
     let text = read_text_file(&target.path, MAX_READ_FILE_BYTES)?;
     let total = text.chars().count();
     let limit = limit.clamp(1, MAX_READ_CHARS);
@@ -326,7 +392,8 @@ pub(super) struct Found { pub path: String, pub kind: &'static str, #[serde(skip
 
 /// Name (and optionally text) search under a folder. `name` may use * and ? or be a plain piece of the name.
 pub(super) fn find(target: &Target, name: &str, text: Option<&str>) -> Result<(Vec<Found>, bool), FileError> {
-    if !target.exists || !target.is_dir { return Err(FileError::new("notAFolder", target.given.clone())); }
+    if !target.exists { return Err(missing(&target.given)); }
+    if !target.is_dir { return Err(not_a_folder(&target.given)); }
     let pattern = name.trim().to_lowercase();
     let needle = text.map(str::to_lowercase).filter(|t| !t.is_empty());
     let started = Instant::now();
@@ -526,7 +593,7 @@ pub(super) fn create_folder(target: &Target) -> Result<Done, FileError> {
 }
 
 pub(super) fn move_to(from: &Target, to: &Target) -> Result<Done, FileError> {
-    if !from.exists { return Err(FileError::new("notFound", from.given.clone())); }
+    if !from.exists { return Err(missing(&from.given)); }
     if to.exists { return Err(FileError::new("exists", "the destination exists; delete it first or choose another name")); }
     if chat_refs::within(&to.path, &from.path) { return Err(FileError::new("invalidPath", "a folder cannot be moved inside itself")); }
     if let Some(parent) = to.path.parent() { fs::create_dir_all(parent).map_err(io_error)?; }
@@ -535,7 +602,7 @@ pub(super) fn move_to(from: &Target, to: &Target) -> Result<Done, FileError> {
 }
 
 pub(super) fn delete(scope: &Scope, target: &Target) -> Result<Done, FileError> {
-    if !target.exists { return Err(FileError::new("notFound", target.given.clone())); }
+    if !target.exists { return Err(missing(&target.given)); }
     let entry = trash_put(scope, &target.path, TrashKind::Deleted, false)?;
     Ok(Done { trash_id: Some(entry.id), note: "moved to the app's trash; the user can restore it".into(), ..Done::default() })
 }
@@ -677,7 +744,8 @@ mod tests {
     #[test]
     fn traversal_and_malformed_paths_are_refused() {
         let (_t, scope) = setup();
-        for bad in ["../fuera/secreto.txt", "resources/../../x", "resources/a:stream", "con", "resources/nul.txt", "a/ b", "", "x\u{0}y", "resources/file.", "C:relative"] {
+        // "" is no longer refused: it means the department folder (see empty_dot_and_relative_forms_mean_the_department_folder).
+        for bad in ["../fuera/secreto.txt", "resources/../../x", "resources/a:stream", "con", "resources/nul.txt", "a/ b", "x\u{0}y", "resources/file.", "C:relative"] {
             assert!(resolve(&scope, bad).is_err(), "{bad:?} must be refused");
         }
         let absolute_dotdot = format!("{}/../fuera", scope.own_folder.display());
@@ -839,5 +907,89 @@ mod tests {
         assert!(!read_log(&scope, Some("a1"))[0].restorable, "already restored");
         assert!(!chat_refs::within(&scope.log_file, &scope.own_folder), "the log lives outside every root the agent can write");
         assert!(!chat_refs::within(&scope.trash_dir, &scope.own_folder), "and so does the trash");
+    }
+
+    #[test]
+    fn empty_dot_and_relative_forms_mean_the_department_folder() {
+        let (_t, scope) = setup();
+        for given in ["", "  ", ".", "./", ".\\", "././"] {
+            let t = resolve(&scope, given).unwrap_or_else(|e| panic!("{given:?}: {}", e.message()));
+            assert_eq!(t.path, scope.own_folder, "{given:?}");
+            assert!(t.is_dir && t.place == Place::Root(0) && t.is_root);
+            assert!(refuse(&t, Op::Delete).is_err(), "the department folder still cannot be deleted");
+        }
+        let brief = scope.own_folder.join("resources").join("brief.md");
+        for given in ["./resources/brief.md", ".\\resources\\brief.md", "resources\\brief.md", "resources//brief.md", "resources/./brief.md", "resources/", "./resources"] {
+            let t = resolve(&scope, given).unwrap_or_else(|e| panic!("{given:?}: {}", e.message()));
+            assert!(t.path == brief || t.path == scope.own_folder.join("resources"), "{given:?} -> {:?}", t.path);
+            assert_eq!(t.place, Place::Root(0));
+        }
+        let mixed = resolve(&scope, "PROYECTO\\src/main.rs").unwrap();
+        assert_eq!(mixed.place, Place::Root(1), "aliases ignore case and separators can be mixed");
+    }
+
+    #[test]
+    fn parent_parts_and_device_names_are_still_refused_with_a_hint() {
+        let (_t, scope) = setup();
+        for given in ["..", "../fuera", "resources/../../fuera", "resources\\..\\..", "./..", "nul", "resources/con.txt", "a:b", "x*", "resources/fi?le"] {
+            let e = resolve(&scope, given).unwrap_err();
+            assert_eq!(e.code, "invalidPath", "{given:?}");
+            assert!(e.detail.contains("list_roots"), "the error tells the agent what to do next: {}", e.detail);
+        }
+        let abs = format!("{}/../fuera", scope.own_folder.display());
+        assert_eq!(resolve(&scope, &abs).unwrap_err().code, "invalidPath");
+    }
+
+    #[test]
+    fn home_is_expanded_only_for_tilde_slash_and_stays_outside() {
+        let (_t, scope) = setup();
+        let home = base(&scope).join("casa");
+        fs::create_dir_all(home.join("docs")).unwrap();
+        let p = lexical_with(&scope, "~/docs", Some(home.clone())).unwrap();
+        assert_eq!(p, home.join("docs"));
+        assert_eq!(lexical_with(&scope, "~", Some(home.clone())).unwrap(), home);
+        assert_eq!(lexical_with(&scope, "~\\docs", Some(home.clone())).unwrap(), home.join("docs"));
+        assert_eq!(lexical_with(&scope, "~/docs", None).unwrap_err().code, "invalidPath");
+        assert_eq!(lexical_with(&scope, "~/../x", Some(home.clone())).unwrap_err().code, "invalidPath");
+        assert_eq!(lexical_with(&scope, "~otro", Some(home)).unwrap(), scope.own_folder.join("~otro"), "~name is an ordinary name");
+        let t = resolve(&scope, "~").unwrap();
+        assert!(reasons(&t, Op::List).contains(&Reason::Outside) || t.place != Place::Outside, "home goes through the approval rules");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_paths_on_unix_get_a_clear_error_and_backslashes_work() {
+        let (_t, scope) = setup();
+        let e = resolve(&scope, "C:\\Users\\x").unwrap_err();
+        assert!(e.code == "invalidPath" && e.detail.contains("not Windows"), "{}", e.detail);
+        let abs = scope.own_folder.join("resources").join("brief.md").to_string_lossy().replace('/', "\\");
+        let t = resolve(&scope, &abs).unwrap();
+        assert!(t.exists && t.place == Place::Root(0), "a full path with backslashes works on Unix too");
+        let case = resolve(&scope, "Resources/brief.md").unwrap();
+        assert!(!case.exists, "names are case-sensitive on Linux (only aliases ignore case)");
+    }
+
+    #[test]
+    fn reuse_prefix_gives_paths_the_tools_accept() {
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(reuse_prefix(""), "");
+        assert_eq!(reuse_prefix("."), "");
+        assert_eq!(reuse_prefix("./"), "");
+        assert_eq!(reuse_prefix("resources"), format!("resources{sep}"));
+        assert_eq!(reuse_prefix("./resources/"), format!("resources{sep}"));
+        let (_t, scope) = setup();
+        let listed = format!("{}brief.md", reuse_prefix("resources/"));
+        assert!(resolve(&scope, &listed).unwrap().exists);
+    }
+
+    #[test]
+    fn missing_paths_say_what_to_do_next() {
+        let (_t, scope) = setup();
+        let t = resolve(&scope, "resources/nada").unwrap();
+        let e = list(&t, 1).unwrap_err();
+        assert!(e.code == "notFound" && e.detail.contains("list"), "{}", e.detail);
+        let f = resolve(&scope, "resources/brief.md").unwrap();
+        assert_eq!(list(&f, 1).unwrap_err().code, "notAFolder");
+        assert_eq!(find(&t, "", None).unwrap_err().code, "notFound");
     }
 }

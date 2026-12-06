@@ -184,10 +184,11 @@ async fn open_session(agent: &super::chat_storage::DepartmentAgent, mcp: super::
 
 /// Same-stage write guard: a step of a parallel stage may not write, edit, move or delete a path that another step of
 /// its stage already wrote (or a folder that holds one). The first writer keeps the path until the flow ends. Returns
-/// the error for the agent, or claims the paths.
-fn claim(gate: &Gate, link: &FlowLink, agent_name: &str, paths: &[&std::path::Path]) -> Result<(), String> {
-    if !link.parallel { return Ok(()); }
-    let key = |p: &std::path::Path| p.display().to_string().replace('\\', "/").to_lowercase();
+/// the error for the agent, or claims the paths and returns the ones it newly claimed (see `unclaim`).
+fn claim(gate: &Gate, link: &FlowLink, agent_name: &str, paths: &[&std::path::Path]) -> Result<Vec<String>, String> {
+    if !link.parallel { return Ok(Vec::new()); }
+    // Windows paths are case-insensitive; macOS/Linux paths are compared as they are.
+    let key = |p: &std::path::Path| { let k = p.display().to_string().replace('\\', "/"); if cfg!(windows) { k.to_lowercase() } else { k } };
     let mut claims = gate.claims.lock().unwrap_or_else(|e| e.into_inner());
     for path in paths {
         let k = key(path);
@@ -197,8 +198,20 @@ fn claim(gate: &Gate, link: &FlowLink, agent_name: &str, paths: &[&std::path::Pa
             return Err(format!("files.claimedInStage: {} works at the same time as you in this stage and already wrote {}. Do not write, change, move or delete it: write your own files in your output folder (yourOutputFolder), or leave that change to the next stage and say so in your reply.", c.agent_name, path.display()));
         }
     }
-    for path in paths { claims.insert(key(path), Claim { flow_id: link.flow_id.clone(), stage: link.stage, position: link.position, agent_name: agent_name.to_owned() }); }
-    Ok(())
+    let mut added = Vec::new();
+    for path in paths {
+        let k = key(path);
+        if claims.insert(k.clone(), Claim { flow_id: link.flow_id.clone(), stage: link.stage, position: link.position, agent_name: agent_name.to_owned() }).is_none() { added.push(k); }
+    }
+    Ok(added)
+}
+
+/// Gives back paths `claim` took for an operation that was then not done (rejected, expired or failed), so they do
+/// not stay locked for the other agents of the stage.
+fn unclaim(gate: &Gate, keys: &[String]) {
+    if keys.is_empty() { return; }
+    let mut claims = gate.claims.lock().unwrap_or_else(|e| e.into_inner());
+    for k in keys { claims.remove(k); }
 }
 /// Forgets the paths claimed by a flow's steps (the flow ended).
 pub(super) fn release_claims(flow_id: &str) {
@@ -337,16 +350,16 @@ fn schema(properties: Value, required: &[&str]) -> Value { json!({"type": "objec
 fn tool(name: &str, description: &str, input: Value, read_only: bool, destructive: bool) -> Value {
     json!({"name": name, "description": description, "inputSchema": input, "annotations": {"readOnlyHint": read_only, "destructiveHint": destructive, "openWorldHint": false}})
 }
-const PATH_HELP: &str = "Path relative to the department roots (\"resources/brief.md\", or \"<folder alias>/…\" for an assigned folder; see list_roots) or a full path. \"..\" is not allowed.";
+const PATH_HELP: &str = "Path relative to the department roots: \"resources/brief.md\" (department folder), \"<folder alias>/…\" for an assigned folder (see list_roots), \"\" or \".\" for the department folder itself; or a full path (C:\\… on Windows, /… on macOS and Linux). \"/\" and \"\\\\\" both work as separators. \"..\" is not allowed.";
 
 /// The tools, described for the agent. Rules are stated where they apply so the agent can plan around them.
 pub(super) fn tool_list() -> Vec<Value> {
     let path = json!({"type": "string", "description": PATH_HELP});
     vec![
         tool("list_roots", "Lists the folders you may use freely in this department (read, create, change, move and delete) and your read-only skills folder. Anything else needs the user's approval.", schema(json!({}), &[]), true, false),
-        tool("list", "Lists a folder (subfolders end with /). Links are shown but not followed.", schema(json!({"path": path, "depth": {"type": "integer", "minimum": 1, "maximum": access::MAX_LIST_DEPTH, "description": "Levels to list (default 1)."}}), &["path"]), true, false),
+        tool("list", "Lists a folder (subfolders end with /). Without path, or with \"\" or \".\", lists the department folder. Each entry is printed as a path you can pass to the other tools as is. Links are shown but not followed.", schema(json!({"path": path, "depth": {"type": "integer", "minimum": 1, "maximum": access::MAX_LIST_DEPTH, "description": "Levels to list (default 1)."}}), &[]), true, false),
         tool("read", "Reads a UTF-8 text file in pages of up to 40,000 characters. Binary files cannot be read. Reading outside the roots or a sensitive file (.env, keys, credentials) waits for the user's approval.", schema(json!({"path": path, "offset": {"type": "integer", "minimum": 0, "description": "First character (default 0)."}, "limit": {"type": "integer", "minimum": 1, "maximum": access::MAX_READ_CHARS}}), &["path"]), true, false),
-        tool("find", "Searches a folder (and subfolders) by file name, with * and ? or a piece of the name, and optionally by text inside files.", schema(json!({"path": path, "name": {"type": "string", "description": "Name pattern, e.g. *.md or informe. Empty: any name."}, "text": {"type": "string", "description": "Optional text to look for inside files (case-insensitive)."}}), &["path"]), true, false),
+        tool("find", "Searches a folder (and subfolders) by file name, with * and ? or a piece of the name, and optionally by text inside files. Without path, or with \"\" or \".\", searches the department folder. Results are paths you can pass to the other tools as is.", schema(json!({"path": path, "name": {"type": "string", "description": "Name pattern, e.g. *.md or informe. Empty: any name."}, "text": {"type": "string", "description": "Optional text to look for inside files (case-insensitive)."}}), &[]), true, false),
         tool("write", "Creates a text file, or replaces it with overwrite=true (the previous version is kept in the app's trash). Missing folders are created. Writing outside the roots or a sensitive file waits for the user's approval.", schema(json!({"path": path, "content": {"type": "string"}, "overwrite": {"type": "boolean", "description": "Replace an existing file (default false)."}}), &["path", "content"]), false, false),
         tool("edit", "Replaces an exact piece of text in a text file (old_text must appear once, or pass replace_all=true). The previous version is kept in the app's trash.", schema(json!({"path": path, "old_text": {"type": "string"}, "new_text": {"type": "string"}, "replace_all": {"type": "boolean"}}), &["path", "old_text", "new_text"]), false, false),
         tool("create_folder", "Creates a folder (and missing parents).", schema(json!({"path": path}), &["path"]), false, false),
@@ -371,7 +384,12 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
         "create_folder" => Op::CreateFolder, "move" => Op::Move, "delete" => Op::Delete,
         _ => return Err(format!("files.unknownTool: {name}")),
     };
-    let first = text_arg(args, if op == Op::Move { "from" } else { "path" })?.to_owned();
+    // list and find default to the department folder when no path is given.
+    let first = match op {
+        Op::List | Op::Find => args.get("path").and_then(Value::as_str).unwrap_or("").to_owned(),
+        Op::Move => text_arg(args, "from")?.to_owned(),
+        _ => text_arg(args, "path")?.to_owned(),
+    };
     let second = if op == Op::Move { Some(text_arg(args, "to")?.to_owned()) } else { None };
     let resolve = |scope: Scope, first: String, second: Option<String>| blocking(move || -> Result<(Target, Option<Target>), FileError> {
         let a = access::resolve(&scope, &first)?;
@@ -380,11 +398,12 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
         Ok((a, b))
     });
     let (target, to) = resolve(scope.clone(), first.clone(), second.clone()).await?.map_err(|e| e.message())?;
+    let mut claimed = Vec::new();
     if op.writes() {
         if let Some(link) = &session.flow {
             let mut paths = vec![target.path.as_path()];
             if let Some(t) = &to { paths.push(t.path.as_path()); }
-            claim(gate, link, &session.agent_name, &paths)?;
+            claimed = claim(gate, link, &session.agent_name, &paths)?;
         }
     }
     let mut why: Vec<Reason> = access::reasons(&target, op);
@@ -395,6 +414,7 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
         let decision = ask(gate, session, op, &target, to.as_ref(), &why, preview).await;
         approval = decision;
         if decision != Approval::Approved {
+            unclaim(gate, &claimed);
             log(&scope, session, op, &target, to.as_ref(), &why, approval, Err(None), &access::Done::default());
             return Err(match decision {
                 Approval::Expired => "files.expired: the user did not answer in time; the operation was not done. Ask the user in your reply instead.".into(),
@@ -403,7 +423,7 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
         }
         // The disk may have changed while the user decided: resolve again and require the same real places.
         let (again, again_to) = resolve(scope.clone(), first, second).await?.map_err(|e| e.message())?;
-        if again.path != target.path || again_to.as_ref().map(|t| &t.path) != to.as_ref().map(|t| &t.path) { return Err("files.changed: the path changed while waiting for approval; nothing was done".into()); }
+        if again.path != target.path || again_to.as_ref().map(|t| &t.path) != to.as_ref().map(|t| &t.path) { unclaim(gate, &claimed); return Err("files.changed: the path changed while waiting for approval; nothing was done".into()); }
     }
     let run_scope = scope.clone();
     let (t, to2, a) = (target.clone(), to.clone(), args.clone());
@@ -414,6 +434,7 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
             Ok(text)
         }
         Err(e) => {
+            unclaim(gate, &claimed);
             if op.writes() || approval == Approval::Approved { log(&scope, session, op, &target, to.as_ref(), &why, approval, Err(Some(&e)), &access::Done::default()); }
             Err(e.message())
         }
@@ -429,8 +450,9 @@ fn run(scope: &Scope, op: Op, target: &Target, to: Option<&Target>, args: &Value
     match op {
         Op::List => {
             let (items, truncated) = access::list(target, int("depth").unwrap_or(1))?;
+            let prefix = access::reuse_prefix(&target.given);
             let mut out = format!("{shown}:\n");
-            for i in &items { out.push_str(&format!("{}{}{}\n", i.path, i.size.map(|s| format!(" ({s} bytes)")).unwrap_or_default(), if i.sensitive { " [sensitive: reading it needs approval]" } else if i.kind == "link" { " [link]" } else { "" })); }
+            for i in &items { out.push_str(&format!("{prefix}{}{}{}\n", i.path, i.size.map(|s| format!(" ({s} bytes)")).unwrap_or_default(), if i.sensitive { " [sensitive: reading it needs approval]" } else if i.kind == "link" { " [link]" } else { "" })); }
             if items.is_empty() { out.push_str("(empty)\n"); }
             if truncated { out.push_str(&format!("(only the first {} entries)\n", access::MAX_LIST_ENTRIES)); }
             Ok((out, access::Done::default()))
@@ -444,7 +466,8 @@ fn run(scope: &Scope, op: Op, target: &Target, to: Option<&Target>, args: &Value
             let name = args.get("name").and_then(Value::as_str).unwrap_or("");
             let (found, limited) = access::find(target, name, args.get("text").and_then(Value::as_str))?;
             let mut out = format!("Results under {shown}:\n");
-            for f in &found { out.push_str(&match (f.line, &f.text) { (Some(n), Some(t)) => format!("{}:{n}: {t}\n", f.path), _ => format!("{}\n", f.path) }); }
+            let prefix = access::reuse_prefix(&target.given);
+            for f in &found { out.push_str(&match (f.line, &f.text) { (Some(n), Some(t)) => format!("{prefix}{}:{n}: {t}\n", f.path), _ => format!("{prefix}{}\n", f.path) }); }
             if found.is_empty() { out.push_str("(nothing found)\n"); }
             if limited { out.push_str("(search stopped early: too many entries, results or time)\n"); }
             Ok((out, access::Done::default()))
@@ -581,7 +604,7 @@ pub(super) async fn simulated_request(agent: &super::chat_storage::DepartmentAge
 
 /// Text placed before the conversation when the agent has file tools.
 pub(super) fn files_note(roots: &str) -> String {
-    format!("You have file tools from the Sheansuke Agents app (MCP server \"{SERVER_NAME}\": list_roots, list, read, find, write, edit, create_folder, move, delete). They are your only way to work with files; you have no shell. Use them when the user's request needs files: read before you change, prefer edit for small changes, and keep your work inside these folders:\n{roots}Rules enforced by the app (you cannot bypass them): anything outside these folders, sensitive files (.env, keys, credentials) and the app's own data need the user's approval, which may be rejected; deletions go to the app's trash; every change is logged for the user. If an operation is rejected, do not retry it or look for a workaround: continue without it or ask the user. In your reply, say which files you created, changed, moved or deleted.")
+    format!("You have file tools from the Sheansuke Agents app (MCP server \"{SERVER_NAME}\": list_roots, list, read, find, write, edit, create_folder, move, delete). They are your only way to work with files; you have no shell. Use them when the user's request needs files: read before you change, prefer edit for small changes, and keep your work inside these folders:\n{roots}Paths: \"resources/brief.md\" is inside the department folder, \"<alias>/…\" inside an assigned folder, \"\" or \".\" is the department folder itself (list with no path lists it), or use a full path. Rules enforced by the app (you cannot bypass them): anything outside these folders, sensitive files (.env, keys, credentials) and the app's own data need the user's approval, which may be rejected; deletions go to the app's trash; every change is logged for the user. If an operation is rejected, do not retry it or look for a workaround: continue without it or ask the user. In your reply, say which files you created, changed, moved or deleted.")
 }
 
 #[cfg(test)]
@@ -599,8 +622,17 @@ mod tests {
         let p = |s: &str| std::path::PathBuf::from(s);
         assert!(claim(&gate, &link(1, 1, true), "ana", &[&p("C:\\d\\outputs\\a.md")]).is_ok());
         assert!(claim(&gate, &link(1, 1, true), "ana", &[&p("C:/d/outputs/a.md")]).is_ok(), "the same agent writes its file again");
-        let err = claim(&gate, &link(2, 1, true), "beto", &[&p("c:/D/Outputs/A.md")]).unwrap_err();
+        let err = claim(&gate, &link(2, 1, true), "beto", &[&p("C:/d/outputs/a.md")]).unwrap_err();
         assert!(err.starts_with("files.claimedInStage: ana"), "{err}");
+        // Case: one file on Windows, two different files on macOS/Linux.
+        assert_eq!(claim(&gate, &link(2, 1, true), "beto", &[&p("c:/D/Outputs/A.md")]).is_err(), cfg!(windows));
+        // A claim given back (operation rejected) frees the path for the others.
+        let taken = claim(&gate, &link(5, 1, true), "eva", &[&p("C:/d/outputs/eva.md")]).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert!(claim(&gate, &link(2, 1, true), "beto", &[&p("C:/d/outputs/eva.md")]).is_err());
+        unclaim(&gate, &taken);
+        assert!(claim(&gate, &link(2, 1, true), "beto", &[&p("C:/d/outputs/eva.md")]).is_ok());
+        assert!(claim(&gate, &link(2, 1, true), "beto", &[&p("C:/d/outputs/eva.md")]).unwrap().is_empty(), "already held: nothing new to give back");
         assert!(claim(&gate, &link(2, 1, true), "beto", &[&p("C:/d/outputs")]).is_err(), "nor delete or move the folder that holds it");
         assert!(claim(&gate, &link(2, 1, true), "beto", &[&p("C:/d/outputs/b.md")]).is_ok());
         assert!(claim(&gate, &link(3, 2, true), "caro", &[&p("C:/d/outputs/a.md")]).is_ok(), "the next stage may change it");
