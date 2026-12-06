@@ -4,6 +4,7 @@ import openaiIcon from "../../../web/assets/openai.png";
 import type {ModelChoice,Language,Provider} from "../../../web/types";
 import {AgentsManager,type AgentsManagerProps} from "./AgentsManager";
 import {CodexPersonalConfig} from "./CodexPersonalConfig";
+import {ProviderExecutable} from "./ProviderExecutable";
 import {ComingSoonProviders} from "./ComingSoonProviders";
 import type {ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
@@ -52,6 +53,7 @@ export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetric
             <label className="provider-model"><input type="checkbox" checked={p.selectedModels===null} onChange={e=>void onSaveProvider({...p,selectedModels:e.target.checked?null:catalog[p.id].map(m=>m.id)})}/><span>{language==="es"?"Todos los modelos":"All models"}</span></label>
             {p.selectedModels!==null&&catalog[p.id].map(m=><label className="provider-model" key={m.id}><input type="checkbox" checked={p.selectedModels!.includes(m.id)} onChange={e=>void onSaveProvider({...p,selectedModels:e.target.checked?[...p.selectedModels!,m.id]:p.selectedModels!.filter(x=>x!==m.id)})}/><span>{m.label}</span></label>)}</>}
             {p.id==="codex"&&<CodexPersonalConfig provider={p} language={language} onSave={settings=>void onSaveProvider(settings)}/>}
+            {(p.id==="codex"||p.id==="claude")&&<ProviderExecutable provider={p} language={language} onSaved={settings=>void onSaveProvider(settings)}/>}
           </div></details>
           <label className="provider-switch"><input type="checkbox" role="switch" checked={p.enabled} aria-label={`${language==="es"?"Permitir uso de":"Allow use of"} ${providerNames[p.id]}`} onChange={e=>void onSaveProvider({...p,enabled:e.target.checked})}/><span aria-hidden="true"/></label>
         </div>)}</div>

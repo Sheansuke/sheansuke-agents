@@ -55,7 +55,7 @@ pub(super) async fn child_with(
     options: &ChildOptions,
 ) -> Result<String, String> {
     let limit = options.limit;
-    let mut c = Command::new(name);
+    let mut c = exec_path::command(name);
     #[cfg(windows)]
     c.creation_flags(0x08000000); // CREATE_NO_WINDOW
     let status_on_stderr = name == "codex" && args == ["login", "status"];
@@ -79,7 +79,7 @@ pub(super) async fn child_with(
     });
     let mut c = c
         .spawn()
-        .map_err(|_| format!("No pude iniciar {name}. Comprueba la instalación y el PATH."))?;
+        .map_err(|e| exec_path::spawn_error(name, &e))?;
     // Drained in the background (a full pipe would block the CLI); only the tail is kept.
     let stderr_tail = if status_on_stderr { None } else { c.stderr.take().map(|mut pipe| tokio::spawn(async move {
         let mut tail: Vec<u8> = Vec::new();
@@ -453,8 +453,8 @@ pub(super) async fn list_models(agent: &str) -> Result<Vec<ModelChoice>, String>
         return Ok(parse_agy_models(&text));
     }
     let mut command = match agent {
-        "codex" => { let mut c = Command::new("codex"); c.args(["app-server", "--listen", "stdio://"]); c },
-        "claude" => { let mut c = Command::new("claude"); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", ""]); c },
+        "codex" => { let mut c = exec_path::command("codex"); c.args(["app-server", "--listen", "stdio://"]); c },
+        "claude" => { let mut c = exec_path::command("claude"); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", ""]); c },
         _ => return Err("Agente desconocido.".into()),
     };
     #[cfg(windows)] command.creation_flags(0x08000000);
@@ -559,8 +559,8 @@ pub(super) fn parse_usage_windows(agent: &str, response: &Value) -> Vec<UsageWin
 
 pub(super) async fn provider_usage(agent: &str) -> Result<Vec<UsageWindow>, String> {
     let mut command = match agent {
-        "codex" => { let mut c = Command::new("codex"); c.args(["app-server", "--listen", "stdio://"]); c },
-        "claude" => { let mut c = Command::new("claude"); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", ""]); c },
+        "codex" => { let mut c = exec_path::command("codex"); c.args(["app-server", "--listen", "stdio://"]); c },
+        "claude" => { let mut c = exec_path::command("claude"); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", ""]); c },
         _ => return Err("Unknown agent".into()),
     };
     #[cfg(windows)] command.creation_flags(0x08000000);

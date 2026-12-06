@@ -165,6 +165,37 @@ fn detect() -> Vec<Shell> {
 
 pub(super) fn list() -> Vec<TerminalInfo> { lock(terminals()).iter().map(|t| lock(&t.info).clone()).collect() }
 
+/// A terminal with what it shows as plain text (for the bottom panel's "download .log" and "copy").
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TerminalText { #[serde(flatten)] pub info: TerminalInfo, pub text: String }
+
+/// Every terminal's scrollback (up to SCROLLBACK_LINES) and screen as plain text: no colors or escape codes, trailing
+/// spaces and empty lines at the end removed. It is what the shell printed, so it may contain secrets the user typed or
+/// a program showed.
+pub(super) fn texts() -> Vec<TerminalText> {
+    let all: Vec<Arc<Terminal>> = lock(terminals()).clone();
+    all.iter().map(|t| { let text = plain_text(&mut lock(&t.screen).parser); TerminalText { info: lock(&t.info).clone(), text } }).collect()
+}
+
+/// The parser's scrollback then screen, as plain lines.
+pub(super) fn plain_text(parser: &mut vt100::Parser) -> String {
+    let screen = parser.screen_mut();
+    let cols = screen.size().1.get();
+    let mut lines: Vec<String> = Vec::new();
+    screen.set_scrollback(usize::MAX);
+    let depth = screen.scrollback();
+    for offset in (1..=depth).rev() {
+        screen.set_scrollback(offset);
+        lines.push(screen.rows(0, cols).next().unwrap_or_default());
+    }
+    screen.set_scrollback(0);
+    lines.extend(screen.rows(0, cols));
+    let mut lines: Vec<String> = lines.into_iter().map(|l| l.trim_end().to_owned()).collect();
+    while lines.last().is_some_and(String::is_empty) { lines.pop(); }
+    lines.join("\n")
+}
+
 /// A name the user typed: trimmed, no control characters, 1..=MAX_NAME_CHARS characters.
 pub(super) fn clean_name(name: &str) -> Result<String, String> {
     let clean = name.trim();
@@ -377,6 +408,16 @@ mod tests {
         let mut bad = vec![b'o', 0xff, b'k'];
         assert_eq!(take_utf8(&mut bad), "o\u{fffd}k");
     }
+    #[test]
+    fn plain_text_has_scrollback_then_screen_without_escape_codes() {
+        let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(3).unwrap(), std::num::NonZeroU16::new(20).unwrap(), 100);
+        parser.process(b"line 1\r\n\x1b[31mline 2\x1b[m\r\nline 3\r\nline 4   \r\n");
+        assert_eq!(plain_text(&mut parser), "line 1\nline 2\nline 3\nline 4");
+        assert_eq!(parser.screen().scrollback(), 0, "the live mirror is left at the bottom");
+        let mut empty = vt100::Parser::new(std::num::NonZeroU16::new(3).unwrap(), std::num::NonZeroU16::new(20).unwrap(), 100);
+        assert_eq!(plain_text(&mut empty), "");
+    }
+
     #[test]
     fn a_snapshot_redraws_screen_cursor_and_scrollback() {
         let size = PtySize { rows: 4, cols: 20, pixel_width: 0, pixel_height: 0 };

@@ -26,6 +26,8 @@ fn bad(code: String) -> (StatusCode, String) {
 
 pub(super) async fn shells_api() -> Json<Vec<terminal::Shell>> { Json(tokio::task::spawn_blocking(terminal::shells).await.unwrap_or_default()) }
 pub(super) async fn list_api() -> Json<Vec<terminal::TerminalInfo>> { Json(terminal::list()) }
+/// Plain text of every terminal (download .log / copy). POST with the UI header: the text may hold secrets.
+pub(super) async fn texts_api(headers: HeaderMap) -> Api<Json<Vec<terminal::TerminalText>>> { ui_write(&headers)?; Ok(Json(terminal::texts())) }
 pub(super) async fn token_api(headers: HeaderMap) -> Api<Json<Value>> { ui_write(&headers)?; Ok(Json(json!({"token": token()}))) }
 
 #[derive(Deserialize)]

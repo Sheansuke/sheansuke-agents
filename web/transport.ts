@@ -40,7 +40,15 @@ export async function providerUsage(agent:Provider):Promise<UsageWindow[]> {
 
 export type StoredChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;role:"user"|"assistant";text:string;model?:string;effort?:string;
   /** Set by the engine on ordered-flow messages (phase D.1); never sent by the UI. */
-  flowId?:string;flowStep?:number};
+  flowId?:string;flowStep?:number;
+  /** When the engine saved it (UTC "YYYY-MM-DD HH:MM:SS"); ignored when the UI saves a message. */
+  createdAt?:string};
+/** Renames a chat (1-80 characters); throws "conversation.invalidTitle" / "conversation.notFound". */
+export async function renameConversation(id:string,title:string):Promise<Conversation> {
+  if(isTauri())return invoke<Conversation>("rename_chat_conversation",{id,title}).catch(e=>{throw Error(String(e))});
+  const r=await fetch("/api/chat/conversations/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({title})});
+  if(!r.ok)throw Error((await r.text()).trim()||"conversation.renameFailed");return r.json();
+}
 export async function chatHistory():Promise<StoredChatMessage[]> {
   if(isTauri()) return invoke("chat_history");
   const r=await fetch("/api/chat/history");if(!r.ok)throw Error("No se pudo recuperar el historial.");return r.json();
@@ -149,20 +157,24 @@ export type ProviderSettings={id:Provider;enabled:boolean;selectedModels:string[
   /** Codex only: app agents use the user's personal Codex config (global AGENTS.md, personal skills). Default false. */
   personalConfig?:boolean;
   /** Codex only, with personalConfig off: the app's Codex folder keeps its own sign-in instead of sharing yours. */
-  ownLogin?:boolean};
+  ownLogin?:boolean;
+  /** Codex/Claude: full path of the program set by the user; "" = found automatically. Omitted = unchanged. */
+  executable?:string};
 export async function providerSettings():Promise<ProviderSettings[]> {
  const all:ProviderSettings[]=isTauri()?await invoke("provider_settings"):await (async()=>{const r=await fetch("/api/providers");if(!r.ok)throw Error("Cannot load providers");return r.json()})();
  return all.filter(p=>isProvider(p.id));
 }
 /** The app's own Codex login (used while "personal config" is off). */
-export type CodexLogin={loggedIn:boolean;personalLoginAvailable:boolean;home:string;loginRunning:boolean;loginUrl:string|null;loginError:string|null};
+export type CodexLogin={loggedIn:boolean;personalLoginAvailable:boolean;
+  /** The user's Codex keeps its login in the OS keyring: sharing it cannot work. */
+  personalLoginKeyring?:boolean;home:string;loginRunning:boolean;loginUrl:string|null;loginError:string|null};
 export async function codexLogin(action:"status"|"login"):Promise<CodexLogin>{
  if(isTauri())return invoke("codex_login",{action});
  const r=await fetch(`/api/codex-login/${action}`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!r.ok)throw Error(await r.text());return r.json();
 }
 export async function updateProviderSettings(body:ProviderSettings):Promise<void> {
  if(isTauri())return invoke("update_provider_settings",{body});
- const r=await fetch("/api/providers",{method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw Error("Cannot save provider");
+ const r=await fetch("/api/providers",{method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text()||"Cannot save provider");
 }
 
 /** A suggestion while typing after "#": ref is the path to write, relative to the department roots. */

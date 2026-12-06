@@ -63,6 +63,7 @@ mod engine {
     pub fn set_active_department(department_id:String) -> Result<String,String> { chat_storage::set_active_department(&department_id).map_err(|e|e.to_string()) }
     pub fn conversations() -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::list_conversations().map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
     pub fn create_conversation(kind:String,agent:Option<String>,title:String) -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::create_conversation(&kind,agent.as_deref(),&title).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
+    pub fn rename_conversation(id:String,title:String) -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::rename_conversation(&id,&title).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
     pub fn history() -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::messages().map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
     pub fn save_message(body:serde_json::Value) -> Result<(),String> { let message=serde_json::from_value(body).map_err(|e|format!("Invalid message: {e}"))?; chat_storage::save_message(message).map_err(|e|e.to_string()) }
     pub async fn app_mcp(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { app_mcp::action(&action,body).await }
@@ -84,6 +85,7 @@ mod engine {
     pub fn terminal_input(id:String,data:String) -> Result<(),String> { terminal::input(&id,&data) }
     pub fn terminal_resize(id:String,cols:u16,rows:u16) -> Result<(),String> { terminal::resize(&id,cols,rows) }
     pub fn terminal_close_all() { terminal::close_all() }
+    pub fn terminal_texts() -> Result<serde_json::Value,String> { to_json(terminal::texts()) }
     /// Sends the history, then the live output, to `send` until the terminal ends, is closed or `send` fails.
     pub async fn terminal_attach(id:String, send: impl Fn(serde_json::Value) -> bool) -> Result<(),String> {
         use tokio::sync::broadcast::error::RecvError;
@@ -107,6 +109,7 @@ mod engine {
             let lock = fs::OpenOptions::new().write(true).create(true).open(root.join("engine.lock"))?;
             lock.try_lock().map_err(|_| io::Error::other("La aplicación ya está abierta."))?;
             chat_storage::initialize()?;
+            exec_path::warm();
             let loaded = load_runs(&root)?;
             Ok(Self(Arc::new(App { root, runs: Mutex::new(loaded) }), lock))
         }
@@ -219,6 +222,8 @@ fn chat_conversations() -> Result<serde_json::Value,String> { engine::conversati
 #[tauri::command]
 fn create_chat_conversation(kind:String,agent:Option<String>,title:String) -> Result<serde_json::Value,String> { engine::create_conversation(kind,agent,title) }
 #[tauri::command]
+fn rename_chat_conversation(id:String,title:String) -> Result<serde_json::Value,String> { engine::rename_conversation(id,title) }
+#[tauri::command]
 fn chat_history() -> Result<serde_json::Value,String> { engine::history() }
 #[tauri::command]
 fn save_chat_message(body:serde_json::Value) -> Result<(),String> { engine::save_message(body) }
@@ -238,6 +243,8 @@ async fn terminal_shells() -> Result<serde_json::Value,String> { tauri::async_ru
 fn terminals() -> Result<serde_json::Value,String> { engine::terminals() }
 #[tauri::command]
 async fn terminal_create(body:serde_json::Value) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::terminal_create(body)).await.map_err(|e|e.to_string())? }
+#[tauri::command]
+fn terminal_texts() -> Result<serde_json::Value,String> { engine::terminal_texts() }
 #[tauri::command]
 fn terminal_rename(id:String,name:String) -> Result<serde_json::Value,String> { engine::terminal_rename(id,name) }
 #[tauri::command]
@@ -285,7 +292,7 @@ fn main() {
             app.manage(engine::Desktop::new(root)?);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![agent_deletion, app_mcp, codex_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, agent_output])
+        .invoke_handler(tauri::generate_handler![agent_deletion, app_mcp, codex_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
         .run(|_, event| { if let tauri::RunEvent::Exit = event { engine::terminal_close_all(); } });

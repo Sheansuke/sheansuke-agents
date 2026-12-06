@@ -1429,3 +1429,69 @@ fieldset.codex-login .provider-model{align-items:flex-start}
 .provider-coming .provider-mark{font-size:.78rem;letter-spacing:.02em}
 .provider-coming-badge{position:absolute;top:50%;right:16px;transform:translateY(-50%);padding:3px 10px;border-radius:99px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:.72rem;font-weight:650;white-space:nowrap}
 @media(max-width:680px){.provider-coming .provider-summary{padding-right:16px;padding-bottom:40px}.provider-coming-badge{top:auto;bottom:12px;transform:none;left:62px;right:auto}}
+
+/* Settings › Providers: optional program path (Codex/Claude). */
+.provider-executable{margin-top:12px;font-size:.82rem}
+.provider-executable p{margin:4px 0 6px}
+.provider-executable-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.provider-executable-row input{flex:1 1 260px;min-width:0;font-family:ui-monospace,Consolas,monospace}
+
+/* Chat "⋯" menu (copy whole chat) */
+.chat-header-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chat-menu { position: relative; display: flex; align-items: center; gap: 6px; }
+.chat-menu .chat-menu-button { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 1px solid var(--border, #d5dde3); border-radius: 8px; background: var(--surface); color: var(--muted); box-shadow: none; cursor: pointer; }
+.chat-menu .chat-menu-button:hover, .chat-menu .chat-menu-button[aria-expanded=true] { background: var(--muted-surface); color: var(--text); }
+.chat-menu .chat-menu-button svg { width: 18px; height: 18px; fill: currentColor; }
+.chat-menu-button:focus-visible, .chat-menu-list [role^=menuitem]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.chat-menu-note { position: absolute; top: calc(100% + 4px); right: 0; z-index: 11; font-size: .75rem; color: var(--muted); white-space: nowrap; pointer-events: none; }
+.chat-menu-note:empty { display: none; }
+.chat-menu-list { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 190px; padding: 4px; display: grid; gap: 2px; background: var(--surface); border: 1px solid var(--border, #d5dde3); border-radius: 10px; box-shadow: 0 8px 24px #1a283433; }
+.chat-menu-list [role^=menuitem], .chat-menu-list [role^=menuitem][aria-checked] { width: 100%; margin: 0; padding: 8px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); box-shadow: none; font: inherit; font-size: .85rem; text-align: left; cursor: pointer; }
+.chat-menu-list [role^=menuitem]:not(:disabled):hover { background: var(--muted-surface); }
+.chat-menu-list [role^=menuitem]:disabled { opacity: .5; cursor: default; }
+
+/* Folded "HANDOFF:" section of a flow reply (instructions for the next agents; they still receive it whole) */
+.handoff-toggle { margin: 8px 0 2px; border: 1px dashed var(--border, #c9d4da); border-radius: 8px; background: color-mix(in srgb, var(--muted-surface) 70%, transparent); font-size: .85rem; }
+.handoff-toggle > summary { padding: 5px 10px; color: var(--muted); font-size: .78rem; font-weight: 600; cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; user-select: none; }
+.handoff-toggle > summary::-webkit-details-marker { display: none; }
+.handoff-toggle > summary::before { content: "▸"; font-size: .75rem; transition: transform .12s; }
+.handoff-toggle[open] > summary::before { transform: rotate(90deg); }
+.handoff-toggle > summary:hover { color: var(--text); }
+.handoff-toggle > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 7px; }
+.handoff-toggle .handoff-body { padding: 0 10px 8px; }
+
+/* Compact chat header: title + mode pill + (i) + Conversations + ⋯; agent tabs below. Messages area resizable. */
+.chat-header.chat-header-compact { display: grid; gap: 8px; }
+.chat-header-top { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.chat-header-top h2 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-header-top .chat-header-tools { margin-left: auto; }
+.chat-header-top .conversation-browser { margin: 0; position: static; }
+.chat-header-top .conversation-drawer { right: 0; top: calc(100% + 4px); width: min(320px, 100%); }
+.chat-mode-pill { padding: 2px 8px; border-radius: 999px; font-size: .7rem; font-weight: 700; letter-spacing: .02em; background: var(--muted-surface); color: var(--muted); white-space: nowrap; }
+.chat-mode-pill.mode-live { background: #f6e3c8; color: #7a4a0c; }
+:root[data-theme="dark"] .chat-mode-pill.mode-live { background: #5a3f17; color: #ffd9a1; }
+.chat-panel .chat-info-button { width: 22px; height: 22px; padding: 0; display: grid; place-items: center; border: 1px solid var(--border, #d5dde3); border-radius: 50%; background: transparent; color: var(--muted); box-shadow: none; font: italic 700 .75rem Georgia, serif; cursor: pointer; }
+.chat-panel .chat-info-button[aria-expanded=true], .chat-panel .chat-info-button:hover { background: var(--muted-surface); color: var(--text); }
+.chat-info { padding: 8px 10px; border-radius: 8px; background: var(--muted-surface); font-size: .8rem; color: var(--muted); }
+.chat-info p { margin: 0; }
+.chat-info p + p { margin-top: 4px; }
+.chat-menu-group { padding: 6px 10px 2px; font-size: .7rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.chat-menu-separator { height: 1px; margin: 4px 6px; background: var(--border, #d5dde3); }
+.chat-menu-check { display: inline-block; width: 1.1em; color: var(--accent); }
+.chat-menu-footer { padding: 6px 10px 4px; border-top: 1px solid var(--border, #d5dde3); margin-top: 4px; }
+.chat-menu-footer small { font-size: .72rem; line-height: 1.4; color: var(--muted); }
+.chat-menu-list { min-width: 240px; }
+.chat-resize { height: 10px; margin: -2px 0 4px; cursor: ns-resize; touch-action: none; position: relative; border-radius: 6px; }
+.chat-resize::after { content: ""; position: absolute; left: 50%; top: 3px; width: 42px; height: 4px; margin-left: -21px; border-radius: 3px; background: var(--border-strong, #b7c4cb); opacity: .7; }
+.chat-resize:hover::after, .chat-resize:focus-visible::after { background: var(--accent); opacity: 1; }
+.chat-resize:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.dashboard-grid > .chat-panel.messages-sized { height: auto; }
+.chat-panel.messages-sized .chat-messages { flex: none; }
+/* Conversations drawer: rename (✎) beside each chat, inline form while renaming. */
+.conversation-row { display: flex; gap: 4px; align-items: stretch; }
+.conversation-row .conversation-item { flex: 1; min-width: 0; }
+.conversation-drawer .conversation-rename-button { width: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); box-shadow: none; cursor: pointer; }
+.conversation-drawer .conversation-rename-button:not(:disabled):hover { background: var(--muted-surface); color: var(--text); }
+.conversation-rename { display: flex; flex-wrap: wrap; gap: 4px; }
+.conversation-rename input { flex: 1 1 140px; min-width: 0; padding: 5px 8px; font: inherit; font-size: .82rem; border: 1px solid var(--border, #d5dde3); border-radius: 7px; background: var(--surface); color: var(--text); }
+.conversation-rename .error { flex-basis: 100%; font-size: .75rem; }

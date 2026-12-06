@@ -20,6 +20,11 @@ export async function terminals():Promise<TerminalInfo[]>{
   if(isTauri())return invoke("terminals");
   const r=await fetch("/api/terminals");if(!r.ok)throw await fail(r);return r.json();
 }
+/** Every terminal with its scrollback and screen as plain text (for the .log and copy). May contain secrets. */
+export async function terminalTexts():Promise<(TerminalInfo&{text:string})[]>{
+  if(isTauri())return invoke<(TerminalInfo&{text:string})[]>("terminal_texts").catch(e=>{throw asError(e)});
+  const r=await fetch("/api/terminals/text",{method:"POST",headers});if(!r.ok)throw await fail(r);return r.json();
+}
 /** Opens a shell in the department's folder (the user folder when there is none). */
 export async function createTerminal(shellId:string,departmentId:string|null,cols:number,rows:number):Promise<TerminalInfo>{
   const body={shellId,departmentId,cols,rows};

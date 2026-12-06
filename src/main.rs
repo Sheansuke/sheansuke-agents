@@ -34,6 +34,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/data.rs"] mod agent_clients;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
 #[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
+#[path = "../modules/orchestration/exec_path.rs"] mod exec_path;
 #[path = "../modules/agents-chat/codex_sessions.rs"] mod codex_sessions;
 #[path = "../modules/agents-chat/backend.rs"] mod agents_chat;
 #[path = "../modules/agents-chat/storage.rs"] mod chat_storage;
@@ -195,7 +196,7 @@ fn ui_write(headers: &HeaderMap) -> Api<()> {
 async fn list_providers_api() -> Api<Json<Vec<chat_storage::ProviderSettings>>> { chat_storage::list_providers().map(Json).map_err(|_|disk()) }
 async fn update_provider_api(headers:HeaderMap, Json(body):Json<chat_storage::ProviderSettings>) -> Api<StatusCode> {
     ui_write(&headers)?;
-    chat_storage::update_provider(body).map_err(|_|failure(StatusCode::BAD_REQUEST,"Invalid provider settings"))?;
+    chat_storage::update_provider(body).map_err(|e|{let text=e.to_string();failure(StatusCode::BAD_REQUEST,if text.starts_with("provider.") {text} else {"Invalid provider settings".into()})})?;
     Ok(StatusCode::NO_CONTENT)
 }
 fn require_provider(id:&str) -> Api<()> {
@@ -447,6 +448,12 @@ async fn create_conversation_api(headers:HeaderMap, Json(body):Json<NewConversat
     ui_write(&headers)?;
     chat_storage::create_conversation(&body.kind,body.agent.as_deref(),&body.title).map(Json).map_err(|_|failure(StatusCode::BAD_REQUEST,"Invalid conversation"))
 }
+#[derive(Deserialize)]
+struct ConversationTitle { title:String }
+async fn rename_conversation_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<ConversationTitle>) -> Api<Json<chat_storage::Conversation>> {
+    ui_write(&headers)?;
+    chat_storage::rename_conversation(&id,&body.title).map(Json).map_err(|e|{let code=e.to_string();failure(if code=="conversation.notFound"{StatusCode::NOT_FOUND}else{StatusCode::BAD_REQUEST},if code.starts_with("conversation."){code}else{"conversation.renameFailed".into()})})
+}
 async fn history_api() -> Api<Json<Vec<chat_storage::StoredMessage>>> {
     chat_storage::messages().map(Json).map_err(|_| disk())
 }
@@ -530,6 +537,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     chat_storage::initialize()?;
+    exec_path::warm();
     let runs = load_runs(&root)?;
     let app = Arc::new(App {
         root: root.clone(),
@@ -582,12 +590,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/codex-login/{action}", post(codex_login_api))
         .route("/api/chat/history", get(history_api).post(save_message_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
+        .route("/api/chat/conversations/{id}", axum::routing::put(rename_conversation_api))
         .route("/api/models/{agent}", get(models_api))
         .route("/api/usage/{agent}", post(usage_api))
         .route("/api/runs/{id}/events", get(events))
         .route("/api/terminals", get(terminal_web::list_api).post(terminal_web::create_api))
         .route("/api/terminals/shells", get(terminal_web::shells_api))
         .route("/api/terminals/token", post(terminal_web::token_api))
+        .route("/api/terminals/text", post(terminal_web::texts_api))
         .route("/api/terminals/{id}", axum::routing::put(terminal_web::rename_api).delete(terminal_web::close_api))
         .route("/api/terminals/{id}/socket", get(terminal_web::socket_api))
         .route("/api/output", get(terminal_web::output_api))

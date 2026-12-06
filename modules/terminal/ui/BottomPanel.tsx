@@ -2,6 +2,8 @@ import {useEffect,useRef,useState,type ReactNode} from "react";
 import type {Language} from "../../../web/types";
 import {terminalText} from "./text";
 import {Terminals,useTerminals} from "./Terminals";
+import {terminalTexts} from "./api";
+import {outputLog as buildOutputLog,terminalLog,logFileName,type LogOutputLine} from "./log";
 import "./terminal.css";
 
 type Tab="terminal"|"output";
@@ -15,8 +17,38 @@ function load():Saved{
 
 /** The panel under the department scene: the user's own terminals and the agents' Output log.
  * `outputCount` is the number of Output entries, to show how many arrived while another tab was open. */
-export function BottomPanel({language,departmentId,dark,output,outputCount}:{language:Language;departmentId:string|null;dark:boolean;output:ReactNode;outputCount:number}){
+export function BottomPanel({language,departmentId,dark,output,outputCount,outputLog}:{language:Language;departmentId:string|null;dark:boolean;output:ReactNode;outputCount:number;outputLog:()=>{lines:LogOutputLine[];dropped:boolean;scope:string;fileScope:string}}){
   const text=terminalText(language);
+  // "Copy log" / "Download .log": the selected tab only (Output, or the selected terminal) as it is at the click.
+  const [logNote,setLogNote]=useState("");
+  const [logBusy,setLogBusy]=useState(false);
+  useEffect(()=>{if(!logNote)return;const timer=window.setTimeout(()=>setLogNote(""),2500);return ()=>clearTimeout(timer)},[logNote]);
+  /** null: the Terminal tab has no terminal to export. Throws when the terminal could not be read. */
+  async function makeLog():Promise<{content:string;name:string}|null>{
+    const now=Date.now(),es=language==="es";
+    if(tab==="output"){const {lines,dropped,scope,fileScope}=outputLog();return {content:buildOutputLog({now,es,scope,output:lines,dropped}),name:logFileName("output",fileScope,now)}}
+    const all=await terminalTexts();
+    const chosen=all.find(t=>t.id===terminals.selected)??all[0];
+    if(!chosen)return null;
+    return {content:terminalLog({now,es,terminal:chosen}),name:logFileName("terminal",chosen.name,now)};
+  }
+  async function copyLog(){
+    setLogBusy(true);
+    try{const log=await makeLog();if(!log){setLogNote(text.noTerminalToExport);return}await navigator.clipboard.writeText(log.content);setLogNote(text.logCopied)}
+    catch{setLogNote(text.logFailed)}
+    finally{setLogBusy(false)}
+  }
+  async function downloadLog(){
+    setLogBusy(true);
+    try{
+      const log=await makeLog();
+      if(!log){setLogNote(text.noTerminalToExport);return}
+      const url=URL.createObjectURL(new Blob([log.content],{type:"text/plain;charset=utf-8"}));
+      const link=document.createElement("a");link.href=url;link.download=log.name;document.body.append(link);link.click();link.remove();
+      window.setTimeout(()=>URL.revokeObjectURL(url),10_000);
+      setLogNote(text.logDownloaded);
+    }catch{setLogNote(text.logFailed)}finally{setLogBusy(false)}
+  }
   const [saved,setSaved]=useState(load);
   const {tab,open,height}=saved;
   useEffect(()=>{try{localStorage.setItem(KEY,JSON.stringify(saved))}catch{/* storage unavailable */}},[saved]);
@@ -50,7 +82,12 @@ export function BottomPanel({language,departmentId,dark,output,outputCount}:{lan
           {t.id==="terminal"&&!!terminals.list?.length&&<span className="bottom-panel-count" aria-hidden="true">{terminals.list.length}</span>}
         </button>)}
       </div>
+      <div className="bottom-panel-actions" role="group" aria-label={text.logActions}>
+        <span className="bottom-panel-note" role="status" aria-live="polite">{logNote}</span>
+        <button type="button" className="bottom-panel-action" disabled={logBusy} aria-label={text.copyLog} title={`${text.copyLog}. ${text.logHint}`} onClick={()=>void copyLog()}><span aria-hidden="true">⧉</span><span className="bottom-panel-action-label">{text.copyLog}</span></button>
+        <button type="button" className="bottom-panel-action" disabled={logBusy} aria-label={text.downloadLog} title={`${text.downloadLog}. ${text.logHint}`} onClick={()=>void downloadLog()}><span aria-hidden="true">⤓</span><span className="bottom-panel-action-label">{text.downloadLog}</span></button>
       <button type="button" className="bottom-panel-toggle" aria-expanded={open} aria-label={open?text.collapse:text.expand} title={open?text.collapse:text.expand} onClick={()=>update({open:!open})}>{open?"▾":"▴"}</button>
+      </div>
     </div>
     <div className="bottom-panel-body" style={{height}} hidden={!open}>
       <div role="tabpanel" id="bottom-pane-terminal" aria-labelledby="bottom-tab-terminal" hidden={tab!=="terminal"} className="bottom-pane">

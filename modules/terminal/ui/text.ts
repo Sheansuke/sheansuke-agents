@@ -9,6 +9,9 @@ const en={
   endedLine:(code:number|null|undefined)=>`[The shell ended${code===null||code===undefined?"":` with code ${code}`}. Close this terminal or open a new one.]`,
   reconnecting:"Reconnecting…",disconnected:"The connection to this terminal was lost.",retry:"Reconnect",
   startsIn:(cwd:string)=>`Started in ${cwd}`,loading:"Loading terminals…",
+  logActions:"Log of the selected tab",copyLog:"Copy log",downloadLog:"Download .log",
+  logHint:"Only the selected tab (Output, or the selected terminal) as it is now. It may contain secrets: review it before sharing.",
+  logCopied:"Log copied",logDownloaded:"Log downloaded",logFailed:"The log could not be created.",noTerminalToExport:"No terminal is open.",
   errors:{
     "terminal.tooMany":"You reached the limit of open terminals. Close one to open another.",
     "terminal.unknownShell":"That shell is no longer available.",
@@ -28,6 +31,9 @@ const es:typeof en={
   endedLine:(code:number|null|undefined)=>`[El shell terminó${code===null||code===undefined?"":` con código ${code}`}. Cierra esta terminal o abre otra.]`,
   reconnecting:"Reconectando…",disconnected:"Se perdió la conexión con esta terminal.",retry:"Reconectar",
   startsIn:(cwd:string)=>`Inició en ${cwd}`,loading:"Cargando terminales…",
+  logActions:"Registro de la pestaña seleccionada",copyLog:"Copiar registro",downloadLog:"Descargar .log",
+  logHint:"Solo la pestaña seleccionada (Output, o la terminal seleccionada) tal como está ahora. Puede contener secretos: revísalo antes de compartirlo.",
+  logCopied:"Registro copiado",logDownloaded:"Registro descargado",logFailed:"No se pudo crear el registro.",noTerminalToExport:"No hay ninguna terminal abierta.",
   errors:{
     "terminal.tooMany":"Llegaste al límite de terminales abiertas. Cierra una para abrir otra.",
     "terminal.unknownShell":"Ese shell ya no está disponible.",

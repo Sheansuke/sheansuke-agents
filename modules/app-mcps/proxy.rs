@@ -92,6 +92,8 @@ fn program(command: &str) -> PathBuf {
             }
         }
     }
+    #[cfg(not(windows))]
+    if !command.contains('/') { return super::exec_path::program_path(command); }
     PathBuf::from(command)
 }
 
@@ -104,13 +106,16 @@ fn work_dir() -> PathBuf {
 impl StdioConn {
     fn spawn(server: &Resolved) -> Result<Self, String> {
         let mut command = tokio::process::Command::new(program(&server.command));
+        // macOS/Linux: the fuller PATH (npx, uvx, node… from Homebrew, nvm, Volta); the server's own env may still set PATH.
+        #[cfg(not(windows))]
+        command.env("PATH", super::exec_path::search_path());
         command.args(&server.args).current_dir(server.cwd.clone().unwrap_or_else(work_dir))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         for var in NOT_INHERITED { command.env_remove(var); }
         for (key, value) in &server.env { command.env(key, value); }
         #[cfg(windows)] command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = command.spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!("No se encontró el comando «{}». Comprueba que está instalado y en el PATH (para npx instala Node.js; para uvx instala uv).", server.command),
+            std::io::ErrorKind::NotFound => format!("{} (para npx instala Node.js; para uvx instala uv).", super::exec_path::spawn_error(&server.command, &e).trim_end_matches('.')),
             _ => format!("No se pudo iniciar «{}»: {e}", server.command),
         })?;
         let pid = child.id();
@@ -760,7 +765,7 @@ mod tests {
         assert!(!tested.ok && tested.error.as_deref().unwrap().contains("crash de prueba"), "the server's own message is shown: {:?}", tested.error);
         let mut missing = fake(Policy::Auto, &[], &log);
         missing.command = "definitely-not-a-command-xyz".into();
-        assert!(test(&missing).await.error.unwrap().contains("No se encontró el comando"));
+        assert!(test(&missing).await.error.unwrap().contains("No encontré «"));
         let turn = TurnMcp { servers: vec![Arc::new(crash.clone())], ..Default::default() };
         let list = handle(&turn, "fake", &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), |_, _, _, _| async { Decision::Rejected }, |_, _, _, _, _, _, _| {}).await.unwrap();
         assert_eq!(list["result"]["tools"], json!([]), "the agent just sees no tools");

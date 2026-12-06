@@ -36,6 +36,17 @@ export function useAgentOutput(){
 }
 
 const ICON:Record<OutputEntry["level"],string>={info:"•",success:"✓",warning:"!",error:"✕"};
+
+/** The entries the Output tab's scope selects (this department or all; also those hidden with "Clear") as
+ * "[Level] Source · Department · text" lines for the .log, and the scope's name for its header and file name. */
+export function outputLogLines(state:ReturnType<typeof useAgentOutput>,language:Language,departmentName:(id:string)=>string,departmentId:string|null){
+  const t=outputText(language);
+  let all=true;try{all=localStorage.getItem(SCOPE_KEY)==="all"}catch{/* storage unavailable */}
+  if(!departmentId)all=true;
+  const scope=all?(language==="es"?"todos los departamentos":"all departments"):(departmentName(departmentId!)||departmentId!);
+  const lines=state.entries.filter(e=>all||!e.departmentId||e.departmentId===departmentId).map(e=>({time:e.time,text:`[${t.levels[e.level]??e.level}] `+[t.sources[e.source]??e.source,e.departmentId?(departmentName(e.departmentId)||e.departmentId):"",describe(e,language)].filter(Boolean).join(" · ")}));
+  return {lines,dropped:state.dropped,scope,fileScope:all?"all":scope};
+}
 const time=(ms:number)=>new Date(ms).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
 
 export function OutputLog({state,language,departmentId,departmentName}:{state:ReturnType<typeof useAgentOutput>;language:Language;departmentId:string|null;departmentName:(id:string)=>string}){

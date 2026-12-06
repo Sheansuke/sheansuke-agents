@@ -12,6 +12,8 @@ export function useTerminals(){
   const [shells,setShells]=useState<api.Shell[]|null>(null);
   const [list,setList]=useState<api.TerminalInfo[]|null>(null);
   const [error,setError]=useState<unknown>(null);
+  // The selected terminal lives here so the bottom panel can export it ("Copy log" / "Download .log").
+  const [selected,setSelected]=useState(()=>stored(SELECTED_KEY));
   const refresh=useCallback(async()=>{try{setList(await api.terminals())}catch(e){setError(e)}},[]);
   useEffect(()=>{
     let alive=true;
@@ -21,12 +23,11 @@ export function useTerminals(){
     const timer=setInterval(()=>{if(document.visibilityState==="visible")void refresh()},10000);
     return ()=>{alive=false;clearInterval(timer)};
   },[refresh]);
-  return {shells,list,error,setError,setList,refresh};
+  return {shells,list,error,setError,setList,refresh,selected,setSelected};
 }
 
 export function Terminals({state,departmentId,visible,dark,text}:{state:ReturnType<typeof useTerminals>;departmentId:string|null;visible:boolean;dark:boolean;text:TerminalText}){
-  const {shells,list,error,setError,setList,refresh}=state;
-  const [selected,setSelected]=useState(()=>stored(SELECTED_KEY));
+  const {shells,list,error,setError,setList,refresh,selected,setSelected}=state;
   const [shell,setShell]=useState(()=>stored(SHELL_KEY));
   const [busy,setBusy]=useState(false);
   const [renaming,setRenaming]=useState<string|null>(null);

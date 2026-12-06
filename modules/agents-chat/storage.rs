@@ -433,6 +433,10 @@ pub(super) struct ProviderSettings {
     /// (copied in, renewed copy written back). Kept in app_state.
     #[serde(default)]
     pub own_login: bool,
+    /// Codex/Claude: full path of the program set by the user (Settings › Providers); "" = search the PATH. Missing
+    /// in an update = keep the current value. Kept in app_state (see orchestration/exec_path.rs).
+    #[serde(default)]
+    pub executable: Option<String>,
 }
 
 pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
@@ -441,12 +445,15 @@ pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
     let rows = q.query_map([], |r| {
         let raw: Option<String> = r.get(2)?;
         let selected_models = raw.map(|json| serde_json::from_str(&json).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))).transpose()?;
-        Ok(ProviderSettings{id:r.get(0)?,enabled:r.get(1)?,selected_models,personal_config:false,own_login:false})
+        Ok(ProviderSettings{id:r.get(0)?,enabled:r.get(1)?,selected_models,personal_config:false,own_login:false,executable:None})
     }).map_err(io::Error::other)?;
     let mut all = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
     let personal = app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY)?;
     let own = app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY)?;
     for p in all.iter_mut().filter(|p| p.id == "codex") { p.personal_config = personal; p.own_login = own; }
+    for p in all.iter_mut().filter(|p| matches!(p.id.as_str(), "codex" | "claude")) {
+        p.executable = Some(app_value_in(&db, &super::exec_path::override_key(&p.id))?.unwrap_or_default());
+    }
     Ok(all)
 }
 
@@ -458,6 +465,18 @@ fn app_flag_in(db:&Connection, key:&str) -> io::Result<bool> {
     let value:Option<String>=db.query_row("SELECT value FROM app_state WHERE key=?1",[key],|r|r.get(0))
         .map(Some).or_else(|e| if matches!(e,rusqlite::Error::QueryReturnedNoRows) {Ok(None)} else {Err(e)}).map_err(io::Error::other)?;
     Ok(value.as_deref()==Some("true"))
+}
+/// A text app setting kept in app_state; None when missing.
+pub(super) fn app_value(key:&str) -> io::Result<Option<String>> { app_value_in(&open()?, key) }
+fn app_value_in(db:&Connection, key:&str) -> io::Result<Option<String>> {
+    let has_state:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state')",[],|r|r.get(0)).map_err(io::Error::other)?;
+    if !has_state { return Ok(None); }
+    db.query_row("SELECT value FROM app_state WHERE key=?1",[key],|r|r.get(0))
+        .map(Some).or_else(|e| if matches!(e,rusqlite::Error::QueryReturnedNoRows) {Ok(None)} else {Err(e)}).map_err(io::Error::other)
+}
+/// A program path for Settings › Providers: empty, or an absolute path to an existing file (at most 1024 bytes).
+fn valid_executable(path:&str) -> bool {
+    path.is_empty() || (path.len()<=1024 && !path.contains('\n') && Path::new(path).is_absolute() && Path::new(path).is_file())
 }
 fn set_app_flag_in(db:&Connection, key:&str, value:bool) -> io::Result<()> {
     db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[key,if value {"true"} else {"false"}]).map_err(io::Error::other)?;
@@ -483,6 +502,10 @@ pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
         settings.selected_models.as_ref().is_some_and(|models| models.len()>100 || models.iter().any(|m| !super::valid_model(m))) {
         return Err(io::Error::other("Invalid provider settings"));
     }
+    let executable = settings.executable.as_deref().map(str::trim);
+    if executable.is_some_and(|p| !valid_executable(p)) || (executable.is_some_and(|p| !p.is_empty()) && !matches!(settings.id.as_str(),"codex"|"claude")) {
+        return Err(io::Error::other("provider.executableInvalid"));
+    }
     let selected = settings.selected_models.map(|models| serde_json::to_string(&models)).transpose().map_err(io::Error::other)?;
     let changed = open()?.execute("UPDATE providers SET enabled=?1,selected_models=?2,updated_at=CURRENT_TIMESTAMP WHERE id=?3",rusqlite::params![settings.enabled,selected,settings.id]).map_err(io::Error::other)?;
     if changed != 1 { return Err(io::Error::other("Provider not found")); }
@@ -491,11 +514,14 @@ pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
         set_app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY, settings.personal_config)?;
         set_app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY, settings.own_login)?;
     }
+    if let Some(path) = executable.filter(|_| matches!(settings.id.as_str(),"codex"|"claude")) {
+        open()?.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[super::exec_path::override_key(&settings.id).as_str(),path]).map_err(io::Error::other)?;
+    }
     Ok(())
 }
 
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub(super) struct Conversation {
     pub id: String,
     pub kind: String,
@@ -578,6 +604,18 @@ pub(super) fn create_conversation(kind: &str, agent: Option<&str>, title: &str) 
     Ok(c)
 }
 
+/// Longest conversation title a user can type when renaming (characters).
+pub(super) const MAX_CONVERSATION_TITLE: usize = 80;
+/// Renames a conversation: 1..=80 characters, spaces trimmed and collapsed, no control characters.
+/// Errors: "conversation.invalidTitle", "conversation.notFound".
+pub(super) fn rename_conversation(id: &str, title: &str) -> io::Result<Conversation> { rename_conversation_in(&open()?, id, title) }
+pub(super) fn rename_conversation_in(db: &Connection, id: &str, title: &str) -> io::Result<Conversation> {
+    let clean = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() || clean.chars().count() > MAX_CONVERSATION_TITLE || title.chars().any(char::is_control) { return Err(io::Error::other("conversation.invalidTitle")); }
+    let changed = db.execute("UPDATE conversations SET title=?2 WHERE id=?1", rusqlite::params![id, clean]).map_err(io::Error::other)?;
+    if changed == 0 { return Err(io::Error::other("conversation.notFound")); }
+    db.query_row("SELECT id,kind,agent_id,title FROM conversations WHERE id=?1", [id], |r| Ok(Conversation { id: r.get(0)?, kind: r.get(1)?, agent_id: r.get(2)?, title: r.get(3)? })).map_err(io::Error::other)
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -588,12 +626,14 @@ pub(super) struct StoredMessage {
     /// Ignored when the UI saves a message.
     #[serde(default, skip_serializing_if="Option::is_none")] pub flow_id:Option<String>,
     #[serde(default, skip_serializing_if="Option::is_none")] pub flow_step:Option<i64>,
+    /// When it was saved, "YYYY-MM-DD HH:MM:SS" in UTC (for "copy whole chat"). Ignored when the UI saves a message.
+    #[serde(default, skip_serializing_if="Option::is_none")] pub created_at:Option<String>,
 }
 pub(super) fn messages() -> io::Result<Vec<StoredMessage>> {
     let db=open()?;
     let department=active_department_in(&db)?;
-    let mut q=db.prepare("SELECT m.agent_id,m.agent_name,c.id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.department_id=?1 ORDER BY m.rowid").map_err(io::Error::other)?;
-    let rows=q.query_map([department],|r|Ok(StoredMessage{agent:r.get(0)?,agent_name:r.get(1)?,thread:r.get(2)?,mode:r.get(3)?,role:r.get(4)?,text:r.get(5)?,model:r.get(6)?,effort:r.get(7)?,flow_id:r.get(8)?,flow_step:r.get(9)?})).map_err(io::Error::other)?;
+    let mut q=db.prepare("SELECT m.agent_id,m.agent_name,c.id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.department_id=?1 ORDER BY m.rowid").map_err(io::Error::other)?;
+    let rows=q.query_map([department],|r|Ok(StoredMessage{agent:r.get(0)?,agent_name:r.get(1)?,thread:r.get(2)?,mode:r.get(3)?,role:r.get(4)?,text:r.get(5)?,model:r.get(6)?,effort:r.get(7)?,flow_id:r.get(8)?,flow_step:r.get(9)?,created_at:r.get(10)?})).map_err(io::Error::other)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
 }
 pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
@@ -1274,6 +1314,16 @@ mod department_folders_tests {
     use super::*;
     struct Fixture { db:Connection, root:PathBuf, base:PathBuf, lab:String }
     impl Drop for Fixture { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.base); } }
+    #[test]
+    fn conversations_can_be_renamed_with_a_clean_title() {
+        let f = fixture();
+        let id: String = f.db.query_row("SELECT id FROM conversations WHERE department_id=?1 AND kind='general'", [&f.lab], |r| r.get(0)).unwrap_or_else(|_| { f.db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('c1',?1,'general',NULL,'General')", [&f.lab]).unwrap(); "c1".into() });
+        let c = rename_conversation_in(&f.db, &id, "  Guion   del corto ").unwrap();
+        assert_eq!((c.id.as_str(), c.title.as_str()), (id.as_str(), "Guion del corto"));
+        for bad in ["", "   ", "a\u{7}b", &"x".repeat(MAX_CONVERSATION_TITLE + 1)] { assert_eq!(rename_conversation_in(&f.db, &id, bad).unwrap_err().to_string(), "conversation.invalidTitle", "{bad:?}"); }
+        assert_eq!(rename_conversation_in(&f.db, "nope", "x").unwrap_err().to_string(), "conversation.notFound");
+    }
+
     /// A real database at the current schema plus a temporary disk layout: `app` plays %USERPROFILE%\.sheansukeagents.
     fn fixture() -> Fixture {
         let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("sheansuke-folders-{}", uuid::Uuid::new_v4()));
