@@ -1,0 +1,2 @@
+# Line endings: the repository keeps LF; checkouts get LF on every system (Rust, TS and scripts all accept it).
+* text=auto eol=lf
