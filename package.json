@@ -6,7 +6,11 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "desktop:build": "tauri build",
-    "desktop:dev": "tauri dev"
+    "desktop:dev": "tauri dev",
+    "build:mac": "node scripts/build-desktop.mjs mac",
+    "build:linux": "node scripts/build-desktop.mjs linux",
+    "build:windows": "node scripts/build-desktop.mjs windows",
+    "build:web": "node scripts/build-web.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

@@ -10,6 +10,30 @@ se pueden aprobar tras volver a abrirlo. La demo guarda estado en JSON.
 > Estado: MVP en desarrollo activo. Las funciones descritas aquí pueden cambiar
 > y no todas están verificadas fuera del equipo de desarrollo.
 
+## Compilar distribuciones
+
+Instala Node.js, pnpm, Rust y los requisitos de Tauri para la plataforma.
+Ejecuta `pnpm install --frozen-lockfile` desde la raíz y después:
+
+| Comando | Resultado |
+| --- | --- |
+| `pnpm run build:mac` | Aplicación de escritorio en `.dmg` (macOS). |
+| `pnpm run build:linux` | Paquete de escritorio `.deb` (Linux). |
+| `pnpm run build:windows` | Instalador de escritorio NSIS `.exe` (Windows). |
+| `pnpm run build:web` | Servidor y archivos web en `dist-web/<plataforma>-<arquitectura>/`. |
+
+Cada comando se ejecuta en el sistema de destino; no configura compilación
+cruzada. El resultado depende de la arquitectura del equipo y de las herramientas
+nativas instaladas. Los instaladores de escritorio quedan en
+`src-tauri/target/release/bundle/`. La firma y notarización no están configuradas.
+
+Para distribuir la versión web, comprime la carpeta generada completa. En el
+equipo de destino, descomprímela en una ubicación donde se pueda escribir y
+ejecuta `iniciar.sh` (macOS/Linux) o `iniciar.bat` (Windows); abre
+http://127.0.0.1:4380. La carpeta contiene datos de ejecución locales.
+El modo real requiere los clientes oficiales instalados y autenticados.
+La compatibilidad de los paquetes debe verificarse en cada sistema de destino.
+
 ## Requisitos
 
 - Windows 10/11 con WebView2 Runtime (para la app de escritorio).
