@@ -165,11 +165,13 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   }
   return {directEvent,flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,mentionPrefix,selectedPrefix,modelPrefix,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send};
 }
-export function AgentsChat({isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
+export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
   /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */
   isDeletedAgent?:(id:AgentId)=>boolean;
   /** Provider of an agent that is no longer in this department (moved or in the lobby); the id is shown otherwise. */
   agentProvider?:(id:AgentId)=>string|undefined;
+  /** Button at the end of the header (expand the chat to the whole window). */
+  headerAction?:React.ReactNode;
   /** Notices shown above the composer (file approvals). */
   notices?:React.ReactNode;
   /** Discreet line under the composer (who a message without @mention goes to, phase D.1). */
@@ -255,6 +257,7 @@ export function AgentsChat({isDeletedAgent,agentProvider,composerHint,composerTa
                 {id:"mode-live",group:t.mode,label:t.realUsage,checked:chatMode==="live",disabled:chatPending,run:()=>{setChatMode("live");return false}},
                 {id:"copy-all",label:es?"Copiar chat completo":"Copy whole chat",disabled:visibleMessages.length===0,done:es?"Chat copiado":"Chat copied",run:copyWholeChat},
                 {id:"download-all",label:es?"Descargar historial (.md)":"Download history (.md)",disabled:visibleMessages.length===0,done:es?"Historial descargado":"History downloaded",run:downloadWholeChat}]}/>
+              {headerAction}
             </div>
           </div>
           {infoOpen&&<div id="chat-info" className="chat-info"><p>{thread==="general"?t.chatHint:t.privateChatHint}</p><p>{t.chatDisclaimer}</p></div>}

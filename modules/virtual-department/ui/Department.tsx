@@ -44,7 +44,7 @@ function UsageDisplay({t,language,name,snapshot,onRefresh,onOpen,scene}:{t:UIStr
     </div>,scene)}
   </div>;
 }
-export function Department({workingAgents,agentDanger,agentBadge,agentFlowOff,agentNote,agentMenuExtra,sceneOverlay,agentNotice,instructionsEditor,skillsEditor,switcher,sceneTools,everyone,departments,activeDepartmentId,locked,onMove,onDuplicate,t,language,run,chatAgent,agents,usage,onRefreshUsage,onRename,menu,setMenu,onAddress,onRemove,disabled,catalog,catalogError,catalogLoading,onSetModel,onSetEffort,onRefresh}:{t:UIStrings;language:Language;run:Run|undefined;chatAgent:AgentId|null;
+export function Department({headerAction,workingAgents,agentDanger,agentBadge,agentFlowOff,agentNote,agentMenuExtra,sceneOverlay,agentNotice,instructionsEditor,skillsEditor,switcher,sceneTools,everyone,departments,activeDepartmentId,locked,onMove,onDuplicate,t,language,run,chatAgent,agents,usage,onRefreshUsage,onRename,menu,setMenu,onAddress,onRemove,disabled,catalog,catalogError,catalogLoading,onSetModel,onSetEffort,onRefresh}:{t:UIStrings;language:Language;run:Run|undefined;chatAgent:AgentId|null;
   /** Agents working now in the department's flow (several in a parallel stage). */
   workingAgents?:AgentId[];agents:DepartmentAgent[];usage:ReturnType<typeof useProviderUsage>["usage"];onRefreshUsage:(provider:Provider)=>void;onRename:(agent:AgentId,name:string)=>Promise<boolean>;menu:AgentId|null;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;catalogLoading:Partial<Record<Provider,boolean>>;onRefresh:(provider:Provider)=>void;onSetModel:(agent:AgentId,model:string)=>Promise<void>;onSetEffort:(agent:AgentId,effort:string)=>Promise<void>;setMenu:(id:AgentId|null)=>void;onAddress:(id:AgentId)=>void;onRemove:(id:AgentId)=>void|Promise<void>;disabled:boolean;switcher?:React.ReactNode;sceneTools?:React.ReactNode;
   /** Something the agent needs from the user (file approvals); shown instead of its thought bubble. */
@@ -58,7 +58,9 @@ export function Department({workingAgents,agentDanger,agentBadge,agentFlowOff,ag
   agentBadge?:(agent:DepartmentAgent)=>React.ReactNode;agentFlowOff?:(agent:DepartmentAgent)=>boolean;agentNote?:(agent:DepartmentAgent)=>string;
   agentMenuExtra?:(agent:DepartmentAgent)=>React.ReactNode;sceneOverlay?:React.ReactNode;
   /** Last, separated entry of the agent menu: permanent deletion (phase E, owned by settings). */
-  agentDanger?:(agent:DepartmentAgent)=>React.ReactNode}){
+  agentDanger?:(agent:DepartmentAgent)=>React.ReactNode;
+  /** Button at the end of the heading (expand the department to the whole window). */
+  headerAction?:React.ReactNode}){
   const agentNames=Object.fromEntries(agents.map(agent=>[agent.id,agent.name]));
   const defaultModels=Object.fromEntries(agents.map(agent=>[agent.id,agent.defaultModel]));
   const defaultEfforts=Object.fromEntries(agents.map(agent=>[agent.id,agent.defaultEffort]));
@@ -86,7 +88,7 @@ export function Department({workingAgents,agentDanger,agentBadge,agentFlowOff,ag
   // Name plate state: with the flow's note (phase D.2) "Idle" is left out, so it never reads "Idle · Turn 1".
   const plate=(agent:DepartmentAgent)=>{const note=agentNote?.(agent);return note?(working(agent.id)?`${t.working} · ${note}`:note):(working(agent.id)?t.working:t.idle)};
   return <section className="department" aria-label={t.departmentLabel}>
-    <div className="department-heading"><div><div className="department-title"><h2>{t.department}</h2>{switcher}</div><p>{t.departmentSubtitle}</p></div><span className="department-status">{status}</span></div>
+    <div className="department-heading"><div><div className="department-title"><h2>{t.department}</h2>{switcher}</div><p>{t.departmentSubtitle}</p></div><div className="department-heading-side"><span className="department-status">{status}</span>{headerAction}</div></div>
     <div className="department-scene" ref={setScene}>
       {sceneTools}
       {sceneOverlay}
