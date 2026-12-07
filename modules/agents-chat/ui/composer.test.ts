@@ -39,9 +39,14 @@ test("private chat needs no mention and ignores other mentions",()=>{
   assert.deepEqual(parse("pregúntale a @jean","id-ana"),{agent:"id-ana",model:undefined,effort:undefined,text:"pregúntale a @jean"});
 });
 test("model chosen with the picker still applies",()=>{
-  const r=parseChat("@jean @o3 @high hola",{agent:"id-jean",id:"o3",effort:"high"},{},{},agents,names);
+  const r=parseChat("@jean hola",{agent:"id-jean",id:"o3",effort:"high"},{},{},agents,names);
   assert.deepEqual(r,{agent:"id-jean",model:"o3",effort:"high",text:"hola"});
-  assert.deepEqual(parseChat("@jean @o3 hola @ana",{agent:"id-jean",id:"o3"},{},{},agents,names),{error:ERROR_MANY});
+  // the mention can be anywhere
+  assert.deepEqual(parseChat("hola @jean, ¿puedes?",{agent:"id-jean",id:"o3"},{},{},agents,names),{agent:"id-jean",model:"o3",effort:undefined,text:"hola @jean, ¿puedes?"});
+  // private chat: selection for that agent applies, one for another agent is ignored
+  assert.deepEqual(parseChat("hola",{agent:"id-jean",id:"o3",effort:"low"},{"id-jean":"gpt"},{},agents,names,"id-jean"),{agent:"id-jean",model:"o3",effort:"low",text:"hola"});
+  assert.deepEqual(parseChat("hola",{agent:"id-ana",id:"o3"},{"id-jean":"gpt"},{},agents,names,"id-jean"),{agent:"id-jean",model:"gpt",effort:undefined,text:"hola"});
+  assert.deepEqual(parseChat("@jean hola @ana",{agent:"id-jean",id:"o3"},{},{},agents,names),{error:ERROR_MANY});
 });
 test("suggestions open at the caret and insert the name there",()=>{
   assert.deepEqual(mentionAtCaret("dskadas @je",11),{start:8,query:"je"});

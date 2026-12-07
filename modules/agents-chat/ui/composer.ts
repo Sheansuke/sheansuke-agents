@@ -19,11 +19,6 @@ export function freeAgentName(name:string,taken:(candidate:string)=>boolean):str
   return "";
 }
 const handleOf=(names:Record<AgentId,string>,id:AgentId)=>agentHandle(names[id]??"");
-export function selectedPrefix(draft:string, selected:SelectedModel|null,names:Record<AgentId,string>):string|null {
-  if(!selected)return null;
-  const prefix=`@${handleOf(names,selected.agent)} @${selected.id} ${selected.effort?`@${selected.effort} `:""}`;
-  return draft.startsWith(prefix)?prefix:null;
-}
 
 /**
  * A mention is "@name" at the start of the text or after a blank, ending at a blank, the end of the text or punctuation.
@@ -78,29 +73,26 @@ export const ERROR_LENGTH="El mensaje debe tener entre 1 y 4000 bytes.";
  * Works out who a message goes to and what text is sent.
  * - Shared chat: exactly one agent must be mentioned somewhere (repeating the same mention counts once).
  * - Private chat (`fixedAgent`): it always goes to that agent and no mention is needed; other @words stay as text.
- * - A model chosen with the picker ("@name @model [@effort] " at the start) applies to that agent.
+ * - A model/thinking level chosen with the picker (`selected`, kept apart from the text) applies only when it is for the agent the message goes to.
  * A mention at the very start ("@ana hola") is removed from the text, as before; anywhere else the whole message is sent as written.
  */
 export function parseChat(draft:string,selected:SelectedModel|null,defaults:AgentModels,defaultEfforts:AgentEfforts,agents:AgentId[],names:Record<AgentId,string>,fixedAgent?:AgentId):{agent:AgentId;model:string|undefined;effort:string|undefined;text:string}|{error:string}{
-  const prefix=selectedPrefix(draft,selected,names);
-  const body=prefix?draft.slice(prefix.length):draft;
+  const body=draft;
   let agent:AgentId|undefined;
   if(fixedAgent){
-    if(prefix&&selected?.agent!==fixedAgent)return {error:ERROR_UNKNOWN};
     agent=fixedAgent;
   }else{
     const {agents:mentioned,unknown}=findMentions(body,agents,names);
-    const all=prefix&&selected&&!mentioned.includes(selected.agent)?[selected.agent,...mentioned]:mentioned;
-    if(all.length>1)return {error:ERROR_MANY};
-    if(all.length===0)return {error:unknown.length?ERROR_UNKNOWN:ERROR_MENTION};
-    agent=all[0];
+    if(mentioned.length>1)return {error:ERROR_MANY};
+    if(mentioned.length===0)return {error:unknown.length?ERROR_UNKNOWN:ERROR_MENTION};
+    agent=mentioned[0];
   }
   if(!agents.includes(agent))return {error:ERROR_UNKNOWN};
   const handle=handleOf(names,agent);
   const leading=body.trimStart().match(/^@([\p{L}\p{N}_-]{1,24})(?:\s+|$)/iu);
   const text=(leading&&leading[1].toLowerCase()===handle?body.trimStart().slice(leading[0].length):body).trim();
   if(!text||new TextEncoder().encode(text).length>4000)return {error:ERROR_LENGTH};
-  const explicit=prefix&&selected?.agent===agent?selected.id:undefined;
+  const explicit=selected?.agent===agent?selected.id:undefined;
   const model=explicit??defaults[agent];
   const effort=explicit?(selected?.effort??(model===defaults[agent]?defaultEfforts[agent]:undefined)):defaultEfforts[agent];
   return {agent,model,effort,text};

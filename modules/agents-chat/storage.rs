@@ -135,7 +135,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -152,6 +152,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_agent_instructions(db)?;
     migrate_flows(db)?;
     migrate_flow_stages(db)?;
+    migrate_coordinator(db)?;
     Ok(())
 }
 
@@ -401,6 +402,49 @@ fn migrate_flow_stages(db: &mut Connection) -> io::Result<()> {
         UPDATE flow_steps SET stage=position;
         ALTER TABLE flow_steps ADD COLUMN summary TEXT;
         PRAGMA user_version=11;
+    ").map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)
+}
+
+/// Version 12 (planning coordinator): one agent per department may be the coordinator (`agents.is_coordinator`, never
+/// with a turn in the flow), a department switches planning on with `departments.coordinator_enabled`, plans are
+/// stored in `plans`, and a flow started from an approved plan keeps `flows.plan_id` and each step its `task`.
+/// Only adds columns and a table, so every existing agent, chat and flow is kept as it was.
+fn migrate_coordinator(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(io::Error::other)?;
+    if version >= 12 { return Ok(()); }
+    let tx = db.transaction().map_err(io::Error::other)?;
+    tx.execute_batch("
+        ALTER TABLE agents ADD COLUMN is_coordinator INTEGER NOT NULL DEFAULT 0 CHECK(is_coordinator IN (0,1));
+        CREATE UNIQUE INDEX one_coordinator_per_department ON agents(department_id) WHERE is_coordinator=1 AND department_id IS NOT NULL;
+        ALTER TABLE departments ADD COLUMN coordinator_enabled INTEGER NOT NULL DEFAULT 0 CHECK(coordinator_enabled IN (0,1));
+        CREATE TABLE plans (
+            id TEXT PRIMARY KEY,
+            department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+            conversation_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('draft','approved','running','done','discarded','superseded')),
+            revision INTEGER NOT NULL DEFAULT 1,
+            request TEXT NOT NULL,
+            goal TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            layout TEXT NOT NULL DEFAULT '[]',
+            tasks TEXT NOT NULL DEFAULT '[]',
+            assumptions TEXT NOT NULL DEFAULT '[]',
+            risks TEXT NOT NULL DEFAULT '[]',
+            suggestions TEXT NOT NULL DEFAULT '[]',
+            direct INTEGER NOT NULL DEFAULT 0,
+            mode TEXT NOT NULL CHECK(mode IN ('simulated','live')),
+            language TEXT NOT NULL CHECK(language IN ('es','en')),
+            refs TEXT NOT NULL DEFAULT '[]',
+            flow_id TEXT,
+            file TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX plans_by_department ON plans(department_id, created_at);
+        ALTER TABLE flows ADD COLUMN plan_id TEXT;
+        ALTER TABLE flow_steps ADD COLUMN task TEXT;
+        PRAGMA user_version=12;
     ").map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)
 }
@@ -886,10 +930,12 @@ pub(super) struct DepartmentAgent {
     #[serde(default)] pub folder:String,
     /// Turn of the agent in its department's ordered flow (1 = first); None when it is not active in the flow (phase D.1).
     #[serde(default)] pub flow_position:Option<i64>,
+    /// The department's planning coordinator (at most one per department; it never has a turn in the flow).
+    #[serde(default)] pub is_coordinator:bool,
 }
-const AGENT_COLUMNS: &str = "id,department_id,name,provider,enabled,default_model,default_effort,instructions,flow_position";
+const AGENT_COLUMNS: &str = "id,department_id,name,provider,enabled,default_model,default_effort,instructions,flow_position,is_coordinator";
 fn agent_row(r:&rusqlite::Row) -> rusqlite::Result<DepartmentAgent> {
-    Ok(DepartmentAgent{id:r.get(0)?,department_id:r.get(1)?,name:r.get(2)?,provider:r.get(3)?,enabled:r.get(4)?,default_model:r.get(5)?,default_effort:r.get(6)?,instructions:r.get(7)?,folder:String::new(),flow_position:r.get(8)?}).map(|mut a| { a.folder = agent_folder(&a.id); a })
+    Ok(DepartmentAgent{id:r.get(0)?,department_id:r.get(1)?,name:r.get(2)?,provider:r.get(3)?,enabled:r.get(4)?,default_model:r.get(5)?,default_effort:r.get(6)?,instructions:r.get(7)?,folder:String::new(),flow_position:r.get(8)?,is_coordinator:r.get(9)?}).map(|mut a| { a.folder = agent_folder(&a.id); a })
 }
 /// Agent names are display labels: 1-24 characters of letters (accents included), numbers, single spaces, "_" or "-",
 /// without spaces at the ends. Callers pass the name through `clean_agent_name` first.
@@ -937,7 +983,7 @@ fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&
     }
     if !valid_destination(db,department_id)? { return Err(io::Error::other("Department not found")); }
     if name_taken(db,department_id,name)? { return Err(io::Error::other("Agent name already exists there")); }
-    let agent=DepartmentAgent{id:uuid::Uuid::new_v4().to_string(),department_id:department_id.map(str::to_owned),name:name.to_string(),provider:provider.to_string(),enabled:true,default_model:None,default_effort:None,instructions:String::new(),folder:String::new(),flow_position:None};
+    let agent=DepartmentAgent{id:uuid::Uuid::new_v4().to_string(),department_id:department_id.map(str::to_owned),name:name.to_string(),provider:provider.to_string(),enabled:true,default_model:None,default_effort:None,instructions:String::new(),folder:String::new(),flow_position:None,is_coordinator:false};
     let agent=DepartmentAgent{folder:agent_folder(&agent.id),..agent};
     db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES(?1,?2,?3,?4)",rusqlite::params![agent.id,agent.department_id,agent.name,agent.provider]).map_err(io::Error::other)?;
     // Its private chat; if this fails the agent still exists and the chat is created on the next load or startup.
@@ -963,7 +1009,7 @@ fn move_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>) -> io:
     let agent=find_agent(&tx,id)?;
     if agent.department_id.as_deref()==department_id || !valid_destination(&tx,department_id)? { return Err(io::Error::other("Invalid destination")); }
     if name_taken(&tx,department_id,&agent.name)? { return Err(io::Error::other("Agent name already exists there")); }
-    tx.execute("UPDATE agents SET department_id=?1,enabled=1,flow_position=NULL,flow_stage=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?2",rusqlite::params![department_id,id]).map_err(io::Error::other)?;
+    tx.execute("UPDATE agents SET department_id=?1,enabled=1,flow_position=NULL,flow_stage=NULL,is_coordinator=0,updated_at=CURRENT_TIMESTAMP WHERE id=?2",rusqlite::params![department_id,id]).map_err(io::Error::other)?;
     if let Some(department)=department_id {
         tx.execute("UPDATE conversations SET department_id=?1 WHERE kind='private' AND agent_id=?2",[department,id]).map_err(io::Error::other)?;
         // Only an agent that never had a private chat gets a new one; its old chats came along above.
@@ -989,7 +1035,7 @@ fn duplicate_agent_with_skills_in(db:&mut Connection, skills_root:Option<&Path>,
     if name_taken(&tx,department_id,&name)? { return Err(io::Error::other("Agent name already exists there")); }
     let (source_id, same_department) = (source.id.clone(), source.department_id.as_deref()==department_id);
     let copy_id=uuid::Uuid::new_v4().to_string();
-    let copy=DepartmentAgent{folder:agent_folder(&copy_id),id:copy_id,department_id:department_id.map(str::to_owned),enabled:true,name,flow_position:None,..source};
+    let copy=DepartmentAgent{folder:agent_folder(&copy_id),id:copy_id,department_id:department_id.map(str::to_owned),enabled:true,name,flow_position:None,is_coordinator:false,..source};
     tx.execute("INSERT INTO agents(id,department_id,name,provider,enabled,default_model,default_effort,instructions) VALUES(?1,?2,?3,?4,1,?5,?6,?7)",rusqlite::params![copy.id,copy.department_id,copy.name,copy.provider,copy.default_model,copy.default_effort,copy.instructions]).map_err(io::Error::other)?;
     // The copy gets its own, empty private chat; the source's chats and messages are not copied.
     if let Some(department)=department_id { ensure_default_conversations_in(&tx,department)?; }
@@ -1142,6 +1188,8 @@ mod department_tests {
         migrate_flows(&mut db).unwrap();
         migrate_flow_stages(&mut db).unwrap();
         migrate_flow_stages(&mut db).unwrap();
+        migrate_coordinator(&mut db).unwrap();
+        migrate_coordinator(&mut db).unwrap();
         db
     }
     #[test]
@@ -1150,7 +1198,8 @@ mod department_tests {
         db.execute_batch("PRAGMA user_version=0;").unwrap();
         prepare(&mut db).unwrap();
         // Back to a version 10 database with a chain and a saved flow.
-        db.execute_batch("ALTER TABLE agents DROP COLUMN flow_stage; ALTER TABLE flow_steps DROP COLUMN summary; ALTER TABLE flow_steps DROP COLUMN stage; PRAGMA user_version=10;
+        db.execute_batch("DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task;
+            ALTER TABLE agents DROP COLUMN flow_stage; ALTER TABLE flow_steps DROP COLUMN summary; ALTER TABLE flow_steps DROP COLUMN stage; PRAGMA user_version=10;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO conversations(id,department_id,kind,title) VALUES('g1','d1','general','General');
             INSERT INTO agents(id,department_id,name,provider,flow_position) VALUES('a','d1','ana','claude',2),('b','d1','beto','codex',1),('c','d1','caro','codex',NULL);
@@ -1162,7 +1211,39 @@ mod department_tests {
         let steps: Vec<(i64, i64)> = db.prepare("SELECT position, stage FROM flow_steps ORDER BY position").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
         assert_eq!(steps, vec![(1, 1), (2, 2)]);
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+    #[test]
+    fn coordinator_migration_adds_the_role_the_toggle_and_the_plan_tables_and_keeps_the_data() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        prepare(&mut db).unwrap();
+        db.execute_batch("DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
+            INSERT INTO departments(id,name) VALUES('d1','Uno');
+            INSERT INTO agents(id,department_id,name,provider,flow_position,flow_stage) VALUES('a','d1','ana','claude',1,1),('b','d1','beto','codex',NULL,NULL);").unwrap();
+        prepare(&mut db).unwrap();
+        prepare(&mut db).unwrap();
+        let (coordinators, enabled): (i64, i64) = db.query_row("SELECT (SELECT COUNT(*) FROM agents WHERE is_coordinator=1), (SELECT coordinator_enabled FROM departments WHERE id='d1')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((coordinators, enabled), (0, 0), "nobody is a coordinator and planning is off after the migration");
+        assert_eq!(find_agent(&db, "a").unwrap().flow_position, Some(1), "existing turns are untouched");
+        db.execute("UPDATE agents SET is_coordinator=1 WHERE id='a'", []).unwrap();
+        assert!(db.execute("UPDATE agents SET is_coordinator=1 WHERE id='b'", []).is_err(), "one coordinator per department");
+        assert!(find_agent(&db, "a").unwrap().is_coordinator);
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+    #[test]
+    fn moving_or_copying_an_agent_never_carries_the_coordinator_role() {
+        let mut db = Connection::open_in_memory().unwrap();
+        prepare(&mut db).unwrap();
+        db.execute_batch("INSERT INTO departments(id,name) VALUES('d1','Uno'),('d2','Dos');
+            INSERT INTO agents(id,department_id,name,provider,is_coordinator) VALUES('k','d1','coord','claude',1),('x','d2','otro','codex',1);").unwrap();
+        assert!(duplicate_agent_in(&mut db, "k", Some("d1"), Some("coord dos")).map(|c| !c.is_coordinator).unwrap());
+        assert_eq!(db.query_row::<i64,_,_>("SELECT COUNT(*) FROM agents WHERE department_id='d1' AND is_coordinator=1", [], |r| r.get(0)).unwrap(), 1, "the copy is an ordinary agent");
+        // d2 already has a coordinator: the moved one arrives as an ordinary agent instead of breaking the one-per-department rule.
+        let moved = move_agent_in(&mut db, "k", Some("d2")).unwrap();
+        assert!(!moved.is_coordinator && !find_agent(&db, "k").unwrap().is_coordinator);
+        assert!(find_agent(&db, "x").unwrap().is_coordinator, "the destination keeps its own coordinator");
     }
     #[test]
     fn department_migration_renames_the_schema_and_keeps_the_data() {
@@ -1325,8 +1406,10 @@ mod department_folders_tests {
     }
 
     /// A real database at the current schema plus a temporary disk layout: `app` plays %USERPROFILE%\.sheansukeagents.
+    /// The base is the real path in the form the app stores and compares (no `\\?\` prefix on Windows), as
+    /// `normalize_folder` and `sensitive_places` produce it.
     fn fixture() -> Fixture {
-        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("sheansuke-folders-{}", uuid::Uuid::new_v4()));
+        let base = strip_verbatim(std::fs::canonicalize(std::env::temp_dir()).unwrap()).join(format!("sheansuke-folders-{}", uuid::Uuid::new_v4()));
         let root = base.join("app");
         for dir in ["app", "work/a/inner", "work/b", "home/user/docs"] { std::fs::create_dir_all(base.join(dir)).unwrap(); }
         std::fs::write(base.join("work/file.txt"), "x").unwrap();
@@ -1341,10 +1424,12 @@ mod department_folders_tests {
         /// Adds `raw` as typed by a user; a leading `@/` is replaced by the temporary base folder.
         fn add(&mut self, raw:&str, confirm:bool) -> io::Result<AddedFolder> {
             let raw = match raw.strip_prefix("@/") { Some(rel) => self.base.join(rel).to_string_lossy().into_owned(), None if raw=="@" => self.base.to_string_lossy().into_owned(), None => raw.to_owned() };
-            let home = self.base.join("home/user");
+            let home = self.path("home/user");
             add_department_folder_in(&mut self.db, &self.root, &self.lab, &raw, confirm, Some(&home), &[])
         }
-        fn p(&self, rel:&str) -> String { self.base.join(rel).to_string_lossy().into_owned() }
+        fn p(&self, rel:&str) -> String { self.path(rel).to_string_lossy().into_owned() }
+        /// `rel` (written with `/`) under the base, with the platform's separators: the form the app stores after normalizing.
+        fn path(&self, rel:&str) -> PathBuf { rel.split('/').fold(self.base.clone(), |path, part| path.join(part)) }
     }
     fn code(result:io::Result<AddedFolder>) -> String { result.unwrap_err().to_string() }
 
@@ -1373,14 +1458,14 @@ mod department_folders_tests {
     #[test]
     fn folders_are_validated_normalized_and_listed() {
         let mut f = fixture();
-        let a = f.base.join("work/a");
+        let a = f.path("work/a");
         let added = f.add("@/work/./a/../a", false).unwrap();
         assert_eq!(added.folder.path, a.to_string_lossy());
         assert!(added.folder.exists && !added.folder.broad && added.replaced.is_empty());
         let quoted = format!("  \"{}\"  ", f.p("work/b"));
         f.add(&quoted, false).unwrap();
         let listed = stored_folders(&f.db, &f.lab, None, &[]).unwrap();
-        assert_eq!(listed.iter().map(|x| x.path.clone()).collect::<Vec<_>>(), [a.to_string_lossy().into_owned(), f.base.join("work/b").to_string_lossy().into_owned()]);
+        assert_eq!(listed.iter().map(|x| x.path.clone()).collect::<Vec<_>>(), [a.to_string_lossy().into_owned(), f.p("work/b")]);
         assert_eq!(code(f.add("", false)), "folder.empty");
         assert_eq!(code(f.add("relative/path", false)), "folder.notAbsolute");
         assert_eq!(code(f.add("@/missing", false)), "folder.notFound");
@@ -1394,8 +1479,8 @@ mod department_folders_tests {
         f.add("@/work/a/inner", false).unwrap();
         f.add("@/work/b", false).unwrap();
         let outer = f.add("@/work/a", false).unwrap();
-        assert_eq!(outer.replaced, [f.base.join("work/a/inner").to_string_lossy().into_owned()], "the new folder replaces the ones inside it");
-        assert_eq!(code(f.add("@/work/a/inner", false)), format!("folder.coveredBy:{}", f.base.join("work/a").display()));
+        assert_eq!(outer.replaced, [f.p("work/a/inner")], "the new folder replaces the ones inside it");
+        assert_eq!(code(f.add("@/work/a/inner", false)), format!("folder.coveredBy:{}", f.p("work/a")));
         let own = format!("@/app/departments/{}/outputs", f.lab);
         assert_eq!(code(f.add(&own, false)), "folder.insideDepartment");
         assert_eq!(code(f.add("@/app", false)), "folder.appData", "the app data folder (database) is never assigned");
@@ -1404,14 +1489,15 @@ mod department_folders_tests {
     #[test]
     fn broad_folders_need_explicit_confirmation() {
         let mut f = fixture();
-        let home = f.base.join("home/user");
+        let home = f.path("home/user");
         assert_eq!(code(f.add("@/home/user", false)), "folder.broadNeedsConfirmation");
         assert_eq!(code(f.add("@/home", false)), "folder.broadNeedsConfirmation", "a folder that contains the user folder is broad too");
-        assert_eq!(code(f.add(std::path::MAIN_SEPARATOR_STR, false)), "folder.broadNeedsConfirmation", "a drive root is broad");
+        let drive_root = f.base.ancestors().last().unwrap().to_string_lossy().into_owned();
+        assert_eq!(code(f.add(&drive_root, false)), "folder.broadNeedsConfirmation", "a drive root is broad: {drive_root}");
         assert!(!f.add("@/home/user/docs", false).unwrap().folder.broad, "folders inside the user folder are normal");
         let confirmed = f.add("@/home/user", true).unwrap();
         assert!(confirmed.folder.broad);
-        assert!(is_broad_folder(&f.base.join("work/b"), Some(&home), &[f.base.join("work")]), "system folders and their contents are broad");
+        assert!(is_broad_folder(&f.path("work/b"), Some(&home), &[f.path("work")]), "system folders and their contents are broad");
     }
     #[test]
     fn removing_forgets_the_folder_without_touching_the_disk() {

@@ -12,10 +12,15 @@ pub(super) struct ChatRequest { pub(super) agent: String, pub(super) mode: Mode,
 #[derive(Serialize)]
 pub(super) struct ChatReply { pub(super) text: String, pub(super) usage: Option<TokenUsage> }
 
-pub(super) async fn direct_chat(app: &App, mut body: ChatRequest) -> Api<ChatReply> {
+pub(super) async fn direct_chat(app: &App, body: ChatRequest) -> Api<ChatReply> {
+    direct_chat_with(app, body, |id| chat_storage::get_agent(id, true)).await
+}
+
+/// `direct_chat` with the agent lookup supplied (an enabled agent of the active department), so tests need no app database.
+pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agent: impl FnOnce(&str) -> io::Result<chat_storage::DepartmentAgent>) -> Api<ChatReply> {
     // Registered for the whole turn so the agent cannot be deleted meanwhile (phase E); refused while it is being deleted.
     let _turn = super::agent_deletion::enter_turn(&body.agent).ok_or_else(|| failure(StatusCode::CONFLICT, "Agente no encontrado o inactivo."))?;
-    let agent = chat_storage::get_agent(&body.agent, true).map_err(|_| failure(StatusCode::BAD_REQUEST, "Agente no encontrado o inactivo."))?;
+    let agent = find_agent(&body.agent).map_err(|_| failure(StatusCode::BAD_REQUEST, "Agente no encontrado o inactivo."))?;
     let provider = agent.provider.as_str();
     // Only the new message can be refused for its size; earlier messages are fitted into the context budget.
     let mut fitted = fit_context(std::mem::take(&mut body.turns), body.language).map_err(|error| failure(StatusCode::BAD_REQUEST, error.message(body.language)))?;
@@ -58,7 +63,7 @@ pub(super) async fn direct_chat(app: &App, mut body: ChatRequest) -> Api<ChatRep
         (Some(id), "codex") => codex_sessions::plan(id, &agent, &body.turns[last].text, &attachments, body.language),
         _ => None,
     };
-    let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), flow: None, session };
+    let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), flow: None, planning: None, session };
     report("chat.started", "info", provider);
     let result = agent_turn(&turn, &prompt).await;
     match &result { Ok(_) => report("chat.done", "success", provider), Err(message) => report("chat.failed", "error", message) }
@@ -157,6 +162,9 @@ pub(super) struct AgentTurn<'a> {
     pub(super) has_references: bool,
     /// The flow step this turn works for (adds flow_results and request_approval).
     pub(super) flow: Option<file_gate::FlowLink>,
+    /// The turn is a planning conversation with the department's coordinator: read-only file tools plus the planning tools
+    /// and no app MCP servers (see coordinator.rs).
+    pub(super) planning: Option<file_gate::PlanLink>,
     /// Codex direct chat: the turn continues the agent's session of this chat when it can (see codex_sessions).
     pub(super) session: Option<codex_sessions::ChatSession>,
 }
@@ -167,8 +175,12 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
     }
     // File tools for this turn (phase C.1) and the app's MCP servers (phase C.3, department agents only: the lobby
     // gets no session). If they cannot be opened the turn still runs, isolated as before.
-    let mcp = if t.agent.department_id.is_some() { app_mcp::TurnMcp::for_turn().await } else { app_mcp::TurnMcp::default() };
-    let opened = match t.flow.clone() { Some(link) => file_gate::open_for_flow(t.agent, mcp, link).await, None => file_gate::open_with(t.agent, mcp).await };
+    let mcp = if t.agent.department_id.is_some() && t.planning.is_none() { app_mcp::TurnMcp::for_turn().await } else { app_mcp::TurnMcp::default() };
+    let opened = match (t.planning.clone(), t.flow.clone()) {
+        (Some(link), _) => file_gate::open_for_planning(t.agent, link).await,
+        (None, Some(link)) => file_gate::open_for_flow(t.agent, mcp, link).await,
+        (None, None) => file_gate::open_with(t.agent, mcp).await,
+    };
     let files = opened.unwrap_or_else(|e| { eprintln!("[sheansuke] Herramientas de archivos no disponibles: {e}"); None });
     let turn = |files: Option<&file_gate::SessionGuard>| {
         let mut profile = t.profile.clone();
@@ -177,7 +189,7 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
         // Setup notes go once per Codex session (a change of them starts a new one); the references note goes with
         // each task that has references.
         let mut setup = Vec::new();
-        if let Some(files) = files { setup.push(file_gate::files_note(&files.roots)); }
+        if let Some(files) = files { setup.push(if t.planning.is_some() { file_gate::planning_note(&files.roots) } else { file_gate::files_note(&files.roots) }); }
         if !servers.is_empty() { setup.push(app_mcp::mcp_note(&servers)); }
         let references = t.has_references.then(|| if files.is_some() { chat_refs::REFERENCES_NOTE_WITH_FILES.to_owned() } else { chat_refs::REFERENCES_NOTE.to_owned() });
         let mut notes = setup.clone();
@@ -199,7 +211,8 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
     };
     let mut result = turn(files.as_ref()).await;
     // An older CLI may reject the file tools settings: when nothing was done with them, answer without them.
-    if let (Err(error), Some(open)) = (&result, &files) {
+    // (A planning turn does not: without its tools it could not save a plan, so the error is shown instead.)
+    if let (Err(error), Some(open), None) = (&result, &files, &t.planning) {
         if open.session.calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             eprintln!("[sheansuke] El turno con herramientas de archivos falló ({error}); reintento sin ellas.");
             let note = if matches!(t.language, Language::Es) { "_(Las herramientas de archivos no funcionaron en este turno; el agente respondió sin ellas.)_" } else { "_(File tools did not work in this turn; the agent answered without them.)_" };

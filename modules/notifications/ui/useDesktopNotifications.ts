@@ -5,7 +5,7 @@ import {notificationPrefs,notify,plainExcerpt,primeDesktopPermission} from "./no
 /** Shapes read from the department status and chat hooks (structural, so this module imports none of them). */
 type FlowBriefLike={id:string;status:string;failed:{position:number;agentName:string}|null;current:{position:number;agentName:string}|null;delivery:{agentName:string;excerpt:string}|null};
 type ApprovalLike={id:string;agentName:string;op:string;path:string};
-type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[]};
+type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[];planDraft?:boolean};
 type DirectLike={seq:number;departmentId:string;agentName:string;ok:boolean;text:string};
 
 const copy={
@@ -14,6 +14,7 @@ const copy={
     flowDone:(dept:string)=>dept?`Flujo terminado · ${dept}`:"Flujo terminado",flowDelivered:(agent:string)=>`${agent} entregó el resultado.`,
     flowFailed:(dept:string)=>dept?`El flujo se detuvo · ${dept}`:"El flujo se detuvo",failedStep:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedStep:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
     flowFailedHint:"Reintenta, pasa al siguiente o detenlo.",
+    planReady:(dept:string)=>dept?`Plan listo para revisar · ${dept}`:"Plan listo para revisar",planBody:"El coordinador dejó un plan: apruébalo, edítalo o pide cambios en la app.",
     approval:(agent:string)=>`${agent} espera tu aprobación`,approvals:(n:number)=>`${n} operaciones esperan tu aprobación`,approvalBody:"Acéptala o recházala en la app.",
     ops:{list:"Ver el contenido de",read:"Leer",find:"Buscar en",write:"Escribir",edit:"Editar",createFolder:"Crear la carpeta",move:"Mover",delete:"Borrar (a la papelera)",restore:"Restaurar",mcp:"Usar la herramienta MCP",ask:"Pide permiso para",agentDelete:"Eliminar el agente",agentRestore:"Restaurar el agente"} as Record<string,string>,
   },
@@ -22,6 +23,7 @@ const copy={
     flowDone:(dept:string)=>dept?`Flow finished · ${dept}`:"Flow finished",flowDelivered:(agent:string)=>`${agent} delivered the result.`,
     flowFailed:(dept:string)=>dept?`The flow stopped · ${dept}`:"The flow stopped",failedStep:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedStep:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
     flowFailedHint:"Retry, pass to the next or stop it.",
+    planReady:(dept:string)=>dept?`Plan ready to review · ${dept}`:"Plan ready to review",planBody:"The coordinator left a plan: approve it, edit it or ask for changes in the app.",
     approval:(agent:string)=>`${agent} is waiting for your approval`,approvals:(n:number)=>`${n} operations are waiting for your approval`,approvalBody:"Accept or reject it in the app.",
     ops:{list:"See the content of",read:"Read",find:"Search in",write:"Write",edit:"Edit",createFolder:"Create the folder",move:"Move",delete:"Delete (to the trash)",restore:"Restore",mcp:"Use the MCP tool",ask:"Asks to",agentDelete:"Delete the agent",agentRestore:"Restore the agent"} as Record<string,string>,
   },
@@ -77,6 +79,8 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
           notify("flowFailed",c.flowFailed(where),[what,c.flowFailedHint].filter(Boolean).join(" "),{tag:"flow-"+flow.id,otherDepartment:other(now.departmentId)});
         }
       }
+      // The coordinator left a plan for the user (same priority as an approval).
+      if(now.planDraft&&!was.planDraft)notify("approval",c.planReady(where),c.planBody,{tag:"plan-"+now.departmentId,otherDepartment:other(now.departmentId)});
       const known=new Set(was.approvals.map(a=>a.id));
       const items=now.approvals.filter(a=>!known.has(a.id));
       if(items.length)fresh.push({department:where,other:other(now.departmentId),items});
