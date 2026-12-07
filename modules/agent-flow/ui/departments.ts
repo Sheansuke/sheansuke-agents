@@ -9,13 +9,16 @@ export type FlowBrief={id:string;status:"running"|"failed"|"interrupted"|"done"|
   /** Number of stages, and every step working now (several in a parallel stage). */
   stages?:number;working?:FlowBriefStep[];current:FlowBriefStep|null;failed:FlowBriefStep|null;delivery:{position:number;agentName:string;excerpt:string;cut:boolean}|null};
 export type SummaryApproval={id:string;agentId:string;agentName:string;op:string;path:string;flowId?:string|null};
-export type DepartmentSummary={departmentId:string;flow:FlowBrief|null;approvals:SummaryApproval[]};
+/** planDraft: the coordinator left a plan that waits for the user's decision. */
+export type DepartmentSummary={departmentId:string;flow:FlowBrief|null;approvals:SummaryApproval[];planDraft?:boolean};
 
-/** What a department reports, most urgent first: someone waits for an approval, its flow stopped on a failure, it is
- * working, or it finished and the user has not opened it since. A flow the user stopped reports nothing. */
-export type DepartmentSignal="approval"|"failed"|"running"|"done";
+/** What a department reports, most urgent first: someone waits for an approval, a plan waits for the user's decision, its
+ * flow stopped on a failure, it is working, or it finished and the user has not opened it since. A flow the user
+ * stopped reports nothing. */
+export type DepartmentSignal="approval"|"plan"|"failed"|"running"|"done";
 export function signalOf(summary:DepartmentSummary,seenFlow:string|undefined):DepartmentSignal|null{
   if(summary.approvals.length)return "approval";
+  if(summary.planDraft)return "plan";
   const flow=summary.flow;
   if(!flow)return null;
   if(flow.status==="failed"||flow.status==="interrupted")return "failed";
@@ -24,7 +27,7 @@ export function signalOf(summary:DepartmentSummary,seenFlow:string|undefined):De
   return null;
 }
 /** Signals that ask the user to act or look (working is only informative). */
-export const needsAttention=(signal:DepartmentSignal|null)=>signal==="approval"||signal==="failed"||signal==="done";
+export const needsAttention=(signal:DepartmentSignal|null)=>signal==="approval"||signal==="plan"||signal==="failed"||signal==="done";
 
 /** Which finished flow of each department the user already saw (opened the department after it ended). */
 export type SeenFlows=Record<string,string>;

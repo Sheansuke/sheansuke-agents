@@ -2,8 +2,9 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
-import type {Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus} from "./types";
-import {flowCommand,flowState,openReference,setFlowStages,startFlow} from "./api";
+import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanTaskEdit} from "./types";
+import {approvePlan,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setFlowStages,startFlow} from "./api";
+import {coordinatorKey} from "./plan";
 import {activateStage,allAtOnce,chain,deactivateStage,flatten,flowStages,joinStage,moveAgent,newStageAt,sameStages,stageIndexOf,stageOfStep,stagesOf,stagesText} from "./turns";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
 import {rememberCustom} from "./FlowMode";
@@ -28,6 +29,7 @@ const copy={
     hintFlow:(names:string)=>`Flujo: ${names}`,hintAllAtOnce:(names:string)=>`Todos a la vez: ${names}`,hintSolo:(name:string)=>`Responderá ${name} (único agente activo)`,hintNone:"Sin agentes activos: actívalos en Configurar › Orden del flujo, o menciona a uno con @.",
     hintBusy:"Hay un flujo en curso: usa @nombre para dar indicaciones a un agente.",hintPaused:"El flujo está detenido por un fallo: reintenta, pasa al siguiente o detenlo antes de enviar otro.",
     bubbleFailed:"Mi paso falló.",openRef:"Abrir",refsTitle:"Archivos y carpetas mencionados",openFailed:"No se pudo abrir.",
+    hintCoordinator:(name:string)=>`${name} (coordinador) planifica contigo; nada empieza hasta que apruebes el plan`,hintPlanning:"El coordinador está pensando: espera su respuesta.",hintDraft:"Hay un plan esperando tu decisión: apruébalo, edítalo o escribe tus cambios.",
   },
   en:{
     flow:"Flow",title:(done:number,total:number)=>`Department flow · ${done}/${total}`,
@@ -45,6 +47,7 @@ const copy={
     hintFlow:(names:string)=>`Flow: ${names}`,hintAllAtOnce:(names:string)=>`All at once: ${names}`,hintSolo:(name:string)=>`${name} will answer (only active agent)`,hintNone:"No active agents: activate them in Configure › Flow order, or mention one with @.",
     hintBusy:"A flow is running: use @name to give an agent indications.",hintPaused:"The flow stopped on a failure: retry, pass on or stop it before sending another.",
     bubbleFailed:"My step failed.",openRef:"Open",refsTitle:"Files and folders mentioned",openFailed:"It could not be opened.",
+    hintCoordinator:(name:string)=>`${name} (coordinator) plans with you; nothing starts until you approve the plan`,hintPlanning:"The coordinator is thinking: wait for its reply.",hintDraft:"A plan is waiting for your decision: approve it, edit it or write your changes.",
   },
 };
 
@@ -67,6 +70,18 @@ export function flowErrorText(error:string,language:Language):string{
     "flow.invalidConversation":["El flujo solo se lanza desde el chat general del departamento.","A flow only starts from the department's general chat."],
     "flow.steeringTooLong":["Las indicaciones para este paso son demasiado largas.","The indications for this step are too long."],
     "refs.missing":["Ya no existe en las carpetas del departamento.","It no longer exists in the department folders."],
+    "flow.coordinatorNoTurn":["El coordinador no tiene turno en el flujo: planifica antes de que empiece.","The coordinator has no turn in the flow: it plans before it starts."],
+    "plan.noCoordinator":["Este departamento no tiene coordinador. Agrégalo en la escena.","This department has no coordinator. Add one in the scene."],
+    "plan.disabled":["La planificación con el coordinador está apagada en este departamento.","Planning with the coordinator is off in this department."],
+    "plan.busy":["El coordinador sigue trabajando en tu mensaje anterior. Espera su respuesta.","The coordinator is still working on your previous message. Wait for its reply."],
+    "plan.notDraft":["Ese plan ya no es un borrador (se aprobó, se descartó o lo reemplazó otro).","That plan is no longer a draft (it was approved, discarded or replaced)."],
+    "plan.layoutChanged":["Cambiaste las etapas del flujo después de hacer el plan. Pide al coordinador que lo revise con las etapas actuales.","You changed the flow stages after the plan was made. Ask the coordinator to revise it with the current stages."],
+    "plan.agentNotInDepartment":["Ese agente no está en este departamento.","That agent is not in this department."],
+    "plan.providerNotSupported":["Solo los agentes de Claude o Codex pueden ser coordinador (los otros proveedores no tienen aislamiento verificado).","Only Claude or Codex agents can be the coordinator (the other providers have no verified isolation)."],
+    "plan.agentNotInPlan":["Ese agente no está en el plan.","That agent is not in the plan."],
+    "plan.invalid":["El plan no es válido. Revisa que cada agente tenga su tarea (o un motivo para saltarlo) y que alguien trabaje.","The plan is not valid. Check that every agent has a task (or a reason to skip it) and that somebody works."],
+    "plan.notFound":["Ese plan ya no existe.","That plan no longer exists."],
+    "plan.disk":["No se pudo guardar el plan. Revisa permisos y espacio.","The plan could not be saved. Check permissions and disk space."],
   };
   const found=known[code];
   if(found)return found[es?0:1];
@@ -82,15 +97,22 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
   const [flow,setFlow]=useState<Flow|null>(null);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
+  // Planning with the coordinator: its state comes with the flow's (one poll), and its own error is kept apart.
+  const [coordinator,setCoordinator]=useState<CoordinatorState|null>(null);
+  const [planError,setPlanError]=useState("");
+  const coordinatorSeen=useRef("");
   const current=useRef(departmentId);current.current=departmentId;
   const seen=useRef("");
   const changed=useRef(onChange);changed.current=onChange;
   const apply=useCallback((next:Flow|null)=>{setFlow(next);const key=next?`${next.id}:${next.revision}`:"";if(key!==seen.current){const first=seen.current==="";seen.current=key;if(!first||next)changed.current?.()}},[]);
-  const refresh=useCallback(async()=>{const id=current.current;if(!id)return;try{const state=await flowState(id);if(current.current===id){setOrder(state.order);apply(state.flow)}}catch{/* engine restarting: keep what is shown */}},[apply]);
-  useEffect(()=>{setOrder([]);setFlow(null);seen.current="";setError("");if(departmentId)void refresh()},[departmentId,refresh]);
+  const applyCoordinator=useCallback((next:CoordinatorState|null)=>{setCoordinator(next);const key=coordinatorKey(next);if(key!==coordinatorSeen.current){const first=coordinatorSeen.current==="";coordinatorSeen.current=key;if(!first&&next)changed.current?.()}},[]);
+  const refresh=useCallback(async()=>{const id=current.current;if(!id)return;try{const state=await flowState(id);if(current.current===id){setOrder(state.order);apply(state.flow);applyCoordinator(state.coordinator??null)}}catch{/* engine restarting: keep what is shown */}},[apply,applyCoordinator]);
+  useEffect(()=>{setOrder([]);setFlow(null);setCoordinator(null);seen.current="";coordinatorSeen.current="";setError("");setPlanError("");if(departmentId)void refresh()},[departmentId,refresh]);
   const live=unfinished(flow);
-  useEffect(()=>{if(!departmentId)return;const timer=setInterval(()=>{if(backgroundPollAllowed())void refresh()},live?1000:5000);return()=>clearInterval(timer)},[departmentId,live,refresh]);
+  const planning=!!coordinator?.busy;
+  useEffect(()=>{if(!departmentId)return;const timer=setInterval(()=>{if(backgroundPollAllowed())void refresh()},live||planning?1000:5000);return()=>clearInterval(timer)},[departmentId,live,planning,refresh]);
   async function run<T>(work:()=>Promise<T>):Promise<T|undefined>{setBusy(true);setError("");try{return await work()}catch(e){setError(e instanceof Error?e.message:String(e));return undefined}finally{setBusy(false)}}
+  async function runPlan<T>(work:()=>Promise<T>):Promise<T|undefined>{setBusy(true);setPlanError("");try{return await work()}catch(e){setPlanError(e instanceof Error?e.message:String(e));return undefined}finally{setBusy(false)}}
   async function saveStages(stages:FlowStages){if(!current.current)return;const id=current.current;const before=order;
     const at:Record<string,[number,number]>={};let n=0;stages.filter(s=>s.length).forEach((s,k)=>s.forEach(agent=>{n+=1;at[agent]=[n,k+1]}));
     setOrder(order.map(e=>({...e,position:at[e.agentId]?.[0]??null,stage:at[e.agentId]?.[1]??null})).sort((a,b)=>(a.position??1e9)-(b.position??1e9)));
@@ -108,6 +130,17 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async saveOrder(agentIds:string[]){await saveStages(agentIds.map(id=>[id]))},
     /** Throws the engine's error (the chat shows it where the message was typed). */
     async start(body:{conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:Language}){if(!current.current)throw Error("flow.invalidRequest");const r=await startFlow({departmentId:current.current,...body});apply(r.flow);void refresh();return r.flow},
+    /** Planning with the coordinator. `coordinator` is null until the engine answers. */
+    coordinator,planError,setPlanError,
+    /** A message without @mention goes to the coordinator (the engine answers at once; the reply and the plan arrive by polling). Throws the engine's error, like `start`. */
+    async sendToCoordinator(body:{conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:Language}){if(!current.current)throw Error("flow.invalidRequest");await planMessage({departmentId:current.current,...body});void refresh()},
+    /** Gives the coordinator role to an agent of the department (null removes it). The caller reloads the agents. */
+    async designateCoordinator(agentId:string|null):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setCoordinatorRole(id,agentId);await refresh();return true}))??false},
+    async setPlanning(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setCoordinatorEnabled(id,enabled);await refresh();return true}))??false},
+    /** Approves the draft: the normal flow starts with one task per agent. */
+    async approvePlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId);apply(r.flow);await refresh();return true}))??false},
+    async editPlan(planId:string,edits:PlanTaskEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits);await refresh();return true}))??false},
+    async discardPlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{await discardPlan(planId);await refresh();return true}))??false},
     /** position: one failed step of a parallel stage; without it, every failed step. */
     async command(kind:"stop"|"retry"|"skip",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},
   };
@@ -269,13 +302,16 @@ export function FlowOrderFor({departmentId,language,disabled}:{departmentId:stri
 }
 
 /** Discreet line under the composer: who a message without @mention goes to ("ana → beto + caro → dani"). */
-export function FlowHint({state,language}:{state:FlowState;language:Language}){
+export function FlowHint({state,language,coordinatorName}:{state:FlowState;language:Language;
+  /** Name of the department's coordinator (a message without @ goes to it while planning is on). */
+  coordinatorName?:string}){
   const c=copy[language];
   const flow=state.flow;
   const nameOf=(id:string)=>state.order.find(e=>e.agentId===id)?.name??"?";
   let text:string;
   if(flow&&flow.status==="running")text=c.hintBusy;
   else if(flow&&(flow.status==="failed"||flow.status==="interrupted"))text=c.hintPaused;
+  else if(state.coordinator?.enabled&&state.coordinator.agentId)text=state.coordinator.busy?c.hintPlanning:state.coordinator.plan?.status==="draft"?c.hintDraft:c.hintCoordinator(coordinatorName??"…");
   else if(state.active.length===0)text=c.hintNone;
   else if(state.active.length===1)text=c.hintSolo(state.active[0].name);
   else if(state.stages.length===1)text=c.hintAllAtOnce(state.stages[0].map(nameOf).join(" + "));

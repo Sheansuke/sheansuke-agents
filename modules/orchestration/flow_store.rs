@@ -48,6 +48,8 @@ pub(super) struct Step {
     /// Configuration the last attempt used (JSON: name, provider, model, effort, instructions, skills).
     pub snapshot: Option<serde_json::Value>,
     pub steering: String,
+    /// The task the approved plan gave this agent (JSON: task, expectedOutput, uses); None in a flow without a plan.
+    pub task: Option<serde_json::Value>,
     pub attempts: i64,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
@@ -68,6 +70,9 @@ pub(super) struct Flow {
     pub revision: i64,
     pub created_at: String,
     pub updated_at: String,
+    /// The approved plan this flow runs (see plan_store.rs) and its goal and summary; None when the user's message started it directly.
+    pub plan_id: Option<String>,
+    pub plan: Option<serde_json::Value>,
     pub steps: Vec<Step>,
 }
 impl Flow {
@@ -87,7 +92,7 @@ impl Flow {
 
 /// The present agents of a department: the active ones first in their order (1, 2, 3…), then the inactive ones.
 pub(super) fn order_in(db: &Connection, department: &str) -> io::Result<Vec<OrderEntry>> {
-    let mut q = db.prepare("SELECT id, name, provider, flow_position, flow_stage FROM agents WHERE department_id=?1 AND enabled=1 ORDER BY flow_position IS NULL, rowid").map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, name, provider, flow_position, flow_stage FROM agents WHERE department_id=?1 AND enabled=1 AND is_coordinator=0 ORDER BY flow_position IS NULL, rowid").map_err(db_err)?;
     let rows = q.query_map([department], |r| Ok(OrderEntry { agent_id: r.get(0)?, name: r.get(1)?, provider: r.get(2)?, position: r.get(3)?, stage: r.get(4)? })).map_err(db_err)?;
     let mut out = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
     // Active agents by stage, then by position; an active agent without a stage (older data) is its own stage after them.
@@ -105,7 +110,6 @@ pub(super) fn order_in(db: &Connection, department: &str) -> io::Result<Vec<Orde
     }
     Ok(out)
 }
-pub(super) fn order(department: &str) -> io::Result<Vec<OrderEntry>> { order_in(&super::chat_storage::open_db()?, department) }
 
 /// Active agents in order (the steps a new flow would have).
 pub(super) fn active_in(db: &Connection, department: &str) -> io::Result<Vec<OrderEntry>> { Ok(order_in(db, department)?.into_iter().filter(|e| e.position.is_some()).collect()) }
@@ -123,6 +127,8 @@ pub(super) fn set_stages_in(db: &mut Connection, department: &str, stages: &[Vec
     if unfinished_in(&tx, department)?.is_some() { return Err(code("locked")); }
     for (i, id) in agent_ids.iter().enumerate() {
         if agent_ids[..i].contains(id) { return Err(code("duplicateAgent")); }
+        let coordinator: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND department_id=?2 AND is_coordinator=1)", params![id, department], |r| r.get(0)).map_err(db_err)?;
+        if coordinator { return Err(code("coordinatorNoTurn")); }
         let present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND department_id=?2 AND enabled=1)", params![id, department], |r| r.get(0)).map_err(db_err)?;
         if !present { return Err(code("agentNotInDepartment")); }
     }
@@ -148,29 +154,33 @@ pub(super) fn set_stages(department: &str, stages: &[Vec<String>]) -> io::Result
 // ---------------------------------------------------------------------------------------------------------------
 // Flows
 
-const FLOW_COLUMNS: &str = "id, department_id, conversation_id, mode, language, request, refs, status, error, revision, created_at, updated_at";
+const FLOW_COLUMNS: &str = "id, department_id, conversation_id, mode, language, request, refs, status, error, revision, created_at, updated_at, plan_id";
 fn flow_row(r: &rusqlite::Row) -> rusqlite::Result<Flow> {
     let refs: String = r.get(6)?;
     Ok(Flow { id: r.get(0)?, department_id: r.get(1)?, conversation_id: r.get(2)?, mode: r.get(3)?, language: r.get(4)?, request: r.get(5)?, references: serde_json::from_str(&refs).unwrap_or_default(),
-        status: r.get(7)?, error: r.get(8)?, revision: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?, steps: Vec::new() })
+        status: r.get(7)?, error: r.get(8)?, revision: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?, plan_id: r.get(12)?, plan: None, steps: Vec::new() })
 }
 fn steps_in(db: &Connection, flow: &str) -> io::Result<Vec<Step>> {
-    let mut q = db.prepare("SELECT position, agent_id, agent_name, provider, status, result, error, snapshot, steering, attempts, started_at, finished_at, stage, summary FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
+    let mut q = db.prepare("SELECT position, agent_id, agent_name, provider, status, result, error, snapshot, steering, attempts, started_at, finished_at, stage, summary, task FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
     let rows = q.query_map([flow], |r| {
         let snapshot: Option<String> = r.get(7)?;
+        let task: Option<String> = r.get(14)?;
         Ok(Step { position: r.get(0)?, agent_id: r.get(1)?, agent_name: r.get(2)?, provider: r.get(3)?, status: r.get(4)?, result: r.get(5)?, error: r.get(6)?,
-            snapshot: snapshot.and_then(|s| serde_json::from_str(&s).ok()), steering: r.get(8)?, attempts: r.get(9)?, started_at: r.get(10)?, finished_at: r.get(11)?, stage: r.get(12)?, summary: r.get(13)? })
+            snapshot: snapshot.and_then(|s| serde_json::from_str(&s).ok()), steering: r.get(8)?, attempts: r.get(9)?, started_at: r.get(10)?, finished_at: r.get(11)?, stage: r.get(12)?, summary: r.get(13)?, task: task.and_then(|t| serde_json::from_str(&t).ok()) })
     }).map_err(db_err)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
 }
 pub(super) fn load_in(db: &Connection, id: &str) -> io::Result<Flow> {
     let mut flow = db.query_row(&format!("SELECT {FLOW_COLUMNS} FROM flows WHERE id=?1"), [id], flow_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))?;
     flow.steps = steps_in(db, id)?;
+    if let Some(plan) = &flow.plan_id {
+        flow.plan = db.query_row("SELECT goal, summary, revision FROM plans WHERE id=?1", [plan], |r| Ok(serde_json::json!({"goal": r.get::<_, String>(0)?, "summary": r.get::<_, String>(1)?, "revision": r.get::<_, i64>(2)?}))).optional().map_err(db_err)?;
+    }
     Ok(flow)
 }
 pub(super) fn load(id: &str) -> io::Result<Flow> { load_in(&super::chat_storage::open_db()?, id) }
 
-fn unfinished_in(db: &Connection, department: &str) -> io::Result<Option<String>> {
+pub(super) fn unfinished_in(db: &Connection, department: &str) -> io::Result<Option<String>> {
     db.query_row(&format!("SELECT id FROM flows WHERE department_id=?1 AND status IN {UNFINISHED} ORDER BY rowid DESC LIMIT 1"), [department], |r| r.get(0)).optional().map_err(db_err)
 }
 /// The flow to show for a department: the unfinished one, otherwise the most recent one.
@@ -192,9 +202,14 @@ pub(super) fn latest_of_all() -> io::Result<Vec<(String, Option<Flow>)>> {
     };
     ids.into_iter().map(|id| { let flow = latest_in(&db, &id)?; Ok((id, flow)) }).collect()
 }
-pub(super) fn latest(department: &str) -> io::Result<Option<Flow>> { latest_in(&super::chat_storage::open_db()?, department) }
 
-pub(super) struct NewFlow<'a> { pub department: &'a str, pub conversation: &'a str, pub mode: &'a str, pub language: &'a str, pub request: &'a str, pub references: &'a [String] }
+pub(super) struct NewFlow<'a> { pub department: &'a str, pub conversation: &'a str, pub mode: &'a str, pub language: &'a str, pub request: &'a str, pub references: &'a [String],
+    /// A flow started by an approved plan (see plan_store.rs); None for a flow started by the user's message.
+    pub plan: Option<&'a PlanStart> }
+/// What an approved plan gives its flow: the plan, the one task of each agent that takes part (an agent without a task
+/// is left out and the stages are renumbered), and the line the chat shows for the approval.
+#[derive(Debug)]
+pub(super) struct PlanStart { pub plan_id: String, pub tasks: Vec<(String, serde_json::Value)>, pub message: String }
 
 /// Creates a flow with one pending step per active agent, in order and with its stage, and saves the user's request in the shared chat,
 /// all in one transaction. Refused when the department already has an unfinished flow ("flow.busy"), has no active
@@ -205,18 +220,31 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
     let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general')", params![new.conversation, new.department], |r| r.get(0)).map_err(db_err)?;
     if !general { return Err(code("invalidConversation")); }
     if unfinished_in(&tx, new.department)?.is_some() { return Err(code("busy")); }
-    let steps = active_in(&tx, new.department)?;
+    let mut steps = active_in(&tx, new.department)?;
+    // A plan only runs the agents it gave a task; the stages (and positions) are renumbered without the others.
+    if let Some(plan) = new.plan {
+        steps.retain(|s| plan.tasks.iter().any(|(agent, _)| *agent == s.agent_id));
+        let (mut position, mut stage, mut last) = (0, 0, None);
+        for s in steps.iter_mut() {
+            if last != Some(s.stage) { stage += 1; last = Some(s.stage); }
+            position += 1;
+            s.position = Some(position);
+            s.stage = Some(stage);
+        }
+    }
     if steps.is_empty() { return Err(code("noAgents")); }
     let id = uuid::Uuid::new_v4().to_string();
     let refs = serde_json::to_string(new.references).map_err(io::Error::other)?;
-    tx.execute("INSERT INTO flows(id, department_id, conversation_id, mode, language, request, refs, status) VALUES(?1,?2,?3,?4,?5,?6,?7,'running')",
-        params![id, new.department, new.conversation, new.mode, new.language, new.request.trim(), refs]).map_err(db_err)?;
+    tx.execute("INSERT INTO flows(id, department_id, conversation_id, mode, language, request, refs, status, plan_id) VALUES(?1,?2,?3,?4,?5,?6,?7,'running',?8)",
+        params![id, new.department, new.conversation, new.mode, new.language, new.request.trim(), refs, new.plan.map(|p| p.plan_id.as_str())]).map_err(db_err)?;
     for s in &steps {
-        tx.execute("INSERT INTO flow_steps(flow_id, position, stage, agent_id, agent_name, provider, status) VALUES(?1,?2,?3,?4,?5,?6,'pending')", params![id, s.position, s.stage.unwrap_or(s.position.unwrap_or(1)), s.agent_id, s.name, s.provider]).map_err(db_err)?;
+        let task = new.plan.and_then(|p| p.tasks.iter().find(|(agent, _)| *agent == s.agent_id)).map(|(_, task)| task.to_string());
+        tx.execute("INSERT INTO flow_steps(flow_id, position, stage, agent_id, agent_name, provider, status, task) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7)", params![id, s.position, s.stage.unwrap_or(s.position.unwrap_or(1)), s.agent_id, s.name, s.provider, task]).map_err(db_err)?;
     }
-    // The user's request, addressed to the flow. agent_id/agent_name are the first step's agent (columns are required).
+    // The user's request (or, for a plan, the line that says it was approved), addressed to the flow. agent_id/agent_name are the first step's agent (columns are required).
+    let line = new.plan.map(|p| p.message.as_str()).unwrap_or(new.request).trim();
     tx.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode, flow_id) VALUES(?1,?2,'user',?3,?4,?5,?6,?7)",
-        params![uuid::Uuid::new_v4().to_string(), new.conversation, steps[0].agent_id, steps[0].name, new.request.trim(), new.mode, id]).map_err(db_err)?;
+        params![uuid::Uuid::new_v4().to_string(), new.conversation, steps[0].agent_id, steps[0].name, line, new.mode, id]).map_err(db_err)?;
     let flow = load_in(&tx, &id)?;
     tx.commit().map_err(db_err)?;
     Ok(flow)
@@ -359,7 +387,7 @@ mod tests {
         db
     }
     fn ids(xs: &[&str]) -> Vec<String> { xs.iter().map(|s| s.to_string()).collect() }
-    fn new<'a>(department: &'a str, conversation: &'a str, request: &'a str) -> NewFlow<'a> { NewFlow { department, conversation, mode: "simulated", language: "es", request, references: &[] } }
+    fn new<'a>(department: &'a str, conversation: &'a str, request: &'a str) -> NewFlow<'a> { NewFlow { department, conversation, mode: "simulated", language: "es", request, references: &[], plan: None } }
 
     #[test]
     fn order_is_saved_per_department_and_validated() {
@@ -450,7 +478,7 @@ mod tests {
     fn migration_keeps_existing_agents_messages_and_runs_untouched() {
         let db = database();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         let (agents, positions): (i64, i64) = db.query_row("SELECT COUNT(*), COUNT(flow_position) + COUNT(flow_stage) FROM agents", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((agents, positions), (5, 0));
     }

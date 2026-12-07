@@ -6,3 +6,6 @@ export {useDepartmentsStatus,DepartmentSignalBadge,DepartmentAttentionDot,OtherD
 export type {DepartmentsStatus} from "./ui/DepartmentsStatus";
 export type {DepartmentSummary} from "./ui/departments";
 export {FlowModeTabs,rememberCustom} from "./ui/FlowMode";
+export {NoActiveAgents,CoordinatorBadge,CoordinatorBubble,CoordinatorMenuItem,CoordinatorSlot,PlanCard,coordinatorNote,scrollToPlan,planErrorText} from "./ui/Coordinator";
+export {messageRoute,hasDraft} from "./ui/plan";
+export type {CoordinatorState,Plan} from "./ui/types";

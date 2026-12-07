@@ -8,10 +8,41 @@ export type FlowStep={position:number;
   /** Very short summary the agent reported for the overall state. */
   summary?:string|null;agentId:string;agentName:string;provider:string;status:FlowStepStatus;result:string|null;error:string|null;
   /** Configuration the last attempt used (name, provider, model, effort, instructions, skills). */
-  snapshot:{model?:string|null;effort?:string|null;instructions?:string;skills?:string[]}|null;steering:string;attempts:number;startedAt:string|null;finishedAt:string|null};
-export type Flow={id:string;departmentId:string;conversationId:string;mode:"simulated"|"live";language:"es"|"en";request:string;references:string[];status:FlowStatus;error:string|null;revision:number;createdAt:string;updatedAt:string;steps:FlowStep[]};
+  snapshot:{model?:string|null;effort?:string|null;instructions?:string;skills?:string[]}|null;steering:string;attempts:number;startedAt:string|null;finishedAt:string|null;
+  /** The task the approved plan gave this agent (a flow started from a plan). */
+  task?:{task:string;expectedOutput?:string;uses?:string[]}|null};
+export type Flow={planId?:string|null;plan?:{goal:string;summary:string;revision:number}|null;id:string;departmentId:string;conversationId:string;mode:"simulated"|"live";language:"es"|"en";request:string;references:string[];status:FlowStatus;error:string|null;revision:number;createdAt:string;updatedAt:string;steps:FlowStep[]};
 /** Present agents of the department: the active ones in order (position 1..n, stage 1..k), then the inactive ones
  * (position and stage null). Agents with the same stage work at the same time. */
 export type FlowOrderEntry={agentId:string;name:string;provider:string;position:number|null;stage?:number|null};
 /** The flow's stages: the agent ids of each stage, in order. A chain is one agent per stage. */
 export type FlowStages=string[][];
+
+/** Planning coordinator (modules/orchestration/plan_store.rs and coordinator.rs; camelCase JSON). */
+export type PlanStatus="draft"|"approved"|"running"|"done"|"discarded"|"superseded";
+export type PlanTask={agentId:string;agentName:string;task:string;expectedOutput:string;uses:string[];skip:boolean;skipReason?:string|null};
+/** The stages the plan was made for: agents of one stage work at the same time. */
+export type PlanLayout={agentId:string;name:string}[][];
+export type Plan={id:string;departmentId:string;conversationId:string;status:PlanStatus;revision:number;
+  /** The user's request as agreed with the coordinator: what every agent receives as the original request. */
+  request:string;goal:string;summary:string;layout:PlanLayout;tasks:PlanTask[];assumptions:string[];risks:string[];suggestions:string[];
+  /** A trivial request: a one-line plan to approve with one click. */
+  direct:boolean;mode:"simulated"|"live";language:"es"|"en";references:string[];flowId:string|null;file:string|null;createdAt:string;updatedAt:string};
+/** What the engine says about planning in a department. */
+export type CoordinatorState={
+  /** The coordinator agent (an agent of the department with the role), or null: the scene shows the empty slot. */
+  agentId:string|null;
+  /** Planning is on (needs a coordinator): a message without @ goes to the coordinator instead of starting the flow. */
+  enabled:boolean;
+  /** A planning turn is running. */
+  busy:boolean;
+  /** Why the last planning turn failed (an engine code or text), until the next one starts. */
+  error:string|null;
+  /** Planning turns finished since the engine started (a change tells the chat to reload). */
+  turns:number;
+  /** The draft waiting for the user, else the plan whose flow runs, else the latest finished one. */
+  plan:Plan|null;
+  /** The flow has no active agent (the coordinator has nobody to plan with) and the department's inactive agents (never the coordinator) that could be activated. */
+  noActiveAgents?:boolean;inactiveAgents?:{agentId:string;name:string}[]};
+/** An edit of a task of a draft. */
+export type PlanTaskEdit={agentId:string;task?:string;expectedOutput?:string;skip?:boolean;skipReason?:string};

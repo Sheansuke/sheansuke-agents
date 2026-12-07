@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {Flow,FlowOrderEntry,FlowStages} from "./types";
+import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,Plan,PlanTaskEdit} from "./types";
 
 /** Engine calls for the ordered flows (phase D.1). Errors carry a "flow.*" (or "refs.*") code. */
 const headers={"Content-Type":"application/json","X-Sheansuke-UI":"v1"};
@@ -8,7 +8,7 @@ async function action<T>(name:string,body:object):Promise<T>{
   if(isTauri())return invoke("agent_flow",{action:name,body});
   const r=await fetch("/api/flow/"+name,{method:"POST",headers,body:JSON.stringify(body)});if(!r.ok)throw await fail(r);return r.json();
 }
-export async function flowState(departmentId:string):Promise<{order:FlowOrderEntry[];flow:Flow|null}>{
+export async function flowState(departmentId:string):Promise<{order:FlowOrderEntry[];flow:Flow|null;coordinator?:CoordinatorState}>{
   if(isTauri())return invoke("agent_flow",{action:"state",body:{departmentId}});
   const r=await fetch("/api/departments/"+encodeURIComponent(departmentId)+"/flow");if(!r.ok)throw await fail(r);return r.json();
 }
@@ -24,3 +24,13 @@ export async function flowSummary():Promise<{departments:import("./departments")
   if(isTauri())return invoke("agent_flow",{action:"summary",body:{}});
   const r=await fetch("/api/flows/summary");if(!r.ok)throw await fail(r);return r.json();
 }
+
+/** Planning coordinator. Errors carry "plan.*" / "flow.*" codes. */
+/** Sends a message without @mention of the shared chat to the coordinator; the engine answers at once and the turn runs in the background. */
+export const planMessage=(body:{departmentId:string;conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:"es"|"en"})=>action<{planning:boolean}>("planMessage",body);
+/** agentId null removes the role (and switches planning off). The agent leaves the flow's turns. */
+export const setCoordinator=(departmentId:string,agentId:string|null)=>action<{ok:boolean}>("setCoordinator",{departmentId,agentId});
+export const setCoordinatorEnabled=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setCoordinatorEnabled",{departmentId,enabled});
+export const approvePlan=(planId:string)=>action<{plan:Plan;flow:Flow}>("planApprove",{planId});
+export const editPlan=(planId:string,edits:PlanTaskEdit[])=>action<{plan:Plan}>("planEdit",{planId,edits});
+export const discardPlan=(planId:string)=>action<{plan:Plan}>("planDiscard",{planId});

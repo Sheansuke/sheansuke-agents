@@ -1,0 +1,316 @@
+import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
+import {createPortal} from "react-dom";
+import {PROVIDERS,type DepartmentAgent,type DepartmentInfo,type Language,type Provider} from "../../../web/types";
+import {departmentDisplayName} from "../../../web/i18n";
+import {usePopover,moveMenuFocus} from "../../../web/popover";
+import type {FlowState} from "./Flow";
+import {flowErrorText} from "./Flow";
+import {openReference} from "./api";
+import type {Plan,PlanStatus} from "./types";
+import {activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
+
+/** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
+ * in the chat. The engine decides everything (plan_store.rs, coordinator.rs); this shows it and sends the user's choices. */
+const providerNames:Record<Provider,string>={codex:"Codex",claude:"Claude"};
+const copy={
+  es:{
+    coordinator:"Coordinador",
+    add:"Agregar coordinador",addHint:"Un agente que planifica contigo antes de que empiece el flujo",addTitle:"Agregar un coordinador al departamento",menu:"Cómo agregar el coordinador",
+    createNew:"Crear uno nuevo…",pickHere:"Elegir un agente del departamento",bring:"Traer un agente existente",lobby:"En el lobby",elsewhere:"En otros departamentos",moves:(from:string)=>`se mueve desde ${from}`,
+    name:"Nombre",provider:"Proveedor",create:"Crear coordinador",cancel:"Cancelar",back:"Volver",nameHelp:"1 a 24 letras, números, espacios, _ o -.",nameTaken:"Ese nombre ya se usa en este departamento",
+    losesTurn:"tiene turno",wasCoordinator:"coordinador",loseTurnWarning:(name:string)=>`${name} perderá su turno en el flujo y los demás se renumeran.`,confirm:"Confirmar",
+    lockedNote:"Hay un flujo sin terminar: el coordinador no se puede cambiar hasta que termine o lo detengas.",nobody:"No hay agentes disponibles: crea uno nuevo.",onlyClaudeCodex:"Solo agentes de Claude o Codex pueden ser coordinador.",
+    mark:"Coord.",markTitle:(name:string)=>`${name} es el coordinador: planifica contigo y no tiene turno en el flujo`,
+    notePlain:"Coordinador",noteOn:"Coordinador · activo",noteBusy:"Coordinador · planificando",notePlan:"Coordinador · plan listo",
+    removeRole:"Quitar rol de coordinador",removeHint:"El agente se queda en el departamento sin turno y vuelve el espacio vacío.",
+    bubbleReady:"Plan listo para revisar",bubbleView:"Ver plan",
+    planning:"El coordinador está planificando…",planFailed:"El coordinador no pudo responder",
+    plan:"Plan",revision:(n:number)=>`revisión ${n}`,
+    status:{draft:"Borrador",approved:"Aprobado",running:"En curso",done:"Terminado",discarded:"Descartado",superseded:"Reemplazado"} satisfies Record<PlanStatus,string>,
+    direct:"Plan directo",stage:(n:number)=>`Etapa ${n}`,parallel:"a la vez",skipped:"No participa",expected:"Resultado esperado",uses:"Usa",
+    assumptions:"Supuestos",risks:"Riesgos",suggestions:"Sugerencias",suggestionsNote:"Solo se muestran: no cambian tu configuración.",file:"Archivo del plan",showFile:"Mostrar en carpeta",openFailed:"No se pudo abrir.",
+    approve:"Aprobar y empezar",edit:"Editar tareas",changes:"Pedir cambios",discard:"Descartar",save:"Guardar cambios",
+    approveBlocked:"Hay un flujo sin terminar: espera a que termine para aprobar.",discardConfirm:"¿Descartar este plan?",discardYes:"Sí, descartar",
+    editTask:(name:string)=>`Tarea de ${name}`,editOutput:(name:string)=>`Resultado esperado de ${name}`,editSkip:"No participa en esta petición",editReason:"Motivo",
+    problems:{nobodyWorks:"Alguien tiene que trabajar: no saltes a todos.",missingTask:"Cada agente que participa necesita su tarea.",missingReason:"Cada agente que no participa necesita un motivo."},
+    runningNote:"El flujo del plan está en curso; al terminar se añade el resultado al archivo del plan.",doneNote:"Terminado: el resultado se añadió al archivo del plan.",close:"Cerrar",
+    request:"Petición",
+    noAgents:"El coordinador está activo, pero no hay agentes activos en el flujo: no tendrá con quién planificar.",noneToActivate:"Tampoco hay otros agentes en el departamento: agrega alguno.",activate:"Activar agentes",chip:"0 agentes",chipTitle:"El coordinador está activo pero no hay agentes en el flujo",
+    activateTitle:"Se activarán estos agentes, en este orden (uno detrás de otro):",activateYes:(n:number)=>`Activar ${n}`,
+  },
+  en:{
+    coordinator:"Coordinator",
+    add:"Add coordinator",addHint:"An agent that plans with you before the flow starts",addTitle:"Add a coordinator to the department",menu:"How to add the coordinator",
+    createNew:"Create a new one…",pickHere:"Pick an agent of the department",bring:"Bring an existing agent",lobby:"In the lobby",elsewhere:"In other departments",moves:(from:string)=>`moves from ${from}`,
+    name:"Name",provider:"Provider",create:"Create coordinator",cancel:"Cancel",back:"Back",nameHelp:"1 to 24 letters, numbers, spaces, _ or -.",nameTaken:"That name is already used in this department",
+    losesTurn:"has a turn",wasCoordinator:"coordinator",loseTurnWarning:(name:string)=>`${name} will lose its turn in the flow and the others are renumbered.`,confirm:"Confirm",
+    lockedNote:"A flow is unfinished: the coordinator cannot be changed until it ends or you stop it.",nobody:"No agents available: create a new one.",onlyClaudeCodex:"Only Claude or Codex agents can be the coordinator.",
+    mark:"Coord.",markTitle:(name:string)=>`${name} is the coordinator: it plans with you and has no turn in the flow`,
+    notePlain:"Coordinator",noteOn:"Coordinator · on",noteBusy:"Coordinator · planning",notePlan:"Coordinator · plan ready",
+    removeRole:"Remove coordinator role",removeHint:"The agent stays in the department without a turn and the empty space comes back.",
+    bubbleReady:"Plan ready to review",bubbleView:"View plan",
+    planning:"The coordinator is planning…",planFailed:"The coordinator could not answer",
+    plan:"Plan",revision:(n:number)=>`revision ${n}`,
+    status:{draft:"Draft",approved:"Approved",running:"Running",done:"Done",discarded:"Discarded",superseded:"Replaced"} satisfies Record<PlanStatus,string>,
+    direct:"Direct plan",stage:(n:number)=>`Stage ${n}`,parallel:"at once",skipped:"Not taking part",expected:"Expected output",uses:"Uses",
+    assumptions:"Assumptions",risks:"Risks",suggestions:"Suggestions",suggestionsNote:"Only shown: they do not change your setup.",file:"Plan file",showFile:"Show in folder",openFailed:"It could not be opened.",
+    approve:"Approve and start",edit:"Edit tasks",changes:"Ask for changes",discard:"Discard",save:"Save changes",
+    approveBlocked:"A flow is unfinished: wait for it to end before approving.",discardConfirm:"Discard this plan?",discardYes:"Yes, discard",
+    editTask:(name:string)=>`Task of ${name}`,editOutput:(name:string)=>`Expected output of ${name}`,editSkip:"Does not take part in this request",editReason:"Reason",
+    problems:{nobodyWorks:"Somebody has to work: do not skip everyone.",missingTask:"Every agent that takes part needs its task.",missingReason:"Every agent that does not take part needs a reason."},
+    runningNote:"The plan's flow is running; when it ends the result is added to the plan file.",doneNote:"Done: the result was added to the plan file.",close:"Close",
+    request:"Request",
+    noAgents:"The coordinator is on, but no agent is active in the flow: it will have nobody to plan with.",noneToActivate:"There are no other agents in the department either: add some.",activate:"Activate agents",chip:"0 agents",chipTitle:"The coordinator is on but there are no agents in the flow",
+    activateTitle:"These agents will be activated, in this order (one after another):",activateYes:(n:number)=>`Activate ${n}`,
+  },
+};
+/** Messages of the engine about planning, in the user's language ("plan.*" codes share flowErrorText's table). */
+export const planErrorText=(error:string,language:Language)=>flowErrorText(error,language);
+
+// ---------------------------------------------------------------------------------------------------------------
+// The coordinator's own space in the scene
+
+/** What the name plate of the coordinator says (text, so the state never depends on color alone). */
+export function coordinatorNote(state:FlowState,language:Language):string{
+  const c=copy[language];const co=state.coordinator;
+  if(co?.busy)return c.noteBusy;
+  if(hasDraft(co))return c.notePlan;
+  return co?.enabled?c.noteOn:c.notePlain;
+}
+
+/** The mark over the coordinator's desk, in place of a turn badge. */
+export function CoordinatorBadge({agent,language}:{agent:DepartmentAgent;language:Language}){
+  const c=copy[language];
+  return <span className="coordinator-badge" role="img" aria-label={c.markTitle(agent.name)} title={c.markTitle(agent.name)}><span aria-hidden="true">★</span> {c.mark}</span>;
+}
+
+/** Scene entry for the coordinator's agent menu: take the role away. */
+export function CoordinatorMenuItem({state,language,disabled,onRemove}:{state:FlowState;language:Language;disabled?:boolean;onRemove:()=>void}){
+  const c=copy[language];
+  const blocked=state.unfinished||state.busy||!!disabled;
+  return <div className="agent-menu-turn" role="group" aria-label={c.coordinator}>
+    <button type="button" disabled={blocked} onClick={onRemove}><span className="turn-badge-mini" aria-hidden="true">★</span>{c.removeRole}</button>
+    <small role="note">{state.unfinished?c.lockedNote:c.removeHint}</small>
+  </div>;
+}
+
+/** Bubble over the coordinator's desk: a plan waits for the user. */
+export function CoordinatorBubble({state,language}:{state:FlowState;language:Language}){
+  const c=copy[language];
+  if(!hasDraft(state.coordinator))return null;
+  return <span className="thought scene-bubble coordinator-bubble" role="group" aria-label={c.bubbleReady}>
+    <b>📋 {c.bubbleReady}</b>
+    <span className="file-approval-bubble-actions"><button type="button" onClick={scrollToPlan}>{c.bubbleView}</button></span>
+  </span>;
+}
+/** Brings the plan card into view in the chat (and focuses it for keyboard users). */
+export function scrollToPlan(){
+  const card=document.querySelector<HTMLElement>(".plan-card");
+  if(!card)return;
+  card.scrollIntoView({block:"nearest"});card.tabIndex=-1;card.focus({preventScroll:true});
+}
+
+type SlotActions={
+  /** Creates a new agent in the department and gives it the role. */
+  onCreate:(name:string,provider:Provider)=>Promise<boolean>;
+  /** Gives the role to an agent that is already in the department. */
+  onChoose:(agentId:string)=>Promise<boolean>;
+  /** Moves an agent (from the lobby or another department) here and gives it the role. */
+  onBring:(agentId:string)=>Promise<boolean>;
+};
+/** The empty place of the coordinator: a dashed, translucent frame that opens a menu to create one, pick one of the
+ * department's agents or bring an existing one. */
+export function CoordinatorSlot({state,language,agents,departmentId,departments,disabled,validName,nameTaken,...actions}:{state:FlowState;language:Language;agents:DepartmentAgent[];departmentId:string;departments:DepartmentInfo[];disabled?:boolean;
+  validName:(name:string)=>boolean;nameTaken:(name:string)=>boolean}&SlotActions){
+  const c=copy[language];
+  const menu=usePopover();
+  const [view,setView]=useState<"menu"|"create"|"confirm">("menu");
+  const [confirming,setConfirming]=useState<Candidate<DepartmentAgent>|null>(null);
+  const [name,setName]=useState("");
+  const [provider,setProvider]=useState<Provider>("claude");
+  const [invalid,setInvalid]=useState(false);
+  const [working,setWorking]=useState(false);
+  const nameInput=useRef<HTMLInputElement>(null);
+  // The scene clips what overflows it, so the menu is fixed to the window next to the slot (below it, or above when there is more room).
+  const [place,setPlace]=useState<React.CSSProperties>({});
+  useLayoutEffect(()=>{
+    if(!menu.open)return;
+    function position(){
+      const box=menu.trigger.current?.getBoundingClientRect();if(!box)return;
+      const below=window.innerHeight-box.bottom-12,above=box.top-12;
+      const up=below<260&&above>below;
+      const left=Math.max(8,Math.min(box.left,window.innerWidth-330));
+      const maxHeight=Math.max(180,Math.min(440,up?above:below));
+      setPlace(up?{position:"fixed",left,top:"auto",bottom:window.innerHeight-box.top+4,maxHeight}:{position:"fixed",left,top:box.bottom+4,bottom:"auto",maxHeight});
+    }
+    position();window.addEventListener("resize",position);window.addEventListener("scroll",position,true);
+    return()=>{window.removeEventListener("resize",position);window.removeEventListener("scroll",position,true)};
+  },[menu.open,view]);
+  const candidates=coordinatorCandidates(agents,departmentId);
+  const locked=state.unfinished;
+  const blocked=locked||!!disabled||working||state.busy;
+  const departmentName=(id:string|null)=>{const found=departments.find(d=>d.id===id);return found?departmentDisplayName(found,language):""};
+  useEffect(()=>{if(!menu.open){setView("menu");setConfirming(null);setInvalid(false);state.setPlanError("")}},[menu.open]);
+  async function run(work:()=>Promise<boolean>){setWorking(true);try{if(await work())menu.close(false)}finally{setWorking(false)}}
+  function choose(candidate:Candidate<DepartmentAgent>,moving:boolean){
+    if(blocked||candidate.nameTaken)return;
+    if(!moving&&candidate.losesTurn){setConfirming(candidate);setView("confirm");return}
+    void run(()=>moving?actions.onBring(candidate.agent.id):actions.onChoose(candidate.agent.id));
+  }
+  async function create(e:React.FormEvent){e.preventDefault();if(blocked)return;const clean=name.trim();if(!validName(clean)||nameTaken(clean)){setInvalid(true);nameInput.current?.focus();return}await run(()=>actions.onCreate(clean,provider))}
+  const row=(candidate:Candidate<DepartmentAgent>,moving:boolean)=>{
+    const a=candidate.agent;
+    const detail=[providerNames[a.provider],a.isCoordinator?c.wasCoordinator:"",candidate.losesTurn?c.losesTurn:"",moving&&a.departmentId?c.moves(departmentName(a.departmentId)):""].filter(Boolean).join(" · ");
+    return <button key={a.id} type="button" role="menuitem" disabled={blocked||candidate.nameTaken} onClick={()=>choose(candidate,moving)}>
+      <span className="menu-text">{a.name}</span><small>{candidate.nameTaken?c.nameTaken:detail}</small>
+    </button>;
+  };
+  return <div className="coordinator-slot">
+    <button ref={menu.trigger} type="button" className="coordinator-slot-button" aria-haspopup="menu" aria-expanded={menu.open} title={c.addTitle} onClick={()=>menu.setOpen(!menu.open)}>
+      <span className="coordinator-slot-plus" aria-hidden="true">+</span>
+      <strong>{c.add}</strong>
+      <small>{c.addHint}</small>
+    </button>
+    {menu.open&&createPortal(<div ref={menu.panel} className="popover-menu coordinator-slot-menu" role="menu" style={{...place,zIndex:1000}} aria-label={c.menu} onKeyDown={e=>{menu.onPanelKeyDown(e);if(view==="menu")moveMenuFocus(e)}}>
+      {locked&&<p className="popover-note" role="note">{c.lockedNote}</p>}
+      {view==="menu"&&<>
+        <button type="button" role="menuitem" disabled={blocked} onClick={()=>{setView("create");requestAnimationFrame(()=>nameInput.current?.focus())}}><span className="menu-check" aria-hidden="true">+</span><span className="menu-text">{c.createNew}</span></button>
+        <hr role="separator"/>
+        <div className="coordinator-slot-group" role="group" aria-label={c.pickHere}><strong>{c.pickHere}</strong>{candidates.here.map(x=>row(x,false))}{candidates.here.length===0&&<small>{c.nobody}</small>}</div>
+        {(candidates.lobby.length>0||candidates.elsewhere.length>0)&&<>
+          <hr role="separator"/>
+          <div className="coordinator-slot-group" role="group" aria-label={c.bring}><strong>{c.bring}</strong>
+            {candidates.lobby.length>0&&<small>{c.lobby}</small>}{candidates.lobby.map(x=>row(x,true))}
+            {candidates.elsewhere.length>0&&<small>{c.elsewhere}</small>}{candidates.elsewhere.map(x=>row(x,true))}
+          </div></>}
+        {candidateCount(candidates)===0&&<small className="coordinator-slot-note">{c.onlyClaudeCodex}</small>}
+      </>}
+      {view==="create"&&<form className="department-switcher-create coordinator-slot-form" onSubmit={e=>void create(e)}>
+        <label htmlFor="coordinator-new-name">{c.name}</label>
+        <input id="coordinator-new-name" ref={nameInput} value={name} maxLength={24} aria-invalid={invalid} aria-describedby="coordinator-new-help" onChange={e=>{setName(e.target.value);setInvalid(false)}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setView("menu")}}}/>
+        <small id="coordinator-new-help" className={invalid?"error":undefined}>{invalid?(nameTaken(name.trim())?c.nameTaken:c.nameHelp):c.nameHelp}</small>
+        <label>{c.provider}<select value={provider} onChange={e=>setProvider(e.target.value as Provider)}>{PROVIDERS.map(id=><option key={id} value={id}>{providerNames[id]}</option>)}</select></label>
+        <span className="inline-actions"><button type="submit" className="compact" disabled={blocked||!name.trim()}>{c.create}</button><button type="button" className="alt compact" onClick={()=>setView("menu")}>{c.back}</button></span>
+      </form>}
+      {view==="confirm"&&confirming&&<div className="coordinator-slot-confirm" role="alertdialog" aria-label={c.loseTurnWarning(confirming.agent.name)}>
+        <p>{c.loseTurnWarning(confirming.agent.name)}</p>
+        <span className="inline-actions"><button type="button" className="compact" data-autofocus disabled={blocked} onClick={()=>void run(()=>actions.onChoose(confirming.agent.id))}>{c.confirm}</button><button type="button" className="alt compact" onClick={()=>{setConfirming(null);setView("menu")}}>{c.cancel}</button></span>
+      </div>}
+      {state.planError&&<small role="alert" className="error">{planErrorText(state.planError,language)}</small>}
+    </div>,document.body)}
+  </div>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Planning with nobody in the flow
+
+/** Small amber chip next to the "Coordinator" switch while planning is on and no agent is active. Clicking it opens a confirmation
+ * that lists the agents it would activate (left to right in the scene, each as its own stage). `sceneOrder`: agents left to right. */
+export function NoActiveAgents({state,language,sceneOrder}:{state:FlowState;language:Language;sceneOrder:string[]}){
+  const c=copy[language];
+  const offer=activationOffer(state.coordinator,sceneOrder);
+  const menu=usePopover();
+  const [place,setPlace]=useState<React.CSSProperties>({});
+  useLayoutEffect(()=>{
+    if(!menu.open)return;
+    function position(){
+      const box=menu.trigger.current?.getBoundingClientRect();if(!box)return;
+      const left=Math.max(8,Math.min(box.left,window.innerWidth-320));
+      setPlace({position:"fixed",left,top:"auto",bottom:window.innerHeight-box.top+6,maxHeight:Math.max(160,box.top-12)});
+    }
+    position();window.addEventListener("resize",position);window.addEventListener("scroll",position,true);
+    return()=>{window.removeEventListener("resize",position);window.removeEventListener("scroll",position,true)};
+  },[menu.open]);
+  if(!offer||state.unfinished)return null;
+  async function activate(){if(offer?.kind!=="offer")return;await state.saveStages(stagesWith(state.stages,offer.agents.map(a=>a.agentId)));menu.close(false);await state.refresh()}
+  return <span className="no-agents-chip-wrap">
+    <button ref={menu.trigger} type="button" className="no-agents-chip" aria-haspopup="dialog" aria-expanded={menu.open} title={c.chipTitle} onClick={()=>menu.setOpen(!menu.open)}>
+      <span aria-hidden="true">⚠</span> {c.chip}
+    </button>
+    {menu.open&&createPortal(<div ref={menu.panel} className="popover-menu coordinator-slot-menu no-agents-popover" role="alertdialog" aria-label={c.activateTitle} style={{...place,zIndex:1000}} onKeyDown={menu.onPanelKeyDown}>
+      <p className="no-agents-note">{c.noAgents}</p>
+      {offer.kind==="none"&&<small>{c.noneToActivate}</small>}
+      {offer.kind==="offer"&&<>
+        <small>{c.activateTitle}</small>
+        <ol className="plan-activation">{offer.agents.map(a=><li key={a.agentId}>{a.name}</li>)}</ol>
+        <span className="inline-actions"><button type="button" className="compact" data-autofocus disabled={state.busy} onClick={()=>void activate()}>{c.activateYes(offer.agents.length)}</button><button type="button" className="alt compact" onClick={()=>menu.close()}>{c.cancel}</button></span>
+      </>}
+      {state.error&&<small role="alert" className="error">{planErrorText(state.error,language)}</small>}
+    </div>,document.body)}
+  </span>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The plan card in the chat
+
+function Notes({title,items,note}:{title:string;items:string[];note?:string}){
+  if(!items.length)return null;
+  return <details className="plan-notes"><summary>{title} <small>({items.length})</small></summary>{note&&<small>{note}</small>}<ul>{items.map((item,i)=><li key={i}>{item}</li>)}</ul></details>;
+}
+
+/** The plan the coordinator proposed (or the one whose flow runs, or the latest that ended) above the chat composer,
+ * plus the state of the planning turn. A draft can be approved, edited, discussed or discarded. */
+export function PlanCard({state,language,departmentId}:{state:FlowState;language:Language;departmentId:string}){
+  const c=copy[language];
+  const co=state.coordinator;
+  const [closed,setClosed]=useState<string|null>(null);
+  const plan=visiblePlan(co,closed);
+  const [editing,setEditing]=useState(false);
+  const [drafts,setDrafts]=useState<Record<string,TaskDraft>>({});
+  const [confirmDiscard,setConfirmDiscard]=useState(false);
+  const [note,setNote]=useState("");
+  const planKey=plan?`${plan.id}:${plan.revision}:${plan.status}`:"";
+  useEffect(()=>{setEditing(false);setConfirmDiscard(false);setNote("")},[planKey]);
+  const error=state.planError||(co?.error??"");
+  if(!plan&&!co?.busy&&!error)return null;
+  const problem=editing?draftProblem(drafts):null;
+  const rows=plan?planRows(plan):[];
+  const approvable=canApprove(plan,state.unfinished);
+  const busy=state.busy;
+  async function approve(){if(plan&&approvable&&!busy)await state.approvePlan(plan.id)}
+  function startEditing(){if(!plan)return;setDrafts(draftsOf(plan));setEditing(true);setConfirmDiscard(false)}
+  async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts);if(edits.length===0){setEditing(false);return}if(await state.editPlan(plan.id,edits))setEditing(false)}
+  function changes(){const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
+  function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
+  const patch=(agentId:string,change:Partial<TaskDraft>)=>setDrafts(current=>({...current,[agentId]:{...current[agentId],...change}}));
+  return <section className={`plan-card${plan?` is-${plan.status}`:""}`} aria-label={c.plan} aria-live="polite">
+    {co?.busy&&<p className="plan-busy" role="status"><span aria-hidden="true">◐</span> {c.planning}</p>}
+    {error&&!co?.busy&&<p className="plan-error" role="alert"><b>{c.planFailed}.</b> {planErrorText(error,language)} <button type="button" className="alt compact" onClick={()=>state.setPlanError("")}>{c.close}</button></p>}
+    {plan&&<>
+      <div className="plan-head"><strong>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span></div>
+      {plan.summary&&<p className="plan-summary">{plan.summary}</p>}
+      {!editing&&<ol className="plan-stages">{rows.map(row=><li key={row.stage} className={row.parallel?"is-parallel":undefined}>
+        <small className="plan-stage-title">{c.stage(row.stage)}{row.parallel&&<> · ‖ {c.parallel}</>}</small>
+        <ul>{row.agents.map(a=><li key={a.agentId} className={a.task?.skip?"is-skipped":undefined}>
+          <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task}{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}</>}
+        </li>)}</ul>
+      </li>)}</ol>}
+      {editing&&<div className="plan-editor">{rows.flatMap(row=>row.agents).map(a=>{const d=drafts[a.agentId];if(!d)return null;return <fieldset key={a.agentId} className="plan-editor-agent"><legend>{a.name}</legend>
+        <label className="plan-editor-skip"><input type="checkbox" checked={d.skip} onChange={e=>patch(a.agentId,{skip:e.target.checked})}/> {c.editSkip}</label>
+        {d.skip?<label>{c.editReason}<input value={d.skipReason} maxLength={300} onChange={e=>patch(a.agentId,{skipReason:e.target.value})}/></label>:<>
+          <label>{c.editTask(a.name)}<textarea value={d.task} rows={3} maxLength={3000} onChange={e=>patch(a.agentId,{task:e.target.value})}/></label>
+          <label>{c.editOutput(a.name)}<input value={d.expectedOutput} maxLength={800} onChange={e=>patch(a.agentId,{expectedOutput:e.target.value})}/></label></>}
+      </fieldset>})}
+        {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
+      </div>}
+      {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/><Notes title={c.risks} items={plan.risks}/><Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
+      {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}
+      {plan.status==="running"&&<small role="status">{c.runningNote}</small>}
+      {plan.status==="done"&&<small role="status">{c.doneNote}</small>}
+      {note&&<small role="alert" className="error">{note}</small>}
+      {state.planError&&<small role="alert" className="error">{planErrorText(state.planError,language)}</small>}
+      {plan.status==="draft"&&<div className="plan-actions">
+        {!editing&&!confirmDiscard&&<>
+          <button type="button" className="compact" disabled={!approvable||busy} title={state.unfinished?c.approveBlocked:undefined} onClick={()=>void approve()}>{c.approve}</button>
+          <button type="button" className="alt compact" disabled={busy} onClick={startEditing}>{c.edit}</button>
+          <button type="button" className="alt compact" onClick={changes}>{c.changes}</button>
+          <button type="button" className="alt compact danger" disabled={busy} onClick={()=>setConfirmDiscard(true)}>{c.discard}</button>
+          {state.unfinished&&<small>{c.approveBlocked}</small>}
+        </>}
+        {editing&&<><button type="button" className="compact" disabled={!!problem||busy} onClick={()=>void save()}>{c.save}</button><button type="button" className="alt compact" onClick={()=>setEditing(false)}>{c.cancel}</button></>}
+        {confirmDiscard&&<span role="alertdialog" aria-label={c.discardConfirm}>{c.discardConfirm} <button type="button" className="compact danger" disabled={busy} onClick={()=>void state.discardPlan(plan.id)}>{c.discardYes}</button> <button type="button" className="alt compact" onClick={()=>setConfirmDiscard(false)}>{c.cancel}</button></span>}
+      </div>}
+      {plan.status==="done"&&<div className="plan-actions"><button type="button" className="alt compact" onClick={()=>setClosed(plan.id)}>{c.close}</button></div>}
+    </>}
+  </section>;
+}

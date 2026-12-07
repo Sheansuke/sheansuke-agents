@@ -9,12 +9,12 @@ import {backgroundPollAllowed} from "../../notifications/ui/notify";
 const POLL_MS=2000;
 const SEEN_KEY="department-flow-seen";
 const copy={
-  es:{running:(done:number,total:number)=>`trabajando ${done}/${total}`,approval:(n:number)=>n===1?"espera aprobación":`${n} aprobaciones`,failed:"se detuvo",done:"terminó",
+  es:{running:(done:number,total:number)=>`trabajando ${done}/${total}`,approval:(n:number)=>n===1?"espera aprobación":`${n} aprobaciones`,failed:"se detuvo",done:"terminó",plan:"plan listo",
     others:"Otros departamentos",open:(name:string)=>`Abrir ${name}`,attention:"Hay departamentos que te necesitan"},
-  en:{running:(done:number,total:number)=>`working ${done}/${total}`,approval:(n:number)=>n===1?"needs approval":`${n} approvals`,failed:"stopped",done:"finished",
+  en:{running:(done:number,total:number)=>`working ${done}/${total}`,approval:(n:number)=>n===1?"needs approval":`${n} approvals`,failed:"stopped",done:"finished",plan:"plan ready",
     others:"Other departments",open:(name:string)=>`Open ${name}`,attention:"Some departments need you"},
 };
-const ICONS:Record<DepartmentSignal,string>={running:"◐",approval:"🔐",failed:"✕",done:"✓"};
+const ICONS:Record<DepartmentSignal,string>={running:"◐",approval:"🔐",plan:"📋",failed:"✕",done:"✓"};
 
 function loadSeen():SeenFlows|null{try{const saved=JSON.parse(localStorage.getItem(SEEN_KEY)??"null");return saved&&typeof saved==="object"?saved:null}catch{return null}}
 function saveSeen(seen:SeenFlows){try{localStorage.setItem(SEEN_KEY,JSON.stringify(seen))}catch{/* kept for this session only */}}
@@ -51,6 +51,7 @@ function signalText(signal:DepartmentSignal,summary:DepartmentSummary|undefined,
   const c=copy[language];
   if(signal==="running")return c.running(summary?.flow?.done??0,summary?.flow?.total??0);
   if(signal==="approval")return c.approval(summary?.approvals.length??1);
+  if(signal==="plan")return c.plan;
   return signal==="failed"?c.failed:c.done;
 }
 

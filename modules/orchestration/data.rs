@@ -445,7 +445,7 @@ pub(super) fn valid_model(model: &str) -> bool {
         && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.[]".contains(&c))
 }
 #[derive(Serialize)]
-pub struct ModelChoice { pub(super) id: String, pub(super) label: String, pub(super) efforts: Vec<String> }
+pub struct ModelChoice { pub(super) id: String, pub(super) label: String, pub(super) efforts: Vec<String>, #[serde(rename = "isDefault", skip_serializing_if = "std::ops::Not::not")] pub(super) is_default: bool }
 pub(super) async fn list_models(agent: &str) -> Result<Vec<ModelChoice>, String> {
     if agent == "antigravity" {
         let cwd = std::env::temp_dir();
@@ -486,7 +486,7 @@ fn parse_agy_models(text: &str) -> Vec<ModelChoice> {
     for line in text.lines() {
         let Some((id, label)) = line.trim().split_once(char::is_whitespace) else { continue };
         if !valid_model(id) || label.trim().is_empty() || models.iter().any(|m: &ModelChoice| m.id == id) { continue; }
-        models.push(ModelChoice { id: id.to_owned(), label: label.trim().chars().take(100).collect(), efforts: Vec::new() });
+        models.push(ModelChoice { id: id.to_owned(), label: label.trim().chars().take(100).collect(), efforts: Vec::new(), is_default: false });
     }
     models
 }
@@ -521,7 +521,7 @@ pub(super) fn parse_model_choices(agent: &str, values: Vec<Value>) -> Vec<ModelC
             let effort = if agent == "codex" { item["reasoningEffort"].as_str() } else { item.as_str() }?;
             valid_effort(agent, effort).then(|| effort.to_owned())
         }).collect()).unwrap_or_default();
-        if !models.iter().any(|m: &ModelChoice| m.id == id) { models.push(ModelChoice { id:id.to_string(), label:label.chars().take(100).collect(), efforts }); }
+        if !models.iter().any(|m: &ModelChoice| m.id == id) { models.push(ModelChoice { id:id.to_string(), label:label.chars().take(100).collect(), efforts, is_default: agent == "codex" && value["isDefault"] == true }); }
     }
     models
 }

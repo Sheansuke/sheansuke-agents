@@ -35,3 +35,12 @@ test("the active department's finished flow is marked seen, a running one is not
 test("on first use, flows that already ended are not announced",()=>{
   assert.deepEqual(seedSeen([dep("a",brief("f","done")),dep("b",brief("g","running")),dep("c",null)]),{a:"f"});
 });
+
+test("a plan waiting for the user is reported after approvals and before a failure",()=>{
+  const base={departmentId:"d",flow:null,approvals:[]} as any;
+  assert.equal(signalOf({...base,planDraft:true},undefined),"plan");
+  assert.equal(signalOf({...base,planDraft:false},undefined),null);
+  assert.equal(signalOf({...base,planDraft:true,approvals:[{id:"a"}]},undefined),"approval");
+  assert.equal(signalOf({...base,planDraft:true,flow:{id:"f",status:"failed"}},undefined),"plan");
+  assert.equal(needsAttention("plan"),true);
+});
