@@ -59,6 +59,28 @@ mod engine {
         let roots=chat_refs::department_roots(&department_id).map_err(|_|"refs.departmentNotFound".to_owned())?;
         serde_json::to_value(refs.iter().map(|r|chat_refs::resolve(&roots,r)).collect::<Vec<_>>()).map_err(|e|e.to_string())
     }
+    fn explorer_roots(id:&str) -> Result<Vec<chat_refs::Root>,String> { chat_refs::department_roots(id).map_err(|_|"explorer.departmentNotFound".to_owned()) }
+    pub fn explorer_list(department_id:String,path:String) -> Result<serde_json::Value,String> {
+        if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
+        let listing=file_explorer::list(&explorer_roots(&department_id)?,&path).map_err(str::to_owned)?;
+        serde_json::to_value(listing).map_err(|e|e.to_string())
+    }
+    pub fn explorer_preview(department_id:String,path:String) -> Result<serde_json::Value,String> {
+        if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
+        let preview=file_explorer::preview(&explorer_roots(&department_id)?,&path).map_err(str::to_owned)?;
+        serde_json::to_value(preview).map_err(|e|e.to_string())
+    }
+    pub fn explorer_open(department_id:String,path:String,target:String) -> Result<(),String> {
+        if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
+        let target:file_explorer::Target=serde_json::from_value(serde_json::Value::String(target)).map_err(|_|"explorer.openFailed".to_owned())?;
+        file_explorer::open(&explorer_roots(&department_id)?,&path,target).map_err(str::to_owned)
+    }
+    pub fn explorer_delete(department_id:String,path:String) -> Result<serde_json::Value,String> {
+        if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
+        let entry=file_explorer::delete(&explorer_roots(&department_id)?,&department_id,&path)?;
+        Ok(serde_json::json!({"deleted":true,"entryId":entry}))
+    }
+    pub fn explorer_editors() -> Result<serde_json::Value,String> { serde_json::to_value(file_explorer::editors()).map_err(|e|e.to_string()) }
     pub fn active_department() -> Result<String,String> { chat_storage::active_department().map_err(|e|e.to_string()) }
     pub fn set_active_department(department_id:String) -> Result<String,String> { chat_storage::set_active_department(&department_id).map_err(|e|e.to_string()) }
     pub fn conversations() -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::list_conversations().map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
@@ -193,6 +215,16 @@ fn open_department_folder(id:String) -> Result<(),String> { engine::open_departm
 #[tauri::command]
 async fn department_references(department_id:String,query:String) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::department_references(department_id,query)).await.map_err(|e|e.to_string())? }
 #[tauri::command]
+async fn explorer_list(department_id:String,path:String) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::explorer_list(department_id,path)).await.map_err(|e|e.to_string())? }
+#[tauri::command]
+async fn explorer_preview(department_id:String,path:String) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::explorer_preview(department_id,path)).await.map_err(|e|e.to_string())? }
+#[tauri::command]
+async fn explorer_open(department_id:String,path:String,target:String) -> Result<(),String> { tauri::async_runtime::spawn_blocking(move||engine::explorer_open(department_id,path,target)).await.map_err(|e|e.to_string())? }
+#[tauri::command]
+async fn explorer_delete(department_id:String,path:String) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::explorer_delete(department_id,path)).await.map_err(|e|e.to_string())? }
+#[tauri::command]
+async fn explorer_editors() -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(engine::explorer_editors).await.map_err(|e|e.to_string())? }
+#[tauri::command]
 async fn check_department_references(department_id:String,refs:Vec<String>) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::check_department_references(department_id,refs)).await.map_err(|e|e.to_string())? }
 /// App MCP servers (phase C.3): same actions as POST /api/mcp/{action}.
 #[tauri::command]
@@ -292,7 +324,7 @@ fn main() {
             app.manage(engine::Desktop::new(root)?);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![agent_deletion, app_mcp, codex_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
+        .invoke_handler(tauri::generate_handler![agent_deletion, app_mcp, codex_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
         .run(|_, event| { if let tauri::RunEvent::Exit = event { engine::terminal_close_all(); } });

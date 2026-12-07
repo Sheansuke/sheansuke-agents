@@ -12,7 +12,9 @@ export type DepartmentAgent={id:AgentId;departmentId:string|null;name:string;pro
   /** Absolute path of the agent's own folder (skills, settings), named by its id. Older engines may omit it. */
   folder?:string;
   /** Turn in the department's ordered flow (1 = first); null when not active in the flow (phase D.1). */
-  flowPosition?:number|null};
+  flowPosition?:number|null;
+  /** The department's planning coordinator: at most one per department, never with a turn in the flow. */
+  isCoordinator?:boolean};
 /** Same limit as the engine (characters, counted as Unicode code points). */
 export const MAX_AGENT_INSTRUCTIONS=8000;
 /** folder: absolute path of the department folder, derived from the id (renaming does not move it). */
@@ -26,7 +28,7 @@ export const DEFAULT_DEPARTMENT="default";
 export type ChatMode="simulated"|"live";
 export type ChatTurn={role:"user"|"assistant";text:string};
 
-export type ModelChoice={id:string;label:string;efforts:string[]};
+export type ModelChoice={id:string;label:string;efforts:string[];isDefault?:boolean};
 export type AgentModels=Partial<Record<AgentId,string>>;
 export type AgentEfforts=Partial<Record<AgentId,string>>;
 

@@ -33,12 +33,15 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/core.rs"] mod orchestration;
 #[path = "../modules/orchestration/data.rs"] mod agent_clients;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
+#[path = "../modules/orchestration/plan_store.rs"] mod plan_store;
+#[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
 #[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
 #[path = "../modules/orchestration/exec_path.rs"] mod exec_path;
 #[path = "../modules/agents-chat/codex_sessions.rs"] mod codex_sessions;
 #[path = "../modules/agents-chat/backend.rs"] mod agents_chat;
 #[path = "../modules/agents-chat/storage.rs"] mod chat_storage;
 #[path = "../modules/agents-chat/references.rs"] mod chat_refs;
+#[path = "../modules/file-explorer/backend.rs"] mod file_explorer;
 #[path = "../modules/agents-chat/deletion.rs"] mod agent_deletion;
 #[path = "../modules/agent-skills/catalog.rs"] mod skill_catalog;
 #[path = "../modules/agent-skills/store.rs"] mod skill_store;
@@ -483,6 +486,38 @@ async fn check_references_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Js
     let result = tokio::task::spawn_blocking(move || chat_refs::department_roots(&id).map(|roots| body.refs.iter().map(|r| chat_refs::resolve(&roots,r)).collect::<Vec<_>>())).await.map_err(|_| disk())?;
     result.map(Json).map_err(refs_failure)
 }
+/// File explorer sidebar (read-only tree of the department's folders). Errors carry an `explorer.*` code.
+fn explorer_failure(code:&'static str) -> Failure {
+    failure(match code { "explorer.departmentNotFound"|"explorer.notFound" => StatusCode::NOT_FOUND, "explorer.outside"|"explorer.sensitive" => StatusCode::FORBIDDEN, "explorer.openFailed" => StatusCode::INTERNAL_SERVER_ERROR, _ => StatusCode::BAD_REQUEST }, code)
+}
+fn explorer_roots(id:&str) -> Result<Vec<chat_refs::Root>,&'static str> { chat_refs::department_roots(id).map_err(|_| "explorer.departmentNotFound") }
+#[derive(Deserialize)]
+struct ExplorerQuery { #[serde(default)] path:String }
+async fn explorer_list_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<ExplorerQuery>) -> Api<Json<file_explorer::Listing>> {
+    if query.path.chars().count()>chat_refs::MAX_REF_CHARS { return Err(explorer_failure("explorer.notFound")); }
+    tokio::task::spawn_blocking(move || explorer_roots(&id).and_then(|roots| file_explorer::list(&roots,&query.path))).await.map_err(|_| disk())?.map(Json).map_err(explorer_failure)
+}
+async fn explorer_preview_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<ExplorerQuery>) -> Api<Json<file_explorer::Preview>> {
+    if query.path.chars().count()>chat_refs::MAX_REF_CHARS { return Err(explorer_failure("explorer.notFound")); }
+    tokio::task::spawn_blocking(move || explorer_roots(&id).and_then(|roots| file_explorer::preview(&roots,&query.path))).await.map_err(|_| disk())?.map(Json).map_err(explorer_failure)
+}
+#[derive(Deserialize)]
+struct ExplorerOpen { #[serde(default)] path:String, target:file_explorer::Target }
+async fn explorer_open_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<ExplorerOpen>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    if body.path.chars().count()>chat_refs::MAX_REF_CHARS { return Err(explorer_failure("explorer.notFound")); }
+    tokio::task::spawn_blocking(move || explorer_roots(&id).and_then(|roots| file_explorer::open(&roots,&body.path,body.target))).await.map_err(|_| disk())?.map(|_| Json(json!({"opened":true}))).map_err(explorer_failure)
+}
+#[derive(Deserialize)]
+struct ExplorerDelete { path:String }
+/// Deleting from the sidebar always moves to the app's trash and is logged; codes are `explorer.*` or `files.*`.
+async fn explorer_delete_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<ExplorerDelete>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    if body.path.chars().count()>chat_refs::MAX_REF_CHARS { return Err(explorer_failure("explorer.notFound")); }
+    let result = tokio::task::spawn_blocking(move || explorer_roots(&id).map_err(str::to_owned).and_then(|roots| file_explorer::delete(&roots,&id,&body.path))).await.map_err(|_| disk())?;
+    result.map(|entry| Json(json!({"deleted":true,"entryId":entry}))).map_err(|code| failure(match code.as_str() { "files.notFound"|"explorer.notFound"|"explorer.departmentNotFound" => StatusCode::NOT_FOUND, "files.outside"|"files.link"|"files.protected"|"files.rootLocked"|"explorer.outside" => StatusCode::FORBIDDEN, _ => StatusCode::INTERNAL_SERVER_ERROR }, code))
+}
+async fn explorer_editors_api() -> Api<Json<Vec<file_explorer::EditorInfo>>> { tokio::task::spawn_blocking(file_explorer::editors).await.map(Json).map_err(|_| disk()) }
 /// Approvals the agents of a department are waiting for (file tools, phase C.1).
 async fn file_approvals_api(UrlPath(id): UrlPath<String>) -> Json<Vec<file_gate::ApprovalView>> { Json(file_gate::pending(&id)) }
 #[derive(Deserialize)]
@@ -578,6 +613,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/folders/{folder}", delete(remove_department_folder_api))
         .route("/api/departments/{id}/references", get(department_references_api))
         .route("/api/departments/{id}/references/check", post(check_references_api))
+        .route("/api/departments/{id}/explorer", get(explorer_list_api))
+        .route("/api/departments/{id}/explorer/preview", get(explorer_preview_api))
+        .route("/api/departments/{id}/explorer/open", post(explorer_open_api))
+        .route("/api/departments/{id}/explorer/delete", post(explorer_delete_api))
+        .route("/api/explorer/editors", get(explorer_editors_api))
         .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
         .route("/api/departments/{id}/flow", get(flow_state_api))
         .route("/api/flow/{action}", post(flow_action_api))
@@ -648,6 +688,14 @@ mod tests {
     async fn chat_simulation_and_validation_do_not_run_agents() {
         let app = make_app();
         let turn = || ChatTurn { role: "user".into(), text: "Hola".into() };
+        // Enabled lobby agents named after their provider stand in for the app database (no department: no flow or folders).
+        fn find(id: &str) -> io::Result<chat_storage::DepartmentAgent> {
+            match id {
+                "codex" | "claude" => Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: id.into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false }),
+                _ => Err(io::Error::other("Agent not found")),
+            }
+        }
+        async fn direct_chat(app: &App, body: ChatRequest) -> Api<ChatReply> { direct_chat_with(app, body, find).await }
         let reply = direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.unwrap();
         assert!(reply.text.contains("Simulación"));
         assert_eq!(reply.usage.unwrap().input_tokens, Some(0));
