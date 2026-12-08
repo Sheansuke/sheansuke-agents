@@ -92,6 +92,10 @@ mod engine {
     pub async fn app_mcp(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { app_mcp::action(&action,body).await }
     /// Codex provider: the app's own Codex login, same actions as POST /api/codex-login/{action}.
     pub async fn codex_login(action:String) -> Result<serde_json::Value,String> { codex_home::action(&action).await }
+    pub fn save_chat_attachment(id:&str,upload:&str,name:&str,index:u64,last:bool,bytes:&[u8]) -> Result<serde_json::Value,String> { serde_json::to_value(chat_attachments::save_chunk(id,upload,name,index,last,bytes)?).map_err(|e|e.to_string()) }
+    pub fn cancel_chat_attachment(upload:&str) { chat_attachments::cancel(upload) }
+    pub fn document_reader() -> bool { doc_text::child_main() }
+    pub async fn agy_login(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { agy_login::action(&action,&body).await }
     /// Ordered flows (phase D.1): same actions as POST /api/flow/{action} (state, setOrder, start, stop, retry, skip, openReference).
     pub async fn agent_flow(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { flow_action(&action,body).await.map_err(|(_,m)|m) }
     pub fn file_approvals(department_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(file_gate::pending(&department_id)).map_err(|e|e.to_string()) }
@@ -242,6 +246,31 @@ async fn check_department_references(department_id:String,refs:Vec<String>) -> R
 async fn app_mcp(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { engine::app_mcp(action,body).await }
 #[tauri::command]
 async fn codex_login(action:String) -> Result<serde_json::Value,String> { engine::codex_login(action).await }
+/// One chunk of a file travels as the raw request body; the department, the upload, the URL-encoded name, the chunk number
+/// and whether it is the last come in headers.
+#[tauri::command]
+async fn save_chat_attachment(request:tauri::ipc::Request<'_>) -> Result<serde_json::Value,String> {
+    let tauri::ipc::InvokeBody::Raw(bytes)=request.body() else { return Err("attachment.invalid".into()) };
+    let header=|name:&str| request.headers().get(name).and_then(|v|v.to_str().ok()).map(str::to_owned);
+    let (Some(id),Some(upload),Some(name),Some(index))=(header("department-id"),header("upload-id"),header("file-name"),header("chunk-index").and_then(|v|v.parse::<u64>().ok())) else { return Err("attachment.invalid".into()) };
+    let last=header("last-chunk").as_deref()==Some("1");
+    let name=percent_decode(&name);
+    let bytes=bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || engine::save_chat_attachment(&id,&upload,&name,index,last,&bytes)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+fn cancel_chat_attachment(upload:String) { engine::cancel_chat_attachment(&upload) }
+/// Decodes the %XX sequences of a header value (UTF-8); anything malformed stays as it is.
+fn percent_decode(text:&str) -> String {
+    let bytes=text.as_bytes();let mut out=Vec::with_capacity(bytes.len());let mut i=0;
+    while i<bytes.len() {
+        if bytes[i]==b'%' && i+2<bytes.len() { if let Ok(v)=u8::from_str_radix(&text[i+1..i+3],16) { out.push(v);i+=3;continue; } }
+        out.push(bytes[i]);i+=1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+#[tauri::command]
+async fn agy_login(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { engine::agy_login(action,body).await }
 #[tauri::command]
 fn file_approvals(department_id:String) -> Result<serde_json::Value,String> { engine::file_approvals(department_id) }
 #[tauri::command]
@@ -327,6 +356,8 @@ fn uuid_like() -> String { format!("{:x}{:x}", std::time::SystemTime::now().dura
 #[tauri::command]
 fn agent_output(after:u64,department_id:Option<String>) -> Result<serde_json::Value,String> { engine::agent_output(after,department_id) }
 fn main() {
+    // Started again only to read one document safely (see doc_text): do that and nothing else.
+    if engine::document_reader() { return; }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -341,7 +372,7 @@ fn main() {
             app.manage(engine::Desktop::new(root)?);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![chat_steer, chat_stop, agent_deletion, app_mcp, codex_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
+        .invoke_handler(tauri::generate_handler![save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
         .run(|_, event| { if let tauri::RunEvent::Exit = event { engine::terminal_close_all(); } });

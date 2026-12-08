@@ -29,8 +29,8 @@ nativas instaladas. Los instaladores de escritorio quedan en
 
 Para distribuir la versión web, comprime la carpeta generada completa. En el
 equipo de destino, descomprímela en una ubicación donde se pueda escribir y
-ejecuta `iniciar.sh` (macOS/Linux) o `iniciar.bat` (Windows); abre
-http://127.0.0.1:4380. La carpeta contiene datos de ejecución locales.
+ejecuta `iniciar.sh` (macOS/Linux) o `iniciar.bat` (Windows); el navegador
+se abre solo con un enlace que lleva un código nuevo en cada inicio. La carpeta contiene datos de ejecución locales.
 El modo real requiere los clientes oficiales instalados y autenticados.
 La compatibilidad de los paquetes debe verificarse en cada sistema de destino.
 
@@ -130,7 +130,7 @@ npm run build
 cargo run
 ```
 
-Abre http://127.0.0.1:4380. Primero prueba el modo simulado. El modo real
+Se abre solo en el navegador con un enlace que lleva un código nuevo en cada inicio (`http://127.0.0.1:4380/?token=…`); si no se abre, copia ese enlace de la ventana de comandos. Una pestaña de una ejecución anterior avisa de que hay que usar el enlace nuevo. Con `SHEANSUKE_NO_BROWSER=1` no se abre el navegador. Primero prueba el modo simulado. El modo real
 usa los clientes locales ya autenticados de Codex y Claude Code; cuenta
 contra los cupos de sus planes. No almacena tokens y elimina las variables
 de API de los procesos hijos. La demo usa el modelo predeterminado de cada

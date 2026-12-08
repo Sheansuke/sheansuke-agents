@@ -3,7 +3,8 @@ param([switch] $Live)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $url = 'http://127.0.0.1:4380'
-$headers = @{'X-Sheansuke-UI'='v1'}
+# The local web server needs its run's token: start it with SHEANSUKE_WEB_TOKEN set (16+ letters, digits, - or _) and the same variable here.
+$headers = @{'X-Sheansuke-UI'=$env:SHEANSUKE_WEB_TOKEN}
 $exe = Join-Path $root 'target\debug\sheansuke-agents.exe'
 
 function Start-Engine {

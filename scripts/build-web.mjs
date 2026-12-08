@@ -18,8 +18,8 @@ cpSync('dist', join(out, 'dist'), { recursive: true });
 if (!existsSync(join(out, 'demo'))) cpSync('demo', join(out, 'demo'), { recursive: true });
 cpSync('Cargo.toml', join(out, 'Cargo.toml'));
 if (process.platform === 'win32') {
-  writeFileSync(join(out, 'iniciar.bat'), '@echo off\r\ncd /d "%~dp0"\r\necho Abre http://127.0.0.1:4380\r\nsheansuke-agents.exe\r\npause\r\n');
+  writeFileSync(join(out, 'iniciar.bat'), '@echo off\r\ncd /d "%~dp0"\r\necho Se abre en el navegador. Si no, usa el enlace con codigo que aparece abajo.\r\nsheansuke-agents.exe\r\npause\r\n');
 } else {
-  writeFileSync(join(out, 'iniciar.sh'), '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\necho "Abre http://127.0.0.1:4380"\nexec ./sheansuke-agents\n', { mode: 0o755 });
+  writeFileSync(join(out, 'iniciar.sh'), '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\necho "Se abre en el navegador. Si no, usa el enlace con codigo que aparece abajo."\nexec ./sheansuke-agents\n', { mode: 0o755 });
 }
 console.log(`Distribución web creada en ${out}`);

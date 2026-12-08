@@ -37,15 +37,19 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
 #[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
 #[path = "../modules/orchestration/exec_path.rs"] mod exec_path;
+#[path = "../modules/orchestration/agy_login.rs"] mod agy_login;
 #[path = "../modules/agents-chat/codex_sessions.rs"] mod codex_sessions;
 #[path = "../modules/agents-chat/backend.rs"] mod agents_chat;
 #[path = "../modules/agents-chat/steering.rs"] mod chat_steering;
+#[path = "../modules/agents-chat/agy_acp.rs"] mod agy_acp;
 #[path = "../modules/agents-chat/codex_server.rs"] mod codex_server;
 #[path = "../modules/agents-chat/storage.rs"] mod chat_storage;
+#[path = "../modules/agents-chat/doc_text.rs"] mod doc_text;
 #[path = "../modules/agents-chat/references.rs"] mod chat_refs;
 #[path = "../modules/file-explorer/backend.rs"] mod file_explorer;
 #[path = "../modules/agents-chat/deletion.rs"] mod agent_deletion;
 #[path = "../modules/agents-chat/chat_trash.rs"] mod chat_trash;
+#[path = "../modules/agents-chat/attachments.rs"] mod chat_attachments;
 #[path = "../modules/agent-skills/catalog.rs"] mod skill_catalog;
 #[path = "../modules/agent-skills/store.rs"] mod skill_store;
 #[path = "../modules/agent-skills/import.rs"] mod skill_import;
@@ -177,6 +181,26 @@ fn new_file(p: &Path, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)?;
     f.sync_all()
 }
+/// The secret of this run of the local web server: random at every start (or `SHEANSUKE_WEB_TOKEN`, at least 16 characters,
+/// for scripts). The link the program prints and opens carries it (`/?token=…`); the page keeps it for its tab and sends it
+/// in `X-Sheansuke-UI` with every request, so another program on the computer that does not have the link cannot use the API.
+static WEB_TOKEN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    match std::env::var("SHEANSUKE_WEB_TOKEN") {
+        Ok(fixed) if fixed.len() >= 16 && fixed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => fixed,
+        _ => format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+    }
+});
+fn same_secret(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 }
+/// Whether a request to /api/… carries the run's token: in the `X-Sheansuke-UI` header, or (event streams cannot set headers)
+/// in `?token=` for /api/runs/…/events. The terminal WebSocket (also unable to set headers) has its own token, which only a
+/// request with the header can obtain.
+fn api_allowed(path: &str, query: Option<&str>, headers: &HeaderMap, token: &str) -> bool {
+    if path.starts_with("/api/terminals/") && path.ends_with("/socket") { return true; }
+    if path.starts_with("/api/runs/") && path.ends_with("/events") {
+        return query.into_iter().flat_map(|q| q.split('&')).filter_map(|pair| pair.strip_prefix("token=")).any(|value| same_secret(value, token));
+    }
+    headers.get("x-sheansuke-ui").and_then(|x| x.to_str().ok()).is_some_and(|value| same_secret(value, token))
+}
 async fn loopback(req: axum::extract::Request, next: Next) -> Response {
     let h = req.headers();
     if h.get("host").and_then(|x| x.to_str().ok()) != Some(HOST)
@@ -187,10 +211,25 @@ async fn loopback(req: axum::extract::Request, next: Next) -> Response {
     {
         return (StatusCode::FORBIDDEN, "Solo se permite la interfaz local.").into_response();
     }
+    let path = req.uri().path();
+    if path.starts_with("/api/") && !api_allowed(path, req.uri().query(), h, &WEB_TOKEN) {
+        return (StatusCode::UNAUTHORIZED, "web.token").into_response();
+    }
     next.run(req).await
 }
+/// Opens the link in the user's browser (best effort: the link is also printed).
+fn open_in_browser(url: &str) {
+    if std::env::var_os("SHEANSUKE_NO_BROWSER").is_some() { return; }
+    #[cfg(windows)]
+    let result = { use std::os::windows::process::CommandExt; std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn() };
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = result;
+}
 fn ui_write(headers: &HeaderMap) -> Api<()> {
-    if headers.get("x-sheansuke-ui").and_then(|x| x.to_str().ok()) == Some("v1") {
+    if headers.get("x-sheansuke-ui").and_then(|x| x.to_str().ok()).is_some_and(|value| same_secret(value, &WEB_TOKEN)) {
         Ok(())
     } else {
         Err(failure(
@@ -578,6 +617,26 @@ async fn codex_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap) -
     ui_write(&headers)?;
     codex_home::action(&action).await.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, &code))
 }
+/// A file attached to a chat message, copied in chunks (see chat_attachments): each request carries one chunk as its raw body;
+/// the name (URL-encoded), the chunk number and whether it is the last come in the query.
+#[derive(Deserialize)]
+struct AttachmentQuery { name:String, index:u64, #[serde(default)] last:bool }
+async fn chat_attachment_api(UrlPath((id,upload)):UrlPath<(String,String)>, axum::extract::Query(query):axum::extract::Query<AttachmentQuery>, headers:HeaderMap, body:axum::body::Bytes) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    let saved = tokio::task::spawn_blocking(move || chat_attachments::save_chunk(&id,&upload,&query.name,query.index,query.last,&body)).await.map_err(|_| disk())?;
+    saved.map(|s| Json(json!(s))).map_err(|code| failure(StatusCode::BAD_REQUEST, code))
+}
+/// Stops a copy: its partial file is deleted.
+async fn chat_attachment_cancel_api(UrlPath(upload):UrlPath<String>, headers:HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    chat_attachments::cancel(&upload);
+    Ok(Json(json!({"cancelled": true})))
+}
+/// Antigravity sign-in (see agy_login): POST /api/agy-login/{action} with {"code": "..."} for "code".
+async fn agy_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    agy_login::action(&action, &body).await.map(Json).map_err(|message| failure(StatusCode::BAD_REQUEST, &message))
+}
 async fn mcp_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
     app_mcp::action(&action, body).await.map(Json).map_err(|code| failure(if code == "mcp.notFound" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, code))
@@ -607,6 +666,8 @@ async fn chat_api(State(app): State<Shared>, headers: HeaderMap, Json(body): Jso
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Started again only to read one document safely (see doc_text): do that and nothing else.
+    if doc_text::child_main() { return Ok(()); }
     let root = std::env::current_dir()?;
     if !root.join("Cargo.toml").is_file()
         || !root.join("demo").join("brief.md").is_file()
@@ -628,6 +689,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/chat", post(chat_api))
         .route("/api/chat/steer", post(chat_steer_api))
         .route("/api/chat/stop", post(chat_stop_api))
+        .route("/api/departments/{id}/chat-attachments/{upload}", post(chat_attachment_api).layer(axum::extract::DefaultBodyLimit::max(chat_attachments::MAX_CHUNK_BYTES + 1)))
+        .route("/api/chat-attachments/{upload}/cancel", post(chat_attachment_cancel_api))
         .route("/api/agents", get(list_agents_api).post(add_agent_api))
         .route("/api/providers", get(list_providers_api).put(update_provider_api))
         .route("/api/agents/{id}", axum::routing::put(update_agent_api).delete(delete_agent_api))
@@ -675,6 +738,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/mcp", get(mcp_overview_api))
         .route("/api/mcp/{action}", post(mcp_action_api))
         .route("/api/codex-login/{action}", post(codex_login_api))
+        .route("/api/agy-login/{action}", post(agy_login_api))
         .route("/api/chat/history", get(history_api).post(save_message_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
         .route("/api/chat/conversations/{id}", axum::routing::put(rename_conversation_api).delete(delete_conversation_api))
@@ -694,7 +758,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(middleware::from_fn(loopback))
         .with_state(app);
     let listener = tokio::net::TcpListener::bind(HOST).await?;
-    println!("Sheansuke Agents | http://{HOST}");
+    let link = format!("http://{HOST}/?token={}", *WEB_TOKEN);
+    println!("Sheansuke Agents | {link}");
+    println!("Se abre en el navegador. Si no, copia el enlace completo (lleva un código que cambia en cada inicio).");
+    open_in_browser(&link);
     axum::serve(listener, router)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -709,6 +776,49 @@ async fn runs_api(state: State<Shared>) -> Json<Vec<Run>> {
 
 #[cfg(test)]
 mod tests {
+    /// The real middleware on a real socket: what a browser tab, another program and a page of another site each get.
+    #[tokio::test]
+    async fn the_local_server_answers_only_to_its_own_page_with_the_run_token() {
+        let router = Router::new().route("/api/ping", get(|| async { "pong" })).route("/", get(|| async { "page" })).layer(middleware::from_fn(loopback));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::new();
+        let get = |path: &str, host: &str| client.get(format!("http://{address}{path}")).header("Host", host.to_owned());
+        let status = |response: Result<reqwest::Response, reqwest::Error>| response.unwrap().status().as_u16();
+        let token = WEB_TOKEN.clone();
+        assert_eq!(status(get("/", HOST).send().await), 200, "the page itself loads without the token");
+        assert_eq!(status(get("/api/ping", HOST).send().await), 401, "another program without the link");
+        assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", "v1").send().await), 401, "the old fixed header no longer works");
+        assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", token.clone()).send().await), 200, "the page with the token");
+        assert_eq!(status(get("/api/ping", "evil.example:4380").header("X-Sheansuke-UI", token.clone()).send().await), 403, "DNS rebinding: wrong Host, even with the token");
+        assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", token.clone()).header("Origin", "http://evil.example").send().await), 403, "a page of another site");
+        assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", token.clone()).header("Sec-Fetch-Site", "cross-site").send().await), 403);
+    }
+
+    fn headers_with(token: Option<&str>) -> HeaderMap { let mut h = HeaderMap::new(); if let Some(t) = token { h.insert("x-sheansuke-ui", t.parse().unwrap()); } h }
+
+    #[test]
+    fn the_api_needs_the_runs_token_and_only_the_documented_exceptions_do_not() {
+        let token = "a".repeat(64);
+        let good = headers_with(Some(&token));
+        for path in ["/api/chat", "/api/chat/history", "/api/terminals", "/api/terminals/token", "/api/departments/x/explorer", "/api/mcp/save"] {
+            assert!(api_allowed(path, None, &good, &token), "{path} with the token");
+            assert!(!api_allowed(path, None, &headers_with(None), &token), "{path} without it");
+            assert!(!api_allowed(path, None, &headers_with(Some("v1")), &token), "{path} with the old fixed header");
+            assert!(!api_allowed(path, None, &headers_with(Some(&"b".repeat(64))), &token), "{path} with a wrong token");
+        }
+        // Event streams cannot set headers: the token goes in the query, and only there.
+        assert!(api_allowed("/api/runs/r1/events", Some(&format!("token={token}")), &headers_with(None), &token));
+        assert!(!api_allowed("/api/runs/r1/events", None, &good, &token), "events want the query token");
+        assert!(!api_allowed("/api/runs/r1/events", Some("token=nope"), &headers_with(None), &token));
+        assert!(!api_allowed("/api/runs", Some(&format!("token={token}")), &headers_with(None), &token), "the query token only opens event streams");
+        // The terminal socket has its own token (checked in the handler).
+        assert!(api_allowed("/api/terminals/t1/socket", Some("token=x"), &headers_with(None), &token));
+        assert!(same_secret("abc", "abc") && !same_secret("abc", "abd") && !same_secret("abc", "ab"));
+        assert!(WEB_TOKEN.len() >= 16);
+    }
+
     use super::*;
     fn make_app() -> App {
         let root = std::env::temp_dir().join(format!("sheansuke-test-{}", Uuid::new_v4()));
