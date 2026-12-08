@@ -8,6 +8,7 @@ import {AgentsManager,type AgentsManagerProps} from "./AgentsManager";
 import {CodexPersonalConfig} from "./CodexPersonalConfig";
 import {ProviderExecutable} from "./ProviderExecutable";
 import {ReportBugButton,helpTitle} from "./ReportBug";
+import {AboutLegal} from "./AboutLegal";
 import {AntigravityAccount} from "./AntigravityAccount";
 import {ComingSoonProviders} from "./ComingSoonProviders";
 import type {ProviderSettings} from "../../../web/transport";
@@ -60,6 +61,7 @@ export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetric
         <div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" type="checkbox" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div>
         <NotificationSettings language={language}/>
         <section className="settings-help" aria-label={helpTitle(language)}><h3>{helpTitle(language)}</h3><ReportBugButton language={language}/></section>
+        <AboutLegal language={language}/>
       </div>:section==="providers"?<div className="settings-section"><h2>{language==="es"?"Proveedores":"Providers"}</h2>
         <div className="provider-list">{providers.map(p=><div key={p.id} className="provider-card">
           <details className="provider-details"><summary className="provider-summary">

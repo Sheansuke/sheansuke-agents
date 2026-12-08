@@ -639,6 +639,8 @@ async fn chat_attachment_cancel_api(UrlPath(upload):UrlPath<String>, headers:Hea
 }
 /// "Report a bug": the address of the public form and the diagnostics block to paste into it (see diagnostics).
 async fn bug_report_api() -> Json<Value> { Json(diagnostics::report("web").await) }
+/// "About and legal": version, license line and the addresses of the license, terms and FAQ.
+async fn about_api() -> Json<Value> { Json(diagnostics::about()) }
 /// Antigravity sign-in (see agy_login): POST /api/agy-login/{action} with {"code": "..."} for "code".
 async fn agy_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
@@ -747,6 +749,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/codex-login/{action}", post(codex_login_api))
         .route("/api/agy-login/{action}", post(agy_login_api))
         .route("/api/bug-report", get(bug_report_api))
+        .route("/api/about", get(about_api))
         .route("/api/chat/history", get(history_api).post(save_message_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
         .route("/api/chat/conversations/{id}", axum::routing::put(rename_conversation_api).delete(delete_conversation_api))

@@ -1898,3 +1898,6 @@ a.button{display:inline-block;text-decoration:none}
 .settings-nav-footer { margin-top: auto; padding-top: 12px; }
 .settings-nav-footer .bug-report.is-compact .bug-note { font-size: .74rem; }
 .settings-help { margin-top: 18px; }
+.settings-about { margin-top: 18px; display: grid; gap: 6px; }
+.settings-about ul { margin: 0; padding-left: 18px; }
+.about-draft { margin: 0; font-size: .78rem; color: var(--muted, #6b7785); max-width: 60ch; }

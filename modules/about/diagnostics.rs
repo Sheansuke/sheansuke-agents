@@ -8,6 +8,18 @@ use super::*;
 
 /// The public form (a Notion form). One place for the address: the pages ask the engine for it.
 pub(super) const BUG_REPORT_URL: &str = "https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6";
+/// The project's public repository, where the license, terms and FAQ are read.
+const REPOSITORY_URL: &str = "https://github.com/Sheansuke/sheansuke-agents";
+/// The legal pages by the name the page may ask for; anything else is refused. Fixed addresses only.
+pub(super) fn legal_link(name: &str) -> Option<String> {
+    let path = match name { "license" => "LICENSE", "notice" => "NOTICE", "terms" => "docs/TERMS.md", "faq" => "docs/FAQ.md", _ => return None };
+    Some(format!("{REPOSITORY_URL}/blob/main/{path}"))
+}
+/// "About and legal" for Settings: version, license line and the links.
+pub(super) fn about() -> Value {
+    let links: serde_json::Map<String, Value> = ["license", "terms", "faq"].iter().filter_map(|n| legal_link(n).map(|u| ((*n).to_owned(), json!(u)))).collect();
+    json!({"version": env!("CARGO_PKG_VERSION"), "license": "Apache 2.0", "copyright": "Copyright 2026 Sheansuke", "links": links})
+}
 /// How many of the latest error entries go into the block, and how long each may be.
 const MAX_ERRORS: usize = 8;
 const MAX_ERROR_CHARS: usize = 200;
@@ -129,6 +141,18 @@ mod tests {
         assert!(line.contains(r"~\Documents\work\a.txt") && line.contains("<user>") && line.contains("/mcp/<redacted>/s/files"), "{line}");
         assert_eq!(redact_with("plain short words only", (None, None)), "plain short words only");
         assert_eq!(redact_with("C:/Users/Maria Lopez/x", (Some(r"C:\Users\Maria Lopez".to_owned()), None)), "~/x", "forward-slash form of the home folder");
+    }
+
+    #[test]
+    fn only_the_named_legal_pages_have_an_address() {
+        assert_eq!(legal_link("license").as_deref(), Some("https://github.com/Sheansuke/sheansuke-agents/blob/main/LICENSE"));
+        assert_eq!(legal_link("terms").as_deref(), Some("https://github.com/Sheansuke/sheansuke-agents/blob/main/docs/TERMS.md"));
+        assert!(legal_link("faq").is_some() && legal_link("notice").is_some());
+        for other in ["", "http://evil.example", "../x", "License", "bug"] { assert_eq!(legal_link(other), None, "{other}"); }
+        let about = about();
+        assert_eq!(about["license"], "Apache 2.0");
+        assert_eq!(about["links"].as_object().map(|l| l.len()), Some(3));
+        assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
