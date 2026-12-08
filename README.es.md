@@ -11,7 +11,8 @@
 <p>
 <img src="https://img.shields.io/badge/estado-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Estado: MVP">
 <img src="https://img.shields.io/badge/Windows-verificado-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="Windows: verificado">
-<img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-sin%20verificar-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="macOS y Linux: sin verificar">
+<img src="https://img.shields.io/badge/macOS-verificado-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="macOS: verificado">
+<img src="https://img.shields.io/badge/Linux-sin%20verificar-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="Linux: sin verificar">
 <img src="https://img.shields.io/badge/Rust%20%C2%B7%20Tauri%20%C2%B7%20React-4C6FB8?style=for-the-badge&labelColor=1B2A2E" alt="Rust, Tauri, React">
 <a href="LICENSE"><img src="https://img.shields.io/badge/Apache--2.0-D3C0F5?style=for-the-badge&labelColor=1B2A2E" alt="Licencia: Apache 2.0"></a>
 </p>
@@ -113,7 +114,7 @@ Ve a la página de [**Releases**](https://github.com/Sheansuke/sheansuke-agents/
 | Sistema | Archivo | Estado |
 | --- | --- | --- |
 | Windows 10/11 (64 bits) | `Sheansuke-Agents_<versión>_x64-setup.exe` | **Verificado** |
-| macOS | `.dmg` | Próximamente; aún sin compilar ni verificar |
+| macOS | `.dmg` | **Verificado** (sin firmar ni notarizar) |
 | Linux | `.AppImage` / `.deb` | Próximamente; aún sin compilar ni verificar |
 
 Cada versión incluye la suma SHA-256 de los archivos para que verifiques tu descarga.
@@ -124,6 +125,10 @@ Cada versión incluye la suma SHA-256 de los archivos para que verifiques tu des
    **Más información › Ejecutar de todas formas**, solo si lo descargaste de la página de Releases de este repositorio.
 2. Windows necesita el **WebView2 Runtime** (incluido en Windows 11).
 3. Abre **Sheansuke Agents** y sigue los [Primeros pasos](#primeros-pasos).
+
+**macOS:** la app **no está firmada ni notarizada**, así que Gatekeeper puede avisar de que no se puede verificar. Abre el `.dmg`, arrastra la
+app a Aplicaciones, haz clic derecho sobre ella y elige **Abrir** (o permítela en Ajustes del Sistema › Privacidad y seguridad), solo si la
+descargaste de la página de Releases de este repositorio.
 
 
 ## Primeros pasos

@@ -11,7 +11,8 @@
 <p>
 <img src="https://img.shields.io/badge/status-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Status: MVP">
 <img src="https://img.shields.io/badge/Windows-verified-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="Windows: verified">
-<img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-unverified-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="macOS and Linux: unverified">
+<img src="https://img.shields.io/badge/macOS-verified-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="macOS: verified">
+<img src="https://img.shields.io/badge/Linux-unverified-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="Linux: unverified">
 <img src="https://img.shields.io/badge/Rust%20%C2%B7%20Tauri%20%C2%B7%20React-4C6FB8?style=for-the-badge&labelColor=1B2A2E" alt="Rust, Tauri, React">
 <a href="LICENSE"><img src="https://img.shields.io/badge/Apache--2.0-D3C0F5?style=for-the-badge&labelColor=1B2A2E" alt="License: Apache 2.0"></a>
 </p>
@@ -113,7 +114,7 @@ Go to this repository's [**Releases**](https://github.com/Sheansuke/sheansuke-ag
 | System | File | Status |
 | --- | --- | --- |
 | Windows 10/11 (64-bit) | `Sheansuke-Agents_<version>_x64-setup.exe` | **Verified** |
-| macOS | `.dmg` | Coming; not built or verified yet |
+| macOS | `.dmg` | **Verified** (not signed or notarized) |
 | Linux | `.AppImage` / `.deb` | Coming; not built or verified yet |
 
 Each release lists a SHA-256 checksum for the files so you can verify your download.
@@ -124,6 +125,10 @@ Each release lists a SHA-256 checksum for the files so you can verify your downl
    **More info › Run anyway**, only if you downloaded it from this repository's Releases page.
 2. Windows needs the **WebView2 Runtime** (included in Windows 11).
 3. Open **Sheansuke Agents** and follow [First steps](#first-steps).
+
+**macOS:** the app is **not signed or notarized**, so Gatekeeper may say it cannot be verified. Open the `.dmg`, drag the app to
+Applications, then right-click it and choose **Open** (or allow it under System Settings › Privacy & Security), only if you downloaded it
+from this repository's Releases page.
 
 
 ## First steps
