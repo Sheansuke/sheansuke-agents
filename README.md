@@ -6,7 +6,7 @@
 
 <h1>Sheansuke Agents</h1>
 
-<p><strong>A pixel-art office where your own Claude, Codex and Antigravity subscriptions work as a team.</strong></p>
+<p><strong>Your team of AI agents, organized your way.</strong></p>
 
 <p>
 <img src="https://img.shields.io/badge/status-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Status: MVP">
@@ -29,9 +29,9 @@
 <br/>
 
 <p>
-One AI agent in one chat window is easy. A team of them, each with its own role, working on your real
-folders, handing work to each other, and asking you before they touch anything important, is not.
-<strong>Sheansuke Agents is the office for that team</strong>, and it runs on the subscriptions you already pay for.
+Create agents with their own roles, instructions and skills. Organize them into departments, choose who takes part and
+coordinate their work from a visual office. Talk to an agent directly or describe your goal to the coordinator
+and review its proposed plan. <strong>Your team, your projects, your way of working.</strong>
 </p>
 
 </div>
@@ -41,6 +41,19 @@ folders, handing work to each other, and asking you before they touch anything i
 > SmartScreen will warn you (see [Install](#install)). **Keep backups of the folders you give to agents.**
 
 ---
+
+## A flexible team for every task
+
+- **Coordinate by talking.** Describe your goal to the coordinator, review and adjust its proposed plan, and approve it to start the flow.
+- **Choose who takes part.** Activate only the agents you need and organize their work in a chain, in stages or in parallel. The visual office shows their turns and activity.
+- **Define your agents and reuse them.** Give each agent its own instructions and skills; move it between departments or create an independent copy to adapt to another project.
+- **Work with your project's context.** Each department brings together its team, conversations and folders. Talk to an agent privately or mention it in the general chat.
+- **Use your own accounts.** The app runs compatible provider clients on your computer using your existing sessions.
+- **Stay in control of your files.** The app requests approval for operations outside allowed folders and certain sensitive access; it provides a trash and recovery of previous versions, as described in [Features](#features).
+
+For example: with four agents in a department, activate only the architect and reviewer. Describe the goal to the
+coordinator, review its proposal and see how the work is organized. When you need that role in another project,
+move the agent or duplicate it and adapt the copy.
 
 ## Your own subscriptions
 
@@ -58,7 +71,8 @@ they will not. The app never asks for API keys and removes API-key variables fro
 
 A **department** is a workspace with its own folder (`resources/`, `outputs/`, skills), its own agents, chats and
 history. Assign extra folders of your real projects to a department: agents work there without copying anything.
-Agents you have not placed yet wait in the lobby, and can be moved or duplicated between departments.
+Agents you have not placed yet wait in the lobby, and can be moved or duplicated between departments. Copies are
+independent, so you can adapt them without changing the original agent.
 
 ### Agents with roles
 

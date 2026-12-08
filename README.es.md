@@ -6,7 +6,7 @@
 
 <h1>Sheansuke Agents</h1>
 
-<p><strong>Una oficina en pixel art donde tus propias suscripciones de Claude, Codex y Antigravity trabajan como un equipo.</strong></p>
+<p><strong>Tu equipo de agentes de IA, organizado a tu manera.</strong></p>
 
 <p>
 <img src="https://img.shields.io/badge/estado-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Estado: MVP">
@@ -29,9 +29,9 @@
 <br/>
 
 <p>
-Un agente de IA en una ventana de chat es fácil. Un equipo de ellos, cada uno con su rol, trabajando sobre tus
-carpetas reales, pasándose el trabajo y pidiéndote permiso antes de tocar algo importante, no lo es.
-<strong>Sheansuke Agents es la oficina para ese equipo</strong>, y funciona con las suscripciones que ya pagas.
+Crea agentes con roles, instrucciones y skills propias. Organízalos por departamentos, elige quién participa y
+coordina su trabajo desde una oficina visual. Habla directamente con un agente o describe tu objetivo al coordinador
+para que te proponga un plan. <strong>Tu equipo, tus proyectos, tu forma de trabajar.</strong>
 </p>
 
 </div>
@@ -41,6 +41,19 @@ carpetas reales, pasándose el trabajo y pidiéndote permiso antes de tocar algo
 > avisará (ver [Instalar](#instalar)). **Haz copias de seguridad de las carpetas que das a los agentes.**
 
 ---
+
+## Un equipo flexible para cada tarea
+
+- **Coordina hablando.** Describe tu objetivo al coordinador, revisa y ajusta el plan que propone y apruébalo para iniciar el flujo.
+- **Elige quién participa.** Activa solo los agentes que necesitas y organiza su trabajo en cadena, por etapas o en paralelo. La oficina visual muestra sus turnos y actividad.
+- **Define tus agentes y reutilízalos.** Asigna a cada uno instrucciones y skills propias; muévelo entre departamentos o crea una copia independiente que puedas adaptar a otro proyecto.
+- **Trabaja con el contexto de tu proyecto.** Cada departamento reúne su equipo, conversaciones y carpetas. Habla con un agente en privado o menciónalo en el chat general.
+- **Usa tus propias cuentas.** La aplicación ejecuta en tu computadora los clientes de proveedores compatibles con tus sesiones existentes.
+- **Mantén el control de tus archivos.** La app solicita aprobación para operaciones fuera de las carpetas permitidas y ciertos accesos sensibles; ofrece papelera y recuperación de versiones anteriores, como se detalla en [Funciones](#funciones).
+
+Por ejemplo: de cuatro agentes en un departamento, activa solo al arquitecto y al revisor. Describe el objetivo al
+coordinador, revisa su propuesta y observa cómo se organiza el trabajo. Cuando necesites ese rol en otro proyecto,
+mueve el agente o duplícalo y adapta la copia.
 
 ## Tus propias suscripciones
 
@@ -58,7 +71,8 @@ API de los programas que lanza. Ver las [preguntas frecuentes](docs/FAQ.es.md) y
 
 Un **departamento** es un espacio de trabajo con su propia carpeta (`resources/`, `outputs/`, skills), sus agentes, chats
 e historial. Asigna a un departamento carpetas extra de tus proyectos reales: los agentes trabajan ahí sin copiar nada.
-Los agentes que aún no has ubicado esperan en el lobby y se pueden mover o duplicar entre departamentos.
+Los agentes que aún no has ubicado esperan en el lobby y se pueden mover o duplicar entre departamentos. Las copias
+son independientes, por lo que puedes adaptarlas sin cambiar el agente original.
 
 ### Agentes con roles
 
