@@ -38,8 +38,9 @@ and review its proposed plan. <strong>Your team, your projects, your way of work
 </div>
 
 > **MVP in active development.** Things change and not everything has been verified outside the author's machine.
-> Windows is the only platform that has been tested. The Windows installer is **not code-signed**, so Windows
-> SmartScreen will warn you (see [Install](#install)). **Keep backups of the folders you give to agents.**
+> Windows and macOS have been tested; Linux remains unverified. The Windows installer is **not code-signed** and the
+> macOS app is **not signed or notarized**, so security warnings may appear (see [Install](#install)).
+> **Keep backups of the folders you give to agents.**
 
 ---
 

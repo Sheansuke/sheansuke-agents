@@ -38,8 +38,9 @@ para que te proponga un plan. <strong>Tu equipo, tus proyectos, tu forma de trab
 </div>
 
 > **MVP en desarrollo activo.** Las cosas cambian y no todo está verificado fuera del equipo del autor.
-> Windows es la única plataforma probada. El instalador de Windows **no está firmado**, así que Windows SmartScreen
-> avisará (ver [Instalar](#instalar)). **Haz copias de seguridad de las carpetas que das a los agentes.**
+> Windows y macOS han sido probados; Linux sigue sin verificar. El instalador de Windows **no está firmado** y la app
+> de macOS **no está firmada ni notarizada**, por lo que pueden aparecer avisos de seguridad (ver [Instalar](#instalar)).
+> **Haz copias de seguridad de las carpetas que das a los agentes.**
 
 ---
 
