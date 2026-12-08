@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {startWebSession} from "./session";
+import {ReportBugToggle} from "../modules/settings/ui/ReportBug";
 import {DEFAULT_DEPARTMENT,PROVIDERS,type DepartmentAgent,type DepartmentInfo,type Provider,type ModelChoice} from "./types";
 import * as transport from "./transport";
 import {messages as translations,departmentDisplayName} from "./i18n";
@@ -170,6 +171,7 @@ function App(){
   function bringToChat(ref:string){if(focus==="department")setFocus("split");const next=insertReference(chat.draft,chat.draft.length,ref);chat.setDraft(next.draft);chat.placeCaret(next.caret)}
   return <>
     <button ref={settingsToggle} className="sidebar-toggle" type="button" aria-label={t.settings} aria-haspopup="dialog" onClick={()=>openSettings()}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M10.59 4.74 10.89 2.26h2.22l.3 2.48 2.73 1.13 1.96-1.54 1.57 1.57-1.54 1.96 1.13 2.73 2.48.3v2.22l-2.48.3-1.13 2.73 1.54 1.96-1.57 1.57-1.96-1.54-2.73 1.13-.3 2.48h-2.22l-.3-2.48-2.73-1.13-1.96 1.54-1.57-1.57 1.54-1.96-1.13-2.73-2.48-.3v-2.22l2.48-.3 1.13-2.73-1.54-1.96 1.57-1.57 1.96 1.54z"/></svg></button>
+    <ReportBugToggle language={language}/>
     <ExplorerToggle language={language} open={explorerOpen} disabled={!activeDepartment} buttonRef={explorerToggle} onClick={()=>setExplorerOpen(o=>!o)}/>
     {activeDepartment&&<FileExplorer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={explorerOpen} onClose={()=>setExplorerOpen(false)} returnFocus={explorerToggle} onBringToChat={bringToChat}/>}
     <dialog ref={settingsDialog} className="settings-dialog" aria-label={t.settings} onClose={()=>settingsToggle.current?.focus()} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close()}}>

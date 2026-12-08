@@ -1884,3 +1884,17 @@ a.button{display:inline-block;text-decoration:none}
 .notify-diagnostic { display: grid; gap: 6px; justify-items: start; margin: 8px 0 12px; padding: 10px 12px; border: 1px solid var(--border, #d5dde3); border-radius: 10px; font-size: .85rem; }
 .notify-diagnostic ul, .notify-diagnostic ol { margin: 0; padding-left: 18px; }
 .notify-diagnostic details { max-width: 60ch; }
+
+/* Report a bug: round button under the explorer's, note beside it, and the Settings entries */
+.report-toggle { top: 144px; }
+@media (max-width: 680px) { .report-toggle { top: 122px; } }
+.report-toggle-note { position: absolute; z-index: 21; top: 144px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
+@media (max-width: 680px) { .report-toggle-note { top: 122px; left: 64px; } }
+.bug-note { margin: 4px 0 0; overflow-wrap: anywhere; }
+.bug-note p { margin: 0 0 6px; }
+.bug-note textarea { width: 100%; font: .75rem/1.4 ui-monospace, Consolas, monospace; }
+.bug-report { display: grid; gap: 6px; justify-items: start; }
+.bug-hint { margin: 0; font-size: .82rem; color: var(--muted, #6b7785); max-width: 60ch; }
+.settings-nav-footer { margin-top: auto; padding-top: 12px; }
+.settings-nav-footer .bug-report.is-compact .bug-note { font-size: .74rem; }
+.settings-help { margin-top: 18px; }

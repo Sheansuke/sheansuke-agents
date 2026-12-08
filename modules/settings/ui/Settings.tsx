@@ -7,6 +7,7 @@ import type {ModelChoice,Language,Provider} from "../../../web/types";
 import {AgentsManager,type AgentsManagerProps} from "./AgentsManager";
 import {CodexPersonalConfig} from "./CodexPersonalConfig";
 import {ProviderExecutable} from "./ProviderExecutable";
+import {ReportBugButton,helpTitle} from "./ReportBug";
 import {AntigravityAccount} from "./AntigravityAccount";
 import {ComingSoonProviders} from "./ComingSoonProviders";
 import type {ProviderSettings} from "../../../web/transport";
@@ -46,6 +47,7 @@ export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetric
       <button type="button" aria-current={section==="providers"?"page":undefined} onClick={()=>setSection("providers")}>{language==="es"?"Proveedores":"Providers"}</button>
       <button type="button" aria-current={section==="agents"?"page":undefined} onClick={()=>setSection("agents")}>{language==="es"?"Agentes":"Agents"}</button>
       <button type="button" aria-current={section==="mcps"?"page":undefined} onClick={()=>setSection("mcps")}>MCPs</button>
+      <div className="settings-nav-footer"><ReportBugButton language={language} compact/></div>
     </nav>
     <div className="settings-content">
       <header className="settings-content-header"><span>{t.settings}</span><span aria-hidden="true">/</span><strong>{section==="general"?"General":section==="providers"?(language==="es"?"Proveedores":"Providers"):section==="mcps"?"MCPs":(language==="es"?"Agentes":"Agents")}</strong></header>
@@ -57,6 +59,7 @@ export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetric
         <div className="settings-row"><label htmlFor="scale-setting">{language==="es"?"Tamaño de la interfaz":"Interface size"}</label><span className="settings-scale"><input id="scale-setting" type="range" min={MIN_SCALE} max={MAX_SCALE} step={5} value={uiScale} onChange={e=>onUiScaleChange(Number(e.target.value))} aria-valuetext={`${uiScale}%`}/><output htmlFor="scale-setting">{uiScale}%</output><button type="button" className="alt compact" onClick={()=>onUiScaleChange(DEFAULT_SCALE)} disabled={uiScale===DEFAULT_SCALE}>{language==="es"?"Restablecer":"Reset"}</button></span></div>
         <div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" type="checkbox" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div>
         <NotificationSettings language={language}/>
+        <section className="settings-help" aria-label={helpTitle(language)}><h3>{helpTitle(language)}</h3><ReportBugButton language={language}/></section>
       </div>:section==="providers"?<div className="settings-section"><h2>{language==="es"?"Proveedores":"Providers"}</h2>
         <div className="provider-list">{providers.map(p=><div key={p.id} className="provider-card">
           <details className="provider-details"><summary className="provider-summary">

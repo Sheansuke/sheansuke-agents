@@ -50,6 +50,7 @@ use uuid::Uuid;
 #[path = "../modules/agents-chat/deletion.rs"] mod agent_deletion;
 #[path = "../modules/agents-chat/chat_trash.rs"] mod chat_trash;
 #[path = "../modules/agents-chat/attachments.rs"] mod chat_attachments;
+#[path = "../modules/about/diagnostics.rs"] mod diagnostics;
 #[path = "../modules/agent-skills/catalog.rs"] mod skill_catalog;
 #[path = "../modules/agent-skills/store.rs"] mod skill_store;
 #[path = "../modules/agent-skills/import.rs"] mod skill_import;
@@ -217,9 +218,13 @@ async fn loopback(req: axum::extract::Request, next: Next) -> Response {
     }
     next.run(req).await
 }
-/// Opens the link in the user's browser (best effort: the link is also printed).
+/// Opens the link in the user's browser when the web server starts (best effort: the link is also printed).
 fn open_in_browser(url: &str) {
     if std::env::var_os("SHEANSUKE_NO_BROWSER").is_some() { return; }
+    open_url(url);
+}
+/// Opens an address in the system's default browser. Only called with addresses the engine itself holds.
+fn open_url(url: &str) {
     #[cfg(windows)]
     let result = { use std::os::windows::process::CommandExt; std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn() };
     #[cfg(target_os = "macos")]
@@ -632,6 +637,8 @@ async fn chat_attachment_cancel_api(UrlPath(upload):UrlPath<String>, headers:Hea
     chat_attachments::cancel(&upload);
     Ok(Json(json!({"cancelled": true})))
 }
+/// "Report a bug": the address of the public form and the diagnostics block to paste into it (see diagnostics).
+async fn bug_report_api() -> Json<Value> { Json(diagnostics::report("web").await) }
 /// Antigravity sign-in (see agy_login): POST /api/agy-login/{action} with {"code": "..."} for "code".
 async fn agy_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
@@ -739,6 +746,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/mcp/{action}", post(mcp_action_api))
         .route("/api/codex-login/{action}", post(codex_login_api))
         .route("/api/agy-login/{action}", post(agy_login_api))
+        .route("/api/bug-report", get(bug_report_api))
         .route("/api/chat/history", get(history_api).post(save_message_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
         .route("/api/chat/conversations/{id}", axum::routing::put(rename_conversation_api).delete(delete_conversation_api))
