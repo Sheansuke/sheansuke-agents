@@ -6,12 +6,13 @@
 
 <h1>Sheansuke Agents</h1>
 
-<p><strong>A pixel-art office where your own Claude, Codex and Antigravity subscriptions work as a team.</strong></p>
+<p><strong>Your team of AI agents, organized your way.</strong></p>
 
 <p>
 <img src="https://img.shields.io/badge/status-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Status: MVP">
 <img src="https://img.shields.io/badge/Windows-verified-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="Windows: verified">
-<img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-unverified-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="macOS and Linux: unverified">
+<img src="https://img.shields.io/badge/macOS-verified-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="macOS: verified">
+<img src="https://img.shields.io/badge/Linux-unverified-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="Linux: unverified">
 <img src="https://img.shields.io/badge/Rust%20%C2%B7%20Tauri%20%C2%B7%20React-4C6FB8?style=for-the-badge&labelColor=1B2A2E" alt="Rust, Tauri, React">
 <a href="LICENSE"><img src="https://img.shields.io/badge/Apache--2.0-D3C0F5?style=for-the-badge&labelColor=1B2A2E" alt="License: Apache 2.0"></a>
 </p>
@@ -28,9 +29,9 @@
 <br/>
 
 <p>
-One AI agent in one chat window is easy. A team of them, each with its own role, working on your real
-folders, handing work to each other, and asking you before they touch anything important, is not.
-<strong>Sheansuke Agents is the office for that team</strong>, and it runs on the subscriptions you already pay for.
+Create agents with their own roles, instructions and skills. Organize them into departments, choose who takes part and
+coordinate their work from a visual office. Talk to an agent directly or describe your goal to the coordinator
+and review its proposed plan. <strong>Your team, your projects, your way of working.</strong>
 </p>
 
 </div>
@@ -40,6 +41,19 @@ folders, handing work to each other, and asking you before they touch anything i
 > SmartScreen will warn you (see [Install](#install)). **Keep backups of the folders you give to agents.**
 
 ---
+
+## A flexible team for every task
+
+- **Coordinate by talking.** Describe your goal to the coordinator, review and adjust its proposed plan, and approve it to start the flow.
+- **Choose who takes part.** Activate only the agents you need and organize their work in a chain, in stages or in parallel. The visual office shows their turns and activity.
+- **Define your agents and reuse them.** Give each agent its own instructions and skills; move it between departments or create an independent copy to adapt to another project.
+- **Work with your project's context.** Each department brings together its team, conversations and folders. Talk to an agent privately or mention it in the general chat.
+- **Use your own accounts.** The app runs compatible provider clients on your computer using your existing sessions.
+- **Stay in control of your files.** The app requests approval for operations outside allowed folders and certain sensitive access; it provides a trash and recovery of previous versions, as described in [Features](#features).
+
+For example: with four agents in a department, activate only the architect and reviewer. Describe the goal to the
+coordinator, review its proposal and see how the work is organized. When you need that role in another project,
+move the agent or duplicate it and adapt the copy.
 
 ## Your own subscriptions
 
@@ -57,7 +71,8 @@ they will not. The app never asks for API keys and removes API-key variables fro
 
 A **department** is a workspace with its own folder (`resources/`, `outputs/`, skills), its own agents, chats and
 history. Assign extra folders of your real projects to a department: agents work there without copying anything.
-Agents you have not placed yet wait in the lobby, and can be moved or duplicated between departments.
+Agents you have not placed yet wait in the lobby, and can be moved or duplicated between departments. Copies are
+independent, so you can adapt them without changing the original agent.
 
 ### Agents with roles
 
@@ -91,7 +106,9 @@ a plan (stages and tasks) and, once you edit and approve it, turns it into a flo
 
 ## Install
 
-### Prerequisites: the provider programs
+You do not need Node.js, npm or Rust to use the app. Those are only for [developers](#for-developers).
+
+### 1. Install a provider program and sign in
 
 You need at least one of these installed **and signed in** (follow each provider's own instructions to install them).
 Check them in a terminal:
@@ -104,38 +121,29 @@ Check them in a terminal:
 
 The app needs them on your `PATH`; if it cannot find one, set its full path under Settings › Providers.
 
-### Windows desktop app
+### 2. Download the app
 
-1. When a release is published, download `Sheansuke Agents_<version>_x64-setup.exe` from this repository's **Releases** page.
-   Until then, build it yourself (below).
-2. Run it. The installer is **not signed**: SmartScreen shows "Windows protected your PC". Choose **More info › Run anyway**
-   only if you got the installer from the author or built it yourself.
-3. Windows needs the **WebView2 Runtime** (included in Windows 11).
+Go to this repository's [**Releases**](https://github.com/Sheansuke/sheansuke-agents/releases) page and download the file for your system:
 
-### Local web mode
+| System | File | Status |
+| --- | --- | --- |
+| Windows 10/11 (64-bit) | `Sheansuke-Agents_<version>_x64-setup.exe` | **Verified** |
+| macOS | `.dmg` | **Verified** (not signed or notarized) |
+| Linux | `.AppImage` / `.deb` | Coming; not built or verified yet |
 
-Needs Node.js, pnpm or npm, and Rust (stable, edition 2024). From the project root:
+Each release lists a SHA-256 checksum for the files so you can verify your download.
 
-```powershell
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build
-cargo run
-```
+### 3. Windows: install and open
 
-The program opens your browser at `http://127.0.0.1:4380/?token=…`. The code changes on every start: use the link it
-opens or prints (set `SHEANSUKE_NO_BROWSER=1` to stop it opening the browser). Only that link works; other programs on
-your computer cannot use the API. The server listens on `127.0.0.1` only.
+1. Run the installer. It is **not signed**, so SmartScreen shows "Windows protected your PC". Choose
+   **More info › Run anyway**, only if you downloaded it from this repository's Releases page.
+2. Windows needs the **WebView2 Runtime** (included in Windows 11).
+3. Open **Sheansuke Agents** and follow [First steps](#first-steps).
 
-### Build the installer yourself
+**macOS:** the app is **not signed or notarized**, so Gatekeeper may say it cannot be verified. Open the `.dmg`, drag the app to
+Applications, then right-click it and choose **Open** (or allow it under System Settings › Privacy & Security), only if you downloaded it
+from this repository's Releases page.
 
-```powershell
-npm ci --ignore-scripts --no-audit --no-fund
-pnpm build:windows        # NSIS installer in src-tauri/target/release/bundle/nsis/
-pnpm build:web            # server + web files in dist-web/<platform>-<arch>/ (start with iniciar.bat / iniciar.sh)
-```
-
-`pnpm build:mac` and `pnpm build:linux` exist but have **not been verified**; each command must run on its own platform.
-For desktop development use `npm run desktop:dev`.
 
 ## First steps
 
@@ -185,6 +193,35 @@ Description. Only what you submit reaches the project.
 - [FAQ](docs/FAQ.md) · [Preguntas frecuentes](docs/FAQ.es.md)
 - [Terms of Use](docs/TERMS.md) · [Términos de uso](docs/TERMS.es.md) (drafts pending legal review)
 - [NOTICE](NOTICE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+
+## For developers
+
+Everything below is for people who want to run or build the code. If you only want to use the app, [install it](#install) from Releases.
+
+### Local web mode
+
+Needs Node.js, pnpm or npm, and Rust (stable, edition 2024). From the project root:
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+cargo run
+```
+
+The program opens your browser at `http://127.0.0.1:4380/?token=…`. The code changes on every start: use the link it
+opens or prints (set `SHEANSUKE_NO_BROWSER=1` to stop it opening the browser). Only that link works; other programs on
+your computer cannot use the API. The server listens on `127.0.0.1` only.
+
+### Build the installer yourself
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+pnpm build:windows        # NSIS installer in src-tauri/target/release/bundle/nsis/
+pnpm build:web            # server + web files in dist-web/<platform>-<arch>/ (start with iniciar.bat / iniciar.sh)
+```
+
+`pnpm build:mac` and `pnpm build:linux` exist but have **not been verified**; each command must run on its own platform.
+For desktop development use `npm run desktop:dev`.
 
 ## Contributing
 
