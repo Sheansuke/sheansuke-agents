@@ -56,6 +56,7 @@ use uuid::Uuid;
 #[path = "../modules/agent-skills/import.rs"] mod skill_import;
 #[path = "../modules/agent-files/access.rs"] mod file_access;
 #[path = "../modules/agent-files/gate.rs"] mod file_gate;
+#[path = "../modules/agent-files/undo.rs"] mod file_undo;
 #[path = "../modules/app-mcps/store.rs"] mod app_mcp_store;
 #[path = "../modules/app-mcps/proxy.rs"] mod app_mcp;
 #[path = "../modules/terminal/backend.rs"] mod terminal;
@@ -637,6 +638,25 @@ async fn chat_attachment_cancel_api(UrlPath(upload):UrlPath<String>, headers:Hea
     chat_attachments::cancel(&upload);
     Ok(Json(json!({"cancelled": true})))
 }
+/// Undo of agent file changes (see file_undo): "preview", "apply" or "summary" for a department; `body` carries the scope
+/// (`{"scope": {"kind": "turn"|"flow"|"steps", ...}}`), `includeChanged` (entry ids the user ticked) or `turns` and `flows`.
+async fn undo_action(department: String, action: &'static str, body: Value) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let scope = file_gate::department_scope(&department)?;
+        let strings = |key: &str| -> Vec<String> { body[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
+        let undo = || serde_json::from_value::<file_undo::UndoScope>(body["scope"].clone()).map_err(|_| "undo.invalid".to_owned());
+        match action {
+            "preview" => serde_json::to_value(file_undo::preview_in(&scope, &undo()?)).map_err(|e| e.to_string()),
+            "apply" => serde_json::to_value(file_undo::apply_in(&scope, &department, &undo()?, &strings("includeChanged"))).map_err(|e| e.to_string()),
+            _ => Ok(file_undo::summary_in(&scope, &strings("turns"), &strings("flows"), &strings("steps"))),
+        }
+    }).await.map_err(|e| e.to_string())?
+}
+async fn undo_api(UrlPath((id, action)): UrlPath<(String, String)>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    let action = match action.as_str() { "preview" => "preview", "apply" => "apply", "summary" => "summary", _ => return Err(failure(StatusCode::NOT_FOUND, "undo.unknownAction")) };
+    undo_action(id, action, body).await.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, code))
+}
 /// "Report a bug": the address of the public form and the diagnostics block to paste into it (see diagnostics).
 async fn bug_report_api() -> Json<Value> { Json(diagnostics::report("web").await) }
 /// "About and legal": version, license line and the addresses of the license, terms and FAQ.
@@ -749,6 +769,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/codex-login/{action}", post(codex_login_api))
         .route("/api/agy-login/{action}", post(agy_login_api))
         .route("/api/bug-report", get(bug_report_api))
+        .route("/api/departments/{id}/undo/{action}", post(undo_api))
         .route("/api/about", get(about_api))
         .route("/api/chat/history", get(history_api).post(save_message_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
@@ -861,7 +882,7 @@ mod tests {
             Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false })
         }
         let body = ChatRequest { references: Vec::new(), conversation: Some("c-busy".into()), agent: "codex".into(), mode: Mode::Simulated, language: Language::En, turns: vec![ChatTurn { role: "user".into(), text: "work [sim:slow]".into() }], effort: None, model: None };
-        let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false };
+        let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None };
         // Without the marker a simulated reply stays instant and nothing is registered.
         assert!(chat_steering::steer_chat(chat_steering::SteerRequest { conversation: "c-busy".into(), agent: "codex".into(), message: message("hola") }).await.unwrap().status == "idle");
         let (result, ()) = tokio::join!(direct_chat_with(&app, body, find), async {

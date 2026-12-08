@@ -3,6 +3,7 @@ import {createPortal} from "react-dom";
 import type {Language} from "../../../web/types";
 import type {FileActivityEntry,FileApproval,FileOp,FileReason} from "./types";
 import {decideFileApproval,fileActivity,fileApprovals,restoreFile} from "./api";
+import {UndoButton} from "./UndoDialog";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
 
 const copy={
@@ -163,12 +164,13 @@ export function FileActivity({departmentId,agents,language}:{departmentId:string
     <small>{c.activityHint}</small>
     {note&&<small role="status">{note}</small>}
     {error?<p role="alert" className="error">{error}</p>:entries===null?<p>{c.loading}</p>:entries.length===0?<p>{c.empty}</p>:
-      <ol className="file-activity-list">{entries.map(e=><li key={e.id} className={`file-activity-item is-${e.outcome}`}>
+      <ol className="file-activity-list">{entries.map((e,index)=><li key={e.id} className={`file-activity-item is-${e.outcome}`}>
         <span className="file-activity-line"><b>{e.agentId==="user"?c.user:e.agentName}</b> · {c.actOps[e.op]} <span className={`file-activity-badge is-${e.outcome}`}>{outcome(e)}</span>{e.approval==="approved"&&<small> · {c.approvedNote}</small>}{e.approval==="user"&&<small> · {c.userNote}</small>}</span>
         <code className="file-activity-path" title={e.path}>{e.path}</code>{e.to&&<code className="file-activity-path" title={e.to}>→ {e.to}</code>}
         <span className="file-activity-meta"><time dateTime={new Date(e.time).toISOString()}>{time(e.time)}</time>{e.bytes!==undefined&&<> · {size(language,e.bytes)}</>}{e.trashId&&<> · {e.op==="delete"?c.inTrash:c.previous}</>}{e.reasons.length>0&&<> · {e.reasons.map(r=>c.reasons[r as FileReason]).join(" ")}</>}</span>
         {e.error&&<small className="error">{e.error}</small>}
         {e.restorable&&<button type="button" className="alt compact" disabled={busy!==null} onClick={()=>void restore(e)}>{c.restore}</button>}
+        {e.turnId&&entries.findIndex(x=>x.turnId===e.turnId)===index&&<UndoButton departmentId={departmentId} scope={{kind:"turn",turnId:e.turnId}} language={language}/>}
       </li>)}</ol>}
   </section>;
 }

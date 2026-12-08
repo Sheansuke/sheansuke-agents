@@ -11,7 +11,9 @@
 //!   read at a time.
 //! - **With budgets.** A file over `MAX_DOC_BYTES` is not read; a zip document gets `MAX_ZIP_PARTS` XML parts and
 //!   `MAX_ZIP_BYTES` uncompressed bytes in total (each part is also capped), and the text stops at `MAX_TEXT_BYTES`.
-use std::{fs, io::{Read, Write}, path::Path, time::{Duration, Instant}};
+use std::{fs, io::{Read, Write}, path::Path, time::Duration};
+#[cfg(not(test))]
+use std::time::Instant;
 
 /// Documents bigger than this are not read.
 pub(super) const MAX_DOC_BYTES: u64 = 200 * 1024 * 1024;

@@ -10,7 +10,9 @@ pub(super) struct ChatRequest { pub(super) agent: String, pub(super) mode: Mode,
     #[serde(default)] pub(super) conversation: Option<String> }
 
 #[derive(Serialize)]
-pub(super) struct ChatReply { pub(super) text: String, pub(super) usage: Option<TokenUsage> }
+pub(super) struct ChatReply { pub(super) text: String, pub(super) usage: Option<TokenUsage>,
+    /// The agent turn that wrote this reply: its file changes are logged under this id and can be undone together.
+    #[serde(rename = "turnId", skip_serializing_if = "Option::is_none")] pub(super) turn_id: Option<String> }
 
 pub(super) async fn direct_chat(app: &App, body: ChatRequest) -> Api<ChatReply> {
     direct_chat_with(app, body, |id| chat_storage::get_agent(id, true)).await
@@ -31,7 +33,7 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
     }
     // An agent busy in this department's ordered flow takes the message as indications for its step (phase D.1).
     if let Some(note) = flow_steering(&agent, &body.turns[body.turns.len() - 1].text, body.language).await? {
-        return Ok(ChatReply { text: note, usage: None });
+        return Ok(ChatReply { text: note, usage: None, turn_id: None });
     }
     let attachments = reference_attachments(&agent, &body.references).await?;
     let profile = AgentProfile::of(&agent);
@@ -45,7 +47,7 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
         let slow = if body.conversation.is_some() && is_slow_simulation(&body.turns[body.turns.len() - 1].text) { Some(simulated_wait(&handle, body.language, SIMULATED_SLOW).await) } else { None };
         let slow = match slow { Some(Ok(notes)) => notes, Some(Err(stopped)) => { report("chat.stopped", "info", provider); return Err(stopped); } None => String::new() };
         let folders = match agent.department_id.clone() { Some(d) => tokio::task::spawn_blocking(move || chat_refs::department_roots(&d).map(|r| r.len()).unwrap_or(0)).await.unwrap_or(0), None => 0 };
-        return Ok(ChatReply { text: format!("{}{}{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language), fitted.summary(body.language), slow), usage: Some(TokenUsage { input_tokens: Some(0), output_tokens: Some(0), ..Default::default() }) });
+        return Ok(ChatReply { text: format!("{}{}{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language), fitted.summary(body.language), slow), usage: Some(TokenUsage { input_tokens: Some(0), output_tokens: Some(0), ..Default::default() }), turn_id: None });
     }
     require_provider(provider)?;
     if let Some(effort) = body.effort.as_deref() {
@@ -71,7 +73,8 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
         (Some(id), "antigravity") => agy_acp::plan(id, &agent, &body.turns[last].text, &attachments, body.language),
         _ => None,
     };
-    let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), attachments: &attachments, flow: None, planning: None, session, agy, steer: handle.inbox() };
+    let turn_id = Uuid::new_v4().to_string();
+    let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), attachments: &attachments, turn_id: turn_id.clone(), flow: None, planning: None, session, agy, steer: handle.inbox() };
     report("chat.started", "info", provider);
     // Stopping drops the turn: its CLI process is killed with it (kill_on_drop) and the file tools of the turn close.
     let result = tokio::select! { result = agent_turn(&turn, &prompt) => result, _ = handle.stopped() => Err(chat_steering::STOPPED.to_owned()) };
@@ -85,7 +88,7 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
         }
         Err(message) => report("chat.failed", "error", message),
     }
-    result.map(|(text, usage)| ChatReply { text, usage }).map_err(|message| if message == chat_steering::STOPPED { failure(StatusCode::CONFLICT, message) } else { failure(StatusCode::BAD_GATEWAY, message) })
+    result.map(|(text, usage)| ChatReply { text, usage, turn_id: Some(turn_id.clone()) }).map_err(|message| if message == chat_steering::STOPPED { failure(StatusCode::CONFLICT, message) } else { failure(StatusCode::BAD_GATEWAY, message) })
 }
 
 /// Longest new user message, in bytes (the composer and the flow requests use the same limit).
@@ -187,6 +190,8 @@ pub(super) struct AgentTurn<'a> {
     pub(super) session: Option<codex_sessions::ChatSession>,
     /// The attachments of the "#" references of the task (images among them go to Antigravity as image blocks).
     pub(super) attachments: &'a [chat_refs::Attachment],
+    /// Id of this turn: its file changes are logged under it (see file_gate::Session::turn_id).
+    pub(super) turn_id: String,
     /// Direct chat of an Antigravity agent: the saved agy session to continue, when there is one (see agy_acp).
     pub(super) agy: Option<agy_acp::ChatSession>,
     /// Private chat of a provider that takes messages into the running turn (Claude): where they arrive (see chat_steering).
@@ -207,9 +212,9 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
     // gets no session). If they cannot be opened the turn still runs, isolated as before.
     let mcp = if t.agent.department_id.is_some() && t.planning.is_none() { app_mcp::TurnMcp::for_turn().await } else { app_mcp::TurnMcp::default() };
     let opened = match (t.planning.clone(), t.flow.clone()) {
-        (Some(link), _) => file_gate::open_for_planning(t.agent, link).await,
-        (None, Some(link)) => file_gate::open_for_flow(t.agent, mcp, link).await,
-        (None, None) => file_gate::open_with(t.agent, mcp).await,
+        (Some(link), _) => file_gate::open_for_planning(t.agent, link, &t.turn_id).await,
+        (None, Some(link)) => file_gate::open_for_flow(t.agent, mcp, link, &t.turn_id).await,
+        (None, None) => file_gate::open_with(t.agent, mcp, &t.turn_id).await,
     };
     let files = opened.unwrap_or_else(|e| { eprintln!("[sheansuke] Herramientas de archivos no disponibles: {e}"); None });
     let turn = |files: Option<&file_gate::SessionGuard>| {
@@ -278,9 +283,9 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
 async fn antigravity_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + Sync)) -> Result<(String, Option<TokenUsage>), String> {
     let mcp = if t.agent.department_id.is_some() && t.planning.is_none() { app_mcp::TurnMcp::for_turn().await } else { app_mcp::TurnMcp::default() };
     let opened = match (t.planning.clone(), t.flow.clone()) {
-        (Some(link), _) => file_gate::open_for_planning(t.agent, link).await,
-        (None, Some(link)) => file_gate::open_for_flow(t.agent, mcp, link).await,
-        (None, None) => file_gate::open_with(t.agent, mcp).await,
+        (Some(link), _) => file_gate::open_for_planning(t.agent, link, &t.turn_id).await,
+        (None, Some(link)) => file_gate::open_for_flow(t.agent, mcp, link, &t.turn_id).await,
+        (None, None) => file_gate::open_with(t.agent, mcp, &t.turn_id).await,
     };
     let files = opened.unwrap_or_else(|e| { eprintln!("[sheansuke] Herramientas de archivos no disponibles: {e}"); None });
     let (agent_id, department) = (t.agent.id.clone(), t.agent.department_id.clone());

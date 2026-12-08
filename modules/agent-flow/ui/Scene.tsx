@@ -5,6 +5,7 @@ import type {FlowState} from "./Flow";
 import {flowErrorText,useFoundReferences} from "./Flow";
 import {openReference} from "./api";
 import type {FlowStepStatus} from "./types";
+import {UndoButton} from "../../agent-files/ui/UndoDialog";
 import {finalDeliveries,flowProgress,rememberDismissed,sceneTurns,stageOfStep,summarize,toggleStage,type SceneTurn} from "./turns";
 
 /** Phase D.2: the ordered flow inside the retro scene: turn badges, greyed agents, the flow banner and the
@@ -181,6 +182,7 @@ export function FlowSceneDelivery({delivery,agentId,departmentId,language,onView
     <DeliveryActions text={d.result} departmentId={departmentId} language={language} compact/>
     <span className="file-approval-bubble-actions">
       <button type="button" onClick={onViewChat}>{c.viewChat}</button>
+      <UndoButton departmentId={departmentId} scope={{kind:"flow",flowId:d.flowId}} language={language}/>
       <button type="button" className="alt" onClick={delivery.dismiss} aria-label={`${c.close}: ${c.deliveredBy(d.agentName)}`}>{c.close}</button>
     </span>
   </span>;
@@ -202,6 +204,7 @@ export function ChatDelivery({state,message,departmentId,language}:{state:FlowSt
   return <div className="chat-delivery" role="group" aria-label={c.deliveredBy(d.agentName)}>
     <strong><span aria-hidden="true">★</span> {c.deliveredBy(d.agentName)}</strong>
     <DeliveryActions text={d.result} departmentId={departmentId} language={language}/>
+    <UndoButton departmentId={departmentId} scope={{kind:"flow",flowId:d.flowId}} language={language}/>
   </div>;
 }
 

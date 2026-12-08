@@ -59,6 +59,8 @@ export async function providerUsage(agent:Provider):Promise<UsageWindow[]> {
 }
 
 export type StoredChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;role:"user"|"assistant";text:string;model?:string;effort?:string;
+  /** The agent turn that wrote this reply (set from the reply received), so its file changes can be undone from the message. */
+  turnId?:string;
   /** Set by the engine on ordered-flow messages (phase D.1); never sent by the UI. */
   flowId?:string;flowStep?:number;
   /** A message the user sent while the agent was answering, delivered into that same turn (private chats). */
@@ -278,3 +280,11 @@ export function deleteAgent(id:AgentId):Promise<{id:string;name:string;trashId:s
 export function deletedAgents():Promise<DeletedAgents>{return deletionCall("list","",()=>fetch("/api/deleted-agents"))}
 export function restoreDeletedAgent(trashId:string):Promise<DepartmentAgent>{return deletionCall("restore",trashId,()=>fetch("/api/deleted-agents/"+encodeURIComponent(trashId)+"/restore",{method:"POST",headers:uiWrite,body:"{}"}))}
 export function openDeletedAgentsFolder():Promise<{opened:boolean}>{return deletionCall("openTrash","",()=>fetch("/api/deleted-agents/open-folder",{method:"POST",headers:uiWrite,body:"{}"}))}
+
+/** Undo of agent file changes (see modules/agent-files/undo.rs): the three actions of one endpoint family. */
+export async function undoAction<T>(departmentId:string,action:"preview"|"apply"|"summary",body:object):Promise<T>{
+ if(isTauri())return invoke<T>(`undo_${action}`,{departmentId,body}).catch(e=>{throw Error(String(e))});
+ const r=await fetch(`/api/departments/${encodeURIComponent(departmentId)}/undo/${action}`,{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});
+ if(!r.ok)throw new Error((await r.text()).trim()||"undo.failed");
+ return r.json();
+}

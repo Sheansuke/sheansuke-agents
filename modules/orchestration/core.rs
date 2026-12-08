@@ -281,7 +281,7 @@ async fn execute(flow: &Flow, position: i64, attempt: i64, agent: &chat_storage:
     let handoff = handoff(flow, position, &attachments);
     let last = flow.step(position).is_some_and(|s| s.stage == flow.stages());
     let prompt = |files: bool| flow_prompt(&handoff, files, last);
-    let turn = AgentTurn { agent, profile: &profile, cwd: &cwd, model: agent.default_model.clone(), effort: agent.default_effort.clone(), language, has_references: !attachments.is_empty(), attachments: &attachments, flow: Some(link), planning: None, session: None, agy: None, steer: None };
+    let turn = AgentTurn { agent, profile: &profile, cwd: &cwd, model: agent.default_model.clone(), effort: agent.default_effort.clone(), language, has_references: !attachments.is_empty(), attachments: &attachments, turn_id: Uuid::new_v4().to_string(), flow: Some(link), planning: None, session: None, agy: None, steer: None };
     let result = agent_turn(&turn, &prompt).await;
     let _ = fs::remove_dir_all(&cwd);
     result.map(|(text, _)| text)

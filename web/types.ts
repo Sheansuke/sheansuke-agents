@@ -35,6 +35,7 @@ export type AgentEfforts=Partial<Record<AgentId,string>>;
 export type Language="en"|"es";
 
 export type TokenUsage={input_tokens:number|null;output_tokens:number|null;cached_input_tokens:number|null;cache_creation_input_tokens:number|null};
-export type ChatReply={text:string;usage:TokenUsage|null};
+/** turnId: the agent turn that wrote the reply; its file changes are logged under it (see modules/agent-files/ui/undo.ts). */
+export type ChatReply={text:string;usage:TokenUsage|null;turnId?:string};
 
 export type UsageWindow={kind:string;used_percent:number;window_minutes:number|null;resets_at:string|null};

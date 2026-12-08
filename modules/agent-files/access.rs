@@ -564,7 +564,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
 
 /// What a change did, for the tool result and the log.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Done { pub bytes: Option<u64>, pub trash_id: Option<String>, pub created: bool, pub note: String }
+pub(super) struct Done { pub bytes: Option<u64>, pub trash_id: Option<String>, pub created: bool, pub note: String,
+    /// Size and hash of what was written (write and edit), for Undo.
+    pub after: Option<Stamp> }
 
 pub(super) fn write(scope: &Scope, target: &Target, content: &str, overwrite: bool) -> Result<Done, FileError> {
     if content.len() > MAX_WRITE_BYTES { return Err(FileError::new("tooBig", format!("at most {MAX_WRITE_BYTES} bytes per write"))); }
@@ -572,7 +574,7 @@ pub(super) fn write(scope: &Scope, target: &Target, content: &str, overwrite: bo
     if target.exists && !overwrite { return Err(FileError::new("exists", "the file exists; pass overwrite=true to replace it (its previous version is kept in the trash)")); }
     let trash_id = if target.exists { keep_previous(scope, &target.path)? } else { None };
     write_atomic(&target.path, content.as_bytes())?;
-    Ok(Done { bytes: Some(content.len() as u64), trash_id, created: !target.exists, note: String::new() })
+    Ok(Done { bytes: Some(content.len() as u64), trash_id, created: !target.exists, note: String::new(), after: Some(stamp_bytes(content.as_bytes())) })
 }
 
 pub(super) fn edit(scope: &Scope, target: &Target, old: &str, new: &str, all: bool) -> Result<Done, FileError> {
@@ -585,7 +587,7 @@ pub(super) fn edit(scope: &Scope, target: &Target, old: &str, new: &str, all: bo
     if changed.len() > MAX_WRITE_BYTES { return Err(FileError::new("tooBig", "")); }
     let trash_id = keep_previous(scope, &target.path)?;
     write_atomic(&target.path, changed.as_bytes())?;
-    Ok(Done { bytes: Some(changed.len() as u64), trash_id, created: false, note: format!("{count} replacement(s)") })
+    Ok(Done { bytes: Some(changed.len() as u64), trash_id, created: false, note: format!("{count} replacement(s)"), after: Some(stamp_bytes(changed.as_bytes())) })
 }
 
 pub(super) fn create_folder(target: &Target) -> Result<Done, FileError> {
@@ -621,6 +623,37 @@ pub(super) enum Outcome { Done, Failed, Rejected, Expired }
 #[serde(rename_all = "camelCase")]
 pub(super) enum Approval { NotNeeded, Approved, Rejected, Expired, User }
 
+/// What Undo needs to know about a logged operation (flattened into the entry: older entries simply lack these fields and
+/// can only be restored one by one).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LogMeta {
+    /// The agent turn (one reply of one agent) that did it, and the ordered flow and step it belonged to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub flow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub flow_step: Option<i64>,
+    /// The operation created the file or folder (it did not exist before).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub created: bool,
+    /// Size and hash of the file as the agent left it, to tell later if the user changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub after_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub after_hash: Option<u64>,
+    /// Set on the "restore" entries Undo writes: the id of the entry it undid.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub undid: Option<String>,
+}
+
+/// Size and FNV-1a hash of some content (stable between versions of the app, unlike `DefaultHasher`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp { pub size: u64, pub hash: u64 }
+pub(super) fn stamp_bytes(bytes: &[u8]) -> Stamp {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes { hash ^= u64::from(*byte); hash = hash.wrapping_mul(0x0000_0100_0000_01b3); }
+    Stamp { size: bytes.len() as u64, hash }
+}
+/// Whether the file at `path` is still exactly what `size` and `hash` describe.
+pub(super) fn file_matches(path: &Path, size: u64, hash: u64) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == size) && fs::read(path).is_ok_and(|bytes| stamp_bytes(&bytes) == Stamp { size, hash })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LogEntry {
@@ -642,6 +675,7 @@ pub(super) struct LogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<String>,
     /// Filled in when listed: the trash entry still exists and can be restored.
     #[serde(default)] pub restorable: bool,
+    #[serde(flatten)] pub meta: LogMeta,
 }
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
@@ -698,6 +732,54 @@ pub(super) fn read_log(scope: &Scope, agent: Option<&str>) -> Vec<LogEntry> {
         .filter(|e| agent.is_none_or(|a| e.agent_id == a)).take(MAX_LOG_ENTRIES).collect();
     for entry in &mut out { entry.restorable = entry.trash_id.as_deref().is_some_and(|id| trash_exists(scope, id)); }
     out
+}
+
+/// Every entry of the log, oldest first (Undo looks further back than the newest `MAX_LOG_ENTRIES`).
+pub(super) fn read_log_all(scope: &Scope) -> Vec<LogEntry> {
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    for file in [scope.log_file.with_extension("old.jsonl"), scope.log_file.clone()] {
+        if let Ok(text) = fs::read_to_string(&file) { out.extend(text.lines().filter_map(|l| serde_json::from_str::<LogEntry>(l).ok())); }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Retention of kept versions and deleted items
+
+/// How long previous versions and deleted items stay in the trash, and the most they may take per department.
+pub(super) const KEEP_DAYS: u64 = 30;
+pub(super) const MAX_KEPT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct PurgeStats { pub removed: usize, pub freed: u64 }
+
+fn dir_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
+    if !meta.is_dir() { return meta.len(); }
+    fs::read_dir(path).into_iter().flatten().flatten().map(|e| dir_bytes(&e.path())).sum()
+}
+
+/// Removes trash entries older than `keep_ms`, then the oldest ones while the trash is over `max_bytes`. What is removed can no
+/// longer be restored or undone (the Undo preview then says "expired").
+pub(super) fn purge_trash(scope: &Scope, now: u64, keep_ms: u64, max_bytes: u64) -> PurgeStats {
+    let mut entries: Vec<(u64, u64, PathBuf)> = Vec::new();
+    for item in fs::read_dir(&scope.trash_dir).into_iter().flatten().flatten() {
+        let path = item.path();
+        if !path.is_dir() { continue; }
+        let time = fs::read(path.join("entry.json")).ok().and_then(|b| serde_json::from_slice::<TrashEntry>(&b).ok()).map(|e| e.time)
+            .or_else(|| item.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64)).unwrap_or(0);
+        entries.push((time, dir_bytes(&path), path));
+    }
+    entries.sort_by_key(|e| e.0);
+    let mut stats = PurgeStats::default();
+    let mut total: u64 = entries.iter().map(|e| e.1).sum();
+    for (time, bytes, path) in entries {
+        let expired = now.saturating_sub(time) > keep_ms;
+        if !expired && total <= max_bytes { break; }
+        if fs::remove_dir_all(&path).is_ok() { stats.removed += 1; stats.freed += bytes; total = total.saturating_sub(bytes); }
+    }
+    stats
 }
 
 #[cfg(test)]
@@ -897,7 +979,7 @@ mod tests {
         let (_t, scope) = setup();
         let target = resolve(&scope, "resources/brief.md").unwrap();
         let done = delete(&scope, &target).unwrap();
-        let entry = |agent: &str, op: Op, trash: Option<String>| LogEntry { id: uuid::Uuid::new_v4().to_string(), time: now_ms(), department_id: "d1".into(), agent_id: agent.into(), agent_name: agent.into(), op, path: target.path.to_string_lossy().into_owned(), to: None, outcome: Outcome::Done, approval: Approval::NotNeeded, reasons: vec![], bytes: None, trash_id: trash, error: None, restorable: false };
+        let entry = |agent: &str, op: Op, trash: Option<String>| LogEntry { id: uuid::Uuid::new_v4().to_string(), time: now_ms(), department_id: "d1".into(), agent_id: agent.into(), agent_name: agent.into(), op, path: target.path.to_string_lossy().into_owned(), to: None, outcome: Outcome::Done, approval: Approval::NotNeeded, reasons: vec![], bytes: None, trash_id: trash, error: None, restorable: false, meta: Default::default() };
         append_log(&scope, &entry("a1", Op::Delete, done.trash_id.clone()));
         append_log(&scope, &entry("a2", Op::Write, None));
         let all = read_log(&scope, None);

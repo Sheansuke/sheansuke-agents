@@ -125,7 +125,7 @@ fn log(root: &Path, department: &str, id: &str, title: &str, op: super::file_acc
     let entry = super::file_access::LogEntry {
         id: uuid::Uuid::new_v4().to_string(), time: super::file_access::now_ms(), department_id: department.to_owned(),
         agent_id: "user".into(), agent_name: String::new(), op, path: title.to_owned(), to: None,
-        outcome: super::file_access::Outcome::Done, approval: super::file_access::Approval::User, reasons: Vec::new(), bytes: None, trash_id: None, error: None, restorable: false,
+        outcome: super::file_access::Outcome::Done, approval: super::file_access::Approval::User, reasons: Vec::new(), bytes: None, trash_id: None, error: None, restorable: false, meta: Default::default(),
     };
     super::file_access::append_log_file(&root.join("logs").join("file-activity").join(format!("{department}.jsonl")), &entry);
     let line = serde_json::json!({"time": entry.time, "action": if op == super::file_access::Op::ChatDelete { "deleted" } else { "restored" }, "by": "user", "conversationId": id, "title": title, "departmentId": department});

@@ -155,6 +155,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_coordinator(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
+    ensure_turn_column(db)?;
     Ok(())
 }
 
@@ -415,6 +416,14 @@ fn ensure_steer_column(db: &mut Connection) -> io::Result<()> {
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='steer')", [], |r| r.get(0)).map_err(io::Error::other)?;
     if has { return Ok(()); }
     db.execute_batch("ALTER TABLE messages ADD COLUMN steer INTEGER NOT NULL DEFAULT 0 CHECK(steer IN (0,1));").map_err(io::Error::other)
+}
+
+/// `messages.turn_id`: the agent turn that wrote a reply, so the file changes it made (logged under the same id) can be undone
+/// from the reply. Like `steer`, a plain added column guarded by its own existence, NOT a schema version.
+fn ensure_turn_column(db: &mut Connection) -> io::Result<()> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='turn_id')", [], |r| r.get(0)).map_err(io::Error::other)?;
+    if has { return Ok(()); }
+    db.execute_batch("ALTER TABLE messages ADD COLUMN turn_id TEXT;").map_err(io::Error::other)
 }
 
 /// Deleted chats (chat trash): `conversations.deleted_at` (ms since 1970, NULL = alive) marks a chat the user moved to the
@@ -694,12 +703,14 @@ pub(super) struct StoredMessage {
     #[serde(default, skip_serializing_if="Option::is_none")] pub created_at:Option<String>,
     /// A message the user sent while the agent was answering, delivered into that same turn (private chats).
     #[serde(default, skip_serializing_if="std::ops::Not::not")] pub steer:bool,
+    /// The agent turn that wrote this reply (set by the UI from the reply it received; see messages.turn_id).
+    #[serde(default, skip_serializing_if="Option::is_none")] pub turn_id:Option<String>,
 }
 pub(super) fn messages() -> io::Result<Vec<StoredMessage>> {
     let db=open()?;
     let department=active_department_in(&db)?;
-    let mut q=db.prepare("SELECT m.agent_id,m.agent_name,c.id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at,m.steer FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.department_id=?1 AND c.deleted_at IS NULL ORDER BY m.rowid").map_err(io::Error::other)?;
-    let rows=q.query_map([department],|r|Ok(StoredMessage{agent:r.get(0)?,agent_name:r.get(1)?,thread:r.get(2)?,mode:r.get(3)?,role:r.get(4)?,text:r.get(5)?,model:r.get(6)?,effort:r.get(7)?,flow_id:r.get(8)?,flow_step:r.get(9)?,created_at:r.get(10)?,steer:r.get::<_,i64>(11)?!=0})).map_err(io::Error::other)?;
+    let mut q=db.prepare("SELECT m.agent_id,m.agent_name,c.id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at,m.steer,m.turn_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.department_id=?1 AND c.deleted_at IS NULL ORDER BY m.rowid").map_err(io::Error::other)?;
+    let rows=q.query_map([department],|r|Ok(StoredMessage{agent:r.get(0)?,agent_name:r.get(1)?,thread:r.get(2)?,mode:r.get(3)?,role:r.get(4)?,text:r.get(5)?,model:r.get(6)?,effort:r.get(7)?,flow_id:r.get(8)?,flow_step:r.get(9)?,created_at:r.get(10)?,steer:r.get::<_,i64>(11)?!=0,turn_id:r.get(12)?})).map_err(io::Error::other)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
 }
 pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
@@ -714,7 +725,7 @@ pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
     // switched to another department is still saved in the chat it belongs to.
     let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN agents a ON a.id=?2 AND a.department_id=c.department_id AND a.enabled=1 WHERE c.id=?1 AND c.deleted_at IS NULL AND (c.kind='general' OR c.agent_id=a.id))",rusqlite::params![m.thread,m.agent],|r|r.get(0)).map_err(io::Error::other)?;
     if !valid { return Err(io::Error::other("Invalid conversation or agent")); }
-    tx.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort,steer) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",rusqlite::params![uuid::Uuid::new_v4().to_string(),m.thread,m.role,m.agent,m.agent_name,m.text,m.mode,m.model,m.effort,m.steer&&m.role=="user"]).map_err(io::Error::other)?;
+    tx.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort,steer,turn_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",rusqlite::params![uuid::Uuid::new_v4().to_string(),m.thread,m.role,m.agent,m.agent_name,m.text,m.mode,m.model,m.effort,m.steer&&m.role=="user",m.turn_id.as_deref().filter(|t|m.role=="assistant"&&t.len()<=64&&t.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'))]).map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)
 }
 

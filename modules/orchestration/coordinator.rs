@@ -277,7 +277,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     fs::create_dir_all(&cwd).map_err(|e| format!("plan.disk: {e}"))?;
     let profile = AgentProfile::of(&t.agent);
     let link = file_gate::PlanLink { conversation: t.conversation.clone(), request: t.request.clone(), mode: t.mode.clone(), language: if es { "es".into() } else { "en".into() }, references: t.references.clone() };
-    let turn = AgentTurn { agent: &t.agent, profile: &profile, cwd: &cwd, model: t.agent.default_model.clone(), effort: t.agent.default_effort.clone(), language: t.language, has_references: !attachments.is_empty(), attachments: &attachments, flow: None, planning: Some(link), session: None, agy: None, steer: None };
+    let turn = AgentTurn { agent: &t.agent, profile: &profile, cwd: &cwd, model: t.agent.default_model.clone(), effort: t.agent.default_effort.clone(), language: t.language, has_references: !attachments.is_empty(), attachments: &attachments, turn_id: Uuid::new_v4().to_string(), flow: None, planning: Some(link), session: None, agy: None, steer: None };
     let result = agent_turn(&turn, &prompt).await;
     let _ = fs::remove_dir_all(&cwd);
     result

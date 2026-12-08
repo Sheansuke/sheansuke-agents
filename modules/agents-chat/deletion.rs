@@ -221,7 +221,7 @@ fn log(root: &Path, record: &DeletedRecord, op: super::file_access::Op, trash_id
     let entry = super::file_access::LogEntry {
         id: uuid::Uuid::new_v4().to_string(), time: super::file_access::now_ms(), department_id: record.department_id.clone().unwrap_or_default(),
         agent_id: "user".into(), agent_name: String::new(), op, path: format!("{} ({})", record.name, record.provider), to: None,
-        outcome: super::file_access::Outcome::Done, approval: super::file_access::Approval::User, reasons: Vec::new(), bytes: None, trash_id: None, error: None, restorable: false,
+        outcome: super::file_access::Outcome::Done, approval: super::file_access::Approval::User, reasons: Vec::new(), bytes: None, trash_id: None, error: None, restorable: false, meta: Default::default(),
     };
     if let Some(department) = &record.department_id { super::file_access::append_log_file(&root.join("logs").join("file-activity").join(format!("{department}.jsonl")), &entry); }
     let line = serde_json::json!({"time": entry.time, "action": if op == super::file_access::Op::AgentDelete { "deleted" } else { "restored" }, "by": "user", "agentId": record.id, "name": record.name, "provider": record.provider, "departmentId": record.department_id, "departmentName": record.department_name, "trashId": trash_id});

@@ -9,4 +9,6 @@ export type FileApproval={id:string;departmentId:string;agentId:string;agentName
   flowId?:string};
 export type FileOutcome="done"|"failed"|"rejected"|"expired";
 export type FileApprovalKind="notNeeded"|"approved"|"rejected"|"expired"|"user";
-export type FileActivityEntry={id:string;time:number;departmentId:string;agentId:string;agentName:string;op:FileOp;path:string;to?:string;outcome:FileOutcome;approval:FileApprovalKind;reasons:FileReason[];bytes?:number;trashId?:string;error?:string;restorable:boolean};
+export type FileActivityEntry={id:string;time:number;departmentId:string;agentId:string;agentName:string;op:FileOp;path:string;to?:string;outcome:FileOutcome;approval:FileApprovalKind;reasons:FileReason[];bytes?:number;trashId?:string;error?:string;restorable:boolean;
+  /** What Undo needs: the agent turn, the flow and step it belonged to (absent on entries logged before Undo existed). */
+  turnId?:string;flowId?:string;flowStep?:number;created?:boolean};

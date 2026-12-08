@@ -18,6 +18,8 @@ const clampMessages=(h:number)=>Math.max(MIN_MESSAGES,Math.min(MAX_MESSAGES,Math
 type ChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;model?:string;effort?:string;role:"user"|"assistant";text:string;failed?:boolean;
   /** A message sent while the agent was answering, delivered into that same turn. */
   steer?:boolean;usage?:TokenUsage|null;elapsedMs?:number;
+  /** The agent turn that wrote this reply (its file changes can be undone from the message). */
+  turnId?:string;
   /** Messages of an ordered flow (phase D.1): the user's request (no step) and each agent's result (its step). */
   flowId?:string;flowStep?:number;
   /** When it was saved (engine: UTC "YYYY-MM-DD HH:MM:SS"; sent in this session: ISO). */
@@ -198,7 +200,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
       job.onSaved?.();
       const reply=await transport.chat(agent,mode,context,model,effort,language,references,conversationId);
       const elapsedMs=performance.now()-started;
-      const response={agent,agentName,thread:conversationId,mode,model,effort,role:"assistant" as const,text:reply.text,createdAt:new Date().toISOString()};
+      const response={agent,agentName,thread:conversationId,mode,model,effort,role:"assistant" as const,text:reply.text,turnId:reply.turnId,createdAt:new Date().toISOString()};
       await transport.saveChatMessage(response);
       // Shown only if its department is still on screen; otherwise it appears when that department is opened again.
       setMessages(current=>here()?[...current,{...response,usage:reply.usage,elapsedMs}]:current);

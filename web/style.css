@@ -1901,3 +1901,17 @@ a.button{display:inline-block;text-decoration:none}
 .settings-about { margin-top: 18px; display: grid; gap: 6px; }
 .settings-about ul { margin: 0; padding-left: 18px; }
 .about-draft { margin: 0; font-size: .78rem; color: var(--muted, #6b7785); max-width: 60ch; }
+
+/* Undo of agent file changes (modules/agent-files/ui/UndoDialog.tsx) */
+.undo-dialog{max-width:min(560px,92vw);width:100%;border:2px solid var(--border,#729e8b);border-radius:14px;padding:16px 18px;background:var(--surface,#fff8e8);color:inherit}
+.undo-dialog::backdrop{background:rgba(0,0,0,.45)}
+.undo-dialog h2{margin:0 0 6px;font-size:1.05rem}
+.undo-list{list-style:none;margin:8px 0;padding:0;display:grid;gap:6px;max-height:40vh;overflow:auto}
+.undo-item{display:grid;gap:2px;padding:6px 8px;border-radius:8px;background:var(--muted-surface,#f5e2bb);font-size:.84rem;overflow-wrap:anywhere}
+.undo-item.is-expired,.undo-item.is-blocked,.undo-item.is-gone{opacity:.8}
+.undo-step{font-weight:700;margin-right:4px}
+.undo-status{font-weight:600}
+.undo-tick{display:flex;gap:6px;align-items:flex-start;font-size:.82rem;margin:4px 0}
+.undo-note{font-size:.78rem;opacity:.85;margin:6px 0}
+.undo-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap}
+.undo-button{justify-self:start}

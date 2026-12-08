@@ -399,7 +399,7 @@ async fn prepare(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, promp
     codex_sessions::forget(&key);
     start_reaper();
     let mcp = app_mcp::TurnMcp::for_turn().await;
-    let Ok(Some(files)) = file_gate::open_with(t.agent, mcp).await else { fallback(t.agent, "the file tools session could not be opened"); return Ok(None) };
+    let Ok(Some(files)) = file_gate::open_with(t.agent, mcp, &t.turn_id).await else { fallback(t.agent, "the file tools session could not be opened"); return Ok(None) };
     profile.skill_paths = Some(files.skill_paths(&profile.skills));
     let names = files.session.mcp.names();
     let (client, home) = match start_process(t.cwd, &files.url, &names).await { Ok(started) => started, Err(reason) => { fallback(t.agent, &reason); return Ok(None); } };
@@ -416,6 +416,7 @@ async fn prepare(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, promp
 #[allow(clippy::too_many_arguments)]
 async fn answer(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, inbox: &chat_steering::SteerInbox, live_entry: Arc<Live>, first: String, before: TokenUsage, fingerprint: u64, key: &(String, String)) -> Result<(String, Option<TokenUsage>), String> {
     // The tool summary under the reply covers this turn only.
+    live_entry._guard.set_turn(&t.turn_id);
     { let mcp = &live_entry._guard.session.mcp; mcp.calls.lock().unwrap_or_else(|e| e.into_inner()).clear(); mcp.notes.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
     let (mut text, mut total, mut prompt) = (Vec::<String>::new(), None::<TokenUsage>, first);
     let activity = Activity::new(t.agent);
@@ -482,7 +483,7 @@ mod tests {
         let outside = temp.join("outside"); fs::create_dir_all(&outside).unwrap();
         let secret = outside.join("secret.txt"); fs::write(&secret, "The second word is ZETA.").unwrap();
         let app = App { root: temp.clone(), runs: Mutex::new(HashMap::new()) };
-        let message = |role: &str, text: &str| chat_storage::StoredMessage { agent: agent.id.clone(), agent_name: "tester".into(), thread: conversation.clone(), mode: "live".into(), role: role.into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false };
+        let message = |role: &str, text: &str| chat_storage::StoredMessage { agent: agent.id.clone(), agent_name: "tester".into(), thread: conversation.clone(), mode: "live".into(), role: role.into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None };
         let ask = |text: &str| ChatRequest { agent: agent.id.clone(), mode: Mode::Live, turns: vec![ChatTurn { role: "user".into(), text: text.into() }], model: None, effort: None, language: Language::En, references: Vec::new(), conversation: Some(conversation.clone()) };
         let say = |text: &'static str| { chat_storage::save_message(message("user", text)).unwrap(); ask(text) };
         let ratio = |u: &Option<TokenUsage>| u.as_ref().map(|u| (u.input_tokens.unwrap_or(0), u.cached_input_tokens.unwrap_or(0)));

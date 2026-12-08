@@ -53,6 +53,9 @@ pub(super) struct Session {
     /// Set when the turn is a planning conversation with the department's coordinator: the session is READ-ONLY (the
     /// server refuses every write even if asked) and offers team_roster, agent_info, flow_layout and propose_plan.
     pub planning: Option<PlanLink>,
+    /// One agent turn (one reply): every file change it makes is logged with this id, so Undo can take the turn back.
+    /// A Codex chat keeps one session across its replies, so the id is set again at the start of each reply (`set_turn`).
+    pub turn_id: Mutex<String>,
 }
 
 /// The planning conversation a session works for: where a proposed plan is saved and what it answers.
@@ -190,6 +193,8 @@ impl ToolHost {
     }
 }
 impl SessionGuard {
+    /// From now on this session's file changes belong to the turn `turn_id` (a reused session starts a new reply).
+    pub(super) fn set_turn(&self, turn_id: &str) { *self.session.turn_id.lock().unwrap_or_else(|e| e.into_inner()) = turn_id.to_owned(); }
     /// Asks the user (an approval card of the department) to allow something an agent that has its own tools wants to
     /// do (Antigravity over ACP). true = approved.
     pub(super) async fn ask_permission(&self, action: &str, details: &str) -> bool { request_approval(&self.gate, &self.session, action, details).await == Approval::Approved }
@@ -198,7 +203,24 @@ impl SessionGuard {
 
 /// Opens the file tools for one turn of `agent`. None for agents without a department (the lobby has no folders).
 #[allow(dead_code)]
-pub(super) async fn open(agent: &super::chat_storage::DepartmentAgent) -> Result<Option<SessionGuard>, String> { open_with(agent, Default::default()).await }
+pub(super) async fn open(agent: &super::chat_storage::DepartmentAgent) -> Result<Option<SessionGuard>, String> { open_with(agent, Default::default(), "").await }
+
+/// Previous versions and deleted items are kept for `access::KEEP_DAYS` days and at most `access::MAX_KEPT_BYTES` per
+/// department (the oldest go first). Checked at most once an hour per department, when a turn opens its file tools.
+fn maybe_purge(scope: &Scope, department: &str) {
+    use std::{collections::HashMap, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+    static LAST: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.get(department).is_some_and(|at| at.elapsed() < Duration::from_secs(3600)) { return; }
+        last.insert(department.to_owned(), Instant::now());
+    }
+    let scope = scope.clone();
+    tokio::task::spawn_blocking(move || {
+        let stats = access::purge_trash(&scope, access::now_ms(), access::KEEP_DAYS * 86_400_000, access::MAX_KEPT_BYTES);
+        if stats.removed > 0 { eprintln!("[sheansuke] Papelera de archivos: {} elemento(s) antiguos eliminados ({} bytes).", stats.removed, stats.freed); }
+    });
+}
 
 /// The folders an agent of a department works in: the department folder first, then its assigned folders (not the
 /// agent's read-only skills). Empty for the lobby. Antigravity is started in them (see `agy_reply`).
@@ -211,21 +233,22 @@ pub(super) fn agent_roots(agent_id: &str, department: Option<&str>) -> Result<Ve
 }
 
 /// Same, also offering the app's MCP servers of the turn (phase C.3).
-pub(super) async fn open_with(agent: &super::chat_storage::DepartmentAgent, mcp: super::app_mcp::TurnMcp) -> Result<Option<SessionGuard>, String> { open_session(agent, mcp, None, None).await }
+pub(super) async fn open_with(agent: &super::chat_storage::DepartmentAgent, mcp: super::app_mcp::TurnMcp, turn_id: &str) -> Result<Option<SessionGuard>, String> { open_session(agent, mcp, None, None, turn_id).await }
 
 /// Same, for a step of an ordered flow (phase D.1): the agent also gets flow_results and request_approval.
-pub(super) async fn open_for_flow(agent: &super::chat_storage::DepartmentAgent, mcp: super::app_mcp::TurnMcp, flow: FlowLink) -> Result<Option<SessionGuard>, String> { open_session(agent, mcp, Some(flow), None).await }
+pub(super) async fn open_for_flow(agent: &super::chat_storage::DepartmentAgent, mcp: super::app_mcp::TurnMcp, flow: FlowLink, turn_id: &str) -> Result<Option<SessionGuard>, String> { open_session(agent, mcp, Some(flow), None, turn_id).await }
 
 /// Same, for a planning turn of the coordinator: read-only file tools plus the planning tools; no app MCP servers.
-pub(super) async fn open_for_planning(agent: &super::chat_storage::DepartmentAgent, link: PlanLink) -> Result<Option<SessionGuard>, String> { open_session(agent, Default::default(), None, Some(link)).await }
+pub(super) async fn open_for_planning(agent: &super::chat_storage::DepartmentAgent, link: PlanLink, turn_id: &str) -> Result<Option<SessionGuard>, String> { open_session(agent, Default::default(), None, Some(link), turn_id).await }
 
-async fn open_session(agent: &super::chat_storage::DepartmentAgent, mcp: super::app_mcp::TurnMcp, flow: Option<FlowLink>, planning: Option<PlanLink>) -> Result<Option<SessionGuard>, String> {
+async fn open_session(agent: &super::chat_storage::DepartmentAgent, mcp: super::app_mcp::TurnMcp, flow: Option<FlowLink>, planning: Option<PlanLink>, turn_id: &str) -> Result<Option<SessionGuard>, String> {
     let Some(department) = agent.department_id.clone() else { return Ok(None) };
     let (agent_id, dept) = (agent.id.clone(), department.clone());
     let scope = tokio::task::spawn_blocking(move || Scope::for_agent(&agent_id, &dept)).await.map_err(|e| e.to_string())?.map_err(|e| format!("No pude preparar las carpetas del departamento: {e}"))?;
+    maybe_purge(&scope, &department);
     let gate = gate().await?;
     let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-    let session = Arc::new(Session { token: token.clone(), agent_id: agent.id.clone(), agent_name: agent.name.clone(), department, calls: AtomicUsize::new(0), mcp, flow, planning });
+    let session = Arc::new(Session { token: token.clone(), agent_id: agent.id.clone(), agent_name: agent.name.clone(), department, calls: AtomicUsize::new(0), mcp, flow, planning, turn_id: Mutex::new(turn_id.to_owned()) });
     gate.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), session.clone());
     let aliases = scope.roots.iter().map(|r| (r.origin.clone(), r.alias.clone())).collect();
     Ok(Some(SessionGuard { url: format!("http://127.0.0.1:{}/mcp/{token}", gate.port), gate, session, roots: scope.describe(), aliases, own_skills: !scope.read_only.is_empty() }))
@@ -300,7 +323,7 @@ pub(super) fn restore(department: &str, entry_id: &str) -> Result<LogEntry, Stri
         id: uuid::Uuid::new_v4().to_string(), time: access::now_ms(), department_id: department.into(), agent_id: "user".into(), agent_name: String::new(),
         op: Op::Restore, path: result.as_ref().map(|t| t.original.clone()).unwrap_or(entry.path.clone()), to: None,
         outcome: if result.is_ok() { Outcome::Done } else { Outcome::Failed }, approval: Approval::User, reasons: vec![], bytes: None, trash_id: None,
-        error: result.as_ref().err().map(FileError::message), restorable: false,
+        error: result.as_ref().err().map(FileError::message), restorable: false, meta: Default::default(),
     };
     access::append_log(&scope, &logged);
     result.map(|_| logged).map_err(|e| format!("files.{}", e.code))
@@ -323,7 +346,7 @@ pub(super) fn delete_in(scope: &Scope, department: &str, path: &str) -> Result<L
         id: uuid::Uuid::new_v4().to_string(), time: access::now_ms(), department_id: department.into(), agent_id: "user".into(), agent_name: String::new(),
         op: Op::Delete, path: target.path.display().to_string(), to: None,
         outcome: if result.is_ok() { Outcome::Done } else { Outcome::Failed }, approval: Approval::User, reasons: vec![], bytes: None,
-        trash_id: result.as_ref().ok().and_then(|d| d.trash_id.clone()), error: result.as_ref().err().map(access::FileError::message), restorable: false,
+        trash_id: result.as_ref().ok().and_then(|d| d.trash_id.clone()), error: result.as_ref().err().map(access::FileError::message), restorable: false, meta: Default::default(),
     };
     access::append_log(scope, &logged);
     result.map(|_| logged).map_err(|e| format!("files.{}", e.code))
@@ -331,7 +354,7 @@ pub(super) fn delete_in(scope: &Scope, department: &str, path: &str) -> Result<L
 /// Same, for the department of the database.
 pub(super) fn delete_as_user(department: &str, path: &str) -> Result<LogEntry, String> { delete_in(&department_scope(department)?, department, path) }
 
-fn department_scope(department: &str) -> Result<Scope, String> {
+pub(super) fn department_scope(department: &str) -> Result<Scope, String> {
     let roots = super::chat_refs::department_roots(department).map_err(|_| "files.departmentNotFound".to_owned())?;
     let app = super::chat_storage::app_root().map_err(|e| e.to_string())?;
     Scope::build(department, roots, None, &app).map_err(|_| "files.departmentNotFound".to_owned())
@@ -414,7 +437,7 @@ fn log_tool(session: &Session, server: &str, tool: &str, outcome: &'static str, 
     access::append_log(&scope, &LogEntry {
         id: uuid::Uuid::new_v4().to_string(), time: access::now_ms(), department_id: session.department.clone(), agent_id: session.agent_id.clone(), agent_name: session.agent_name.clone(),
         op: Op::Mcp, path: format!("{server} › {tool}"), to: None, outcome, approval, reasons: reasons.into_iter().map(str::to_owned).collect(),
-        bytes: bytes.map(|b| b as u64), trash_id: None, error: error.map(|e| e.chars().take(300).collect()), restorable: false,
+        bytes: bytes.map(|b| b as u64), trash_id: None, error: error.map(|e| e.chars().take(300).collect()), restorable: false, meta: access::LogMeta { turn_id: Some(session.turn_id.lock().unwrap_or_else(|e| e.into_inner()).clone()), flow_id: session.flow.as_ref().map(|f| f.flow_id.clone()), flow_step: session.flow.as_ref().map(|f| f.position), ..Default::default() },
     });
 }
 fn rpc_result(id: Value, result: Value) -> Response { Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response() }
@@ -645,6 +668,8 @@ fn log(scope: &Scope, session: &Session, op: Op, target: &Target, to: Option<&Ta
         id: uuid::Uuid::new_v4().to_string(), time: access::now_ms(), department_id: session.department.clone(), agent_id: session.agent_id.clone(), agent_name: session.agent_name.clone(),
         op, path: target.path.display().to_string(), to: to.map(|t| t.path.display().to_string()), outcome, approval, reasons: why.iter().map(|r| r.key().to_owned()).collect(),
         bytes: done.bytes, trash_id: done.trash_id.clone(), error: result.err().flatten().map(FileError::message), restorable: false,
+        meta: access::LogMeta { turn_id: Some(session.turn_id.lock().unwrap_or_else(|e| e.into_inner()).clone()), flow_id: session.flow.as_ref().map(|f| f.flow_id.clone()), flow_step: session.flow.as_ref().map(|f| f.position),
+            created: done.created, after_size: done.after.map(|s| s.size), after_hash: done.after.map(|s| s.hash), undid: None },
     });
 }
 
@@ -704,7 +729,7 @@ pub(super) async fn request_approval(gate: &Arc<Gate>, session: &Arc<Session>, a
         let outcome = match approval { Approval::Approved => Outcome::Done, Approval::Expired => Outcome::Expired, _ => Outcome::Rejected };
         access::append_log(&scope, &LogEntry {
             id: uuid::Uuid::new_v4().to_string(), time: access::now_ms(), department_id: session.department.clone(), agent_id: session.agent_id.clone(), agent_name: session.agent_name.clone(),
-            op: Op::Ask, path: action.chars().take(300).collect(), to: None, outcome, approval, reasons: vec!["agentRequest".into()], bytes: None, trash_id: None, error: None, restorable: false,
+            op: Op::Ask, path: action.chars().take(300).collect(), to: None, outcome, approval, reasons: vec!["agentRequest".into()], bytes: None, trash_id: None, error: None, restorable: false, meta: Default::default(),
         });
     }
     approval
@@ -712,7 +737,7 @@ pub(super) async fn request_approval(gate: &Arc<Gate>, session: &Arc<Session>, a
 
 /// A simulated flow step asking for approval (phase D.1 test mode): opens a session only to show the card.
 pub(super) async fn simulated_request(agent: &super::chat_storage::DepartmentAgent, flow: FlowLink, action: &str) -> Option<bool> {
-    let guard = open_for_flow(agent, Default::default(), flow).await.ok().flatten()?;
+    let guard = open_for_flow(agent, Default::default(), flow, &uuid::Uuid::new_v4().to_string()).await.ok().flatten()?;
     let approval = request_approval(&guard.gate, &guard.session, action, "").await;
     Some(approval == Approval::Approved)
 }
@@ -745,7 +770,7 @@ pub(super) fn planning_note(roots: &str) -> String {
 #[cfg(test)]
 mod tests {
     fn session(flow: Option<super::FlowLink>, planning: Option<super::PlanLink>) -> super::Session {
-        super::Session { token: "t".into(), agent_id: "a".into(), agent_name: "ana".into(), department: "d".into(), calls: Default::default(), mcp: Default::default(), flow, planning }
+        super::Session { token: "t".into(), agent_id: "a".into(), agent_name: "ana".into(), department: "d".into(), calls: Default::default(), mcp: Default::default(), flow, planning, turn_id: Default::default() }
     }
     #[test]
     fn the_file_tools_become_direct_dynamic_tools_with_the_same_names_and_schemas_as_the_mcp_server() {
@@ -805,7 +830,7 @@ mod tests {
     /// A gate with one session whose scope is built in a temp folder, bypassing the database.
     async fn session_for_tests() -> (Arc<Gate>, Arc<Session>) {
         let gate = gate().await.unwrap();
-        let session = Arc::new(Session { token: uuid::Uuid::new_v4().simple().to_string(), agent_id: "a1".into(), agent_name: "ana".into(), department: "d-test".into(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None });
+        let session = Arc::new(Session { token: uuid::Uuid::new_v4().simple().to_string(), agent_id: "a1".into(), agent_name: "ana".into(), department: "d-test".into(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None, turn_id: Default::default() });
         gate.sessions.lock().unwrap().insert(session.token.clone(), session.clone());
         (gate, session)
     }
@@ -841,7 +866,7 @@ mod tests {
     async fn a_planning_session_is_read_only_and_offers_the_planning_tools() {
         // A gate of its own (no server): the shared one belongs to whichever test's runtime started it first.
         let gate = Arc::new(Gate { port: 0, sessions: Mutex::new(HashMap::new()), pending: Mutex::new(HashMap::new()), claims: Mutex::new(HashMap::new()) });
-        let session = Arc::new(Session { token: "t".into(), agent_id: "a1".into(), agent_name: "ana".into(), department: "d-test".into(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None });
+        let session = Arc::new(Session { token: "t".into(), agent_id: "a1".into(), agent_name: "ana".into(), department: "d-test".into(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None, turn_id: Default::default() });
         let planning = Arc::new(Session { token: uuid::Uuid::new_v4().simple().to_string(), planning: Some(PlanLink { conversation: "g".into(), request: "x".into(), mode: "simulated".into(), language: "es".into(), references: vec![] }), ..clone_session(&session) });
         let names = |s: &Session| tools_for(s).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(names(&planning), ["list_roots", "list", "read", "find", "team_roster", "agent_info", "flow_layout", "propose_plan"]);
@@ -858,7 +883,7 @@ mod tests {
 ").contains("READ-ONLY") && planning_note("- x
 ").contains("cannot write"));
     }
-    fn clone_session(s: &Session) -> Session { Session { token: s.token.clone(), agent_id: s.agent_id.clone(), agent_name: s.agent_name.clone(), department: s.department.clone(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None } }
+    fn clone_session(s: &Session) -> Session { Session { token: s.token.clone(), agent_id: s.agent_id.clone(), agent_name: s.agent_name.clone(), department: s.department.clone(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None, turn_id: Default::default() } }
 
     #[tokio::test]
     async fn lobby_agents_get_no_tools() { assert!(open(&agent(None)).await.unwrap().is_none()); }
