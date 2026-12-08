@@ -1,0 +1,45 @@
+# FAQ
+
+> Short answers for testers. Statements about legal terms are marked *Review* until a lawyer has looked at them.
+
+## What is Sheansuke Agents?
+
+A desktop app (and a local web mode) where you run a small team of AI coding agents as a "department": private chats, group chats, flows where agents work in order, a coordinator that proposes plans, file approvals and a pixel-art office scene. It drives the official Claude Code, Codex and Antigravity programs you already have; it does not include a model.
+
+## Where is my data?
+
+On your computer, in your user folder:
+
+- `%USERPROFILE%\.sheansukeagents\` on Windows (`~/.sheansukeagents/` on macOS and Linux): the database with chats, settings and approvals; one folder per department (`resources/`, `outputs/`, skills); agent folders; the trash for deleted agents and files; file-activity logs; the cache of shrunk images; and the app's own Codex folder.
+- Your department's **assigned folders** stay where they are; the app only gets access to them.
+- In the web mode, a `.sheansuke` folder next to where you start it holds run files and temporary chat folders.
+- Preferences such as language, theme and notifications live in the browser or app storage.
+
+MCP server secrets are sealed with Windows' DPAPI for your Windows user; on macOS and Linux they are currently kept without that protection (a known gap).
+
+## Does it send data anywhere?
+
+The project collects nothing: no account, analytics or telemetry. What leaves your computer is what the provider programs send to their own services (your messages, attached files and the text extracted from documents, plus file paths) and what any HTTP MCP server you add receives. The local web mode listens only on `127.0.0.1` and needs a secret link that changes at every start. See [TERMS.md](TERMS.md).
+
+## How do provider logins work?
+
+The app never asks for API keys and removes API-key variables from the programs it starts. You sign in with the official programs (or use **Sign in** under Settings › Providers for Antigravity); the app does not store provider passwords. Two details to know:
+
+- **Codex:** in the default mode the app copies your Codex `auth.json` into its own Codex folder, and writes the renewed login back to yours. A "own login" mode keeps a separate login instead.
+- **Antigravity:** the code you paste in the in-app login goes straight to `agy` and is not saved or logged by the app.
+
+## What can agents do to my files?
+
+Inside a department's own folder and the folders you assigned they can read and write; anything outside those, sensitive files (keys, `.env`), links to other places and, for Antigravity, shell commands, ask for your approval on a card. Deleted files go to a trash you can restore from. Antigravity's own file tools inside its workspace do not go through the app's trash or activity log. Keep backups.
+
+## How do I undo what an agent did?
+
+A one-click undo for a whole turn or flow is **planned but not built yet**. Today: restore deleted files from the trash, and use the file-activity log (it keeps the previous version of files it replaces, up to 50 MB). Please back up your folders.
+
+## How do I report a bug?
+
+Click the round bug button, or **Report a bug** in Settings. It copies a diagnostics block and opens the form in your browser; paste the block into the Description. The block has no chat content, keys, user name or folders.
+
+## What license is it under?
+
+Apache License 2.0: you can use, copy, modify and distribute it, also commercially, as long as you keep the license and the [NOTICE](../NOTICE) (with the author's credit). The software comes without warranty. The name and logo are not licensed for endorsing other versions. Third-party components are listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). *Review.*

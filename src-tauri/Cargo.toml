@@ -2,14 +2,15 @@
 name = "sheansuke-agents-desktop"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# Shrinks big images before they go to a model (the original file is never touched).
 # Text of PDF files attached to a chat (documents are read locally; the file is never changed).
 pdf-extract = "0.9"
+# Shrinks big images before they go to a model (the original file is never touched).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tauri = { version = "2", features = [] }
 axum = { version = "0.8", features = ["ws"] }

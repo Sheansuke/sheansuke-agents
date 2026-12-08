@@ -1,0 +1,25 @@
+Sheansuke Agents
+Copyright 2026 Sheansuke
+
+This product includes software developed by Sheansuke
+(https://github.com/Sheansuke/sheansuke-agents).
+
+Licensed under the Apache License, Version 2.0 (see LICENSE). If you redistribute this
+software or a work based on it, you must keep this NOTICE file (or its content) with it, as
+section 4(d) of the License requires, and you may add your own notices next to it.
+
+The name "Sheansuke", "Sheansuke Agents" and the logo are not licensed for use to endorse or
+promote other products or versions (see section 6 of the License).
+
+Third-party software
+--------------------
+This product includes open-source components, each under its own license. The full list
+(name, version, declared license and source) is in THIRD-PARTY-NOTICES.md. Components under
+a license other than MIT, Apache-2.0, BSD, ISC, Zlib or Unicode are called out there
+(five MPL-2.0 crates used unmodified, and one CDLA-Permissive-2.0 data crate).
+
+Provider names and logos
+------------------------
+Claude, Anthropic, OpenAI, Codex, Google, Gemini, Antigravity, Cursor, Grok and xAI are names
+or trademarks of their respective owners. They appear in the app only to say which service an
+agent uses. This project is not affiliated with, endorsed by or sponsored by those companies.

@@ -151,3 +151,11 @@ fuera de tu máquina. Para detenerlo, Ctrl+C.
 Fuera de alcance: múltiples proyectos, Notion, Roblox Studio, API de edición
 libre, sincronización entre equipos y memoria autónoma.
 
+
+## License
+
+Sheansuke Agents is open source under the [Apache License 2.0](LICENSE). Copyright 2026 Sheansuke.
+If you redistribute it or a work based on it, keep the license and the [NOTICE](NOTICE) file with the
+author's credit. The name "Sheansuke" and the logo are not licensed for endorsing other versions.
+Third-party components and their licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+See also the [Terms of Use](docs/TERMS.md) and the [FAQ](docs/FAQ.md) (both are drafts pending legal review).
