@@ -1368,6 +1368,7 @@ p.flow-order-locked{margin:0;padding:6px 8px;border:2px solid #c98a2b;background
 .flow-step.is-parallel{box-shadow:inset 3px 0 0 #466f6880}
 .flow-step.is-parallel-next{margin-top:-2px}
 .flow-step-parallel{color:#466f68;font-weight:700}
+.flow-step-nofiles{display:block;color:#8a5a00;font-size:.72rem;font-weight:650}
 .flow-step-summary{display:block;color:var(--muted);font-size:.72rem;line-height:1.3}
 .flow-panel-error p{margin:0}
 .flow-panel-step-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
@@ -1524,6 +1525,17 @@ fieldset.codex-login .provider-model{align-items:flex-start}
 .composer-send svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .composer-send.is-busy svg rect { fill: currentColor; }
 .composer-send.is-busy { cursor: progress; }
+.composer > button.composer-send.is-stop:not(:disabled) { cursor: pointer; }
+.composer-send.is-stop:disabled { cursor: progress; }
+
+/* Mid-turn indications of private chats (steering) and the queue of messages waiting for the agent to finish */
+.chat-message.is-steer { border-left: 3px solid var(--accent, #087887); }
+.steer-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft, #e4f4f3); color: var(--accent-hover, #086673); font-size: .74rem; font-weight: 650; white-space: nowrap; }
+.queued-list { list-style: none; margin: 0 0 6px; padding: 6px 8px; display: grid; gap: 4px; border-radius: 10px; background: var(--muted-surface, #f4f7f8); border: 1px dashed #b7c4cb; font-size: .82rem; color: var(--text); }
+.queued-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.queued-tag { flex: none; padding: 1px 8px; border-radius: 999px; background: #fff2cc; color: #6a4a00; font-size: .74rem; font-weight: 650; }
+.queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-list .queued-note { color: var(--muted, #536574); font-size: .78rem; }
 @media (max-width:680px) { .composer > button.composer-send { width: 100%; } }
 
 /* Planning coordinator: its own space in the scene, the switch next to the flow modes and the plan card in the chat. */
@@ -1740,3 +1752,80 @@ aside.fx-drawer { left: 0; margin: 0; border-radius: 0; border-left: 0; }
 .fx-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .fx-drawer .fx-confirm .fx-danger, .fx-drawer .fx-confirm .fx-danger:not(:disabled):hover { background: #b42318; border-color: #b42318; color: #fff; }
 .fx-drawer .fx-confirm .fx-danger:not(:disabled):hover { background: #912018; }
+/* Chat trash: delete in the conversation drawer, the Undo toast and the Deleted chats panel. */
+.conversation-drawer .conversation-delete-button:not(:disabled):hover { background: #fde8e6; color: #b42318; }
+.conversation-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; border: 1px solid #e3a59f; border-radius: 8px; background: #fff5f4; font-size: .78rem; color: var(--text); }
+.conversation-confirm > span { flex-basis: 100%; }
+.conversation-confirm .error { flex-basis: 100%; font-size: .75rem; }
+.chat-toast { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 10px; border-radius: 10px; background: var(--accent-soft, #e6f2f5); color: var(--text); font-size: .82rem; }
+.chat-toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat-toast .chat-toast-undo { padding: 2px 8px; border: 0; background: transparent; color: var(--accent); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.chat-toast .chat-toast-close { width: 24px; padding: 0; border: 0; background: transparent; color: var(--muted); box-shadow: none; cursor: pointer; }
+.chat-toast button:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 1px; }
+.deleted-chats { margin-top: 0; }
+:root[data-theme="dark"] .conversation-confirm { background: #3a1f1d; border-color: #7a3a35; }
+:root[data-theme="dark"] .conversation-drawer .conversation-delete-button:not(:disabled):hover { background: #3a1f1d; color: #ff9d94; }
+
+
+/* Windows and panels: the header (title and close button) stays visible while the content scrolls.
+   Add .panel-head to the header and let the scrolling container declare its padding (--panel-pad-y/-x) and
+   background (--panel-bg) so the header covers exactly the content behind it. --panel-head-offset is the height of
+   a sticky header above it in the same scroller (the Settings breadcrumb). Works in light and dark and narrow layouts. */
+.panel-head{position:sticky;z-index:6;top:calc(var(--panel-head-offset,0px) - var(--panel-pad-y,0px));margin:calc(-1*var(--panel-pad-y,0px)) calc(-1*var(--panel-pad-x,0px)) 0;padding:var(--panel-pad-y,0px) var(--panel-pad-x,0px) 8px;background:var(--panel-bg,var(--surface))}
+.department-scene>.agent-menu.scene-config{--panel-pad-y:12px;--panel-pad-x:14px;--panel-bg:var(--retro-paper)}
+.team-panel{--panel-pad-y:14px;--panel-pad-x:14px;--panel-bg:var(--surface)}
+.file-approval-dialog{--panel-pad-y:18px;--panel-pad-x:18px;--panel-bg:var(--surface)}
+.delete-agent-dialog{--panel-pad-y:20px;--panel-pad-x:22px;--panel-bg:var(--surface)}
+.flow-panel{--panel-pad-y:10px;--panel-pad-x:12px}
+.plan-card{--panel-pad-y:10px;--panel-pad-x:12px}
+.flow-panel .panel-head,.plan-card .panel-head{background:inherit}
+.team-panel-header.panel-head,.file-approval-head.panel-head,.delete-agent-body>h2.panel-head{border-bottom:1px solid var(--border,#dbe4e7)}
+.delete-agent-body>h2.panel-head{margin-bottom:0}
+/* Settings: the breadcrumb header stays, and editors opened inside it stick right below it. */
+.settings-content{--panel-head-offset:64px}
+.settings-content-header{position:sticky;top:0;z-index:7;background:var(--surface)}
+.agent-card .panel-head{--panel-bg:var(--surface)}
+:root[data-theme="dark"] .agent-card .panel-head{--panel-bg:var(--slate-900)}
+/* Scene instructions and skills sheets scroll as a whole, so the sheet keeps its content height and the header sticks over all of it. */
+.department-scene>.agent-menu.agent-instructions-panel{--panel-pad-y:12px;--panel-pad-x:14px;--panel-bg:var(--retro-paper)}
+.agent-skills.is-scene{flex:0 0 auto}
+.agent-instructions.is-scene{min-height:340px}
+
+/* Dropping a file from the computer onto skills or instructions. */
+.agent-instructions.is-drop-target{outline:3px dashed #17656a;outline-offset:3px}
+.drop-banner{margin:0;padding:8px 10px;font-size:.82rem;font-weight:700;text-align:center;color:var(--text);background:var(--accent-soft,#e2f1ef);border:2px dashed var(--accent,#0f766e)}
+.agent-instructions.is-scene .drop-banner{color:#382f40;background:#d8ecd9;border-color:#466f68;border-radius:0}
+:root[data-theme="dark"] .agent-instructions.is-settings.is-drop-target{outline-color:var(--cyan-400,#22d3ee)}
+@media (prefers-reduced-motion:no-preference){.agent-instructions.is-drop-target{transition:outline-color .12s}}
+
+/* Status dock: one line above the chat composer for the flow, plan and approval status; its panel floats over the chat
+   so the messages keep their height. The cards inside it keep their own markup and buttons. */
+.status-dock{position:relative;flex:0 0 auto;margin:6px 0}
+.status-dock-bar{display:flex;align-items:stretch;gap:6px}
+.status-dock-toggle{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:8px;width:auto;margin:0;padding:7px 12px;border:1px solid #9cc9c4;border-radius:12px;background:var(--accent-soft);color:var(--text);font-size:.85rem;text-align:left;box-shadow:none}
+.status-dock-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status-dock-glyph{flex:0 0 auto;font-weight:700}
+.status-dock-extra{flex:0 0 auto;padding:0 7px;border-radius:999px;background:var(--surface);border:1px solid currentColor;font-size:.72rem;font-weight:700}
+.status-dock-chevron{flex:0 0 auto;font-size:.8rem}
+.status-dock-stop{flex:0 0 auto;width:auto;margin:0}
+.status-dock.is-urgent .status-dock-toggle{border-color:#e0a27e;background:#fff1e8;color:#7c2d12;font-weight:600}
+.status-dock.is-calm .status-dock-toggle{border-color:var(--border,#d5dde3);background:var(--muted-surface,#eef2f5)}
+.status-dock-panel{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:30;display:flex;flex-direction:column;max-height:min(60vh,30rem);border:1px solid var(--border,#d5dde3);border-radius:14px;background:var(--surface);color:var(--text);box-shadow:0 10px 30px #0003}
+.status-dock-panel[hidden]{display:none}
+.status-dock-panel-head{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border,#d5dde3)}
+.status-dock-panel-head button{width:auto;margin:0}
+.status-dock-panel-body{flex:1 1 auto;min-height:0;overflow:auto;display:grid;gap:8px;align-content:start;padding:10px 12px}
+/* The cards keep their look but lose the margins and inner scroll they had when they stacked under the messages. */
+.status-dock-panel-body :is(.flow-panel,.plan-card,.file-approval-notices){margin:0;max-height:none;overflow:visible}
+.status-dock-panel-body :is(.flow-panel,.plan-card) .panel-head{position:static;margin:0;padding:0 0 4px}
+.plan-more>summary{cursor:pointer;font-size:.8rem}
+.plan-more-body{display:grid;gap:8px;margin-top:6px}
+:root[data-theme="dark"] .status-dock-toggle{border-color:#2c6b66;background:#12302f}
+:root[data-theme="dark"] .status-dock.is-urgent .status-dock-toggle{border-color:#8a4a2a;background:#3a2117;color:#f8b4a2}
+:root[data-theme="dark"] .status-dock.is-calm .status-dock-toggle{border-color:var(--border);background:var(--surface)}
+:root[data-theme="dark"] .status-dock-panel{box-shadow:0 0 0 1px var(--border),0 10px 30px #0008}
+@media (prefers-reduced-motion:no-preference){
+  .status-dock.is-urgent:not(.is-open) .status-dock-toggle{animation:status-dock-pulse 2.4s ease-in-out 3}
+  @keyframes status-dock-pulse{0%,100%{box-shadow:0 0 0 0 #e0a27e00}50%{box-shadow:0 0 0 4px #e0a27e88}}
+}
+@media (max-width:520px){.status-dock-panel{max-height:55vh}.status-dock-toggle{padding:7px 10px}}

@@ -17,7 +17,7 @@ const copy={
     flow:"Flujo",title:(done:number,total:number)=>`Flujo del departamento · ${done}/${total}`,
     flowStatus:{running:"En curso",failed:"Detenido por un fallo",interrupted:"Interrumpido",done:"Terminado",stopped:"Detenido"},
     stepStatus:{pending:"Pendiente",running:"Trabajando…",waitingApproval:"Espera tu aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} satisfies Record<FlowStepStatus,string>,
-    stop:"Detener flujo",stopAll:"Detener todo",retry:"Reintentar paso",skip:"Pasar al siguiente",retryAll:"Reintentar los que fallaron",skipAll:"Pasar todos al siguiente",retryOne:(name:string)=>`Reintentar a ${name}`,skipOne:(name:string)=>`Pasar a ${name} al siguiente`,
+    stop:"Detener flujo",stopAll:"Detener todo",retry:"Reintentar paso",skip:"Pasar al siguiente",retryAll:"Reintentar los que fallaron",accept:"Continuar igual",acceptOne:(name:string)=>`Continuar igual con ${name}`,noFilesTag:"sin archivos",skipAll:"Pasar todos al siguiente",retryOne:(name:string)=>`Reintentar a ${name}`,skipOne:(name:string)=>`Pasar a ${name} al siguiente`,
     stageOf:(n:number,k:number)=>`etapa ${n}/${k}`,parallelTag:"a la vez",stillWorking:(names:string)=>`${names} sigue${names.includes(",")?"n":""} trabajando.`,details:"Ver detalles",hideDetails:"Ocultar detalles",close:"Cerrar",
     failedAt:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedAt:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
     request:"Petición",attempts:(n:number)=>n===1?"1 intento":`${n} intentos`,model:"Modelo",defaultModel:"predeterminado del cliente",indications:"Tus indicaciones",
@@ -35,7 +35,7 @@ const copy={
     flow:"Flow",title:(done:number,total:number)=>`Department flow · ${done}/${total}`,
     flowStatus:{running:"Running",failed:"Stopped by a failure",interrupted:"Interrupted",done:"Finished",stopped:"Stopped"},
     stepStatus:{pending:"Pending",running:"Working…",waitingApproval:"Waiting for your approval",done:"Done",failed:"Failed",skipped:"Skipped",stopped:"Stopped"} satisfies Record<FlowStepStatus,string>,
-    stop:"Stop flow",stopAll:"Stop all",retry:"Retry step",skip:"Pass to the next",retryAll:"Retry the failed ones",skipAll:"Pass them all on",retryOne:(name:string)=>`Retry ${name}`,skipOne:(name:string)=>`Pass ${name} on`,
+    stop:"Stop flow",stopAll:"Stop all",retry:"Retry step",skip:"Pass to the next",retryAll:"Retry the failed ones",accept:"Continue anyway",acceptOne:(name:string)=>`Continue anyway with ${name}`,noFilesTag:"no files",skipAll:"Pass them all on",retryOne:(name:string)=>`Retry ${name}`,skipOne:(name:string)=>`Pass ${name} on`,
     stageOf:(n:number,k:number)=>`stage ${n}/${k}`,parallelTag:"at once",stillWorking:(names:string)=>`${names} ${names.includes(",")?"are":"is"} still working.`,details:"View details",hideDetails:"Hide details",close:"Close",
     failedAt:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedAt:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
     request:"Request",attempts:(n:number)=>n===1?"1 attempt":`${n} attempts`,model:"Model",defaultModel:"client default",indications:"Your indications",
@@ -59,6 +59,7 @@ export function flowErrorText(error:string,language:Language):string{
     "flow.noAgents":["No hay agentes activos en este departamento. Actívalos en Configurar › Orden del flujo, o menciona a uno con @nombre.","There are no active agents in this department. Activate them in Configure › Flow order, or mention one with @name."],
     "flow.busy":["Ya hay un flujo sin terminar en este departamento. Usa @nombre para dar indicaciones, o espera a que termine.","This department already has an unfinished flow. Use @name to give indications, or wait for it to end."],
     "flow.locked":["Hay un flujo sin terminar: no se puede cambiar el orden ni mover a sus agentes hasta que termine o lo detengas.","A flow is unfinished: the order cannot change and its agents cannot move until it ends or you stop it."],
+    "flow.noFiles":["Este paso terminó sin crear ni cambiar ningún archivo, pero el plan decía que debía producirlos. Reinténtalo, continúa igual con lo que entregó o detén el flujo.","This step ended without creating or changing any file, but the plan said it should produce files. Retry it, continue with what it delivered, or stop the flow."],
     "flow.notPaused":["El flujo ya no está esperando esa decisión.","The flow is no longer waiting for that choice."],
     "flow.notRunning":["El flujo ya terminó.","The flow already ended."],
     "flow.interrupted":["El motor se cerró mientras este paso trabajaba.","The engine closed while this step was working."],
@@ -142,7 +143,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async editPlan(planId:string,edits:PlanTaskEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits);await refresh();return true}))??false},
     async discardPlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{await discardPlan(planId);await refresh();return true}))??false},
     /** position: one failed step of a parallel stage; without it, every failed step. */
-    async command(kind:"stop"|"retry"|"skip",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},
+    async command(kind:"stop"|"retry"|"skip"|"accept",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},
   };
 }
 export type FlowState=ReturnType<typeof useFlow>;
@@ -151,12 +152,16 @@ function stepIcon(status:FlowStepStatus){return {pending:"○",running:"◐",wai
 
 /** Progress of the department's flow above the chat composer, with its actions. Finished flows can be closed.
  * Steps are grouped by stage: the agents of one stage share their number and work at the same time. */
-export function FlowPanel({state,language,isDeletedAgent}:{state:FlowState;language:Language;
+export function FlowPanel({state,language,isDeletedAgent,closedId,onClose}:{state:FlowState;language:Language;
+  /** The status dock owns which finished flow was closed; without them the panel remembers it itself. */
+  closedId?:string|null;onClose?:(flowId:string)=>void;
   /** Phase E: steps of agents deleted later keep their name and provider and are labelled "deleted agent". */
   isDeletedAgent?:(id:string)=>boolean}){
   const c=copy[language];
   const {flow}=state;
-  const [closed,setClosed]=useState<string|null>(null);
+  const [closedHere,setClosedHere]=useState<string|null>(null);
+  const closed=closedId!==undefined?closedId:closedHere;
+  const setClosed=(id:string)=>{setClosedHere(id);onClose?.(id)};
   const [details,setDetails]=useState(false);
   useEffect(()=>{setDetails(false)},[flow?.id]);
   if(!flow||(!state.unfinished&&closed===flow.id))return null;
@@ -168,15 +173,16 @@ export function FlowPanel({state,language,isDeletedAgent}:{state:FlowState;langu
   const stages=groups.length;
   const chainOnly=stages===flow.steps.length;
   return <section className={`flow-panel is-${flow.status}`} aria-label={c.flow} aria-live="polite">
-    <div className="flow-panel-head"><strong>{c.title(done,flow.steps.length)}</strong><span className={`flow-badge is-${flow.status}`}>{c.flowStatus[flow.status]} · {flow.mode==="live"?c.live:c.simulated}</span></div>
+    <div className="flow-panel-head panel-head"><strong>{c.title(done,flow.steps.length)}</strong><span className={`flow-badge is-${flow.status}`}>{c.flowStatus[flow.status]} · {flow.mode==="live"?c.live:c.simulated}</span></div>
     <ol className="flow-steps">{groups.map(group=>group.map((s,i)=><li key={s.position} className={`flow-step is-${s.status}${group.length>1?" is-parallel":""}${group.length>1&&i>0?" is-parallel-next":""}`} aria-current={s.status==="running"||s.status==="waitingApproval"?"step":undefined}>
       <span className="flow-step-number" aria-hidden="true">{stageOfStep(s)}</span>
       <span className="flow-step-name"><b>{s.agentName}</b> <small className={`provider-${s.provider}`}>{PROVIDERS[s.provider]??s.provider}</small>{group.length>1&&<small className="flow-step-parallel"> · ‖ {c.parallelTag}</small>}{!chainOnly&&<span className="visually-hidden"> · {c.stageOf(stageOfStep(s),stages)}</span>}{isDeletedAgent?.(s.agentId)&&<small className="deleted-agent-tag"> · {language==="es"?"agente eliminado":"deleted agent"}</small>}
-        {s.status==="done"&&s.summary&&<small className="flow-step-summary">{s.summary}</small>}</span>
+        {s.status==="done"&&s.error==="flow.noFiles"&&<small className="flow-step-nofiles" title={flowErrorText("flow.noFiles",language)}>⚠ {c.noFilesTag}</small>}{s.status==="done"&&s.summary&&<small className="flow-step-summary">{s.summary}</small>}</span>
       <span className="flow-step-status"><span aria-hidden="true">{stepIcon(s.status)}</span> {c.stepStatus[s.status]}</span>
     </li>))}</ol>
     {paused&&failed.map(f=><div key={f.position} className="flow-panel-error" role="alert">
       <p>{flow.status==="interrupted"?c.interruptedAt(f.position,f.agentName):c.failedAt(f.position,f.agentName)} {f.error&&f.error!=="flow.interrupted"&&<span>{flowErrorText(f.error,language)}</span>}</p>
+      {f.error==="flow.noFiles"&&<span className="flow-panel-step-actions"><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("accept",f.position)}>{c.acceptOne(f.agentName)}</button></span>}
       {failed.length>1&&<span className="flow-panel-step-actions"><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("retry",f.position)}>{c.retryOne(f.agentName)}</button><button type="button" className="alt compact" disabled={state.busy} onClick={()=>void state.command("skip",f.position)}>{c.skipOne(f.agentName)}</button></span>}
     </div>)}
     {paused&&working.length>0&&<small className="flow-panel-working">{c.stillWorking(working.map(s=>s.agentName).join(", "))}</small>}
@@ -206,7 +212,7 @@ export function FlowFailureBubble({state,agentId,language}:{state:FlowState;agen
   return <span className="thought file-approval-bubble flow-failure-bubble" role="group" aria-label={c.bubbleFailed}>
     <span>{c.bubbleFailed}</span>
     <span className="file-approval-bubble-op" title={step.error??""}>{step.error?flowErrorText(step.error,language):""}</span>
-    <span className="file-approval-bubble-actions"><button type="button" disabled={state.busy} onClick={()=>void state.command("retry",step.position)}>{c.retry}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("skip",step.position)}>{c.skip}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stopAll}</button></span>
+    <span className="file-approval-bubble-actions">{step.error==="flow.noFiles"&&<button type="button" disabled={state.busy} onClick={()=>void state.command("accept",step.position)}>{c.accept}</button>}<button type="button" disabled={state.busy} onClick={()=>void state.command("retry",step.position)}>{c.retry}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("skip",step.position)}>{c.skip}</button><button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stopAll}</button></span>
   </span>;
 }
 

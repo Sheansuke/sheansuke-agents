@@ -104,3 +104,13 @@ export function problemsByOrigin(problems:SkillProblem[]){
   for(const problem of problems){const key=problem.origin??"agent";groups.set(key,[...(groups.get(key)??[]),problem])}
   return [...groups.entries()].sort((a,b)=>rank(a[0])-rank(b[0]));
 }
+
+export type ZipDropCheck="ok"|"none"|"many"|"notZip"|"tooBig";
+/** What a drop of files on the skills area means: exactly one .zip within the size limit (the engine checks the content). */
+export function checkDroppedZip(files:{name:string;size:number}[]):ZipDropCheck{
+  if(files.length===0)return "none";
+  if(files.length>1)return "many";
+  if(!/\.zip$/i.test(files[0].name.trim()))return "notZip";
+  if(files[0].size>MAX_ZIP_BYTES)return "tooBig";
+  return "ok";
+}

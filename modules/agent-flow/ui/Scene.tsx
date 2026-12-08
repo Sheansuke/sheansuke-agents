@@ -18,7 +18,7 @@ const copy={
     status:{pending:"Espera",running:"Trabajando",waitingApproval:"Espera tu aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} satisfies Record<FlowStepStatus,string>,
     plate:{pending:"Espera",running:"Trabajando",waitingApproval:"Aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} satisfies Record<FlowStepStatus,string>,
     banner:(done:number,total:number)=>`Flujo ${done}/${total}`,bannerNow:(name:string,status:string)=>`${name}: ${status}`,bannerPaused:"Detenido por un fallo",bannerInterrupted:"Interrumpido",
-    failed:"Algo falló",failedStep:(n:number,name:string)=>`Paso ${n} · ${name}`,details:"Detalles",hideDetails:"Ocultar",retry:"Reintentar",skip:"Pasar al siguiente",stop:"Detener",
+    failed:"Algo falló",noFiles:"Terminó sin archivos",failedStep:(n:number,name:string)=>`Paso ${n} · ${name}`,details:"Detalles",hideDetails:"Ocultar",retry:"Reintentar",accept:"Continuar igual",skip:"Pasar al siguiente",stop:"Detener",
     attempts:(n:number)=>n===1?"1 intento":`${n} intentos`,noDetail:"Sin más detalles del motor.",interrupted:"El motor se cerró durante este paso.",
     delivered:"¡Entregado!",deliveredBy:(name:string)=>`Entrega final de ${name}`,showInFolder:"Mostrar en carpeta",openFolder:"Abrir carpeta",copyPath:"Copiar ruta",copied:"Ruta copiada",
     departmentFolder:"Abrir carpeta del departamento",viewChat:"Ver en el chat",close:"Cerrar",openFailed:"No se pudo abrir.",
@@ -34,7 +34,7 @@ const copy={
     status:{pending:"Waiting",running:"Working",waitingApproval:"Waiting for your approval",done:"Done",failed:"Failed",skipped:"Skipped",stopped:"Stopped"} satisfies Record<FlowStepStatus,string>,
     plate:{pending:"Waiting",running:"Working",waitingApproval:"Approval",done:"Done",failed:"Failed",skipped:"Skipped",stopped:"Stopped"} satisfies Record<FlowStepStatus,string>,
     banner:(done:number,total:number)=>`Flow ${done}/${total}`,bannerNow:(name:string,status:string)=>`${name}: ${status}`,bannerPaused:"Stopped by a failure",bannerInterrupted:"Interrupted",
-    failed:"Something failed",failedStep:(n:number,name:string)=>`Step ${n} · ${name}`,details:"Details",hideDetails:"Hide",retry:"Retry",skip:"Pass to the next",stop:"Stop",
+    failed:"Something failed",noFiles:"Ended without files",failedStep:(n:number,name:string)=>`Step ${n} · ${name}`,details:"Details",hideDetails:"Hide",retry:"Retry",accept:"Continue anyway",skip:"Pass to the next",stop:"Stop",
     attempts:(n:number)=>n===1?"1 attempt":`${n} attempts`,noDetail:"No more details from the engine.",interrupted:"The engine closed during this step.",
     delivered:"Delivered!",deliveredBy:(name:string)=>`Final delivery by ${name}`,showInFolder:"Show in folder",openFolder:"Open folder",copyPath:"Copy path",copied:"Path copied",
     departmentFolder:"Open department folder",viewChat:"View in chat",close:"Close",openFailed:"It could not be opened.",
@@ -123,11 +123,12 @@ export function FlowSceneFailure({state,agentId,language}:{state:FlowState;agent
   if(!step)return null;
   const detail=step.error==="flow.interrupted"||flow.status==="interrupted"?c.interrupted:step.error?flowErrorText(step.error,language):c.noDetail;
   return <span className="thought scene-bubble flow-failure-bubble" role="group" aria-label={`${c.failed}. ${c.failedStep(step.position,step.agentName)}`}>
-    <b>⚠ {c.failed}</b>
+    <b>⚠ {step.error==="flow.noFiles"?c.noFiles:c.failed}</b>
     <span className="scene-bubble-sub">{c.failedStep(step.position,step.agentName)}</span>
     {open&&<span className="scene-bubble-details">{detail}<br/><small>{c.attempts(step.attempts)}</small></span>}
     <span className="file-approval-bubble-actions">
       <button type="button" className="alt" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?c.hideDetails:c.details}</button>
+      {step.error==="flow.noFiles"&&<button type="button" disabled={state.busy} onClick={()=>void state.command("accept",step.position)}>{c.accept}</button>}
       <button type="button" disabled={state.busy} onClick={()=>void state.command("retry",step.position)}>{c.retry}</button>
       <button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("skip",step.position)}>{c.skip}</button>
       <button type="button" className="alt" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stop}</button>

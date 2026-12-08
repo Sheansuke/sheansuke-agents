@@ -27,6 +27,25 @@ export async function chat(agent:AgentId, mode:ChatMode, turns:ChatTurn[], model
   return (await r.json()).reply;
 }
 
+/** What happened to a message sent while the agent was answering: "steered" went into the running turn (and is saved),
+ *  "unsupported" and "idle" mean it must wait for a turn of its own ("saved": the engine already stored it). */
+export type SteerReply={status:"steered"|"unsupported"|"idle";saved:boolean};
+export async function steerChat(conversation:string,agent:AgentId,message:StoredChatMessage):Promise<SteerReply>{
+  const body={conversation,agent,message};
+  if(isTauri()) return invoke<SteerReply>("chat_steer",{body}).catch(e=>{throw Error(String(e))});
+  const r=await fetch("/api/chat/steer",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});
+  if(!r.ok)throw new Error(await r.text());
+  return r.json();
+}
+/** Stops the answer being written in this chat; false when none was running any more. */
+export async function stopChat(conversation:string,agent:AgentId):Promise<boolean>{
+  const body={conversation,agent};
+  if(isTauri()) return (await invoke<{stopped:boolean}>("chat_stop",{body}).catch(e=>{throw Error(String(e))})).stopped;
+  const r=await fetch("/api/chat/stop",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});
+  if(!r.ok)throw new Error(await r.text());
+  return (await r.json()).stopped;
+}
+
 export async function models(agent:Provider):Promise<ModelChoice[]>{
   if(isTauri()) return invoke("models_for_agent",{agent});
   const r=await fetch(`/api/models/${agent}`);if(!r.ok)throw new Error(await r.text());return r.json();
@@ -41,6 +60,8 @@ export async function providerUsage(agent:Provider):Promise<UsageWindow[]> {
 export type StoredChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;role:"user"|"assistant";text:string;model?:string;effort?:string;
   /** Set by the engine on ordered-flow messages (phase D.1); never sent by the UI. */
   flowId?:string;flowStep?:number;
+  /** A message the user sent while the agent was answering, delivered into that same turn (private chats). */
+  steer?:boolean;
   /** When the engine saved it (UTC "YYYY-MM-DD HH:MM:SS"); ignored when the UI saves a message. */
   createdAt?:string};
 /** Renames a chat (1-80 characters); throws "conversation.invalidTitle" / "conversation.notFound". */
@@ -68,6 +89,19 @@ export async function createConversation(kind:"general"|"private",agent:AgentId|
  if(isTauri())return invoke("create_chat_conversation",{kind,agent,title});
  const r=await fetch("/api/chat/conversations",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({kind,agent,title})});if(!r.ok)throw Error("Cannot create conversation");return r.json();
 }
+
+// Chat trash: deleting a chat moves it to the trash; it can be restored from "Deleted chats". Errors carry a
+// "chatDelete.*" code (turn, planning, flow, approvals, notFound, agentGone, failed).
+export type DeletedChatItem={id:string;title:string;kind:"general"|"private";agentId:AgentId|null;agentName:string|null;departmentId:string;departmentName:string;messages:number;deletedAt:number;agentAway:boolean};
+export type ChatDeleted={id:string;title:string;departmentId:string;deletedAt:number};
+export type ChatRestored={id:string;title:string;departmentId:string;agentAway:boolean;freshSession:boolean};
+async function chatTrashCall<T>(action:string,id:string,request:()=>Promise<Response>):Promise<T>{
+ if(isTauri())return invoke<T>("chat_trash",{action,id}).catch(e=>{throw Error(String(e))});
+ const r=await request();if(!r.ok)throw Error((await r.text()).trim()||"chatDelete.failed");return r.json();
+}
+export function deleteConversation(id:string):Promise<ChatDeleted>{return chatTrashCall("delete",id,()=>fetch("/api/chat/conversations/"+encodeURIComponent(id),{method:"DELETE",headers:{"X-Sheansuke-UI":"v1"}}))}
+export function deletedChats():Promise<{items:DeletedChatItem[]}>{return chatTrashCall("list","",()=>fetch("/api/deleted-chats"))}
+export function restoreDeletedChat(id:string):Promise<ChatRestored>{return chatTrashCall("restore",id,()=>fetch("/api/deleted-chats/"+encodeURIComponent(id)+"/restore",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:"{}"}))}
 
 export async function listDepartmentAgents():Promise<DepartmentAgent[]> {
  if(isTauri())return invoke("department_agents");

@@ -27,8 +27,8 @@ const copy={
     planning:"El coordinador está planificando…",planFailed:"El coordinador no pudo responder",
     plan:"Plan",revision:(n:number)=>`revisión ${n}`,
     status:{draft:"Borrador",approved:"Aprobado",running:"En curso",done:"Terminado",discarded:"Descartado",superseded:"Reemplazado"} satisfies Record<PlanStatus,string>,
-    direct:"Plan directo",stage:(n:number)=>`Etapa ${n}`,parallel:"a la vez",skipped:"No participa",expected:"Resultado esperado",uses:"Usa",
-    assumptions:"Supuestos",risks:"Riesgos",suggestions:"Sugerencias",suggestionsNote:"Solo se muestran: no cambian tu configuración.",file:"Archivo del plan",showFile:"Mostrar en carpeta",openFailed:"No se pudo abrir.",
+    direct:"Plan directo",stage:(n:number)=>`Etapa ${n}`,parallel:"a la vez",skipped:"No participa",expected:"Resultado esperado",makesFiles:"📄 crea archivos",noFiles:"💬 solo texto",uses:"Usa",
+    planDetails:"Detalles del plan",assumptions:"Supuestos",risks:"Riesgos",suggestions:"Sugerencias",suggestionsNote:"Solo se muestran: no cambian tu configuración.",file:"Archivo del plan",showFile:"Mostrar en carpeta",openFailed:"No se pudo abrir.",
     approve:"Aprobar y empezar",edit:"Editar tareas",changes:"Pedir cambios",discard:"Descartar",save:"Guardar cambios",
     approveBlocked:"Hay un flujo sin terminar: espera a que termine para aprobar.",discardConfirm:"¿Descartar este plan?",discardYes:"Sí, descartar",
     editTask:(name:string)=>`Tarea de ${name}`,editOutput:(name:string)=>`Resultado esperado de ${name}`,editSkip:"No participa en esta petición",editReason:"Motivo",
@@ -52,8 +52,8 @@ const copy={
     planning:"The coordinator is planning…",planFailed:"The coordinator could not answer",
     plan:"Plan",revision:(n:number)=>`revision ${n}`,
     status:{draft:"Draft",approved:"Approved",running:"Running",done:"Done",discarded:"Discarded",superseded:"Replaced"} satisfies Record<PlanStatus,string>,
-    direct:"Direct plan",stage:(n:number)=>`Stage ${n}`,parallel:"at once",skipped:"Not taking part",expected:"Expected output",uses:"Uses",
-    assumptions:"Assumptions",risks:"Risks",suggestions:"Suggestions",suggestionsNote:"Only shown: they do not change your setup.",file:"Plan file",showFile:"Show in folder",openFailed:"It could not be opened.",
+    direct:"Direct plan",stage:(n:number)=>`Stage ${n}`,parallel:"at once",skipped:"Not taking part",expected:"Expected output",makesFiles:"📄 creates files",noFiles:"💬 text only",uses:"Uses",
+    planDetails:"Plan details",assumptions:"Assumptions",risks:"Risks",suggestions:"Suggestions",suggestionsNote:"Only shown: they do not change your setup.",file:"Plan file",showFile:"Show in folder",openFailed:"It could not be opened.",
     approve:"Approve and start",edit:"Edit tasks",changes:"Ask for changes",discard:"Discard",save:"Save changes",
     approveBlocked:"A flow is unfinished: wait for it to end before approving.",discardConfirm:"Discard this plan?",discardYes:"Yes, discard",
     editTask:(name:string)=>`Task of ${name}`,editOutput:(name:string)=>`Expected output of ${name}`,editSkip:"Does not take part in this request",editReason:"Reason",
@@ -243,6 +243,10 @@ export function NoActiveAgents({state,language,sceneOrder}:{state:FlowState;lang
 // ---------------------------------------------------------------------------------------------------------------
 // The plan card in the chat
 
+/** The settled plan folds its detail (stages, expected outputs, assumptions, file) behind one line; a draft shows it all. */
+function Fold({on,title,children}:{on:boolean;title:string;children:React.ReactNode}){
+  return on?<details className="plan-more"><summary>{title}</summary><div className="plan-more-body">{children}</div></details>:<>{children}</>;
+}
 function Notes({title,items,note}:{title:string;items:string[];note?:string}){
   if(!items.length)return null;
   return <details className="plan-notes"><summary>{title} <small>({items.length})</small></summary>{note&&<small>{note}</small>}<ul>{items.map((item,i)=><li key={i}>{item}</li>)}</ul></details>;
@@ -250,19 +254,27 @@ function Notes({title,items,note}:{title:string;items:string[];note?:string}){
 
 /** The plan the coordinator proposed (or the one whose flow runs, or the latest that ended) above the chat composer,
  * plus the state of the planning turn. A draft can be approved, edited, discussed or discarded. */
-export function PlanCard({state,language,departmentId}:{state:FlowState;language:Language;departmentId:string}){
+export function PlanCard({state,language,departmentId,view="draft",closedId,onClose}:{state:FlowState;language:Language;departmentId:string;
+  /** "draft": only a plan waiting for approval, shown in full in the chat. "settled": everything else (approved, running, done,
+   * the planning turn and its errors) as a short line in the status dock, with the detail one click away. */
+  view?:"draft"|"settled";closedId?:string|null;onClose?:(planId:string)=>void}){
   const c=copy[language];
   const co=state.coordinator;
-  const [closed,setClosed]=useState<string|null>(null);
-  const plan=visiblePlan(co,closed);
+  const [closedHere,setClosedHere]=useState<string|null>(null);
+  const closed=closedId!==undefined?closedId:closedHere;
+  const setClosed=(id:string)=>{setClosedHere(id);onClose?.(id)};
+  const found=visiblePlan(co,closed);
+  const plan=view==="draft"?(found?.status==="draft"?found:null):(found&&found.status!=="draft"?found:null);
   const [editing,setEditing]=useState(false);
   const [drafts,setDrafts]=useState<Record<string,TaskDraft>>({});
   const [confirmDiscard,setConfirmDiscard]=useState(false);
   const [note,setNote]=useState("");
   const planKey=plan?`${plan.id}:${plan.revision}:${plan.status}`:"";
   useEffect(()=>{setEditing(false);setConfirmDiscard(false);setNote("")},[planKey]);
-  const error=state.planError||(co?.error??"");
-  if(!plan&&!co?.busy&&!error)return null;
+  // A failure of the draft itself (approving it failed) stays on the draft card; the dock reports the rest.
+  const error=co?.error||(co?.plan?.status==="draft"?"":state.planError)||"";
+  const settled=view==="settled";
+  if(!plan&&!(settled&&(co?.busy||error)))return null;
   const problem=editing?draftProblem(drafts):null;
   const rows=plan?planRows(plan):[];
   const approvable=canApprove(plan,state.unfinished);
@@ -274,15 +286,16 @@ export function PlanCard({state,language,departmentId}:{state:FlowState;language
   function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
   const patch=(agentId:string,change:Partial<TaskDraft>)=>setDrafts(current=>({...current,[agentId]:{...current[agentId],...change}}));
   return <section className={`plan-card${plan?` is-${plan.status}`:""}`} aria-label={c.plan} aria-live="polite">
-    {co?.busy&&<p className="plan-busy" role="status"><span aria-hidden="true">◐</span> {c.planning}</p>}
-    {error&&!co?.busy&&<p className="plan-error" role="alert"><b>{c.planFailed}.</b> {planErrorText(error,language)} <button type="button" className="alt compact" onClick={()=>state.setPlanError("")}>{c.close}</button></p>}
+    {settled&&co?.busy&&<p className="plan-busy" role="status"><span aria-hidden="true">◐</span> {c.planning}</p>}
+    {settled&&error&&!co?.busy&&<p className="plan-error" role="alert"><b>{c.planFailed}.</b> {planErrorText(error,language)} <button type="button" className="alt compact" onClick={()=>state.setPlanError("")}>{c.close}</button></p>}
     {plan&&<>
-      <div className="plan-head"><strong>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span></div>
+      <div className="plan-head panel-head"><strong>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span></div>
+      <Fold on={settled} title={c.planDetails}>
       {plan.summary&&<p className="plan-summary">{plan.summary}</p>}
       {!editing&&<ol className="plan-stages">{rows.map(row=><li key={row.stage} className={row.parallel?"is-parallel":undefined}>
         <small className="plan-stage-title">{c.stage(row.stage)}{row.parallel&&<> · ‖ {c.parallel}</>}</small>
         <ul>{row.agents.map(a=><li key={a.agentId} className={a.task?.skip?"is-skipped":undefined}>
-          <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task}{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}</>}
+          <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task} <small className="plan-expected">{a.task?.producesFiles?c.makesFiles:c.noFiles}</small>{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}</>}
         </li>)}</ul>
       </li>)}</ol>}
       {editing&&<div className="plan-editor">{rows.flatMap(row=>row.agents).map(a=>{const d=drafts[a.agentId];if(!d)return null;return <fieldset key={a.agentId} className="plan-editor-agent"><legend>{a.name}</legend>
@@ -295,10 +308,11 @@ export function PlanCard({state,language,departmentId}:{state:FlowState;language
       </div>}
       {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/><Notes title={c.risks} items={plan.risks}/><Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
       {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}
+      </Fold>
       {plan.status==="running"&&<small role="status">{c.runningNote}</small>}
       {plan.status==="done"&&<small role="status">{c.doneNote}</small>}
       {note&&<small role="alert" className="error">{note}</small>}
-      {state.planError&&<small role="alert" className="error">{planErrorText(state.planError,language)}</small>}
+      {!settled&&state.planError&&<small role="alert" className="error">{planErrorText(state.planError,language)}</small>}
       {plan.status==="draft"&&<div className="plan-actions">
         {!editing&&!confirmDiscard&&<>
           <button type="button" className="compact" disabled={!approvable||busy} title={state.unfinished?c.approveBlocked:undefined} onClick={()=>void approve()}>{c.approve}</button>

@@ -14,7 +14,7 @@ type Words={
 };
 const en:Words={
   who:e=>e.agentName||e.agentId||"An agent",
-  ops:{list:"listed",read:"read",find:"searched",write:"wrote",edit:"edited",createFolder:"created the folder",move:"moved",delete:"deleted",restore:"restored",agentDelete:"deleted the agent",agentRestore:"restored the agent",mcp:"MCP call",ask:"request"},
+  ops:{list:"listed",read:"read",find:"searched",write:"wrote",edit:"edited",createFolder:"created the folder",move:"moved",delete:"deleted",restore:"restored",agentDelete:"deleted the agent",agentRestore:"restored the agent",chatDelete:"deleted the chat",chatRestore:"restored the chat",mcp:"MCP call",ask:"request"},
   outcomes:{done:"",failed:" (failed)",rejected:" (rejected)",expired:" (no answer in time)"},
   kinds:{
     "chat.simulated":(_,w)=>`${w} replied in simulation`,
@@ -25,6 +25,8 @@ const en:Words={
     "flow.stepStarted":(e,w)=>`${w} is working on step ${e.detail??""}`,
     "flow.stepDone":(e,w)=>`${w} finished step ${e.detail??""}`,
     "flow.stepFailed":(e,w)=>`${w}'s step failed${e.detail?`: ${e.detail}`:""}`,
+    "flow.noFilesRetry":(e,w)=>`${w} ended step ${e.detail??""} without saving files: trying once more with a reminder`,
+    "flow.noFiles":(e,w)=>`${w} finished step ${e.detail??""} without creating or changing files, as the plan expected: the flow waits for you`,
     "flow.stopped":e=>`Flow stopped at step ${e.detail??""}`,
     "flow.finished":()=>"Flow finished",
     "plan.proposed":e=>`The coordinator proposed a plan (${e.detail??""})`,
@@ -38,6 +40,10 @@ const en:Words={
     "activity.plan":(e,w)=>`${w}'s plan: ${e.detail??""}`,
     "activity.warning":(e,w)=>`${w}'s client reports: ${e.detail??""}`,
     "activity.error":(e,w)=>`${w}'s client failed${e.detail?`: ${e.detail}`:""}`,
+    "activity.tools":(e,w)=>`${w} was offered ${e.detail??"tools"}`,
+    "activity.steer":(e,w)=>`${w}: message sent during the turn · ${e.detail??""}`,
+    "activity.interrupted":(_,w)=>`${w}'s turn was interrupted`,
+    "codex.fallback":(e,w)=>`${w}: Codex app-server unavailable, using the old mode (file tools may be hidden from the model)${e.detail?` · ${e.detail}`:""}`,
     "activity.idle":(e,w)=>`${w} has shown no activity for ${e.detail??"?"} min (it may still be thinking; you can stop it)`,
   },
   file:(w,op,d,o)=>`${w} ${op} ${d}${o}`,
@@ -49,7 +55,7 @@ const en:Words={
 };
 const es:Words={
   who:e=>e.agentName||e.agentId||"Un agente",
-  ops:{list:"listó",read:"leyó",find:"buscó en",write:"escribió",edit:"editó",createFolder:"creó la carpeta",move:"movió",delete:"eliminó",restore:"restauró",agentDelete:"eliminó el agente",agentRestore:"restauró el agente",mcp:"llamada MCP",ask:"petición"},
+  ops:{list:"listó",read:"leyó",find:"buscó en",write:"escribió",edit:"editó",createFolder:"creó la carpeta",move:"movió",delete:"eliminó",restore:"restauró",agentDelete:"eliminó el agente",agentRestore:"restauró el agente",chatDelete:"eliminó el chat",chatRestore:"restauró el chat",mcp:"llamada MCP",ask:"petición"},
   outcomes:{done:"",failed:" (falló)",rejected:" (rechazado)",expired:" (sin respuesta a tiempo)"},
   kinds:{
     "chat.simulated":(_,w)=>`${w} respondió en simulación`,
@@ -60,6 +66,8 @@ const es:Words={
     "flow.stepStarted":(e,w)=>`${w} trabaja en el paso ${e.detail??""}`,
     "flow.stepDone":(e,w)=>`${w} terminó el paso ${e.detail??""}`,
     "flow.stepFailed":(e,w)=>`Falló el paso de ${w}${e.detail?`: ${e.detail}`:""}`,
+    "flow.noFilesRetry":(e,w)=>`${w} terminó el paso ${e.detail??""} sin guardar archivos: lo intento una vez más con un recordatorio`,
+    "flow.noFiles":(e,w)=>`${w} terminó el paso ${e.detail??""} sin crear ni cambiar archivos, como pedía el plan: el flujo te espera`,
     "flow.stopped":e=>`Flujo detenido en el paso ${e.detail??""}`,
     "flow.finished":()=>"Flujo terminado",
     "plan.proposed":e=>`El coordinador propuso un plan (${e.detail??""})`,
@@ -73,6 +81,10 @@ const es:Words={
     "activity.plan":(e,w)=>`Plan de ${w}: ${e.detail??""}`,
     "activity.warning":(e,w)=>`El cliente de ${w} avisa: ${e.detail??""}`,
     "activity.error":(e,w)=>`Falló el cliente de ${w}${e.detail?`: ${e.detail}`:""}`,
+    "activity.tools":(e,w)=>`${w} recibió ${e.detail??"herramientas"}`,
+    "activity.steer":(e,w)=>`${w}: mensaje enviado durante el turno · ${e.detail??""}`,
+    "activity.interrupted":(_,w)=>`Se interrumpió el turno de ${w}`,
+    "codex.fallback":(e,w)=>`${w}: app-server de Codex no disponible, uso el modo anterior (el modelo puede no ver las herramientas de archivos)${e.detail?` · ${e.detail}`:""}`,
     "activity.idle":(e,w)=>`${w} lleva ${e.detail??"?"} min sin actividad visible (puede seguir pensando; puedes detenerlo)`,
   },
   file:(w,op,d,o)=>`${w} ${op} ${d}${o}`,
@@ -95,11 +107,11 @@ export function describe(entry:OutputEntry,language:Language):string{
     if(a==="requested")return w.requested(who,op,detail);
     return a==="approved"?w.approved(op,detail):w.rejected(op,detail);
   }
-  if(b!==undefined&&(source==="file"||source==="mcp"||source==="approval"||source==="agents")){
+  if(b!==undefined&&(source==="file"||source==="mcp"||source==="approval"||source==="agents"||(source==="chat"&&(a==="chatDelete"||a==="chatRestore")))){
     const outcome=w.outcomes[b]??"";
     if(a==="mcp")return w.mcp(who,detail,outcome);
     if(a==="ask")return w.ask(who,detail,outcome);
-    if(a==="agentDelete"||a==="agentRestore")return `${w.ops[a]} ${detail}${outcome}`;
+    if(a==="agentDelete"||a==="agentRestore"||a==="chatDelete"||a==="chatRestore")return `${w.ops[a]} ${detail}${outcome}`;
     return w.file(who,w.ops[a]??a,detail,outcome);
   }
   return w.fallback(entry);

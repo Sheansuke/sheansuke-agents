@@ -61,7 +61,7 @@ export function DepartmentQuickSettings({language,department,departments,disable
       <span>{c.configure}</span>
     </button>
     {panel.open&&<div ref={panel.panel} tabIndex={-1} className="agent-menu scene-config" role="dialog" aria-labelledby="scene-settings-title" onKeyDown={panel.onPanelKeyDown}>
-      <div className="scene-config-header"><strong id="scene-settings-title">{c.settingsOf} {label}</strong><button type="button" className="scene-config-close" aria-label={c.close} onClick={()=>panel.close()}>×</button></div>
+      <div className="scene-config-header panel-head"><strong id="scene-settings-title">{c.settingsOf} {label}</strong><button type="button" className="scene-config-close" aria-label={c.close} onClick={()=>panel.close()}>×</button></div>
       <section className="scene-settings-name" aria-label={c.name}>
         {renaming?<form className="space-rename" onSubmit={e=>void submit(e)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();stopRename()}}}>
           <label className="visually-hidden" htmlFor="scene-rename-department">{c.departmentName}</label>

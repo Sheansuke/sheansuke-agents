@@ -9,3 +9,6 @@ export {FlowModeTabs,rememberCustom} from "./ui/FlowMode";
 export {NoActiveAgents,CoordinatorBadge,CoordinatorBubble,CoordinatorMenuItem,CoordinatorSlot,PlanCard,coordinatorNote,scrollToPlan,planErrorText} from "./ui/Coordinator";
 export {messageRoute,hasDraft} from "./ui/plan";
 export type {CoordinatorState,Plan} from "./ui/types";
+export {StatusDock,dockText} from "./ui/StatusDock";
+export {dockSummary,dockItems} from "./ui/dock";
+export type {DockItem,DockSummary} from "./ui/dock";

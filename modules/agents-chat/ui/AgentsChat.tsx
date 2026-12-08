@@ -9,10 +9,13 @@ import {useReferences,ReferenceList,ReferenceNotes,ReferenceChip,referenceError}
 import {ChatMenu} from "./ChatMenu";
 import {chatMarkdown,chatFileName} from "./chatExport";
 import {ConversationDrawer} from "./ConversationDrawer";
+import {chatTrashErrorText} from "./chatTrash";
 
 const MESSAGES_KEY="chat-messages-height",MIN_MESSAGES=160,MAX_MESSAGES=1400;
 const clampMessages=(h:number)=>Math.max(MIN_MESSAGES,Math.min(MAX_MESSAGES,Math.round(h)));
-type ChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;model?:string;effort?:string;role:"user"|"assistant";text:string;failed?:boolean;usage?:TokenUsage|null;elapsedMs?:number;
+type ChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;model?:string;effort?:string;role:"user"|"assistant";text:string;failed?:boolean;
+  /** A message sent while the agent was answering, delivered into that same turn. */
+  steer?:boolean;usage?:TokenUsage|null;elapsedMs?:number;
   /** Messages of an ordered flow (phase D.1): the user's request (no step) and each agent's result (its step). */
   flowId?:string;flowStep?:number;
   /** When it was saved (engine: UTC "YYYY-MM-DD HH:MM:SS"; sent in this session: ISO). */
@@ -123,6 +126,119 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     catch(e){const error=e instanceof Error?e.message:String(e);setProblem(error.startsWith("flow.")&&flowError?flowError(error):referenceError(error,language))}
     finally{endPending(origin)}
   }
+  /** One message ready to go to an agent as a turn of its own (a fresh send, or one that was queued while the agent was busy). */
+  type SendJob={agent:AgentId;agentName:string;general:boolean;conversationId:string;mode:ChatMode;model?:string;effort?:string;text:string;references:string[];origin:string;
+    /** The engine already saved it (a mid-turn message that arrived after the turn ended). */
+    saved?:boolean;
+    /** Runs once the message is saved: clears the composer (only for a message typed just now). */
+    onSaved?:()=>void};
+  /** Messages sent while the agent was busy and could not enter its turn (the provider cannot take them, or it had just finished): sent one by one after its reply. */
+  type QueuedMessage=Omit<SendJob,"onSaved">&{id:number};
+  const [queued,setQueued]=useState<QueuedMessage[]>([]);
+  const queueSeq=useRef(0);
+  // Set when the queue may go on (a reply arrived, or a message was queued); a failure or a stop clears it, so a stopped agent never gets the queue by surprise.
+  const [flush,setFlush]=useState<{department:string;seq:number}|null>(null);
+  const flushSeq=useRef(0);
+  const pendingConversation=useRef<Record<string,string>>({});
+  const [stopping,setStopping]=useState(false);
+  /** A private chat's agent is answering: the composer stays open and a new message goes into that turn (or waits in the queue). */
+  const canSteer=chatPending&&thread!=="general"&&chatAgent===thread;
+  async function deliver(job:SendJob){
+    const {agent,agentName,conversationId,model,effort,text,references,origin,mode}=job;
+    const turn:ChatTurn={role:"user",text};
+    // Earlier messages travel as context; the backend fits them to its budget (newest kept, long ones cut with a mark),
+    // so an old long reply never blocks a send. Each is capped here only to keep the request small.
+    const previous=messages.filter(m=>m.thread===conversationId&&m.mode===mode&&!m.failed).slice(-18).map(m=>({role:m.role,text:clipContext(job.general?(m.role==="user"?`You → @${m.agentName}: ${m.text}`:`@${m.agentName}: ${m.text}`):m.text)}));
+    const context=[...previous,turn];
+    // The department the request belongs to: the reply is saved in its chat even if the user opens another department meanwhile.
+    const here=()=>loadedDepartment.current===origin;
+    setProblem("");beginPending(origin,agent);pendingConversation.current[origin]=conversationId;
+    const started=performance.now();
+    let ok=false;
+    try{
+      const userMessage={agent,agentName,thread:conversationId,mode,model,effort,...turn,createdAt:new Date().toISOString(),...(job.saved?{steer:true}:{})};
+      if(!job.saved)await transport.saveChatMessage(userMessage);
+      if(here())setMessages(current=>[...current,userMessage]);
+      job.onSaved?.();
+      const reply=await transport.chat(agent,mode,context,model,effort,language,references,conversationId);
+      const elapsedMs=performance.now()-started;
+      const response={agent,agentName,thread:conversationId,mode,model,effort,role:"assistant" as const,text:reply.text,createdAt:new Date().toISOString()};
+      await transport.saveChatMessage(response);
+      // Shown only if its department is still on screen; otherwise it appears when that department is opened again.
+      setMessages(current=>here()?[...current,{...response,usage:reply.usage,elapsedMs}]:current);
+      setDirectEvent({seq:++directSeq.current,departmentId:origin,agentName,ok:true,text:reply.text});
+      ok=true;
+    }catch(e){
+      const error=e instanceof Error?e.message:String(e);
+      // A turn the user stopped is not a failure: nothing is shown, and the queue waits for the user's decision.
+      if(!error.includes("chat.stopped")){if(here())setProblem(referenceError(error,language));setDirectEvent({seq:++directSeq.current,departmentId:origin,agentName,ok:false,text:referenceError(error,language)})}
+    }finally{endPending(origin);delete pendingConversation.current[origin];setStopping(false);setFlush(ok?{department:origin,seq:++flushSeq.current}:null)}
+  }
+  // After a reply, the next queued message of this department goes as a turn of its own.
+  useEffect(()=>{
+    if(!flush||flush.department in pendingIn)return;
+    setFlush(null);
+    const next=flush.department===departmentId?queued.find(item=>item.origin===flush.department):undefined;
+    if(next){setQueued(current=>current.filter(item=>item.id!==next.id));void deliver(next)}
+  },[flush,pendingIn,queued,departmentId]);
+  function enqueue(job:SendJob){const {onSaved:_,...item}=job;setQueued(current=>[...current,{...item,id:++queueSeq.current}]);setFlush({department:job.origin,seq:++flushSeq.current})}
+  function cancelQueued(id:number){setQueued(current=>current.filter(item=>item.id!==id))}
+  function sendQueuedNow(id:number){const item=queued.find(x=>x.id===id);if(!item||departmentId in pendingIn)return;setQueued(current=>current.filter(x=>x.id!==id));void deliver(item)}
+  // Chat trash: deleting a chat moves it to the trash on the engine (chat_trash.rs); "Undo" is offered for 12 seconds and later it is restored from Settings > Deleted chats.
+  const [trashVersion,setTrashVersion]=useState(0);
+  const [deletedNotice,setDeletedNotice]=useState<{id:string;title:string;category:"general"|AgentId}|null>(null);
+  useEffect(()=>{if(!deletedNotice)return;const timer=window.setTimeout(()=>setDeletedNotice(null),12000);return()=>window.clearTimeout(timer)},[deletedNotice]);
+  async function reloadConversations(select?:{category:"general"|AgentId;id:string}){
+    const list=await transport.conversations();
+    if(loadedDepartment.current!==departmentId)return;
+    setConversations(list);setActiveChats(current=>pickChats(list,select?{...current,[select.category]:select.id}:current));
+  }
+  /** Returns the error to show, or null when the chat went to the trash. Messages queued for the chat (UI only) refuse it; the engine refuses a running turn, planning, an unfinished flow and a waiting file approval. */
+  async function deleteConversation(id:string):Promise<string|null>{
+    const chat=conversations.find(c=>c.id===id);
+    if(!chat)return chatTrashErrorText("chatDelete.notFound",language);
+    if(queued.some(item=>item.conversationId===id))return chatTrashErrorText("queued",language);
+    try{
+      const done=await transport.deleteConversation(id);
+      const category:"general"|AgentId=chat.kind==="general"?"general":chat.agent_id!;
+      if(activeChats[category]===id){setDraft("");setQuote(null)}
+      setMessages(current=>current.filter(m=>m.thread!==id));
+      await reloadConversations().catch(()=>{setConversations(current=>current.filter(c=>c.id!==id))});
+      setTrashVersion(v=>v+1);setDeletedNotice({id,title:done.title,category});
+      return null;
+    }catch(error){return chatTrashErrorText(error,language)}
+  }
+  async function undoDelete(){
+    const notice=deletedNotice;if(!notice)return;
+    setDeletedNotice(null);
+    try{await transport.restoreDeletedChat(notice.id);await reloadConversations({category:notice.category,id:notice.id});await reloadHistory();setTrashVersion(v=>v+1);switchThread(notice.category)}
+    catch(error){setProblem(chatTrashErrorText(error,language,"restore"));setTrashVersion(v=>v+1)}
+  }
+  /** A chat was restored from Settings: show it again (the list and history reload). */
+  async function chatRestored(restored:transport.ChatRestored){
+    setDeletedNotice(current=>current?.id===restored.id?null:current);
+    setTrashVersion(v=>v+1);
+    if(restored.departmentId!==departmentId)return;
+    try{await reloadConversations();await reloadHistory()}catch(error){setProblem(error instanceof Error?error.message:String(error))}
+  }
+  /** The agent is busy: the message goes into its running turn when the provider takes it, otherwise it waits in the queue. */
+  async function steerOrQueue(job:SendJob){
+    // "#" references are resolved by the engine when a turn starts, so a message with references always waits for its own turn.
+    if(job.references.length>0){enqueue(job);job.onSaved?.();return}
+    const message={agent:job.agent,agentName:job.agentName,thread:job.conversationId,mode:job.mode,model:job.model,effort:job.effort,role:"user" as const,text:job.text,createdAt:new Date().toISOString()};
+    try{
+      const reply=await transport.steerChat(job.conversationId,job.agent,message);
+      if(reply.status==="steered"){if(loadedDepartment.current===job.origin)setMessages(current=>[...current,{...message,steer:true}]);job.onSaved?.();return}
+      enqueue({...job,saved:reply.status==="idle"&&reply.saved});job.onSaved?.();
+    }catch(e){setProblem(referenceError(e instanceof Error?e.message:String(e),language))}
+  }
+  /** Stops the answer that is being written (the agent's process is ended; nothing of it is kept). */
+  function stop(){
+    const agent=pendingIn[departmentId],conversation=pendingConversation.current[departmentId];
+    if(!agent||!conversation||stopping)return;
+    setStopping(true);
+    transport.stopChat(conversation,agent).then(found=>{if(!found)setStopping(false)}).catch(e=>{setStopping(false);setProblem(referenceError(e instanceof Error?e.message:String(e),language))});
+  }
   async function send(){
     if(flowBound){await sendToFlow();return}
     const privateAgent=thread==="general"?undefined:thread;
@@ -134,33 +250,15 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     if(references.length>MAX_REFERENCES){setProblem(referenceError(ERROR_REFS_MANY,language));return}
     const text=withQuote(quote,parsed.text);
     if(new TextEncoder().encode(text).length>4000){setProblem(ERROR_LENGTH);return}
-    const agentName=agentNames[agent];
-    const turn:ChatTurn={role:"user",text};
     const conversationId=activeChats[thread];
     if(!conversationId){setProblem(language==="es"?"Crea una conversación primero.":"Create a conversation first.");return}
-    // Earlier messages travel as context; the backend fits them to its budget (newest kept, long ones cut with a mark),
-    // so an old long reply never blocks a send. Each is capped here only to keep the request small.
-    const previous=messages.filter(m=>m.thread===conversationId&&m.mode===chatMode&&!m.failed).slice(-18).map(m=>({role:m.role,text:clipContext(thread==="general"?(m.role==="user"?`You → @${m.agentName}: ${m.text}`:`@${m.agentName}: ${m.text}`):m.text)}));
-    const context=[...previous,turn];
-    // The department the request belongs to: the reply is saved in its chat even if the user opens another department meanwhile.
-    const origin=departmentId;
-    const here=()=>loadedDepartment.current===origin;
-    setProblem("");beginPending(origin,agent);
-    const started=performance.now();
-    try{
-      const userMessage={agent,agentName,thread:conversationId,mode:chatMode,model,effort,...turn,createdAt:new Date().toISOString()};
-      await transport.saveChatMessage(userMessage);
-      setMessages(current=>[...current,userMessage]);setDraft("");setQuote(null);setCaret(0);setSelectedModel(null);setModelPicker(false);setEffortPicker(false);
-      const reply=await transport.chat(agent,chatMode,context,model,effort,language,references,conversationId);
-      const elapsedMs=performance.now()-started;
-      const response={agent,agentName,thread:conversationId,mode:chatMode,model,effort,role:"assistant" as const,text:reply.text,createdAt:new Date().toISOString()};
-      await transport.saveChatMessage(response);
-      // Shown only if its department is still on screen; otherwise it appears when that department is opened again.
-      setMessages(current=>here()?[...current,{...response,usage:reply.usage,elapsedMs}]:current);
-      setDirectEvent({seq:++directSeq.current,departmentId:origin,agentName,ok:true,text:reply.text});
-    }catch(e){const error=e instanceof Error?e.message:String(e);if(here())setProblem(referenceError(error,language));setDirectEvent({seq:++directSeq.current,departmentId:origin,agentName,ok:false,text:referenceError(error,language)})}finally{endPending(origin)}
+    const clean=()=>{setDraft("");setQuote(null);setCaret(0);setSelectedModel(null);setModelPicker(false);setEffortPicker(false)};
+    const job:SendJob={agent,agentName:agentNames[agent],general:thread==="general",conversationId,mode:chatMode,model,effort,text,references,origin:departmentId,onSaved:clean};
+    // Busy: only a private chat with its own agent reaches here (the composer is read-only otherwise).
+    if(chatPending){if(canSteer&&agent===chatAgent)await steerOrQueue(job);return}
+    await deliver(job);
   }
-  return {defaultModels,defaultEfforts,placeCaret,directEvent,flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send};
+  return {departmentId_:departmentId,queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,placeCaret,directEvent,flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,deleteConversation,deletedNotice,setDeletedNotice,undoDelete,chatRestored,trashVersion,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send};
 }
 export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
   /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */
@@ -180,7 +278,7 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
   const agents=departmentAgents.map(agent=>agent.id);
   const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[agent.provider]]));
   const catalogError=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerErrors[agent.provider]]));
-  const {defaultModels,defaultEfforts,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send}=chat;
+  const {queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send}=chat;
   const messagesViewport=useRef<HTMLDivElement>(null);
   // Per-message actions: copy the original text (markdown, not the rendered HTML) and quote it in the composer.
   const [copied,setCopied]=useState<number|null>(null);
@@ -269,7 +367,7 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
             <span className={"chat-mode-pill mode-"+chatMode} title={chatMode==="live"?t.realUsage:t.simulationNoUsage}>{chatMode==="live"?(es?"Real":"Live"):(es?"Simulado":"Simulated")}</span>
             <button type="button" className="chat-info-button" aria-expanded={infoOpen} aria-controls="chat-info" title={es?"Cómo funciona este chat":"How this chat works"} aria-label={es?"Cómo funciona este chat":"How this chat works"} onClick={()=>setInfoOpen(!infoOpen)}>i</button>
             <div className="chat-header-tools">
-              <ConversationDrawer language={language} categories={["general",...agents]} categoryLabel={c=>c==="general"?t.generalChat:`@- ${agentNames[c]}`} conversations={conversations} isActive={(c,id)=>activeChats[c]===id&&thread===c} disabled={chatPending||active} open={chatListOpen} setOpen={setChatListOpen} onNew={c=>void newConversation(c)} onChoose={chooseConversation} onRename={chat.renameConversation}/>
+              <ConversationDrawer language={language} categories={["general",...agents]} categoryLabel={c=>c==="general"?t.generalChat:`@- ${agentNames[c]}`} conversations={conversations} isActive={(c,id)=>activeChats[c]===id&&thread===c} disabled={chatPending||active} open={chatListOpen} setOpen={setChatListOpen} onNew={c=>void newConversation(c)} onChoose={chooseConversation} onRename={chat.renameConversation} onDelete={chat.deleteConversation}/>
               <ChatMenu label={es?"Más opciones del chat":"More chat options"} footer={<small>{t.chatDisclaimer}</small>} items={[
                 {id:"mode-simulated",group:t.mode,label:t.simulationNoUsage,checked:chatMode==="simulated",disabled:chatPending,run:()=>{setChatMode("simulated");return false}},
                 {id:"mode-live",group:t.mode,label:t.realUsage,checked:chatMode==="live",disabled:chatPending,run:()=>{setChatMode("live");return false}},
@@ -281,7 +379,7 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
           {infoOpen&&<div id="chat-info" className="chat-info"><p>{thread==="general"?t.chatHint:t.privateChatHint}</p><p>{t.chatDisclaimer}</p></div>}
           <div className="chat-conversation-switch" role="group" aria-label={t.chatConversations}><button type="button" className="compact" aria-pressed={thread==="general"} disabled={chatPending||active} onClick={()=>switchThread("general")}>{t.generalChat}</button>{agents.map(agent=><button type="button" className="compact" key={agent} aria-pressed={thread===agent} disabled={chatPending||active} onClick={()=>switchThread(agent)}>@{agentNames[agent]}</button>)}</div>
         </div>
-        <div ref={messagesViewport} className="chat-messages" aria-live="polite" style={messagesHeight?{height:messagesHeight,maxHeight:"none"}:undefined}>{visibleMessages.length===0?<p className="empty-chat">{thread==="general"?t.emptyChat:t.privateChatEmpty}</p>:visibleMessages.map((m,i)=><div key={i} className={"chat-message "+(m.role==="user"?"from-user":"from-agent")}><strong>{m.role==="user"?(m.flowId?`${t.you} → ${language==="es"?"Flujo":"Flow"}`:`${t.you} → @${m.agentName}`):`@${m.agentName}`}{m.flowStep!=null&&<span className="flow-message-step"> · {language==="es"?"paso":"step"} {m.flowStep}</span>} <small>{m.flowId&&m.role==="user"?null:<>· {departmentAgents.find(agent=>agent.id===m.agent)?.provider??(isDeletedAgent?.(m.agent)?<span className="deleted-agent-tag">{language==="es"?"agente eliminado":"deleted agent"}</span>:agentProvider?.(m.agent)??m.agent)} </>}· {m.mode==="live"?t.live:t.simulated} · {t.requestedModel}: {m.model??t.clientDefaultUnknown} · {t.thinkingLevel}: {m.effort??t.clientDefaultUnknown}</small></strong>{m.role==="assistant"&&!m.failed?<AgentReply text={m.text} language={language}/>:(m.failed?<p className="error">{localizeMessage(m.text,language)}</p>:(()=>{const parts=splitQuote(m.text);return <>{parts&&<blockquote className="message-quote">{parts.attribution&&<span className="message-quote-author">{parts.attribution}</span>}<span className="message-quote-text">{parts.quoted}</span></blockquote>}<p>{historyHighlight(tokenize(parts?parts.body:m.text,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}</p></>})())}{showNerdMetrics&&m.role==="assistant"&&!m.failed&&m.elapsedMs!==undefined&&<div className="chat-metrics"><span>{t.responseTime}: {elapsedLabel(m.elapsedMs)}</span><span>{t.tokensIn}: {m.usage?.input_tokens??t.usageUnavailable}</span><span>{t.tokensOut}: {m.usage?.output_tokens??t.usageUnavailable}</span>{m.usage?.cached_input_tokens!=null&&<span>{t.tokensCached}: {m.usage.cached_input_tokens}</span>}{m.usage?.cache_creation_input_tokens!=null&&<span>{t.tokensCacheWrite}: {m.usage.cache_creation_input_tokens}</span>}</div>}{m.role==="assistant"&&!m.failed&&messageFooter?.(m)}{!m.failed&&<div className="message-actions" role="group" aria-label={language==="es"?"Acciones del mensaje":"Message actions"}><button type="button" className="message-action" title={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar":"Copy")} aria-label={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar mensaje":"Copy message")} onClick={()=>void copyText(m.text,i)}>{copied===i?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>:<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>}{copied===i&&<span className="message-action-note">{language==="es"?"Copiado":"Copied"}</span>}</button><button type="button" className="message-action" title={language==="es"?"Citar (o solo lo seleccionado)":"Quote (or just the selection)"} aria-label={language==="es"?"Citar mensaje":"Quote message"} disabled={chatPending||active} onMouseDown={e=>e.preventDefault()} onClick={e=>quote(m,e.currentTarget.closest(".chat-message"))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 11H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/><path d="M19 11h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/></svg></button></div>}</div>)}{chatPending&&<p>{respondingLabel}</p>}</div>
+        <div ref={messagesViewport} className="chat-messages" aria-live="polite" style={messagesHeight?{height:messagesHeight,maxHeight:"none"}:undefined}>{visibleMessages.length===0?<p className="empty-chat">{thread==="general"?t.emptyChat:t.privateChatEmpty}</p>:visibleMessages.map((m,i)=><div key={i} className={"chat-message "+(m.role==="user"?"from-user":"from-agent")+(m.steer?" is-steer":"")}><strong>{m.role==="user"?(m.flowId?`${t.you} → ${language==="es"?"Flujo":"Flow"}`:`${t.you} → @${m.agentName}`):`@${m.agentName}`}{m.flowStep!=null&&<span className="flow-message-step"> · {language==="es"?"paso":"step"} {m.flowStep}</span>}{m.steer&&<span className="steer-tag" title={es?"Enviado mientras el agente respondía; lo leyó dentro del mismo turno":"Sent while the agent was answering; it read it within the same turn"}>↪ {es?"indicación durante el turno":"mid-turn indication"}</span>} <small>{m.flowId&&m.role==="user"?null:<>· {departmentAgents.find(agent=>agent.id===m.agent)?.provider??(isDeletedAgent?.(m.agent)?<span className="deleted-agent-tag">{language==="es"?"agente eliminado":"deleted agent"}</span>:agentProvider?.(m.agent)??m.agent)} </>}· {m.mode==="live"?t.live:t.simulated} · {t.requestedModel}: {m.model??t.clientDefaultUnknown} · {t.thinkingLevel}: {m.effort??t.clientDefaultUnknown}</small></strong>{m.role==="assistant"&&!m.failed?<AgentReply text={m.text} language={language}/>:(m.failed?<p className="error">{localizeMessage(m.text,language)}</p>:(()=>{const parts=splitQuote(m.text);return <>{parts&&<blockquote className="message-quote">{parts.attribution&&<span className="message-quote-author">{parts.attribution}</span>}<span className="message-quote-text">{parts.quoted}</span></blockquote>}<p>{historyHighlight(tokenize(parts?parts.body:m.text,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}</p></>})())}{showNerdMetrics&&m.role==="assistant"&&!m.failed&&m.elapsedMs!==undefined&&<div className="chat-metrics"><span>{t.responseTime}: {elapsedLabel(m.elapsedMs)}</span><span>{t.tokensIn}: {m.usage?.input_tokens??t.usageUnavailable}</span><span>{t.tokensOut}: {m.usage?.output_tokens??t.usageUnavailable}</span>{m.usage?.cached_input_tokens!=null&&<span>{t.tokensCached}: {m.usage.cached_input_tokens}</span>}{m.usage?.cache_creation_input_tokens!=null&&<span>{t.tokensCacheWrite}: {m.usage.cache_creation_input_tokens}</span>}</div>}{m.role==="assistant"&&!m.failed&&messageFooter?.(m)}{!m.failed&&<div className="message-actions" role="group" aria-label={language==="es"?"Acciones del mensaje":"Message actions"}><button type="button" className="message-action" title={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar":"Copy")} aria-label={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar mensaje":"Copy message")} onClick={()=>void copyText(m.text,i)}>{copied===i?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>:<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>}{copied===i&&<span className="message-action-note">{language==="es"?"Copiado":"Copied"}</span>}</button><button type="button" className="message-action" title={language==="es"?"Citar (o solo lo seleccionado)":"Quote (or just the selection)"} aria-label={language==="es"?"Citar mensaje":"Quote message"} disabled={chatPending||active} onMouseDown={e=>e.preventDefault()} onClick={e=>quote(m,e.currentTarget.closest(".chat-message"))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 11H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/><path d="M19 11h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/></svg></button></div>}</div>)}{chatPending&&<p>{respondingLabel}</p>}</div>
         <div className="chat-resize" role="separator" aria-orientation="horizontal" tabIndex={0} aria-label={es?"Cambiar el alto de los mensajes":"Resize the messages area"} aria-valuemin={MIN_MESSAGES} aria-valuemax={MAX_MESSAGES} aria-valuenow={messagesHeight??undefined}
           title={es?"Arrastra para cambiar el alto (doble clic: tamaño normal)":"Drag to resize (double-click: normal size)"}
           onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);resizing.current={y:e.clientY,height:messagesViewport.current?.getBoundingClientRect().height??300}}}
@@ -291,12 +389,14 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
         {notices}
         {problem&&<p role="alert" className="error">{localizeMessage(problem,language)}</p>}
         {chat.quote&&<div className="quote-bar" role="group" aria-label={language==="es"?`Citando a ${chat.quote.author}`:`Quoting ${chat.quote.author}`} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();chat.setQuote(null);input.current?.focus()}}}><svg className="quote-bar-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg><strong>{chat.quote.author}</strong><span className="quote-bar-text" title={chat.quote.text}>{chat.quote.text.replace(/\s+/g," ")}</span><button type="button" className="quote-bar-close" aria-label={language==="es"?"Quitar cita":"Remove quote"} title={language==="es"?"Quitar cita (Esc)":"Remove quote (Esc)"} onClick={()=>{chat.setQuote(null);input.current?.focus()}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>}
+        {chat.deletedNotice&&<p className="chat-toast" role="status"><span>{es?`«${chat.deletedNotice.title}» se movió a la papelera.`:`“${chat.deletedNotice.title}” was moved to the trash.`}</span><button type="button" className="chat-toast-undo" onClick={()=>void chat.undoDelete()}>{es?"Deshacer":"Undo"}</button><button type="button" className="chat-toast-close" aria-label={es?"Cerrar aviso":"Dismiss"} onClick={()=>chat.setDeletedNotice(null)}>×</button></p>}
         {thread==="general"&&composerTabs}
+        {(()=>{const waiting=queued.filter(item=>item.origin===chat.departmentId_&&item.conversationId===activeChats[thread]);return waiting.length>0&&<ul className="queued-list" aria-label={es?"Mensajes en cola":"Queued messages"}>{waiting.map(item=><li key={item.id}><span className="queued-tag">{es?"En cola":"Queued"}</span><span className="queued-text" title={item.text}>{item.text.replace(/\s+/g," ")}</span>{!chatPending&&<button type="button" className="compact" onClick={()=>sendQueuedNow(item.id)}>{es?"Enviar ahora":"Send now"}</button>}<button type="button" className="quote-bar-close" aria-label={es?"Quitar de la cola":"Remove from queue"} title={es?"Quitar de la cola":"Remove from queue"} onClick={()=>cancelQueued(item.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></li>)}{chatPending&&<li className="queued-note">{es?"Se enviarán cuando el agente termine.":"They will be sent when the agent finishes."}</li>}</ul>})()}
         <div className="composer"><ReferenceList refs={refs} language={language} onPick={chat.pickReference}/>{suggestions.length>0&&<div className="suggestions" role="listbox" aria-label={t.availableList}>{suggestions.map((agent,i)=><button type="button" role="option" aria-selected={i===choice%suggestions.length} key={agent} onMouseDown={e=>e.preventDefault()} onClick={()=>address(agent)}><span className="suggestion-name">@{agentNames[agent]}</span>{(()=>{const info=departmentAgents.find(x=>x.id===agent);return info&&<small className={`suggestion-provider provider-${info.provider}`}>{PROVIDER_NAMES[info.provider]??info.provider}{info.defaultModel&&<span className="suggestion-model"> · {info.defaultModel}</span>}</small>})()}</button>)}</div>}
         {modelPicker&&targeted&&<div ref={picker} className="model-suggestions" role="listbox" aria-label={`${t.modelSetting}: ${agentNames[targeted]}`}><small>{t.messageModelHint}</small>{activeModels.map((model,i)=><button type="button" role="option" aria-selected={i===choice%Math.max(activeModels.length,1)} key={model.id} onMouseDown={e=>e.preventDefault()} onClick={()=>selectModel(targeted,model.id)}>{model.label} <small>{model.id}</small></button>)}{!activeModels.length&&<small>{catalogError[targeted]?localizeMessage(catalogError[targeted]!,language):t.loadingModels}</small>}</div>}
         {effortPicker&&selectedModel&&activeEfforts.length>0&&<div ref={picker} className="model-suggestions" role="listbox" aria-label={t.thinkingLevel}><small>{t.effortHint}</small>{activeEfforts.map((level,i)=><button type="button" role="option" aria-selected={i===choice%activeEfforts.length} key={level} onMouseDown={e=>e.preventDefault()} onClick={()=>selectEffort(selectedModel.agent,selectedModel.id,level)}>@{level}</button>)}</div>}
         {targeted&&agents.includes(targeted)&&(()=>{const es=language==="es";const model=selectedModel?.id??defaultModels[targeted];const level=selectedModel?(selectedModel.effort??(selectedModel.id===defaultModels[targeted]?defaultEfforts[targeted]:undefined)):defaultEfforts[targeted];const prevent=(e:React.MouseEvent)=>e.preventDefault();const known=selectedModel?undefined:(model?catalog[targeted].find(m=>m.id===model):catalog[targeted].find(m=>m.isDefault));const shown=model??known?.label??t.clientDefaultUnknown;return <div className="model-bar" role="group" aria-label={`${t.modelSetting}: ${agentNames[targeted]}`}><span className={`command-agent provider-${providerOf(targeted)}`}>@{agentNames[targeted]}</span><button type="button" className={"model-chip"+(selectedModel?" is-set":"")} aria-haspopup="listbox" aria-expanded={modelPicker} title={`${t.modelSetting}: ${shown}`} aria-label={`${t.modelSetting}: ${shown}`} onMouseDown={prevent} onClick={()=>{setEffortPicker(false);setModelPicker(v=>!v);setChoice(0)}}>{selectedModel?selectedModel.id:(known?known.label:(es?"Modelo":"Model"))} ▾</button><button type="button" className={"model-chip"+(selectedModel?.effort?" is-set":"")} aria-haspopup="listbox" aria-expanded={effortPicker} disabled={!model} aria-label={`${t.thinkingLevel}: ${level??t.clientDefaultUnknown}`} title={model?`${t.thinkingLevel}: ${level??t.clientDefaultUnknown}`:(es?"Elige primero un modelo":"Choose a model first")} onMouseDown={prevent} onClick={()=>{if(!selectedModel&&model)setSelectedModel({agent:targeted,id:model});setModelPicker(false);setEffortPicker(v=>!v);setChoice(0)}}>{selectedModel?.effort??(es?"Pensamiento":"Thinking")} ▾</button>{selectedModel&&<button type="button" className="model-chip" title={es?"Usar el modelo y nivel por defecto":"Use default model and level"} aria-label={es?"Restablecer modelo y nivel":"Reset model and level"} onMouseDown={prevent} onClick={()=>{setSelectedModel(null);setModelPicker(false);setEffortPicker(false)}}>✕</button>}</div>})()}
-        <div className="composer-input"><div className="composer-mirror" aria-hidden="true" ref={mirror}>{highlight(tokenize(draft,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}{"\n"}</div><textarea ref={input} value={draft} disabled={!historyReady||!activeChats[thread]} readOnly={chatPending||active} aria-busy={chatPending||active} maxLength={4010} placeholder={thread==="general"?t.messagePlaceholder:t.privateChatPlaceholder.replace("{agent}",agentNames[thread])} aria-autocomplete="list" aria-expanded={refs.open} aria-controls={refs.open?"ref-suggestions":undefined} aria-activedescendant={refs.open&&refs.items.length?`ref-option-${refs.choice}`:undefined} aria-label={t.messageLabel} onScroll={e=>{if(mirror.current){mirror.current.scrollTop=e.currentTarget.scrollTop;mirror.current.scrollLeft=e.currentTarget.scrollLeft}}} onSelect={e=>setCaret(e.currentTarget.selectionStart)} onChange={e=>{const value=e.target.value;recall.current={index:-1,draft:""};setDraft(value);setCaret(e.target.selectionStart);setChoice(0);setModelPicker(false);setEffortPicker(false);}} onKeyDown={e=>{if(refs.open){const items=refs.items;const current=items[refs.choice];if(items.length&&e.key==="ArrowDown"){e.preventDefault();refs.setChoice(i=>(i+1)%items.length);return}if(items.length&&e.key==="ArrowUp"){e.preventDefault();refs.setChoice(i=>(i+items.length-1)%items.length);return}if(current&&(e.key==="Enter"||e.key==="Tab")&&!e.shiftKey){e.preventDefault();chat.pickReference(current,false);return}if(current?.kind==="dir"&&e.key==="ArrowRight"&&e.currentTarget.selectionStart===e.currentTarget.selectionEnd){e.preventDefault();chat.pickReference(current,true);return}if(e.key==="Escape"){e.preventDefault();refs.dismiss();return}}const n=suggestions.length||activeModels.length||activeEfforts.length;if(n&&e.key==="ArrowDown"){e.preventDefault();setChoice(i=>(i+1)%n)}else if(n&&e.key==="ArrowUp"){e.preventDefault();setChoice(i=>(i+n-1)%n)}else if(suggestions.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();address(suggestions[choice%suggestions.length])}else if(modelPicker&&targeted&&activeModels.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();selectModel(targeted,activeModels[choice%activeModels.length].id)}else if(effortPicker&&selectedModel&&activeEfforts.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();selectEffort(selectedModel.agent,selectedModel.id,activeEfforts[choice%activeEfforts.length])}else if(e.key==="Escape"){if(!modelPicker&&!effortPicker&&chat.quote)chat.setQuote(null);setModelPicker(false);setEffortPicker(false)}else if((e.key==="ArrowUp"||e.key==="ArrowDown")&&recallMessage(e)){/* handled */}else if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();if(!chatPending&&!active){recall.current={index:-1,draft:""};void send()}}}}/></div>{chatPending||active?<button type="button" className="composer-send is-busy" disabled aria-label={es?"Trabajando…":"Working…"} title={es?"Un agente está trabajando; en un chat privado podrás enviar indicaciones cuando se habilite el steering":"An agent is working"}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>:<button type="button" className="composer-send" disabled={!historyReady||!activeChats[thread]||!draft.trim()} aria-label={t.send} title={t.send} onMouseDown={e=>e.preventDefault()} onClick={()=>{recall.current={index:-1,draft:""};void send();input.current?.focus()}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>}</div>
+        <div className="composer-input"><div className="composer-mirror" aria-hidden="true" ref={mirror}>{highlight(tokenize(draft,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}{"\n"}</div><textarea ref={input} value={draft} disabled={!historyReady||!activeChats[thread]} readOnly={(chatPending&&!canSteer)||active} aria-busy={chatPending||active} maxLength={4010} placeholder={canSteer?(es?`Escribe una indicación para ${agentNames[thread]} mientras trabaja…`:`Type an indication for ${agentNames[thread]} while it works…`):thread==="general"?t.messagePlaceholder:t.privateChatPlaceholder.replace("{agent}",agentNames[thread])} aria-autocomplete="list" aria-expanded={refs.open} aria-controls={refs.open?"ref-suggestions":undefined} aria-activedescendant={refs.open&&refs.items.length?`ref-option-${refs.choice}`:undefined} aria-label={t.messageLabel} onScroll={e=>{if(mirror.current){mirror.current.scrollTop=e.currentTarget.scrollTop;mirror.current.scrollLeft=e.currentTarget.scrollLeft}}} onSelect={e=>setCaret(e.currentTarget.selectionStart)} onChange={e=>{const value=e.target.value;recall.current={index:-1,draft:""};setDraft(value);setCaret(e.target.selectionStart);setChoice(0);setModelPicker(false);setEffortPicker(false);}} onKeyDown={e=>{if(refs.open){const items=refs.items;const current=items[refs.choice];if(items.length&&e.key==="ArrowDown"){e.preventDefault();refs.setChoice(i=>(i+1)%items.length);return}if(items.length&&e.key==="ArrowUp"){e.preventDefault();refs.setChoice(i=>(i+items.length-1)%items.length);return}if(current&&(e.key==="Enter"||e.key==="Tab")&&!e.shiftKey){e.preventDefault();chat.pickReference(current,false);return}if(current?.kind==="dir"&&e.key==="ArrowRight"&&e.currentTarget.selectionStart===e.currentTarget.selectionEnd){e.preventDefault();chat.pickReference(current,true);return}if(e.key==="Escape"){e.preventDefault();refs.dismiss();return}}const n=suggestions.length||activeModels.length||activeEfforts.length;if(n&&e.key==="ArrowDown"){e.preventDefault();setChoice(i=>(i+1)%n)}else if(n&&e.key==="ArrowUp"){e.preventDefault();setChoice(i=>(i+n-1)%n)}else if(suggestions.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();address(suggestions[choice%suggestions.length])}else if(modelPicker&&targeted&&activeModels.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();selectModel(targeted,activeModels[choice%activeModels.length].id)}else if(effortPicker&&selectedModel&&activeEfforts.length&&(e.key==="Tab"||e.key==="Enter")){e.preventDefault();selectEffort(selectedModel.agent,selectedModel.id,activeEfforts[choice%activeEfforts.length])}else if(e.key==="Escape"){if(!modelPicker&&!effortPicker&&chat.quote)chat.setQuote(null);setModelPicker(false);setEffortPicker(false)}else if((e.key==="ArrowUp"||e.key==="ArrowDown")&&recallMessage(e)){/* handled */}else if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();if((!chatPending||canSteer)&&!active){recall.current={index:-1,draft:""};void send()}}}}/></div>{chatPending&&!active&&chat.chatAgent?<>{canSteer&&draft.trim()!==""&&<button type="button" className="composer-send" aria-label={es?"Enviar indicación":"Send indication"} title={es?"Enviar indicación (Enter)":"Send indication (Enter)"} onMouseDown={e=>e.preventDefault()} onClick={()=>{recall.current={index:-1,draft:""};void send();input.current?.focus()}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>}<button type="button" className="composer-send is-busy is-stop" disabled={stopping} aria-label={stopping?(es?"Deteniendo…":"Stopping…"):(es?"Detener respuesta":"Stop reply")} title={es?"Detener la respuesta del agente":"Stop the agent's reply"} onClick={stop}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button></>:chatPending||active?<button type="button" className="composer-send is-busy" disabled aria-label={es?"Trabajando…":"Working…"} title={es?"Un flujo está trabajando":"A flow is working"}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>:<button type="button" className="composer-send" disabled={!historyReady||!activeChats[thread]||!draft.trim()} aria-label={t.send} title={t.send} onMouseDown={e=>e.preventDefault()} onClick={()=>{recall.current={index:-1,draft:""};void send();input.current?.focus()}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>}</div>
         <ReferenceNotes refs={refs} language={language}/>
         {thread==="general"&&<div className="flow-hint-slot">{chat.flowBound&&composerHint}</div>}
       </section>;

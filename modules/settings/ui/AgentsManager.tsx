@@ -1,13 +1,14 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {PROVIDERS,type Language,type Provider,type DepartmentAgent,type DepartmentInfo} from "../../../web/types";
 import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
+import type {ChatRestored} from "../../../web/transport";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
 import {DepartmentFolders} from "./DepartmentFolders";
 import {AgentInstructionsEditor} from "./AgentInstructions";
 import {AgentSkillsEditor,DepartmentSkillsEditor} from "../../agent-skills";
 import {AgentFolder} from "./AgentFolder";
 import {DeleteAgentDialog,DeletedAgentsPanel} from "./DeleteAgent";
-import {cleanAgentName,validAgentName,sameAgentName} from "../../agents-chat";
+import {cleanAgentName,validAgentName,sameAgentName,DeletedChatsPanel} from "../../agents-chat";
 
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude"};
 const LOBBY="__lobby__";
@@ -28,6 +29,8 @@ export type AgentsManagerProps={
   /** Phase E: an agent was deleted for good / restored from the trash (the app updates its lists). */
   onAgentDeleted?:(id:string)=>void;
   onAgentRestored?:(agent:DepartmentAgent)=>void;
+  /** Deleted chats: restoring one (the chat list reloads) and a counter that changes whenever a chat is deleted or undone. */
+  onChatRestored?:(restored:ChatRestored)=>void;chatTrashVersion?:number;
 };
 
 const copy={
@@ -94,7 +97,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   </li>;
 }
 
-export function AgentsManager({language,t,busy,agents,departments,activeDepartmentId,onAddAgent,onMoveAgent,onDuplicateAgent,onRestoreAgent,onRenameAgent,onSaveInstructions,onCreateDepartment,onRenameDepartment,onActivateDepartment,flowOrder,onAgentDeleted,onAgentRestored}:AgentsManagerProps&{language:Language;t:UIStrings;busy:boolean}){
+export function AgentsManager({language,t,busy,agents,departments,activeDepartmentId,onAddAgent,onMoveAgent,onDuplicateAgent,onRestoreAgent,onRenameAgent,onSaveInstructions,onCreateDepartment,onRenameDepartment,onActivateDepartment,flowOrder,onAgentDeleted,onAgentRestored,onChatRestored,chatTrashVersion}:AgentsManagerProps&{language:Language;t:UIStrings;busy:boolean}){
   const c=copy[language];
   const [pending,setPending]=useState(false);
   // Bumped after a deletion so the list of deleted agents reloads.
@@ -183,6 +186,7 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
           :<div className="space-empty"><span aria-hidden="true">{space===LOBBY?"☕":"🪑"}</span><p>{space===LOBBY?c.lobbyEmpty:c.departmentEmpty}</p></div>}
       </section>
     </div>
+    {onChatRestored&&<DeletedChatsPanel language={language} disabled={disabled} refreshKey={chatTrashVersion??0} onRestored={onChatRestored}/>}
     {onAgentRestored&&<DeletedAgentsPanel language={language} disabled={disabled} refreshKey={trashVersion} onRestored={onAgentRestored}/>}
   </div>;
 }

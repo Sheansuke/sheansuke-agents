@@ -16,7 +16,7 @@ export async function flowState(departmentId:string):Promise<{order:FlowOrderEnt
 export const setFlowStages=(departmentId:string,stages:FlowStages)=>action<{order:FlowOrderEntry[]}>("setOrder",{departmentId,stages});
 export const startFlow=(body:{departmentId:string;conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:"es"|"en"})=>action<{flow:Flow}>("start",body);
 /** position: one failed step (retry / skip); without it, every failed step. */
-export const flowCommand=(command:"stop"|"retry"|"skip",flowId:string,position?:number)=>action<{flow:Flow}>(command,position===undefined?{flowId}:{flowId,position});
+export const flowCommand=(command:"stop"|"retry"|"skip"|"accept",flowId:string,position?:number)=>action<{flow:Flow}>(command,position===undefined?{flowId}:{flowId,position});
 /** Shows a "#" reference of the department in the system file browser (a file is selected, never opened). */
 export const openReference=(departmentId:string,ref:string)=>action<{opened:boolean}>("openReference",{departmentId,ref});
 /** Latest flow and waiting approvals of every department (the switcher and scene status, desktop notifications). */

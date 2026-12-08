@@ -6,16 +6,18 @@ export type NotificationEvent="reply"|"flowDone"|"flowFailed"|"approval";
 export const NOTIFICATION_EVENTS:NotificationEvent[]=["reply","flowDone","flowFailed","approval"];
 export type NotificationPrefs={enabled:boolean;events:Record<NotificationEvent,boolean>;
   /** Show an excerpt of the reply or of the operation; off shows only who and what happened. */
-  excerpt:boolean};
+  excerpt:boolean;
+  /** Also mark the browser tab (unread counter in the title and a dot on the icon) while the app is not in focus. */
+  tab:boolean};
 const KEY="department-notifications";
-const DEFAULTS:NotificationPrefs={enabled:false,events:{reply:true,flowDone:true,flowFailed:true,approval:true},excerpt:true};
+const DEFAULTS:NotificationPrefs={enabled:false,events:{reply:true,flowDone:true,flowFailed:true,approval:true},excerpt:true,tab:true};
 const listeners=new Set<()=>void>();
 let cached:NotificationPrefs|null=null;
 
 export function notificationPrefs():NotificationPrefs{
   if(cached)return cached;
   try{const saved=JSON.parse(localStorage.getItem(KEY)??"null") as Partial<NotificationPrefs>|null;
-    cached=saved&&typeof saved==="object"?{enabled:saved.enabled===true,events:{...DEFAULTS.events,...(saved.events??{})},excerpt:saved.excerpt!==false}:DEFAULTS;
+    cached=saved&&typeof saved==="object"?{enabled:saved.enabled===true,events:{...DEFAULTS.events,...(saved.events??{})},excerpt:saved.excerpt!==false,tab:saved.tab!==false}:DEFAULTS;
   }catch{cached=DEFAULTS}
   return cached;
 }
@@ -56,6 +58,39 @@ export function backgroundPollAllowed():boolean{
   return notificationPrefs().enabled&&notificationSupport()==="granted";
 }
 
+/** Browser-tab indicator: the title gets an unread counter "(2) Title" and the icon a dot (red when something needs the
+ * user: an approval, a plan or a failure; blue for normal notices). It clears when the tab is visible and focused again.
+ * It rides on the same events and checks as notify(), so it adds no polling. */
+const TAB_PREFIX=/^\(\d+\)\s/;
+let tabCount=0,tabAlert=false,tabBase="",tabIcon:HTMLLinkElement|null=null,tabListening=false;
+const ALERT_EVENTS:NotificationEvent[]=["approval","flowFailed"];
+function tabIconHref(alert:boolean):string{
+  const dot=alert?"#e5484d":"#3b82f6";
+  return "data:image/svg+xml,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2f3a4f"/><text x="30" y="43" font-family="Arial,sans-serif" font-size="34" font-weight="700" text-anchor="middle" fill="#fff">S</text><circle cx="48" cy="16" r="13" fill="${dot}" stroke="#fff" stroke-width="4"/></svg>`);
+}
+export function clearTabIndicator(){
+  if(!tabCount&&!tabIcon)return;
+  tabCount=0;tabAlert=false;
+  if(tabBase)document.title=tabBase;
+  tabIcon?.remove();tabIcon=null;
+}
+function markTab(event:NotificationEvent){
+  if(typeof document==="undefined"||!notificationPrefs().tab||appInFocus())return;
+  if(!tabCount)tabBase=document.title.replace(TAB_PREFIX,"");
+  tabCount++;tabAlert=tabAlert||ALERT_EVENTS.includes(event);
+  try{
+    document.title=`(${tabCount}) ${tabBase}`;
+    if(!tabIcon){tabIcon=document.createElement("link");tabIcon.rel="icon";tabIcon.type="image/svg+xml";document.head.appendChild(tabIcon)}
+    tabIcon.href=tabIconHref(tabAlert);
+  }catch{/* the tab keeps its normal look */}
+  if(!tabListening){
+    tabListening=true;
+    const check=()=>{if(appInFocus())clearTabIndicator()};
+    document.addEventListener("visibilitychange",check);window.addEventListener("focus",check);
+  }
+}
+onNotificationPrefs(()=>{if(!notificationPrefs().enabled||!notificationPrefs().tab)clearTabIndicator()});
+
 /** Shows a notification when enabled for that event, permitted, and the app is not in focus (or the event is from
  * another department). force skips the focus and
  * event checks (the settings' "Send a test" button). Clicking it brings the app's tab or window forward. */
@@ -65,12 +100,20 @@ export function notify(event:NotificationEvent,title:string,body:string,options:
   otherDepartment?:boolean}={}):boolean{
   const prefs=notificationPrefs();
   if(!options.force&&(!prefs.enabled||!prefs.events[event]||(appInFocus()&&!options.otherDepartment)))return false;
+  if(!options.force)markTab(event);
   if(notificationSupport()!=="granted")return false;
   try{
-    const n=new window.Notification(title,{body:body.slice(0,240),tag:options.tag??event}) as Notification|undefined;
-    if(n&&"onclick" in n)n.onclick=()=>{try{window.focus();n.close?.()}catch{/* already gone */}};
+    const tag=options.tag??event;
+    // A same-tag notification replaces the previous one silently unless renotify is set. The previous one is NOT closed
+    // by hand: Chrome derives the notification id from origin + tag, so a late close() could dismiss the new toast.
+    const n=new window.Notification(title||"Sheansuke Agents",{body:body.slice(0,240),tag,renotify:true} as NotificationOptions) as Notification|undefined;
+    if(n){
+      n.onshow=()=>console.debug("[notify] shown",tag);
+      n.onerror=()=>console.warn("[notify] the browser or the OS refused to show",tag,"permission:",window.Notification.permission);
+      if("onclick" in n)n.onclick=()=>{try{window.focus();n.close?.()}catch{/* already gone */}};
+    }
     return true;
-  }catch{return false}
+  }catch(error){console.warn("[notify] could not create the notification",error);return false}
 }
 
 /** One line of plain text from chat Markdown, for a notification body. */

@@ -3,7 +3,7 @@ import type {Language} from "../../../web/types";
 import {notificationPrefs,notify,plainExcerpt,primeDesktopPermission} from "./notify";
 
 /** Shapes read from the department status and chat hooks (structural, so this module imports none of them). */
-type FlowBriefLike={id:string;status:string;failed:{position:number;agentName:string}|null;current:{position:number;agentName:string}|null;delivery:{agentName:string;excerpt:string}|null};
+type FlowBriefLike={id:string;status:string;updatedAt?:string;failed:{position:number;agentName:string}|null;current:{position:number;agentName:string}|null;delivery:{agentName:string;excerpt:string}|null};
 type ApprovalLike={id:string;agentName:string;op:string;path:string};
 type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[];planDraft?:boolean};
 type DirectLike={seq:number;departmentId:string;agentName:string;ok:boolean;text:string};
@@ -16,7 +16,7 @@ const copy={
     flowFailedHint:"Reintenta, pasa al siguiente o detenlo.",
     planReady:(dept:string)=>dept?`Plan listo para revisar · ${dept}`:"Plan listo para revisar",planBody:"El coordinador dejó un plan: apruébalo, edítalo o pide cambios en la app.",
     approval:(agent:string)=>`${agent} espera tu aprobación`,approvals:(n:number)=>`${n} operaciones esperan tu aprobación`,approvalBody:"Acéptala o recházala en la app.",
-    ops:{list:"Ver el contenido de",read:"Leer",find:"Buscar en",write:"Escribir",edit:"Editar",createFolder:"Crear la carpeta",move:"Mover",delete:"Borrar (a la papelera)",restore:"Restaurar",mcp:"Usar la herramienta MCP",ask:"Pide permiso para",agentDelete:"Eliminar el agente",agentRestore:"Restaurar el agente"} as Record<string,string>,
+    ops:{list:"Ver el contenido de",read:"Leer",find:"Buscar en",write:"Escribir",edit:"Editar",createFolder:"Crear la carpeta",move:"Mover",delete:"Borrar (a la papelera)",restore:"Restaurar",mcp:"Usar la herramienta MCP",ask:"Pide permiso para",agentDelete:"Eliminar el agente",agentRestore:"Restaurar el agente",chatDelete:"Eliminar el chat",chatRestore:"Restaurar el chat"} as Record<string,string>,
   },
   en:{
     reply:(agent:string)=>`${agent} replied`,replyFailed:(agent:string)=>`${agent} could not reply`,replyBody:"The reply is in the chat.",
@@ -25,7 +25,7 @@ const copy={
     flowFailedHint:"Retry, pass to the next or stop it.",
     planReady:(dept:string)=>dept?`Plan ready to review · ${dept}`:"Plan ready to review",planBody:"The coordinator left a plan: approve it, edit it or ask for changes in the app.",
     approval:(agent:string)=>`${agent} is waiting for your approval`,approvals:(n:number)=>`${n} operations are waiting for your approval`,approvalBody:"Accept or reject it in the app.",
-    ops:{list:"See the content of",read:"Read",find:"Search in",write:"Write",edit:"Edit",createFolder:"Create the folder",move:"Move",delete:"Delete (to the trash)",restore:"Restore",mcp:"Use the MCP tool",ask:"Asks to",agentDelete:"Delete the agent",agentRestore:"Restore the agent"} as Record<string,string>,
+    ops:{list:"See the content of",read:"Read",find:"Search in",write:"Write",edit:"Edit",createFolder:"Create the folder",move:"Move",delete:"Delete (to the trash)",restore:"Restore",mcp:"Use the MCP tool",ask:"Asks to",agentDelete:"Delete the agent",agentRestore:"Restore the agent",chatDelete:"Delete the chat",chatRestore:"Restore the chat"} as Record<string,string>,
   },
 };
 
@@ -57,6 +57,8 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
 
   // Flows and approvals of every department: only changes between two polls (nothing found finished on load).
   const before=useRef<SummaryLike[]|null>(null);
+  const started=useRef(Date.now());
+  const notifiedFlows=useRef(new Set<string>());
   useEffect(()=>{
     if(!summaries)return;
     const old=before.current;before.current=summaries;
@@ -68,7 +70,12 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
       if(!was)continue;
       const where=departmentName(now.departmentId);
       const flow=now.flow;
-      if(flow&&was.flow?.id===flow.id&&was.flow.status==="running"&&flow.status!=="running"){
+      // The flow was seen running, or it started and ended between two polls (a fast or simulated one, or a throttled
+      // hidden tab): then it is new since this page opened and still counts.
+      const sawRunning=was.flow?.id===flow?.id&&was.flow?.status==="running";
+      const missed=!!flow&&was.flow?.id!==flow.id&&!!flow.updatedAt&&Date.parse(flow.updatedAt)>started.current;
+      if(flow&&(sawRunning||missed)&&flow.status!=="running"&&!notifiedFlows.current.has(flow.id)){
+        notifiedFlows.current.add(flow.id);
         if(flow.status==="done"){
           const last=flow.delivery;
           const body=last?(excerpt&&last.excerpt?`${last.agentName}: ${plainExcerpt(last.excerpt,language)}`:c.flowDelivered(last.agentName)):"";

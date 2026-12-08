@@ -83,7 +83,7 @@ export function DepartmentTeam({language,t,agents,departments,activeDepartmentId
     <div className="department-team-control">
       <button ref={panel.trigger} type="button" className="compact" aria-haspopup="dialog" aria-expanded={panel.open} disabled={loading} onClick={()=>panel.setOpen(!panel.open)}>+ {c.addAgent}</button>
       {panel.open&&<div ref={panel.panel} tabIndex={-1} className={"team-panel"+(placement.up?"":" opens-down")} style={{maxHeight:placement.maxHeight}} role="dialog" aria-label={`${c.teamOf} ${departmentName}`} onKeyDown={panel.onPanelKeyDown}>
-        <div className="team-panel-header"><strong>{c.teamOf} {departmentName}</strong><button type="button" className="icon-button" aria-label={c.close} onClick={()=>panel.close()}>×</button></div>
+        <div className="team-panel-header panel-head"><strong>{c.teamOf} {departmentName}</strong><button type="button" className="icon-button" aria-label={c.close} onClick={()=>panel.close()}>×</button></div>
         {error&&<p className="error" role="alert">{error}</p>}
         <section aria-label={c.here}><h3>{c.here}</h3>
           {here.length?<ul className="team-list">{here.map(agent=>row(agent,providerNames[agent.provider]+(agent.enabled?"":` · ${c.hidden}`),agent.enabled

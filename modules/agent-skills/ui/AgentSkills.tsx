@@ -1,8 +1,9 @@
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import type {DepartmentAgent,DepartmentInfo,Language} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
+import {useFileDrop} from "../../../web/useFileDrop";
 import * as api from "./api";
-import {checkSkill,choiceProblems,cleanBody,cleanDescription,countChars,defaultChoices,formatBytes,hasExecutables,MAX_ZIP_BYTES,originKind,problemsByOrigin,resources,suggestSkillName,
+import {checkDroppedZip,checkSkill,choiceProblems,cleanBody,cleanDescription,countChars,defaultChoices,formatBytes,hasExecutables,MAX_ZIP_BYTES,originKind,problemsByOrigin,resources,suggestSkillName,
   type AgentSkill,type AgentSkills,type ImportChoice,type ImportPreview,type SkillCheck,type SkillFiles,type SkillInput} from "./rules";
 
 const n=(value:number,language:Language)=>value.toLocaleString(language);
@@ -79,7 +80,11 @@ const copy={
     newName:"New name",
     confirmImport:(n:number)=>n===1?"Import 1 skill":`Import ${n} skills`,importing:"Importing…",
     imported:(names:string[])=>names.length===1?`Skill “${names[0]}” imported.`:`${names.length} skills imported: ${names.join(", ")}.`,
-    zipTooBig:(max:string)=>`The .zip is larger than ${max}.`},
+    zipTooBig:(max:string)=>`The .zip is larger than ${max}.`,
+    dropHint:"Drop the .zip here to import its skills",
+    dropNotZip:(name:string)=>`“${name}” is not a .zip. Drop a .zip file that contains skill folders (each with a SKILL.md).`,
+    dropMany:"Drop a single .zip at a time.",
+    dropBusy:"Finish or cancel what you are doing here before importing a .zip."},
   es:{of:"Skills de",ofDepartment:"Skills del departamento:",close:"Cerrar",
     departmentHint:"Las comparten todos los agentes de este departamento. Viven en la carpeta del departamento (.agents\\skills). Cada agente puede desactivarlas en su propio panel de skills, y una skill propia del agente con el mismo nombre gana sobre estas.",
     departmentEmpty:"Este departamento aún no tiene skills propias.",departmentLimit:(max:number)=>`Límite alcanzado: ${max} skills por departamento.`,
@@ -152,7 +157,11 @@ const copy={
     newName:"Nombre nuevo",
     confirmImport:(n:number)=>n===1?"Importar 1 skill":`Importar ${n} skills`,importing:"Importando…",
     imported:(names:string[])=>names.length===1?`Skill «${names[0]}» importada.`:`${names.length} skills importadas: ${names.join(", ")}.`,
-    zipTooBig:(max:string)=>`El .zip pesa más de ${max}.`},
+    zipTooBig:(max:string)=>`El .zip pesa más de ${max}.`,
+    dropHint:"Suelta el .zip aquí para importar sus skills",
+    dropNotZip:(name:string)=>`«${name}» no es un .zip. Suelta un archivo .zip con carpetas de skills (cada una con su SKILL.md).`,
+    dropMany:"Suelta un solo .zip cada vez.",
+    dropBusy:"Termina o cancela lo que haces aquí antes de importar un .zip."},
 };
 type Copy=typeof copy.en;
 
@@ -268,6 +277,19 @@ function SkillsEditor({owner,agents,departments,language,disabled=false,onClose,
     }catch(e){setActionError(message(e,c))}
     finally{setReading(false);if(zipInput.current)zipInput.current.value=""}
   }
+  /** Dropping a .zip does the same as choosing it: a preview to review, nothing is saved until the user confirms. */
+  function dropFiles(files:File[]){
+    setNotice("");setActionError("");
+    if(reading||busy)return;
+    if(editing||importing||confirmingClose){setActionError(c.dropBusy);return}
+    if(atLimit){setActionError(isAgent?c.limitReached(data?.maxSkills??30):c.departmentLimit(data?.maxSkills??30));return}
+    const check=checkDroppedZip(files);
+    if(check==="none")return;
+    if(check==="many"){setActionError(c.dropMany);return}
+    if(check==="notZip"){setActionError(c.dropNotZip(files[0].name));return}
+    void pickZip(files[0]);
+  }
+  const drop=useFileDrop({enabled:!!data&&!disabled,onFiles:dropFiles});
   function cancelImport(){if(importing)void api.cancelImport(target,importing.preview.token).catch(()=>{});setImporting(null);setImportError("")}
   function setChoice(index:number,patch:Partial<ImportChoice>){setImporting(current=>current&&{...current,choices:current.choices.map(choice=>choice.index===index?{...choice,...patch}:choice)});setImportError("")}
   async function confirmImport(){
@@ -352,7 +374,7 @@ function SkillsEditor({owner,agents,departments,language,disabled=false,onClose,
     </li>;
   };
 
-  return <section ref={root} className={`agent-instructions agent-skills is-${variant} is-owner-${owner.kind}`} aria-labelledby={`${id}-title`} aria-busy={busy}
+  return <section ref={root} className={`agent-instructions agent-skills is-${variant} is-owner-${owner.kind}${drop.over?" is-drop-target":""}`} aria-labelledby={`${id}-title`} aria-busy={busy} {...drop.props}
     onKeyDown={e=>{if(e.key!=="Escape")return;
       // In the department panel an idle Escape belongs to the surrounding panel (it closes it).
       if(!isAgent&&!confirmingClose&&!importing&&!deleting&&!copying&&!editing&&!onClose)return;
@@ -362,11 +384,12 @@ function SkillsEditor({owner,agents,departments,language,disabled=false,onClose,
       if(deleting||copying){setDeleting(null);setCopying(null);return}
       if(editing){if(dirty){setConfirmingClose("form");return}closeForm();return}
       requestClose()}}>
-    <div className="agent-instructions-header">
+    <div className={"agent-instructions-header"+(onClose?" panel-head":"")}>
       <strong id={`${id}-title`}>{isAgent?c.of:c.ofDepartment} {ownerName}</strong>
       {!isAgent&&<button type="button" className="alt compact agent-skills-reload" disabled={busy} onClick={()=>void load()} title={c.reload} aria-label={c.reload}>↻</button>}
       {onClose&&<button type="button" className="agent-instructions-close" aria-label={c.close} onClick={requestClose}>×</button>}
     </div>
+    {drop.over&&<p className="drop-banner" role="status">⇪ {c.dropHint}</p>}
     <p className="agent-instructions-hint">{isAgent?c.hint:c.departmentHint}</p>
     {isAgent&&<details className="agent-skills-how"><summary>{c.howTitle}</summary><p className="agent-instructions-hint">{c.delivery(n(data?.budget??16000,language))}</p></details>}
     {isAgent&&data&&<div className="agent-skills-budget">

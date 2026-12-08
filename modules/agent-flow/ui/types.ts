@@ -20,7 +20,9 @@ export type FlowStages=string[][];
 
 /** Planning coordinator (modules/orchestration/plan_store.rs and coordinator.rs; camelCase JSON). */
 export type PlanStatus="draft"|"approved"|"running"|"done"|"discarded"|"superseded";
-export type PlanTask={agentId:string;agentName:string;task:string;expectedOutput:string;uses:string[];skip:boolean;skipReason?:string|null};
+export type PlanTask={agentId:string;agentName:string;task:string;expectedOutput:string;uses:string[];skip:boolean;skipReason?:string|null;
+  /** The task creates or changes files (the flow pauses and asks the user if the step ends without writing any). */
+  producesFiles?:boolean};
 /** The stages the plan was made for: agents of one stage work at the same time. */
 export type PlanLayout={agentId:string;name:string}[][];
 export type Plan={id:string;departmentId:string;conversationId:string;status:PlanStatus;revision:number;

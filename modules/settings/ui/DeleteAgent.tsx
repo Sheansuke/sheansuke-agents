@@ -85,7 +85,7 @@ export function DeleteAgentDialog({agent,language,onClose,onDeleted}:{agent:Pick
   return createPortal(<dialog ref={dialog} className="delete-agent-dialog" aria-labelledby={titleId} aria-describedby={descId}
     onCancel={e=>{e.preventDefault();if(!working){dialog.current?.close();onClose()}}}>
     <form method="dialog" className="delete-agent-body" onSubmit={e=>{e.preventDefault();void confirm()}}>
-      <h2 id={titleId}><span aria-hidden="true">⚠ </span>{c.title(name)}</h2>
+      <h2 id={titleId} className="panel-head"><span aria-hidden="true">⚠ </span>{c.title(name)}</h2>
       <p id={descId}>{c.intro}{preview&&!preview.enabled?` ${c.hiddenNote}`:""}{preview&&preview.departmentId===null?` ${c.lobbyNote}`:""}</p>
       {!preview&&!error&&<p role="status">{c.loading}</p>}
       {preview&&<div className="delete-agent-columns">

@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {checkSkill,choiceProblems,defaultChoices,formatBytes,freeName,hasExecutables,originKind,problemsByOrigin,resources,suggestSkillName,validSkillName,type ImportPreview} from "./rules.ts";
+import {checkDroppedZip,checkSkill,choiceProblems,defaultChoices,formatBytes,freeName,hasExecutables,MAX_ZIP_BYTES,originKind,problemsByOrigin,resources,suggestSkillName,validSkillName,type ImportPreview} from "./rules.ts";
 
 const limits={maxDescription:1024,maxBody:12000};
 
@@ -53,4 +53,13 @@ test("problems are grouped by place in resolution order",()=>{
   assert.deepEqual(groups.map(([key,list])=>[key,list.length]),[["agent",1],["department",1],["folder:f1",1]]);
   assert.equal(originKind("folder:abc"),"folder");
   assert.equal(originKind("department"),"department");
+});
+
+test("a drop must be exactly one .zip within the size limit",()=>{
+  assert.equal(checkDroppedZip([]),"none");
+  assert.equal(checkDroppedZip([{name:"a.zip",size:1},{name:"b.zip",size:1}]),"many");
+  assert.equal(checkDroppedZip([{name:"notes.md",size:1}]),"notZip");
+  assert.equal(checkDroppedZip([{name:"zip",size:1}]),"notZip");
+  assert.equal(checkDroppedZip([{name:"SKILLS.ZIP",size:MAX_ZIP_BYTES}]),"ok");
+  assert.equal(checkDroppedZip([{name:"big.zip",size:MAX_ZIP_BYTES+1}]),"tooBig");
 });
