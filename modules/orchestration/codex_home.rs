@@ -16,8 +16,8 @@
 //!   * The app copy is replaced by the user's file only when it is missing, broken, unchanged since the app placed
 //!     it, or when the user's file is valid AND strictly newer. A renewed app copy is never replaced by an older or
 //!     broken user file (before, that could kill both logins).
-//!   * Before the first write of any auth.json the user's file is backed up once (codex-auth-backup.json); without
-//!     that backup the user's file is never written. All writes go through a temporary file renamed over the target.
+//!   * No permanent copy of the user's auth.json is kept. All writes go through a temporary file renamed over the
+//!     target (created with owner-only permissions on Unix; on Windows it inherits the folder's ACLs).
 //!   * When the user's Codex keeps its login in the OS keyring (`cli_auth_credentials_store = "keyring"`, or "auto"
 //!     with no auth.json) there is nothing to share: a clear message says to use "own login".
 //!   Nothing else in the user's Codex home is written or deleted.
@@ -57,10 +57,10 @@ fn user_home() -> Option<PathBuf> {
 pub(super) fn app_home() -> Option<PathBuf> { super::chat_storage::app_root().ok().map(|r| r.join("codex-home")) }
 
 /// The files of the shared mode.
-struct Shared { theirs: PathBuf, ours: PathBuf, state: PathBuf, backup: PathBuf }
+struct Shared { theirs: PathBuf, ours: PathBuf, state: PathBuf }
 impl Shared {
     fn new(user: &Path, home: &Path, app_root: &Path) -> Self {
-        Self { theirs: user.join(AUTH), ours: home.join(AUTH), state: app_root.join("codex-auth-state.json"), backup: app_root.join("codex-auth-backup.json") }
+        Self { theirs: user.join(AUTH), ours: home.join(AUTH), state: app_root.join("codex-auth-state.json") }
     }
 }
 
@@ -125,7 +125,6 @@ fn sync_before_run(user_home: &Path, files: &Shared) -> Result<(), String> {
     let theirs_newer = matches!((modified(&files.theirs), modified(&files.ours)), (Some(a), Some(b)) if a > b);
     match choose(&theirs, ours.as_deref(), load_state(&files.state).as_deref(), theirs_newer) {
         Choice::UseTheirs => {
-            if !ensure_backup(files, &theirs) { eprintln!("[sheansuke] Codex: no pude respaldar tu auth.json (sigo: solo se escribe la copia de la app)."); }
             write_file(&files.ours, &theirs).map_err(|e| format!("No pude copiar tu sesión de Codex a la carpeta de la app: {e}"))?;
             save_state(&files.state, &theirs);
         }
@@ -156,7 +155,6 @@ fn write_back(files: &Shared) -> bool {
     if fingerprint(&ours) == placed || !valid_auth(&ours) { return false; }
     let Ok(theirs) = fs::read(&files.theirs) else { return false };
     if fingerprint(&theirs) != placed { return false; }
-    if !ensure_backup(files, &theirs) { eprintln!("[sheansuke] Codex: no pude respaldar tu auth.json; no lo toco."); return false; }
     match write_file(&files.theirs, &ours) {
         Ok(()) => { save_state(&files.state, &ours); true }
         Err(e) => { eprintln!("[sheansuke] Codex: no pude devolver el inicio de sesión renovado a tu carpeta de Codex: {e}"); false }
@@ -184,18 +182,19 @@ fn save_state(path: &Path, placed: &[u8]) {
     if let Err(e) = write_file(path, body.as_bytes()) { eprintln!("[sheansuke] Codex: no pude guardar el estado de la sesión compartida: {e}"); }
 }
 
-/// The one-time backup of the user's auth.json; true when it exists (now or before).
-fn ensure_backup(files: &Shared, theirs: &[u8]) -> bool {
-    files.backup.exists() || write_file(&files.backup, theirs).is_ok()
-}
-
 /// Writes through a temporary file in the same folder renamed over the target, so a reader never sees half a file.
 fn write_file(target: &Path, content: &[u8]) -> std::io::Result<()> {
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = target.with_file_name(format!(".{name}.sheansuke-{}.tmp", std::process::id()));
-    fs::write(&tmp, content)?;
+    // Unix: created 0600, so the credentials are never readable by others, not even briefly. Windows: there is no mode
+    // to set; the file keeps the ACLs inherited from its folder (the user's profile).
+    let _ = fs::remove_file(&tmp); // leftover of an earlier crash with this pid
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?; }
+    { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let written = options.open(&tmp).and_then(|mut f| { use std::io::Write; f.write_all(content)?; f.sync_all() });
+    if let Err(e) = written { let _ = fs::remove_file(&tmp); return Err(e); }
     fs::rename(&tmp, target).inspect_err(|_| { let _ = fs::remove_file(&tmp); })
 }
 
@@ -285,12 +284,12 @@ mod tests {
     }
 
     #[test]
-    fn first_run_copies_the_user_login_backs_it_up_and_remembers_it() {
+    fn first_run_copies_the_user_login_and_remembers_it() {
         let e = env();
         fs::write(&e.files.theirs, OLD).unwrap();
         sync_before_run(&e.user, &e.files).unwrap();
         assert_eq!(read(&e.files.ours), OLD);
-        assert_eq!(read(&e.files.backup), OLD, "backup written before the first write");
+        assert!(!e.root.join("codex-auth-backup.json").exists(), "no permanent copy of the user's login is kept");
         assert_eq!(load_state(&e.files.state), Some(fingerprint(OLD.as_bytes())));
         assert!(!read(&e.files.state).contains("r1"), "the state file never holds the credentials");
     }
@@ -306,7 +305,6 @@ mod tests {
         sync_before_run(&e.user, &e.files).unwrap();
         assert_eq!(read(&e.files.theirs), RENEWED, "written back: the user's file was still the one the app placed");
         assert_eq!(read(&e.files.ours), RENEWED);
-        assert_eq!(read(&e.files.backup), OLD);
         assert_eq!(load_state(&e.files.state), Some(fingerprint(RENEWED.as_bytes())));
     }
 
@@ -372,24 +370,22 @@ mod tests {
         sync_before_run(&e.user, &e.files).unwrap();
         assert_eq!(read(&e.files.ours), RENEWED);
         assert_eq!(read(&e.files.theirs), OLD);
-        assert!(!e.files.backup.exists(), "nothing was written, so no backup was needed");
         // Unknown origin and an OLDER app copy: the user's login is used.
         touch(&e.files.ours, -600);
         sync_before_run(&e.user, &e.files).unwrap();
         assert_eq!(read(&e.files.ours), OLD);
-        assert_eq!(read(&e.files.backup), OLD);
     }
 
     #[test]
-    fn the_user_file_is_never_written_without_a_backup() {
+    fn write_file_replaces_atomically_and_leaves_no_temp_file() {
         let e = env();
-        fs::write(&e.files.theirs, OLD).unwrap();
-        sync_before_run(&e.user, &e.files).unwrap();
-        fs::write(&e.files.ours, RENEWED).unwrap();
-        // A backup path that cannot be written (its parent is a file).
-        let blocked = Shared { backup: e.files.theirs.join("backup.json"), ..Shared::new(&e.user, e.files.ours.parent().unwrap(), &e.root) };
-        assert!(!write_back(&blocked));
-        assert_eq!(read(&e.files.theirs), OLD);
+        let target = e.root.join("auth.json");
+        write_file(&target, b"{\"a\":1}").unwrap();
+        write_file(&target, b"{\"a\":2}").unwrap();
+        assert_eq!(read(&target), "{\"a\":2}");
+        assert_eq!(fs::read_dir(&e.root).unwrap().filter_map(Result::ok).filter(|f| f.file_name().to_string_lossy().ends_with(".tmp")).count(), 0);
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600); }
     }
 
     #[test]

@@ -242,12 +242,14 @@ impl HttpConn {
             let sse = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("text/event-stream"));
             let mut response = response;
             let mut buffer: Vec<u8> = Vec::new();
+            let mut events = SseEvents::default();
+            let mut received = 0usize;
             while let Some(chunk) = response.chunk().await.map_err(|e| http_error(&e))? {
-                buffer.extend_from_slice(&chunk);
-                if buffer.len() > MAX_MESSAGE { return Err("la respuesta del servidor es demasiado grande".into()); }
-                if sse { if let Some(found) = sse_find(&buffer, id) { return found; } }
+                received += chunk.len();
+                if received > MAX_MESSAGE { return Err("la respuesta del servidor es demasiado grande".into()); }
+                if sse { if let Some(found) = events.push(&chunk, id) { return found; } } else { buffer.extend_from_slice(&chunk); }
             }
-            if sse { return sse_find(&buffer, id).unwrap_or_else(|| Err("el servidor cerró el flujo sin responder".into())); }
+            if sse { return events.finish(id).unwrap_or_else(|| Err("el servidor cerró el flujo sin responder".into())); }
             let message: Value = serde_json::from_slice(&buffer).map_err(|_| "respuesta no válida del servidor".to_owned())?;
             rpc_value(&message)
         };
@@ -264,15 +266,52 @@ fn rpc_value(message: &Value) -> Result<Value, String> {
     Ok(message.get("result").cloned().unwrap_or(Value::Null))
 }
 /// Looks for the response with `id` among the complete Server-Sent Events received so far.
-fn sse_find(buffer: &[u8], id: u64) -> Option<Result<Value, String>> {
-    let text = String::from_utf8_lossy(buffer).replace("\r\n", "\n");
-    for event in text.split("\n\n") {
-        let data: Vec<&str> = event.lines().filter_map(|l| l.strip_prefix("data:")).map(|d| d.strip_prefix(' ').unwrap_or(d)).collect();
-        if data.is_empty() { continue; }
-        let Ok(message) = serde_json::from_str::<Value>(&data.join("\n")) else { continue };
-        if message.get("id").and_then(Value::as_u64) == Some(id) && message.get("method").is_none() { return Some(rpc_value(&message)); }
+/// The reply to request `id` inside one SSE event's text, if it is there.
+fn sse_event_reply(event: &str, id: u64) -> Option<Result<Value, String>> {
+    let data: Vec<&str> = event.lines().filter_map(|l| l.strip_prefix("data:")).map(|d| d.strip_prefix(' ').unwrap_or(d)).collect();
+    if data.is_empty() { return None; }
+    let message = serde_json::from_str::<Value>(&data.join("\n")).ok()?;
+    (message.get("id").and_then(Value::as_u64) == Some(id) && message.get("method").is_none()).then(|| rpc_value(&message))
+}
+
+/// Incremental SSE parser: each byte is scanned once, finished events are dropped from the buffer, and only the
+/// unfinished tail is kept (before, the whole buffer was rescanned and copied for every chunk).
+#[derive(Default)]
+struct SseEvents { pending: Vec<u8>, scanned: usize }
+impl SseEvents {
+    /// Adds a chunk; returns the reply to `id` as soon as a complete event holds it.
+    fn push(&mut self, chunk: &[u8], id: u64) -> Option<Result<Value, String>> {
+        self.pending.extend_from_slice(chunk);
+        while let Some((end, next)) = self.boundary() {
+            let reply = sse_event_reply(&String::from_utf8_lossy(&self.pending[..end]).replace("\r\n", "\n"), id);
+            self.pending.drain(..next);
+            self.scanned = 0;
+            if reply.is_some() { return reply; }
+        }
+        None
     }
-    None
+    /// The stream ended: the unfinished tail counts as the last event.
+    fn finish(&mut self, id: u64) -> Option<Result<Value, String>> {
+        let tail = std::mem::take(&mut self.pending);
+        sse_event_reply(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"), id)
+    }
+    /// End of the first complete event (an empty line: LF LF, CRLF CRLF or a mix) and where the next one starts.
+    fn boundary(&mut self) -> Option<(usize, usize)> {
+        let b = &self.pending;
+        let mut i = self.scanned;
+        while i < b.len() {
+            let eol = match b[i] { b'\n' => 1, b'\r' if b.get(i + 1) == Some(&b'\n') => 2, b'\r' if i + 1 == b.len() => break, _ => { i += 1; continue } };
+            let j = i + eol;
+            match (b.get(j), b.get(j + 1)) {
+                (Some(b'\n'), _) => return Some((i, j + 1)),
+                (Some(b'\r'), Some(b'\n')) => return Some((i, j + 2)),
+                (None, _) | (Some(b'\r'), None) => break, // maybe the rest comes with the next chunk
+                _ => i = j,
+            }
+        }
+        self.scanned = i.min(b.len());
+        None
+    }
 }
 
 impl Conn {
@@ -690,11 +729,27 @@ mod tests {
         assert!(text.contains("rechazada por ti") && text.contains("⚠ «otro» no arrancó"));
     }
 
+    const SSE_SAMPLE: &[u8] = b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":1}}\r\n\r\n";
+
     #[test]
     fn sse_responses_are_found_by_id() {
-        let stream = b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":1}}\r\n\r\n";
-        assert_eq!(sse_find(stream, 7).unwrap().unwrap(), json!({"ok": 1}));
-        assert!(sse_find(stream, 8).is_none());
+        let (mut a, mut b) = (SseEvents::default(), SseEvents::default());
+        assert_eq!(a.push(SSE_SAMPLE, 7).unwrap().unwrap(), json!({"ok": 1}));
+        assert!(b.push(SSE_SAMPLE, 8).is_none() && b.finish(8).is_none());
+    }
+
+    #[test]
+    fn sse_events_split_at_any_byte_and_finished_events_are_dropped() {
+        let mut events = SseEvents::default();
+        let mut found = None;
+        for byte in SSE_SAMPLE { if let Some(r) = events.push(&[*byte], 7) { found = Some(r); break; } }
+        assert_eq!(found.unwrap().unwrap(), json!({"ok": 1}));
+        // A long stream of unrelated events never keeps more than the unfinished tail.
+        let mut events = SseEvents::default();
+        for _ in 0..2000 { assert!(events.push(b"data: {\"method\":\"x\"}\n\n", 1).is_none()); }
+        assert!(events.pending.is_empty());
+        assert!(events.push(b"data: {\"id\":1,\"result\":2}", 1).is_none());
+        assert_eq!(events.finish(1).unwrap().unwrap(), json!(2), "an unfinished tail counts when the stream ends");
     }
 
     fn fake(policy: Policy, extra: &[&str], log: &std::path::Path) -> Resolved {

@@ -85,11 +85,33 @@ pub(super) struct Client {
     pending: Pending,
     next: AtomicU64,
     alive: Arc<AtomicBool>,
-    events: Mutex<mpsc::UnboundedReceiver<Value>>,
+    events: Mutex<mpsc::Receiver<Value>>,
+    /// Why the reader stopped on its own (a line or the event queue went over its limit), shown instead of a bare "closed".
+    fault: Arc<StdMutex<Option<String>>>,
     _child: Child,
     reader: tokio::task::JoinHandle<()>,
 }
 impl Drop for Client { fn drop(&mut self) { self.reader.abort(); } }
+
+/// Longest JSON-RPC line accepted from the process, and most events waiting for the turn to take them.
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_QUEUED_EVENTS: usize = 4096;
+
+/// Reads one line without ever holding more than `max` bytes. `Ok(None)` at the end of the stream; `Err` with the
+/// kind `InvalidData` when the line is longer than `max` (the rest of the stream is then not trusted).
+async fn read_line_bounded<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, max: usize) -> std::io::Result<Option<Vec<u8>>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut buf = Vec::new();
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() { return Ok(if buf.is_empty() { None } else { Some(buf) }); }
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') { Some(at) => (at + 1, true), None => (chunk.len(), false) };
+        if buf.len() + take > max + 1 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long")); }
+        buf.extend_from_slice(&chunk[..take]);
+        reader.consume(take);
+        if done { return Ok(Some(buf)); }
+    }
+}
 
 fn line(value: &Value) -> Vec<u8> { let mut bytes = value.to_string().into_bytes(); bytes.push(b'\n'); bytes }
 
@@ -118,14 +140,24 @@ impl Client {
         let stdout = child.stdout.take().ok_or("stdout")?;
         let pending: Pending = Arc::default();
         let alive = Arc::new(AtomicBool::new(true));
-        let (tx, events) = mpsc::unbounded_channel();
+        let (tx, events) = mpsc::channel(MAX_QUEUED_EVENTS);
+        let fault: Arc<StdMutex<Option<String>>> = Arc::default();
         let stdin = Mutex::new(stdin);
         let reader = {
-            let (pending, alive, tx) = (pending.clone(), alive.clone(), tx.clone());
+            let (pending, alive, tx, fault) = (pending.clone(), alive.clone(), tx.clone(), fault.clone());
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(text)) = lines.next_line().await {
-                    let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                let mut reader = BufReader::new(stdout);
+                let stop = |why: &str| *fault.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_owned());
+                loop {
+                    let text = match read_line_bounded(&mut reader, MAX_LINE_BYTES).await {
+                        Ok(Some(text)) => text,
+                        Ok(None) => break,
+                        Err(e) => {
+                            if e.kind() == std::io::ErrorKind::InvalidData { stop("Codex envió un mensaje demasiado grande (más de 16 MB) y la app cortó la conexión."); }
+                            break;
+                        }
+                    };
+                    let Ok(v) = serde_json::from_slice::<Value>(&text) else { continue };
                     match (v.get("id"), v["method"].as_str()) {
                         (Some(id), None) => {
                             let Some(id) = id.as_u64() else { continue };
@@ -134,16 +166,21 @@ impl Client {
                             }
                         }
                         // A request or a notification of the server: forwarded so the turn can answer it (see `Client::serve`).
-                        (_, Some(_)) => { let _ = tx.send(v); }
+                        (_, Some(_)) => {
+                            if tx.try_send(v).is_err() {
+                                if !tx.is_closed() { stop("Codex envió más eventos de los que la app puede encolar y se cortó la conexión."); }
+                                break;
+                            }
+                        }
                         _ => {}
                     }
                 }
                 alive.store(false, Ordering::SeqCst);
                 pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                let _ = tx.send(json!({"method": "__closed"}));
+                let _ = tx.try_send(json!({"method": "__closed"}));
             })
         };
-        let client = Self { stdin, pending, next: AtomicU64::new(1), alive, events: Mutex::new(events), _child: child, reader };
+        let client = Self { stdin, pending, next: AtomicU64::new(1), alive, events: Mutex::new(events), fault, _child: child, reader };
         // experimentalApi: needed for `dynamicTools`.
         client.request("initialize", json!({"clientInfo": {"name": "sheansuke-agents", "title": null, "version": "0"}, "capabilities": {"experimentalApi": true}}), START_TIMEOUT).await?;
         client.notify("initialized", json!({})).await?;
@@ -275,12 +312,12 @@ async fn run_turn(client: &Arc<Client>, slot: Option<&Arc<Live>>, thread: &str, 
     let failure: Option<String> = loop {
         tokio::select! {
             event = events.recv() => {
-                let Some(v) = event else { break Some("Codex ya no responde.".into()) };
+                let Some(v) = event else { break Some(client.fault.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| "Codex ya no responde.".into())) };
                 if v.get("id").is_some() { client.serve(&v, exec).await; continue; }
                 let method = v["method"].as_str().unwrap_or_default();
                 let p = &v["params"];
                 activity.tracker.touch();
-                if method == "__closed" { break Some("Codex se cerró durante el turno.".into()); }
+                if method == "__closed" { break Some(client.fault.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| "Codex se cerró durante el turno.".into())); }
                 if p["turnId"].as_str().is_some_and(|t| t != turn_id) || p["turn"]["id"].as_str().is_some_and(|t| t != turn_id) { continue; }
                 match method {
                     "item/completed" if p["item"]["type"] == "agentMessage" => {
@@ -718,5 +755,20 @@ rl.on('line', (line) => {
         assert_eq!((usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.cache_creation_input_tokens), (Some(26197), Some(16640), Some(14), None));
         let turn = codex_sessions::turn_usage(&usage, &TokenUsage { input_tokens: Some(13089), cached_input_tokens: Some(3712), output_tokens: Some(7), cache_creation_input_tokens: None });
         assert_eq!((turn.input_tokens, turn.cached_input_tokens), (Some(13108), Some(12928)));
+    }
+
+    #[tokio::test]
+    async fn lines_are_read_whole_and_a_line_over_the_limit_is_refused() {
+        let mut ok = tokio::io::BufReader::new(&b"{\"a\":1}
+last"[..]);
+        assert_eq!(read_line_bounded(&mut ok, 16).await.unwrap().unwrap(), b"{\"a\":1}
+");
+        assert_eq!(read_line_bounded(&mut ok, 16).await.unwrap().unwrap(), b"last", "a final line without newline");
+        assert!(read_line_bounded(&mut ok, 16).await.unwrap().is_none());
+        // 1 MiB with no newline against a 1 KiB limit: refused without buffering it all.
+        let big = vec![b'x'; 1 << 20];
+        let mut reader = tokio::io::BufReader::with_capacity(256, &big[..]);
+        let error = read_line_bounded(&mut reader, 1024).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 }

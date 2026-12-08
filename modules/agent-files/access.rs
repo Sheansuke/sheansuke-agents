@@ -345,7 +345,10 @@ pub(super) fn list(target: &Target, depth: usize) -> Result<(Vec<Listed>, bool),
     let mut queue = VecDeque::from([(target.path.clone(), String::new(), 1usize)]);
     let mut truncated = false;
     while let Some((dir, prefix, level)) = queue.pop_front() {
-        let mut items: Vec<fs::DirEntry> = fs::read_dir(&dir).map_err(io_error)?.flatten().collect();
+        // Enumeration is bounded: never more entries than could still be shown (plus one to know it was cut).
+        let room = MAX_LIST_ENTRIES.saturating_sub(out.len()) + 1;
+        let mut items: Vec<fs::DirEntry> = fs::read_dir(&dir).map_err(io_error)?.flatten().take(room).collect();
+        if items.len() == room { truncated = true; items.truncate(room - 1); }
         items.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
         for item in items {
             if out.len() >= MAX_LIST_ENTRIES { truncated = true; break; }
@@ -434,14 +437,17 @@ pub(super) fn find(target: &Target, name: &str, text: Option<&str>) -> Result<(V
 }
 fn matches_name(name: &str, pattern: &str) -> bool {
     if !pattern.contains('*') && !pattern.contains('?') { return name.contains(pattern); }
+    // Iterative two-pointer matcher with single-star backtracking: O(name * pattern) worst case, no recursion.
     fn wild(n: &[char], p: &[char]) -> bool {
-        match (p.first(), n.first()) {
-            (None, None) => true,
-            (Some('*'), _) => wild(n, &p[1..]) || (!n.is_empty() && wild(&n[1..], p)),
-            (Some('?'), Some(_)) => wild(&n[1..], &p[1..]),
-            (Some(a), Some(b)) if a == b => wild(&n[1..], &p[1..]),
-            _ => false,
+        let (mut i, mut j) = (0, 0);
+        let (mut star, mut mark) = (None, 0);
+        while i < n.len() {
+            if j < p.len() && (p[j] == '?' || p[j] == n[i]) && p[j] != '*' { i += 1; j += 1; }
+            else if j < p.len() && p[j] == '*' { star = Some(j); mark = i; j += 1; }
+            else if let Some(s) = star { j = s + 1; mark += 1; i = mark; }
+            else { return false; }
         }
+        p[j..].iter().all(|c| *c == '*')
     }
     let (n, p): (Vec<char>, Vec<char>) = (name.chars().collect(), pattern.chars().collect());
     p.len() <= 100 && wild(&n, &p)
@@ -785,6 +791,29 @@ pub(super) fn purge_trash(scope: &Scope, now: u64, keep_ms: u64, max_bytes: u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcards_match_and_adversarial_patterns_stay_fast() {
+        assert!(matches_name("report.final.txt", "*.txt") && matches_name("a.rs", "?.rs") && matches_name("abc", "a*c*"));
+        assert!(!matches_name("abc", "a*d") && !matches_name("abc", "??") && !matches_name("ab", "a?b") && matches_name("", "***"));
+        assert!(matches_name("notes", "notes") && matches_name("my-notes-1", "notes"), "no wildcard: plain piece of the name");
+        // Many stars and a final miss used to take exponential time.
+        let name = "a".repeat(5000);
+        let pattern = format!("{}b", "a*".repeat(50));
+        let started = Instant::now();
+        assert!(!matches_name(&name, &pattern));
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn listing_a_huge_folder_stops_at_the_limit() {
+        let (_t, scope) = setup();
+        let target = resolve(&scope, "resources").unwrap();
+        for i in 0..(MAX_LIST_ENTRIES + 20) { fs::write(target.path.join(format!("f{i:05}.txt")), "").unwrap(); }
+        let (out, truncated) = list(&target, 1).unwrap();
+        assert_eq!(out.len(), MAX_LIST_ENTRIES);
+        assert!(truncated);
+    }
 
     struct Tmp(PathBuf);
     impl Drop for Tmp { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
