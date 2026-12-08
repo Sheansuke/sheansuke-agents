@@ -24,7 +24,8 @@ pub(super) fn override_key(provider: &str) -> String { format!("exec.{provider}"
 /// The program path the user set in Settings for `program` (codex, claude, agy), when it names a file.
 fn user_override(program: &str) -> Option<PathBuf> {
     if !matches!(program, "codex" | "claude" | "agy") { return None; }
-    let value = super::chat_storage::app_value(&override_key(program)).ok().flatten()?;
+    // agy is the program of the "antigravity" provider, whose path is saved under that name.
+    let value = super::chat_storage::app_value(&override_key(if program == "agy" { "antigravity" } else { program })).ok().flatten()?;
     let path = PathBuf::from(value.trim());
     path.is_file().then_some(path)
 }

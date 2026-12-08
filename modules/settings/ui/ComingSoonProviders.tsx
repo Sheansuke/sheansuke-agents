@@ -1,5 +1,4 @@
 import React from "react";
-import antigravityIcon from "../../../web/assets/antigravity.png";
 import cursorIcon from "../../../web/assets/cursor.png";
 import grokIcon from "../../../web/assets/grok.png";
 import type {Language} from "../../../web/types";
@@ -9,7 +8,6 @@ import type {Language} from "../../../web/types";
 const COMING:{name:string;icon?:string;mark?:string}[]=[
   {name:"Cursor",icon:cursorIcon},
   {name:"Grok",icon:grokIcon},
-  {name:"Antigravity",icon:antigravityIcon},
   {name:"OpenCode",mark:"OC"},
 ];
 export function ComingSoonProviders({language}:{language:Language}){

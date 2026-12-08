@@ -17,6 +17,14 @@ pub(super) fn sanitize_child(c: &mut Command) {
         "CLAUDE_CODE_USE_FOUNDRY",
         "CLAUDE_CODE_SIMPLE",
         "CODEX_API_KEY",
+        // Antigravity (agy) must use the user's signed-in session, never an API key or a cloud project found in the environment.
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "AGY_ADC_AUTH",
     ] {
         c.env_remove(var);
     }
@@ -340,8 +348,8 @@ pub(super) fn codex_file_args(url: &str) -> Vec<String> {
 
 /// Same, with the app's MCP servers of the turn (phase C.3), served by the app under the file tools URL.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn codex_reply_tools(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>) -> Result<(String, Option<TokenUsage>), String> {
-    codex_reply_thread(cwd, prompt, model, effort, profile, files, servers, watch, CodexThread::Ephemeral).await.map(|r| (r.text, r.usage))
+pub(super) async fn codex_reply_tools(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, images: &[chat_refs::ImageFile]) -> Result<(String, Option<TokenUsage>), String> {
+    codex_reply_thread(cwd, prompt, model, effort, profile, files, servers, watch, CodexThread::Ephemeral, images).await.map(|r| (r.text, r.usage))
 }
 
 /// How a Codex turn relates to a saved Codex session (the chat sessions of agents_chat::codex_sessions).
@@ -367,7 +375,7 @@ pub(super) fn codex_profile_args(personal: bool) -> Vec<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, thread: CodexThread<'_>) -> Result<CodexReply, String> {
+pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, thread: CodexThread<'_>, images: &[chat_refs::ImageFile]) -> Result<CodexReply, String> {
     let mut args = codex_exec_args(model, effort, profile)?;
     let at = args.iter().position(|a| a == "exec").map_or(0, |i| i + 1);
     let personal = codex_home::personal_config();
@@ -376,6 +384,8 @@ pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&
         extra.extend(codex_file_args(url));
         extra.extend(app_mcp::codex_args(url, servers, file_gate::TOOL_TIMEOUT_SECS));
     }
+    // Images are options of `codex exec` (written as --image=<file> so the prompt that follows is not taken as one more file).
+    extra.extend(images.iter().map(|image| format!("--image={}", image.path.display())));
     args.splice(at..at, extra);
     if !matches!(thread, CodexThread::Ephemeral) { args.retain(|a| a != "--ephemeral"); }
     if let CodexThread::Resume(id) = thread {
@@ -440,6 +450,29 @@ pub(super) async fn check_claude_auth(cwd: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+/// Removes terminal colour/cursor sequences from a CLI's text.
+pub(super) fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            while let Some(n) = chars.next() { if ('@'..='~').contains(&n) { break; } }
+        } else { out.push(c); }
+    }
+    out
+}
+/// `agy usage` lines are "<name>\t<label>\t<percent> remaining\t<reset time>": the quota left becomes a used percentage.
+fn parse_agy_usage(text: &str) -> Vec<UsageWindow> {
+    text.lines().filter_map(|line| {
+        let cells: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let left: f64 = cells.iter().find_map(|c| c.strip_suffix('%')?.trim().parse().ok())?;
+        if !(0.0..=100.0).contains(&left) { return None; }
+        let weekly = cells.iter().any(|c| c.to_ascii_lowercase().contains("weekly"));
+        Some(UsageWindow { kind: if weekly { "weekly".into() } else { "primary".into() }, used_percent: 100.0 - left, window_minutes: weekly.then_some(10080),
+            resets_at: cells.iter().find(|c| c.len() >= 16 && c.as_bytes()[0].is_ascii_digit() && c.contains('T')).map(|c| (*c).to_owned()) })
+    }).collect()
+}
 pub(super) fn valid_model(model: &str) -> bool {
     !model.is_empty() && model.len() <= 100 && model.as_bytes()[0].is_ascii_alphanumeric()
         && model.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.[]".contains(&c))
@@ -493,6 +526,23 @@ fn parse_agy_models(text: &str) -> Vec<ModelChoice> {
 #[cfg(test)]
 mod agy_model_tests {
     use super::*;
+    #[test]
+    fn agent_programs_never_inherit_api_keys_or_cloud_credentials() {
+        let mut command = Command::new("agy");
+        for var in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] { command.env(var, "x"); }
+        sanitize_child(&mut command);
+        let removed = |name: &str| command.as_std().get_envs().any(|(k, v)| k == name && v.is_none());
+        for var in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] { assert!(removed(var), "{var} must be removed"); }
+    }
+    #[test]
+    fn agy_usage_becomes_a_used_percentage_and_ansi_is_stripped() {
+        let windows = parse_agy_usage("Gemini Models\tWeekly Limit Remaining\t95%\t2026-12-14T17:34:30Z\n");
+        assert_eq!(windows.len(), 1);
+        assert_eq!((windows[0].kind.as_str(), windows[0].used_percent, windows[0].window_minutes), ("weekly", 5.0, Some(10080)));
+        assert_eq!(windows[0].resets_at.as_deref(), Some("2026-12-14T17:34:30Z"));
+        assert!(parse_agy_usage("not a table\nGemini\tRemaining\t120%\t").is_empty());
+        assert_eq!(strip_ansi("\u{1b}[1mhola\u{1b}[0m mundo"), "hola mundo");
+    }
     #[test]
     fn parses_documented_model_list_without_inventing_efforts() {
         let models = parse_agy_models("gemini-4-neon-high   Gemini 4 Neon (High)\ngemini-4-neon-high   duplicate\n--invalid  Invalid\n");
@@ -558,6 +608,10 @@ pub(super) fn parse_usage_windows(agent: &str, response: &Value) -> Vec<UsageWin
 }
 
 pub(super) async fn provider_usage(agent: &str) -> Result<Vec<UsageWindow>, String> {
+    if agent == "antigravity" {
+        let text = child("agy", &["usage"], &std::env::temp_dir(), None).await?;
+        return Ok(parse_agy_usage(&text));
+    }
     let mut command = match agent {
         "codex" => { let mut c = exec_path::command("codex"); c.args(["app-server", "--listen", "stdio://"]); c },
         "claude" => { let mut c = exec_path::command("claude"); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", ""]); c },

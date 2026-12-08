@@ -7,11 +7,11 @@ import type {FlowState} from "./Flow";
 import {flowErrorText} from "./Flow";
 import {openReference} from "./api";
 import type {Plan,PlanStatus} from "./types";
-import {activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
+import {COORDINATOR_PROVIDERS,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
  * in the chat. The engine decides everything (plan_store.rs, coordinator.rs); this shows it and sends the user's choices. */
-const providerNames:Record<Provider,string>={codex:"Codex",claude:"Claude"};
+const providerNames:Record<Provider,string>={codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const copy={
   es:{
     coordinator:"Coordinador",
@@ -189,7 +189,7 @@ export function CoordinatorSlot({state,language,agents,departmentId,departments,
         <label htmlFor="coordinator-new-name">{c.name}</label>
         <input id="coordinator-new-name" ref={nameInput} value={name} maxLength={24} aria-invalid={invalid} aria-describedby="coordinator-new-help" onChange={e=>{setName(e.target.value);setInvalid(false)}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setView("menu")}}}/>
         <small id="coordinator-new-help" className={invalid?"error":undefined}>{invalid?(nameTaken(name.trim())?c.nameTaken:c.nameHelp):c.nameHelp}</small>
-        <label>{c.provider}<select value={provider} onChange={e=>setProvider(e.target.value as Provider)}>{PROVIDERS.map(id=><option key={id} value={id}>{providerNames[id]}</option>)}</select></label>
+        <label>{c.provider}<select value={provider} onChange={e=>setProvider(e.target.value as Provider)}>{PROVIDERS.filter(id=>COORDINATOR_PROVIDERS.includes(id)).map(id=><option key={id} value={id}>{providerNames[id]}</option>)}</select></label>
         <span className="inline-actions"><button type="submit" className="compact" disabled={blocked||!name.trim()}>{c.create}</button><button type="button" className="alt compact" onClick={()=>setView("menu")}>{c.back}</button></span>
       </form>}
       {view==="confirm"&&confirming&&<div className="coordinator-slot-confirm" role="alertdialog" aria-label={c.loseTurnWarning(confirming.agent.name)}>

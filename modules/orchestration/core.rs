@@ -281,7 +281,7 @@ async fn execute(flow: &Flow, position: i64, attempt: i64, agent: &chat_storage:
     let handoff = handoff(flow, position, &attachments);
     let last = flow.step(position).is_some_and(|s| s.stage == flow.stages());
     let prompt = |files: bool| flow_prompt(&handoff, files, last);
-    let turn = AgentTurn { agent, profile: &profile, cwd: &cwd, model: agent.default_model.clone(), effort: agent.default_effort.clone(), language, has_references: !attachments.is_empty(), flow: Some(link), planning: None, session: None, steer: None };
+    let turn = AgentTurn { agent, profile: &profile, cwd: &cwd, model: agent.default_model.clone(), effort: agent.default_effort.clone(), language, has_references: !attachments.is_empty(), attachments: &attachments, flow: Some(link), planning: None, session: None, agy: None, steer: None };
     let result = agent_turn(&turn, &prompt).await;
     let _ = fs::remove_dir_all(&cwd);
     result.map(|(text, _)| text)
@@ -557,10 +557,13 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
         // report its progress and its end while the user works in another one.
         "summary" => {
             let (all, drafts) = blocking_store(|| Ok((flow_store::latest_of_all()?, plan_store::departments_with_draft_in(&flow_store::db()?)?))).await?;
+            // The coordinator's planning turns (name, turns finished since launch, last error), so the UI can notify a plain
+            // answer or a failure of a turn that left no plan.
+            let planning: HashMap<String, Value> = blocking_store(|| { let db = flow_store::db()?; Ok(coordinator::planning_summary_in(&db)?) }).await?;
             let departments: Vec<Value> = all.into_iter().map(|(id, flow)| {
                 let approvals = serde_json::to_value(file_gate::pending(&id)).unwrap_or(json!([]));
                 let plan_draft = drafts.contains(&id);
-                json!({"departmentId": id, "flow": flow.map(brief), "approvals": approvals, "planDraft": plan_draft})
+                json!({"departmentId": id, "flow": flow.map(brief), "approvals": approvals, "planDraft": plan_draft, "planning": planning.get(&id).cloned().unwrap_or(Value::Null)})
             }).collect();
             Ok(json!({"departments": departments}))
         }

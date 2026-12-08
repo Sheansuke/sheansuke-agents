@@ -50,7 +50,7 @@ pub(super) fn plan(conversation: &str, agent: &chat_storage::DepartmentAgent, ne
 
 /// The messages the session has not seen, labelled like the full history; the agent's own direct replies are in
 /// the session already (its flow results are not, so they stay).
-fn delta_json(kind: &str, agent: &str, list: &[chat_storage::ChatDeltaMessage], attachments: &[chat_refs::Attachment], language: Language) -> Option<String> {
+pub(super) fn delta_json(kind: &str, agent: &str, list: &[chat_storage::ChatDeltaMessage], attachments: &[chat_refs::Attachment], language: Language) -> Option<String> {
     let general = kind == "general";
     let turns: Vec<ChatTurn> = list.iter().filter(|m| !(m.role == "assistant" && m.agent_id == agent && !m.flow)).map(|m| {
         let text = match (general, m.role.as_str()) {
@@ -91,12 +91,12 @@ pub(super) fn turn_usage(total: &TokenUsage, before: &TokenUsage) -> TokenUsage 
 /// One Codex chat turn with its session. `full` is the prompt with the whole recent history (new session) and
 /// `resumed` the prompt with only the new messages (when the session can be continued).
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn turn(session: &ChatSession, cwd: &Path, fingerprint: u64, full: &str, resumed: Option<&str>, model: Option<&str>, effort: Option<&str>, profile: &AgentProfile, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>) -> Result<(String, Option<TokenUsage>), String> {
+pub(super) async fn turn(session: &ChatSession, cwd: &Path, fingerprint: u64, full: &str, resumed: Option<&str>, model: Option<&str>, effort: Option<&str>, profile: &AgentProfile, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, images: &[chat_refs::ImageFile]) -> Result<(String, Option<TokenUsage>), String> {
     let saved = resumed.and_then(|_| resumable(&session.key, fingerprint));
     if let (Some((id, saved_cwd, before)), Some(prompt)) = (&saved, resumed) {
         // The session's first folder, so Codex finds the same workspace it started in.
         let at = if saved_cwd.is_dir() { saved_cwd.as_path() } else { cwd };
-        match codex_reply_thread(at, prompt, model, effort, Some(profile), files, servers, watch.clone(), CodexThread::Resume(id)).await {
+        match codex_reply_thread(at, prompt, model, effort, Some(profile), files, servers, watch.clone(), CodexThread::Resume(id), images).await {
             Ok(reply) => {
                 let usage = reply.usage.as_ref().map(|total| turn_usage(total, before));
                 remember(session, id.clone(), fingerprint, at, reply.usage.clone().unwrap_or_default(), usage.as_ref());
@@ -107,7 +107,7 @@ pub(super) async fn turn(session: &ChatSession, cwd: &Path, fingerprint: u64, fu
             Err(error) => { forget(&session.key); return Err(error); }
         }
     }
-    match codex_reply_thread(cwd, full, model, effort, Some(profile), files, servers, watch, CodexThread::New).await {
+    match codex_reply_thread(cwd, full, model, effort, Some(profile), files, servers, watch, CodexThread::New, images).await {
         Ok(reply) => {
             match &reply.thread_id { Some(id) => remember(session, id.clone(), fingerprint, cwd, reply.usage.clone().unwrap_or_default(), reply.usage.as_ref()), None => forget(&session.key) }
             Ok((reply.text, reply.usage))

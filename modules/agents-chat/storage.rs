@@ -515,7 +515,7 @@ pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
     let personal = app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY)?;
     let own = app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY)?;
     for p in all.iter_mut().filter(|p| p.id == "codex") { p.personal_config = personal; p.own_login = own; }
-    for p in all.iter_mut().filter(|p| matches!(p.id.as_str(), "codex" | "claude")) {
+    for p in all.iter_mut().filter(|p| matches!(p.id.as_str(), "codex" | "claude" | "antigravity")) {
         p.executable = Some(app_value_in(&db, &super::exec_path::override_key(&p.id))?.unwrap_or_default());
     }
     Ok(all)
@@ -567,7 +567,7 @@ pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
         return Err(io::Error::other("Invalid provider settings"));
     }
     let executable = settings.executable.as_deref().map(str::trim);
-    if executable.is_some_and(|p| !valid_executable(p)) || (executable.is_some_and(|p| !p.is_empty()) && !matches!(settings.id.as_str(),"codex"|"claude")) {
+    if executable.is_some_and(|p| !valid_executable(p)) || (executable.is_some_and(|p| !p.is_empty()) && !matches!(settings.id.as_str(),"codex"|"claude"|"antigravity")) {
         return Err(io::Error::other("provider.executableInvalid"));
     }
     let selected = settings.selected_models.map(|models| serde_json::to_string(&models)).transpose().map_err(io::Error::other)?;
@@ -578,7 +578,7 @@ pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
         set_app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY, settings.personal_config)?;
         set_app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY, settings.own_login)?;
     }
-    if let Some(path) = executable.filter(|_| matches!(settings.id.as_str(),"codex"|"claude")) {
+    if let Some(path) = executable.filter(|_| matches!(settings.id.as_str(),"codex"|"claude"|"antigravity")) {
         open()?.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[super::exec_path::override_key(&settings.id).as_str(),path]).map_err(io::Error::other)?;
     }
     Ok(())

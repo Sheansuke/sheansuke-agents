@@ -190,12 +190,25 @@ impl ToolHost {
     }
 }
 impl SessionGuard {
+    /// Asks the user (an approval card of the department) to allow something an agent that has its own tools wants to
+    /// do (Antigravity over ACP). true = approved.
+    pub(super) async fn ask_permission(&self, action: &str, details: &str) -> bool { request_approval(&self.gate, &self.session, action, details).await == Approval::Approved }
     pub(super) fn host(&self) -> ToolHost { ToolHost { gate: self.gate.clone(), session: self.session.clone() } }
 }
 
 /// Opens the file tools for one turn of `agent`. None for agents without a department (the lobby has no folders).
 #[allow(dead_code)]
 pub(super) async fn open(agent: &super::chat_storage::DepartmentAgent) -> Result<Option<SessionGuard>, String> { open_with(agent, Default::default()).await }
+
+/// The folders an agent of a department works in: the department folder first, then its assigned folders (not the
+/// agent's read-only skills). Empty for the lobby. Antigravity is started in them (see `agy_reply`).
+pub(super) fn agent_roots(agent_id: &str, department: Option<&str>) -> Result<Vec<std::path::PathBuf>, String> {
+    let Some(department) = department else { return Ok(Vec::new()) };
+    let scope = Scope::for_agent(agent_id, department).map_err(|e| format!("No pude preparar las carpetas del departamento: {e}"))?;
+    let mut roots: Vec<std::path::PathBuf> = scope.roots.iter().map(|r| r.path.clone()).collect();
+    if let Some(at) = roots.iter().position(|p| *p == scope.own_folder) { roots.swap(0, at); }
+    Ok(roots)
+}
 
 /// Same, also offering the app's MCP servers of the turn (phase C.3).
 pub(super) async fn open_with(agent: &super::chat_storage::DepartmentAgent, mcp: super::app_mcp::TurnMcp) -> Result<Option<SessionGuard>, String> { open_session(agent, mcp, None, None).await }

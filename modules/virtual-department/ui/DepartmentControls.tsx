@@ -4,7 +4,7 @@ import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
 import {validAgentName,sameAgentName} from "../../agents-chat";
 
-const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude"};
+const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const copy={
   en:{switchDepartment:"Switch department",current:"Current department",departments:"Departments",newDepartment:"New department",departmentName:"Department name",create:"Create and open",cancel:"Cancel",manage:"Manage departments and agents…",busy:"Wait for the current step to finish before switching.",
     agentCount:(n:number)=>n===1?"1 agent":`${n} agents`,

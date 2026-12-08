@@ -6,7 +6,7 @@ import {usePopover} from "../../../web/popover";
 /** Shortcut to create an agent in the department the scene shows: one dashed, translucent frame at the end of the row of
  * desks (the same retro look as the coordinator's empty space; it reuses its classes). The form is the one of Settings, not a
  * second way of creating agents: `onAdd` is the same action. */
-const providerNames:Record<Provider,string>={codex:"Codex",claude:"Claude"};
+const providerNames:Record<Provider,string>={codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const copy={
   es:{add:"Agregar agente",hint:"Un escritorio más en este departamento",title:"Agregar un agente a este departamento",menu:"Agregar un agente",name:"Nombre",provider:"Proveedor",create:"Crear agente",cancel:"Cancelar",
     nameHelp:"1 a 24 letras, números, espacios, _ o -.",nameTaken:"Ese nombre ya se usa en este departamento",busy:"Hay un flujo sin terminar: espera a que termine para agregar agentes."},

@@ -49,6 +49,18 @@ fn end(department: &str, error: Option<String>) {
     entry.busy = false; entry.error = error; entry.turns += 1;
 }
 
+/// For the status of every department: the coordinator's name and how its planning turns went (turns finished since the
+/// app started, and the last error), only for departments that have run one or have a coordinator.
+pub(super) fn planning_summary_in(db: &Connection) -> io::Result<HashMap<String, Value>> {
+    let known: Vec<(String, Planning)> = all().lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(d, p)| (d.clone(), p.clone())).collect();
+    let mut out = HashMap::new();
+    for (department, p) in known {
+        let name = plan_store::coordinator_in(db, &department)?.map(|a| a.name);
+        out.insert(department, json!({"agentName": name, "busy": p.busy, "turns": p.turns, "error": p.error}));
+    }
+    Ok(out)
+}
+
 /// What the UI needs about planning in a department: the coordinator, the switch, whether a turn is running, and the plan
 /// to show.
 pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
@@ -255,7 +267,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     fs::create_dir_all(&cwd).map_err(|e| format!("plan.disk: {e}"))?;
     let profile = AgentProfile::of(&t.agent);
     let link = file_gate::PlanLink { conversation: t.conversation.clone(), request: t.request.clone(), mode: t.mode.clone(), language: if es { "es".into() } else { "en".into() }, references: t.references.clone() };
-    let turn = AgentTurn { agent: &t.agent, profile: &profile, cwd: &cwd, model: t.agent.default_model.clone(), effort: t.agent.default_effort.clone(), language: t.language, has_references: !attachments.is_empty(), flow: None, planning: Some(link), session: None, steer: None };
+    let turn = AgentTurn { agent: &t.agent, profile: &profile, cwd: &cwd, model: t.agent.default_model.clone(), effort: t.agent.default_effort.clone(), language: t.language, has_references: !attachments.is_empty(), attachments: &attachments, flow: None, planning: Some(link), session: None, agy: None, steer: None };
     let result = agent_turn(&turn, &prompt).await;
     let _ = fs::remove_dir_all(&cwd);
     result

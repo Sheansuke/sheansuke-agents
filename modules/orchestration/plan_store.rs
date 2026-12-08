@@ -109,7 +109,7 @@ pub(super) fn set_coordinator_in(db: &mut Connection, department: &str, agent: O
     if let Some(id) = agent {
         let provider: Option<String> = tx.query_row("SELECT provider FROM agents WHERE id=?1 AND department_id=?2 AND enabled=1", params![id, department], |r| r.get(0)).optional().map_err(db_err)?;
         let Some(provider) = provider else { return Err(code("agentNotInDepartment")) };
-        if !matches!(provider.as_str(), "claude" | "codex") { return Err(code("providerNotSupported")); }
+        if !matches!(provider.as_str(), "claude" | "codex" | "antigravity") { return Err(code("providerNotSupported")); }
     }
     tx.execute("UPDATE agents SET is_coordinator=0 WHERE department_id=?1", [department]).map_err(db_err)?;
     match agent {

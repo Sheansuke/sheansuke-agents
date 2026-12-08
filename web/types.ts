@@ -2,9 +2,9 @@ export type Phase="codex"|"claude"|"approval"|"saved"|"failed"|"interrupted";
 export type Run={id:string; mode:"simulated"|"live"; phase:Phase; revision:number; analysis:string|null; proposal:string|null; detail:string};
 
 export type AgentId=string;
-export type Provider="codex"|"claude";
-/** Providers with a usable integration in the UI. The engine may still store others (antigravity, grok, cursor) that have no live integration. */
-export const PROVIDERS:readonly Provider[]=["codex","claude"];
+export type Provider="codex"|"claude"|"antigravity";
+/** Providers with a usable integration in the UI. The engine may still store others (grok, cursor) that have no live integration. */
+export const PROVIDERS:readonly Provider[]=["codex","claude","antigravity"];
 export const isProvider=(id:string):id is Provider=>(PROVIDERS as readonly string[]).includes(id);
 /** departmentId null means the agent is in the lobby, outside every department. */
 /** instructions: what the user wants the agent to be and do (role, goal, responsibilities, way of working); "" when none. */

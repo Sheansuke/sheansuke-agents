@@ -2,7 +2,7 @@ import React,{useEffect,useState} from "react";
 import type {Language} from "../../../web/types";
 import {updateProviderSettings,type ProviderSettings} from "../../../web/transport";
 
-/** Codex/Claude: optional full path of the program, for when the app does not find it by itself (typically a
+/** Codex/Claude/Antigravity (agy): optional full path of the program, for when the app does not find it by itself (typically a
  *  macOS/Linux app opened from Finder or a menu, which does not get the terminal's PATH). Empty = search. */
 export function ProviderExecutable({provider,language,onSaved}:{provider:ProviderSettings;language:Language;onSaved:(settings:ProviderSettings)=>void}){
   const es=language==="es";
@@ -11,7 +11,7 @@ export function ProviderExecutable({provider,language,onSaved}:{provider:Provide
   const [problem,setProblem]=useState("");
   const [busy,setBusy]=useState(false);
   useEffect(()=>setValue(saved),[saved]);
-  const name=provider.id==="claude"?"claude":"codex";
+  const name=provider.id==="claude"?"claude":provider.id==="antigravity"?"agy":"codex";
   async function save(path:string){
     const next={...provider,executable:path.trim()};
     setBusy(true);

@@ -3,7 +3,7 @@
 import type {CoordinatorState,Plan,PlanTask,PlanTaskEdit} from "./types";
 
 /** Providers whose tool isolation is verified, so they can be the coordinator (same rule as the engine). */
-export const COORDINATOR_PROVIDERS:readonly string[]=["claude","codex"];
+export const COORDINATOR_PROVIDERS:readonly string[]=["claude","codex","antigravity"];
 
 type AgentLike={id:string;name:string;provider:string;departmentId:string|null;enabled:boolean;flowPosition?:number|null;isCoordinator?:boolean};
 

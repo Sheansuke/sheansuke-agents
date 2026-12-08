@@ -67,7 +67,11 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
         (Some(id), "codex") => codex_sessions::plan(id, &agent, &body.turns[last].text, &attachments, body.language),
         _ => None,
     };
-    let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), flow: None, planning: None, session, steer: handle.inbox() };
+    let agy = match (body.conversation.as_deref(), provider) {
+        (Some(id), "antigravity") => agy_acp::plan(id, &agent, &body.turns[last].text, &attachments, body.language),
+        _ => None,
+    };
+    let turn = AgentTurn { agent: &agent, profile: &profile, cwd: &cwd, model: body.model.clone(), effort: body.effort.clone(), language: body.language, has_references: !attachments.is_empty(), attachments: &attachments, flow: None, planning: None, session, agy, steer: handle.inbox() };
     report("chat.started", "info", provider);
     // Stopping drops the turn: its CLI process is killed with it (kill_on_drop) and the file tools of the turn close.
     let result = tokio::select! { result = agent_turn(&turn, &prompt) => result, _ = handle.stopped() => Err(chat_steering::STOPPED.to_owned()) };
@@ -77,6 +81,7 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
             report("chat.stopped", "info", provider);
             // A Codex session cut in the middle of a turn is not resumed: the next message starts a fresh one.
             if let (Some(conversation), "codex") = (body.conversation.as_deref(), provider) { if !codex_server::has_live(conversation, &agent.id) { codex_sessions::discard(conversation, &agent.id); } }
+            if let (Some(conversation), "antigravity") = (body.conversation.as_deref(), provider) { agy_acp::discard(conversation, &agent.id); }
         }
         Err(message) => report("chat.failed", "error", message),
     }
@@ -180,14 +185,19 @@ pub(super) struct AgentTurn<'a> {
     pub(super) planning: Option<file_gate::PlanLink>,
     /// Codex direct chat: the turn continues the agent's session of this chat when it can (see codex_sessions).
     pub(super) session: Option<codex_sessions::ChatSession>,
+    /// The attachments of the "#" references of the task (images among them go to Antigravity as image blocks).
+    pub(super) attachments: &'a [chat_refs::Attachment],
+    /// Direct chat of an Antigravity agent: the saved agy session to continue, when there is one (see agy_acp).
+    pub(super) agy: Option<agy_acp::ChatSession>,
     /// Private chat of a provider that takes messages into the running turn (Claude): where they arrive (see chat_steering).
     pub(super) steer: Option<chat_steering::SteerInbox>,
 }
 pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + Sync)) -> Result<(String, Option<TokenUsage>), String> {
     let provider = t.agent.provider.as_str();
-    if matches!(provider, "antigravity" | "grok" | "cursor") {
+    if matches!(provider, "grok" | "cursor") {
         return Err("Live chat for this provider is unavailable until tool isolation is verified.".into());
     }
+    if provider == "antigravity" { return antigravity_turn(t, prompt).await; }
     // A private chat of a Codex agent runs in a live `codex app-server` so messages can enter the turn and Stop can interrupt it;
     // when that cannot start, the turn runs with `codex exec` below and the user's later messages are queued.
     if provider == "codex" && t.steer.is_some() && t.planning.is_none() && t.flow.is_none() {
@@ -231,6 +241,7 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
         let setup = setup.join("\n\n");
         let (cwd, model, effort, url) = (t.cwd.to_path_buf(), t.model.clone(), t.effort.clone(), files.map(|f| f.url.clone()));
         let steer = t.steer.clone();
+        let images = chat_refs::image_files(t.attachments);
         let host = files.map(|f| f.host()).filter(|_| direct_prompt.is_some());
         let watch = Some(agent_activity::Watch { department: t.agent.department_id.clone().unwrap_or_default(), agent_id: t.agent.id.clone(), agent_name: t.agent.name.clone() });
         async move {
@@ -239,9 +250,9 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
             }
             if let Some(session) = session {
                 let fingerprint = codex_sessions::fingerprint(&profile, &setup, model.as_deref(), effort.as_deref(), url.is_some());
-                return codex_sessions::turn(session, &cwd, fingerprint, &prompt, resumed.as_deref(), model.as_deref(), effort.as_deref(), &profile, url.as_deref(), &servers, watch).await;
+                return codex_sessions::turn(session, &cwd, fingerprint, &prompt, resumed.as_deref(), model.as_deref(), effort.as_deref(), &profile, url.as_deref(), &servers, watch, &images).await;
             }
-            live_turn(provider, &cwd, &prompt, model.as_deref(), effort.as_deref(), &profile, url.as_deref(), &servers, watch, steer.as_ref()).await
+            live_turn(provider, &cwd, &prompt, model.as_deref(), effort.as_deref(), &profile, url.as_deref(), &servers, watch, steer.as_ref(), &images).await
         }
     };
     let mut result = turn(files.as_ref()).await;
@@ -260,19 +271,69 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
     result.map(|(text, usage)| (format!("{text}{summary}"), usage)).map_err(|message| format!("{message}{summary}"))
 }
 
+/// One turn of an Antigravity agent over ACP (see agy_acp.rs): the same file tools, flow tools and MCP servers as Claude and
+/// Codex through the app's HTTP MCP gate, plus agy's own tools. agy edits freely inside its workspace (the department folder and
+/// the assigned folders) and asks for anything else, which becomes an approval card. A planning turn gets no workspace at all,
+/// so its own tools cannot change the department's files; it reads through the read-only planning tools.
+async fn antigravity_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + Sync)) -> Result<(String, Option<TokenUsage>), String> {
+    let mcp = if t.agent.department_id.is_some() && t.planning.is_none() { app_mcp::TurnMcp::for_turn().await } else { app_mcp::TurnMcp::default() };
+    let opened = match (t.planning.clone(), t.flow.clone()) {
+        (Some(link), _) => file_gate::open_for_planning(t.agent, link).await,
+        (None, Some(link)) => file_gate::open_for_flow(t.agent, mcp, link).await,
+        (None, None) => file_gate::open_with(t.agent, mcp).await,
+    };
+    let files = opened.unwrap_or_else(|e| { eprintln!("[sheansuke] Herramientas de archivos no disponibles: {e}"); None });
+    let (agent_id, department) = (t.agent.id.clone(), t.agent.department_id.clone());
+    let roots = if t.planning.is_some() { Vec::new() } else { tokio::task::spawn_blocking(move || file_gate::agent_roots(&agent_id, department.as_deref())).await.map_err(|e| e.to_string())?? };
+    let (cwd, extra) = match roots.split_first() { Some((first, rest)) => (first.as_path(), rest), None => (t.cwd, &[][..]) };
+    let mut profile = t.profile.clone();
+    if let Some(files) = &files { profile.skill_paths = Some(files.skill_paths(&profile.skills)); }
+    let mut notes = Vec::new();
+    if let Some(text) = instructions_text(Some(&profile)) { notes.push(format!("Instructions for this agent (follow them):\n{text}")); }
+    match &files {
+        Some(files) if t.planning.is_some() => notes.push(file_gate::planning_note(&files.roots)),
+        Some(files) => notes.push(antigravity_note(&files.roots)),
+        None => notes.push("You have no folder of the department to work in: answer in text and do not change files.".to_owned()),
+    }
+    let servers: Vec<String> = files.as_ref().map(|f| f.session.mcp.names()).unwrap_or_default();
+    if !servers.is_empty() { notes.push(app_mcp::mcp_note(&servers)); }
+    let setup = notes.join("\n\n");
+    let references = t.has_references.then(|| if files.is_some() { chat_refs::REFERENCES_NOTE_WITH_FILES.to_owned() } else { chat_refs::REFERENCES_NOTE.to_owned() });
+    let fingerprint = agy_acp::fingerprint(&setup, t.model.as_deref());
+    // A saved session of this chat continues with only the messages since its last turn; otherwise the whole task is sent.
+    let resume = t.agy.as_ref().and_then(|s| agy_acp::resumable(&s.key, fingerprint).zip(s.delta.as_deref())).map(|(id, delta)| (id, references.iter().cloned().chain([delta_prompt(delta, files.is_some())]).collect::<Vec<_>>().join("\n\n")));
+    notes.extend(references);
+    notes.push(prompt(files.is_some()));
+    let mcp_servers = files.as_ref().map(|f| std::iter::once((file_gate::SERVER_NAME.to_owned(), f.url.clone())).chain(servers.iter().map(|n| (n.clone(), format!("{}/s/{n}", f.url)))).collect()).unwrap_or_default();
+    let watch = Some(agent_activity::Watch { department: t.agent.department_id.clone().unwrap_or_default(), agent_id: t.agent.id.clone(), agent_name: t.agent.name.clone() });
+    let result = agy_acp::turn(agy_acp::AcpTurn { cwd, add_dirs: extra, prompt: notes.join("\n\n"), resume, images: agy_acp::images_of(t.attachments), model: t.model.as_deref(), servers: mcp_servers, guard: files.as_ref(), watch }).await;
+    drop(files);
+    match (&result, &t.agy) {
+        (Ok(reply), Some(session)) => agy_acp::remember(session, reply.session_id.clone(), fingerprint, reply.usage.as_ref()),
+        (Err(_), Some(session)) => agy_acp::forget(&session.key),
+        _ => {}
+    }
+    result.map(|reply| (reply.text, reply.usage))
+}
+fn antigravity_note(roots: &str) -> String {
+    format!("You have the file tools of the Sheansuke Agents app (MCP server \"{}\": list_roots, list, read, find, write, edit, create_folder, move, delete). Prefer them for files in the department: they keep a trash and an activity log and ask the user about sensitive files. Your own built-in tools also work: editing files inside your workspace (the folders below) is allowed; anything outside it, and every shell command, asks the user first.\nDepartment folders you may use freely:\n{roots}", file_gate::SERVER_NAME)
+}
+
 /// One live turn with Codex or Claude. `files` is the URL of the turn's file tools, or None for an isolated turn;
 /// `servers` are the app MCP servers of the turn, served under that URL (phase C.3).
 #[allow(clippy::too_many_arguments)]
-async fn live_turn(provider: &str, cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: &AgentProfile, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, steer: Option<&chat_steering::SteerInbox>) -> Result<(String, Option<TokenUsage>), String> {
-    if provider == "codex" { return codex_reply_tools(cwd, prompt, model, effort, Some(profile), files, servers, watch).await; }
+async fn live_turn(provider: &str, cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: &AgentProfile, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, steer: Option<&chat_steering::SteerInbox>, images: &[chat_refs::ImageFile]) -> Result<(String, Option<TokenUsage>), String> {
+    if provider == "codex" { return codex_reply_tools(cwd, prompt, model, effort, Some(profile), files, servers, watch, images).await; }
     check_claude_auth(cwd).await?;
     let extra = claude_instructions_args(cwd, Some(profile))?;
     let config = files.map(|url| (app_mcp::claude_config(file_gate::SERVER_NAME, url, servers), app_mcp::claude_allowed(file_gate::SERVER_NAME, servers)));
     let args = claude_chat_args(model, effort, &extra, config.as_ref().map(|(c, a)| (c.as_str(), a.as_str())));
     let options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
-    // A private chat keeps the process open so messages sent meanwhile reach the same turn (see chat_steering).
-    if let Some(inbox) = steer {
-        let reply = chat_steering::claude_stream(&args, cwd, prompt, &options, inbox).await;
+    // A private chat keeps the process open so messages sent meanwhile reach the same turn (see chat_steering); a turn with
+    // images also goes through the stream-json input, which is the way Claude takes image blocks.
+    let blocks = agy_acp::encode_images(images);
+    if steer.is_some() || !blocks.is_empty() {
+        let reply = chat_steering::claude_stream(&args, cwd, prompt, &blocks, &options, steer).await;
         discard_instructions_file(cwd);
         return reply.and_then(|(text, usage)| output_text(&text).map(|text| (text, usage)));
     }
@@ -399,7 +460,16 @@ pub(super) fn delta_prompt(messages: &str, files: bool) -> String {
 
 #[cfg(test)]
 mod prompt_tests {
-    use super::chat_prompt;
+    use super::{antigravity_note, chat_prompt};
+
+    #[test]
+    fn the_antigravity_note_names_the_tools_the_folders_and_what_asks_the_user() {
+        let note = antigravity_note("- /work/dept
+- /work/shared
+");
+        assert!(note.contains("MCP server \"files\"") && note.contains("- /work/dept") && note.contains("- /work/shared"));
+        assert!(note.contains("every shell command, asks the user first"));
+    }
 
     #[test]
     fn chat_prompt_distinguishes_input_format_from_output_and_allows_requested_json() {
@@ -559,7 +629,7 @@ mod usage_tests {
 mod references_tests {
     use super::*;
     fn item(kind: &'static str, path_only: Option<chat_refs::PathOnly>, truncated: bool) -> chat_refs::Attachment {
-        chat_refs::Attachment { reference: "resources/a.md".into(), kind, path: "/x".into(), size: Some(3), content: Some("abc".into()), truncated, total_chars: Some(3), entries: (kind == "dir").then(|| vec!["a/".into()]), more_entries: None, path_only, note: String::new() }
+        chat_refs::Attachment { reference: "resources/a.md".into(), kind, path: "/x".into(), size: Some(3), content: Some("abc".into()), truncated, total_chars: Some(3), entries: (kind == "dir").then(|| vec!["a/".into()]), more_entries: None, path_only, note: String::new(), image_path: None }
     }
     #[test]
     fn simulation_says_how_each_reference_would_travel() {

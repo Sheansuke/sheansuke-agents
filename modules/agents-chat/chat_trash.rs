@@ -137,6 +137,7 @@ pub(super) fn delete(id: &str) -> io::Result<Deleted> {
     let approvals = approvals_for(&db, id);
     let done = delete_in(&mut db, id, approvals)?;
     super::codex_sessions::discard_conversation(id);
+    super::agy_acp::discard_conversation(id);
     super::codex_server::drop_conversation(id);
     if let Ok(root) = super::chat_storage::app_root() { log(&root, &done.department_id, id, &done.title, super::file_access::Op::ChatDelete); }
     Ok(done)

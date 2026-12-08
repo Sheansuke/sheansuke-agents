@@ -40,6 +40,9 @@ function useSceneHeight(key:string,es:boolean){
   };
   return {floorHeight,setFloorHeight,floorRef,handleProps};
 }
+/** Avatar colours by provider: Codex and Claude have their own; Antigravity (blue) reuses Claude's shade slots. */
+const AGY_TONES:Record<string,string>={"#995c4c":"#4c6a99","#633b36":"#36405f","#d68265":"#6f8fd6","#bd6e58":"#5873bd"};
+const tone=(provider:string,codex:string,claude:string)=>provider==="codex"?codex:provider==="antigravity"?(AGY_TONES[claude]??"#5b78c9"):claude;
 export const departmentAgents = [
   {id:"codex", name:"Codex", color:"#4f998b"},
   {id:"claude", name:"Claude", color:"#d68265"},
@@ -135,14 +138,14 @@ export function Department({coordinatorBadge,coordinatorSlot,addAgentSlot,header
       <path d="M32 68h17v5H32z" fill="#f4e3c0"/><path d="M35 65h12v2H35z" fill="#fff5d9"/><path d="M120 62h11v11h-11z" fill="#59a6ab"/><path d="M122 59h7v3h-7z" fill="#dce9d4"/>
       <path d="M63 76h35v4H63z" fill="#58444b"/><path d="M66 77h3v1h-3zm5 0h3v1h-3zm5 0h3v1h-3zm5 0h3v1h-3zm5 0h3v1h-3zm5 0h3v1h-3z" fill="#ffe4b3"/><path d="M101 76h5v6h-5z" fill="#4a6265"/><path d="M103 77h2v3h-2z" fill="#d7efdb"/>
       <path d="M38 72h12v2H38z" fill="#f8efd7"/><path d="M40 70h8v2h-8z" fill="#d9c59f"/>
-      <path d="M65 108h38v23H65z" fill="#403849"/><path d="M69 112h30v15H69z" fill={agent.provider==="codex"?"#416e68":"#995c4c"}/><path d="M61 116h8v5h-8zm34 0h8v5h-8z" fill="#403849"/>
+      <path d="M65 108h38v23H65z" fill="#403849"/><path d="M69 112h30v15H69z" fill={tone(agent.provider,"#416e68","#995c4c")}/><path d="M61 116h8v5h-8zm34 0h8v5h-8z" fill="#403849"/>
       <g className={working(agent.id)?"working":""}>
-        <path d="M73 84h4v-5h5v-3h13v3h5v5h4v14h-4v7H76v-7h-3z" fill={agent.provider==="codex"?"#3c3046":"#633b36"}/>
+        <path d="M73 84h4v-5h5v-3h13v3h5v5h4v14h-4v7H76v-7h-3z" fill={tone(agent.provider,"#3c3046","#633b36")}/>
         <path d="M76 85h22v16H76z" fill="#e9b991"/><path d="M74 89h3v7h-3zm23 0h3v7h-3z" fill="#d88f72"/>
         {agent.provider==="codex"?<path d="M74 82h5v-4h5v-3h11v4h4v4h-5v3H81v-2h-7z" fill="#51415a"/>:<path d="M74 82h5v-4h5v-3h12v4h4v8h-4v-3H81v4h-4v14h-4V91h-3V83h4zM96 88h4v17h-4z" fill="#a75f46"/>}
-        <path d="M81 90h3v3h-3zm10 0h3v3h-3z" fill="#453344"/><path d="M85 94h4v3h-4z" fill="#d88f72"/><path d="M83 98h8v2h-8z" fill="#9a554d"/><path d="M78 87h3v2h-3zm14-1h4v2h-4z" fill={agent.provider==="codex"?"#81758e":"#d18a5f"}/>
-        <path d="M84 101h9v7h-9z" fill="#dfa47e"/><path d="M72 107h32v23H72z" fill="#3e3748"/><path d="M76 108h24v19H76z" fill={agent.provider==="codex"?"#4f998b":"#d68265"}/><path d="M83 108h10l-4 5h-3z" fill="#f2d6ad"/><path d="M86 113h4v10h-4z" fill={agent.provider==="codex"?"#a5e2d2":"#f2bd8c"}/>
-        <path d="M72 110h5v11h-5zm23 0h5v11h-5z" fill={agent.provider==="codex"?"#397a70":"#bd6e58"}/><path d="M74 117h3v7h-3zm21 0h3v7h-3z" fill="#e9b991"/><path d="M78 124h5v2h-5zm14 0h5v2h-5z" fill={agent.provider==="codex"?"#b6eee1":"#f3c69a"}/><path d="M80 116h3v3h-3zm13 0h3v3h-3z" fill={agent.provider==="codex"?"#d6f4e9":"#ffe2b5"}/>
+        <path d="M81 90h3v3h-3zm10 0h3v3h-3z" fill="#453344"/><path d="M85 94h4v3h-4z" fill="#d88f72"/><path d="M83 98h8v2h-8z" fill="#9a554d"/><path d="M78 87h3v2h-3zm14-1h4v2h-4z" fill={tone(agent.provider,"#81758e","#d18a5f")}/>
+        <path d="M84 101h9v7h-9z" fill="#dfa47e"/><path d="M72 107h32v23H72z" fill="#3e3748"/><path d="M76 108h24v19H76z" fill={tone(agent.provider,"#4f998b","#d68265")}/><path d="M83 108h10l-4 5h-3z" fill="#f2d6ad"/><path d="M86 113h4v10h-4z" fill={tone(agent.provider,"#a5e2d2","#f2bd8c")}/>
+        <path d="M72 110h5v11h-5zm23 0h5v11h-5z" fill={tone(agent.provider,"#397a70","#bd6e58")}/><path d="M74 117h3v7h-3zm21 0h3v7h-3z" fill="#e9b991"/><path d="M78 124h5v2h-5zm14 0h5v2h-5z" fill={tone(agent.provider,"#b6eee1","#f3c69a")}/><path d="M80 116h3v3h-3zm13 0h3v3h-3z" fill={tone(agent.provider,"#d6f4e9","#ffe2b5")}/>
       </g>
       <path d="M66 132h39v6H66z" fill="#403849"/><path d="M82 138h7v9h-7zm-12 8h31v4H70z" fill="#403849"/>
     </svg>

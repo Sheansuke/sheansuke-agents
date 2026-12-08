@@ -10,7 +10,7 @@ import {AgentFolder} from "./AgentFolder";
 import {DeleteAgentDialog,DeletedAgentsPanel} from "./DeleteAgent";
 import {cleanAgentName,validAgentName,sameAgentName,DeletedChatsPanel} from "../../agents-chat";
 
-const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude"};
+const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const LOBBY="__lobby__";
 
 export type AgentsManagerProps={

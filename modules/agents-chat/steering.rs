@@ -129,6 +129,13 @@ fn add_usage(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage>
 
 /// One line of Claude's stream-json input: a user message.
 pub(super) fn user_line(text: &str) -> String { format!("{}\n", json!({"type":"user","message":{"role":"user","content":text}})) }
+/// The first message of a turn with images: the images (base64) first, then the text. Claude takes PNG, JPEG, GIF and WebP.
+pub(super) fn user_line_with_images(text: &str, images: &[(String, String)]) -> String {
+    if images.is_empty() { return user_line(text); }
+    let mut content: Vec<Value> = images.iter().map(|(mime, data)| json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}})).collect();
+    content.push(json!({"type":"text","text":text}));
+    format!("{}\n", json!({"type":"user","message":{"role":"user","content":content}}))
+}
 
 /// The text of a replayed user message (`--replay-user-messages`), when it is one the user typed.
 fn replay_text(v: &Value) -> Option<String> {
@@ -178,7 +185,7 @@ impl StreamState {
 /// One Claude turn that stays open for steering: the prompt goes as the first stream-json user message, later messages
 /// of the user are written as more of them, and stdin is closed once Claude's result for the turn has arrived.
 /// `args` are the usual chat arguments (see claude_chat_args); the stream flags are added here.
-pub(super) async fn claude_stream(args: &[&str], cwd: &Path, prompt: &str, options: &ChildOptions, inbox: &SteerInbox) -> Result<(String, Option<TokenUsage>), String> {
+pub(super) async fn claude_stream(args: &[&str], cwd: &Path, prompt: &str, images: &[(String, String)], options: &ChildOptions, inbox: Option<&SteerInbox>) -> Result<(String, Option<TokenUsage>), String> {
     let mut c = exec_path::command("claude");
     #[cfg(windows)]
     c.creation_flags(0x08000000);
@@ -218,7 +225,7 @@ pub(super) async fn claude_stream(args: &[&str], cwd: &Path, prompt: &str, optio
     let mut state = StreamState::default();
     let mut grace_until: Option<Instant> = None;
     let outcome: Result<(), String> = async {
-        stdin.write_all(user_line(prompt).as_bytes()).await.map_err(|_| "No pude enviar el mensaje a claude.".to_owned())?;
+        stdin.write_all(user_line_with_images(prompt, images).as_bytes()).await.map_err(|_| "No pude enviar el mensaje a claude.".to_owned())?;
         stdin.flush().await.map_err(|_| "No pude enviar el mensaje a claude.".to_owned())?;
         loop {
             let grace = async { match grace_until { Some(at) => tokio::time::sleep_until(at.into()).await, None => std::future::pending().await } };
@@ -235,7 +242,7 @@ pub(super) async fn claude_stream(args: &[&str], cwd: &Path, prompt: &str, optio
                         if state.pending.len() < before { grace_until = None; }
                     }
                 },
-                text = inbox.recv() => if let Some(text) = text {
+                text = async { match inbox { Some(inbox) => inbox.recv().await, None => std::future::pending().await } } => if let Some(text) = text {
                     // A write that fails means Claude already exited: the turn is over and the message is not part of it.
                     if stdin.write_all(user_line(&text).as_bytes()).await.is_ok() && stdin.flush().await.is_ok() { state.steered(&text); }
                 },
@@ -296,6 +303,16 @@ mod tests {
         assert_eq!(s.reply().0, "");
     }
     #[test]
+    fn a_first_message_with_images_carries_base64_blocks_before_the_text() {
+        let line = user_line_with_images("mira", &[("image/webp".into(), "AAAA".into())]);
+        let v: Value = serde_json::from_str(line.trim_end()).unwrap();
+        let content = v["message"]["content"].as_array().unwrap();
+        assert_eq!((content[0]["type"].as_str(), content[0]["source"]["media_type"].as_str(), content[0]["source"]["data"].as_str()), (Some("image"), Some("image/webp"), Some("AAAA")));
+        assert_eq!((content[1]["type"].as_str(), content[1]["text"].as_str()), (Some("text"), Some("mira")));
+        assert_eq!(user_line_with_images("solo texto", &[]), user_line("solo texto"), "no images: the plain message");
+    }
+
+    #[test]
     fn user_messages_are_stream_json_lines() {
         let line = user_line("hola \"mundo\"\nsegunda línea");
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "one line");
@@ -348,7 +365,7 @@ mod tests {
         let Lookup::Sender(tx) = lookup("c-live", "a-live") else { panic!("steerable") };
         let options = ChildOptions { timeout: Duration::from_secs(120), ..ChildOptions::default() };
         let prompt = "Run these three bash commands ONE AT A TIME as separate tool calls: `sleep 6; echo one`, then `sleep 6; echo two`, then `sleep 6; echo three`. After all, answer with one short line.";
-        let (reply, _) = tokio::join!(claude_stream(&args, &cwd, prompt, &options, &inbox), async { tokio::time::sleep(Duration::from_secs(9)).await; tx.send("Steering note: end your final answer with the word BANANA.".into()).unwrap(); });
+        let (reply, _) = tokio::join!(claude_stream(&args, &cwd, prompt, &[], &options, Some(&inbox)), async { tokio::time::sleep(Duration::from_secs(9)).await; tx.send("Steering note: end your final answer with the word BANANA.".into()).unwrap(); });
         let (text, usage) = reply.expect("claude answers");
         println!("reply: {text}
 usage: {usage:?}");

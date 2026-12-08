@@ -233,7 +233,11 @@ async fn current_setup(agent: &chat_storage::DepartmentAgent) -> Option<(String,
 const FILE_TOOLS_RULES: &str = "# File tools (Sheansuke Agents)\nYour environment notes may say the sandbox is read-only and that you have no shell. That only describes Codex's own built-in tools, which are off on purpose. You DO have the app's file tools in your tool list: files_list_roots, files_list, files_read, files_find, files_write, files_edit, files_create_folder, files_move, files_delete. They really create and change files in the user's department folder. When a task asks for files, save them with files_write (or files_edit) and then say which files you saved. Never answer that you cannot create files, and never paste a file's content in your reply instead of saving it, unless a files_* call actually failed (then report that error).";
 fn direct_instructions(base: Option<String>) -> Option<String> { Some(match base { Some(text) if !text.trim().is_empty() => format!("{FILE_TOOLS_RULES}\n\n{text}"), _ => FILE_TOOLS_RULES.to_owned() }) }
 
-fn input(text: &str) -> Value { json!([{"type": "text", "text": text, "text_elements": []}]) }
+fn input(text: &str, images: &[chat_refs::ImageFile]) -> Value {
+    let mut items = vec![json!({"type": "text", "text": text, "text_elements": []})];
+    items.extend(images.iter().map(|image| json!({"type": "localImage", "path": image.path.display().to_string()})));
+    Value::Array(items)
+}
 
 /// Interrupts the turn when its future is dropped (the user pressed Stop): the process and its thread stay for the next message.
 struct TurnGuard { client: Arc<Client>, slot: Option<Arc<Live>>, thread: String, turn: Option<String> }
@@ -257,8 +261,8 @@ struct Outcome { text: String, total: Option<TokenUsage> }
 /// Runs one `turn/start` and returns its final answer. Dynamic tool calls are answered meanwhile. Messages that arrive in
 /// the inbox are steered into the turn; those the server refuses (the turn had just ended) are returned to the caller to
 /// answer as a turn of their own.
-async fn run_turn(client: &Arc<Client>, slot: Option<&Arc<Live>>, thread: &str, text: &str, effort: Option<&str>, inbox: Option<&chat_steering::SteerInbox>, exec: &ToolExec, activity: &Activity) -> Result<(Outcome, Vec<String>), String> {
-    let mut params = json!({"threadId": thread, "input": input(text)});
+async fn run_turn(client: &Arc<Client>, slot: Option<&Arc<Live>>, thread: &str, text: &str, effort: Option<&str>, inbox: Option<&chat_steering::SteerInbox>, exec: &ToolExec, activity: &Activity, images: &[chat_refs::ImageFile]) -> Result<(Outcome, Vec<String>), String> {
+    let mut params = json!({"threadId": thread, "input": input(text, images)});
     if let Some(effort) = effort { params["effort"] = json!(effort); }
     let started = client.request("turn/start", params, REQUEST_TIMEOUT).await?;
     let turn_id = started["turn"]["id"].as_str().ok_or("turn/start failed: no turn id")?.to_owned();
@@ -296,7 +300,7 @@ async fn run_turn(client: &Arc<Client>, slot: Option<&Arc<Live>>, thread: &str, 
             }
             message = async { match inbox { Some(inbox) => inbox.recv().await, None => std::future::pending().await } } => if let Some(message) = message {
                 // The server refuses a steer when the turn is no longer the active one: the message then gets a turn of its own.
-                match client.request("turn/steer", json!({"threadId": thread, "expectedTurnId": turn_id, "input": input(&message)}), REQUEST_TIMEOUT).await {
+                match client.request("turn/steer", json!({"threadId": thread, "expectedTurnId": turn_id, "input": input(&message, &[])}), REQUEST_TIMEOUT).await {
                     Ok(_) => activity.note("activity.steer", "info", "accepted"),
                     Err(e) => { activity.note("activity.steer", "warning", format!("rejected · {}", short(&e))); late.push(message); }
                 }
@@ -350,7 +354,7 @@ async fn flow_run(t: &AgentTurn<'_>, client: &Arc<Client>, host: file_gate::Tool
     let Some(thread) = started["thread"]["id"].as_str().map(str::to_owned) else { fallback(t.agent, "thread/start answered without a thread id"); return None };
     let exec = exec_of(host, watch_of(t.agent));
     let activity = Activity::new(t.agent);
-    let reply = run_turn(client, None, &thread, prompt, t.effort.as_deref(), None, &exec, &activity).await;
+    let reply = run_turn(client, None, &thread, prompt, t.effort.as_deref(), None, &exec, &activity, &chat_refs::image_files(t.attachments)).await;
     Some(match reply {
         Ok((outcome, _)) => output_text(&outcome.text).map(|text| (text, outcome.total)),
         Err(error) if error == chat_steering::STOPPED => Err(error),
@@ -415,8 +419,9 @@ async fn answer(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, inbox:
     { let mcp = &live_entry._guard.session.mcp; mcp.calls.lock().unwrap_or_else(|e| e.into_inner()).clear(); mcp.notes.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
     let (mut text, mut total, mut prompt) = (Vec::<String>::new(), None::<TokenUsage>, first);
     let activity = Activity::new(t.agent);
+    let first_images = chat_refs::image_files(t.attachments);
     for round in 0..=MAX_FOLLOW_UPS {
-        let (outcome, late) = match run_turn(&live_entry.client, Some(&live_entry), &live_entry.thread_id, &prompt, t.effort.as_deref(), Some(inbox), &live_entry.exec, &activity).await {
+        let (outcome, late) = match run_turn(&live_entry.client, Some(&live_entry), &live_entry.thread_id, &prompt, t.effort.as_deref(), Some(inbox), &live_entry.exec, &activity, if round == 0 { &first_images } else { &[] }).await {
             Ok(done) => done,
             Err(error) => { live().remove(key); codex_sessions::forget(key); return Err(if error == chat_steering::STOPPED { error } else { codex_failure(&error) }); }
         };
@@ -438,6 +443,15 @@ async fn answer(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, inbox:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn images_go_to_the_app_server_as_local_image_items_after_the_text() {
+        let image = chat_refs::ImageFile { mime: "image/png", path: PathBuf::from("C:/x/a.png") };
+        let items = input("mira", &[image]);
+        assert_eq!(items[0]["type"], "text");
+        assert_eq!((items[1]["type"].as_str(), items[1]["path"].as_str()), (Some("localImage"), Some("C:/x/a.png")));
+        assert_eq!(input("hola", &[]).as_array().map(Vec::len), Some(1));
+    }
+
     #[test]
     fn the_server_gets_the_isolation_and_file_tool_settings_of_a_codex_exec_turn() {
         let args = server_args(false, "http://127.0.0.1:9/mcp/tok", &[]);
@@ -583,7 +597,7 @@ rl.on('line', (line) => {
         assert_eq!(started["thread"]["id"], "thread-1");
         let log = Arc::new(StdMutex::new(Vec::new()));
         let exec = exec_with(log.clone(), |_| Ok("written a.txt (1 bytes)".into()));
-        let (outcome, late) = run_turn(&client, None, "thread-1", "make a file", Some("low"), None, &exec, &test_activity()).await.unwrap();
+        let (outcome, late) = run_turn(&client, None, "thread-1", "make a file", Some("low"), None, &exec, &test_activity(), &[]).await.unwrap();
         assert!(late.is_empty());
         // dynamic tools were sent as plain functions, the experimental API was requested, the call reached the executor and its text went back
         assert_eq!(outcome.text, "tools=write,delete direct=true experimental=true result=written a.txt (1 bytes)|success=true");
@@ -601,7 +615,7 @@ rl.on('line', (line) => {
         report_tools(&watch, &tools_for_test());
         client.request("thread/start", thread_params(Path::new("."), None, None, tools_for_test(), true), START_TIMEOUT).await.unwrap();
         let exec = logged(exec_with(Arc::default(), |_| Ok("done".into())), watch);
-        run_turn(&client, None, "thread-1", "go", None, None, &exec, &ok).await.unwrap();
+        run_turn(&client, None, "thread-1", "go", None, None, &exec, &ok, &[]).await.unwrap();
         let events = events_of("act-ok");
         let kinds: Vec<&str> = events.iter().map(|e| e.0.as_str()).collect();
         assert_eq!(kinds, ["activity.tools", "activity.started", "activity.tool", "activity.message", "activity.message"], "{events:?}");
@@ -614,7 +628,7 @@ rl.on('line', (line) => {
         let act = Activity { tracker: agent_activity::Tracker::start(watch.clone(), "codex"), watch: watch.clone() };
         client.request("thread/start", thread_params(Path::new("."), None, None, tools_for_test(), true), START_TIMEOUT).await.unwrap();
         let exec = logged(exec_with(Arc::default(), |_| Err("files.rejected: the user rejected this operation".into())), watch);
-        run_turn(&client, None, "thread-1", "go", None, None, &exec, &act).await.unwrap();
+        run_turn(&client, None, "thread-1", "go", None, None, &exec, &act, &[]).await.unwrap();
         let failed = events_of("act-fail").into_iter().find(|e| e.0 == "activity.toolFailed").expect("a failed tool call is logged");
         assert_eq!((failed.1.as_str(), failed.2.as_str()), ("warning", "delete · files.rejected: the user rejected this operation"));
     }
@@ -632,7 +646,7 @@ rl.on('line', (line) => {
         let Some(client) = fake("deny").await else { return };
         client.request("thread/start", thread_params(Path::new("."), None, None, tools_for_test(), true), START_TIMEOUT).await.unwrap();
         let exec = exec_with(Arc::default(), |_| Err("files.rejected: the user rejected this operation".into()));
-        let (outcome, _) = run_turn(&client, None, "thread-1", "delete it", None, None, &exec, &test_activity()).await.unwrap();
+        let (outcome, _) = run_turn(&client, None, "thread-1", "delete it", None, None, &exec, &test_activity(), &[]).await.unwrap();
         assert!(outcome.text.ends_with("result=files.rejected: the user rejected this operation|success=false"), "{}", outcome.text);
     }
 
@@ -647,7 +661,7 @@ rl.on('line', (line) => {
             tx.send("also add tests".into()).unwrap();
             let exec = exec_with(Arc::default(), |_| Ok(String::new()));
             let act = test_activity();
-            let run = run_turn(&client, None, "thread-1", "work", None, Some(&inbox), &exec, &act);
+            let run = run_turn(&client, None, "thread-1", "work", None, Some(&inbox), &exec, &act, &[]);
             if expect_steered {
                 let (outcome, late) = run.await.unwrap();
                 assert!(late.is_empty() && outcome.text.ends_with("steered=also add tests"), "{}", outcome.text);
@@ -666,7 +680,7 @@ rl.on('line', (line) => {
         client.request("thread/start", thread_params(Path::new("."), None, None, vec![], true), START_TIMEOUT).await.unwrap();
         let exec = exec_with(Arc::default(), |_| Ok(String::new()));
         // The turn never ends by itself; the select drops it like the Stop button does.
-        let result = tokio::time::timeout(Duration::from_millis(500), run_turn(&client, None, "thread-1", "work", None, None, &exec, &test_activity())).await;
+        let result = tokio::time::timeout(Duration::from_millis(500), run_turn(&client, None, "thread-1", "work", None, None, &exec, &test_activity(), &[])).await;
         assert!(result.is_err(), "still running when dropped");
         // The guard sent turn/interrupt: the fake answers it with a turn/completed (interrupted) that a next turn must skip.
         tokio::time::sleep(Duration::from_millis(300)).await;
