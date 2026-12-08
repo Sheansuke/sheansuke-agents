@@ -1,10 +1,16 @@
 # FAQ
 
+[Español](FAQ.es.md)
+
 > Short answers for testers. Statements about legal terms are marked *Review* until a lawyer has looked at them.
 
 ## What is Sheansuke Agents?
 
 A desktop app (and a local web mode) where you run a small team of AI coding agents as a "department": private chats, group chats, flows where agents work in order, a coordinator that proposes plans, file approvals and a pixel-art office scene. It drives the official Claude Code, Codex and Antigravity programs you already have; it does not include a model.
+
+## Can I use my own Claude, Codex or Antigravity subscription?
+
+**Yes: that is the point.** The app has no models of its own and sells no AI access. It drives the official Claude Code, Codex and Antigravity programs on your computer, signed in with **your own accounts**, so your agents use the plans you already pay for. Every user is responsible for their own accounts, plan limits and for following each provider's terms and policies. Providers may limit, change or forbid automated or third-party use of their products, and the project cannot promise they will not. See [TERMS.md](TERMS.md).
 
 ## Where is my data?
 
@@ -39,6 +45,10 @@ A one-click undo for a whole turn or flow is **planned but not built yet**. Toda
 ## How do I report a bug?
 
 Click the round bug button, or **Report a bug** in Settings. It copies a diagnostics block and opens the form in your browser; paste the block into the Description. The block has no chat content, keys, user name or folders.
+
+## Can I donate?
+
+Donations are voluntary. They give no support, priority, rights or warranty, and they do not change the license. *Review.*
 
 ## What license is it under?
 

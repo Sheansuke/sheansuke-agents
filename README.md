@@ -131,9 +131,11 @@ cargo run
 ```
 
 Se abre solo en el navegador con un enlace que lleva un código nuevo en cada inicio (`http://127.0.0.1:4380/?token=…`); si no se abre, copia ese enlace de la ventana de comandos. Una pestaña de una ejecución anterior avisa de que hay que usar el enlace nuevo. Con `SHEANSUKE_NO_BROWSER=1` no se abre el navegador. Primero prueba el modo simulado. El modo real
-usa los clientes locales ya autenticados de Codex y Claude Code; cuenta
-contra los cupos de sus planes. No almacena tokens y elimina las variables
-de API de los procesos hijos. La demo usa el modelo predeterminado de cada
+usa los clientes locales ya autenticados de Codex, Claude Code y Antigravity (tus propias
+suscripciones); cuenta contra los cupos de sus planes. La app no pide ni guarda claves de API
+y elimina las variables de API de los procesos hijos. Una excepción que conviene conocer: en el modo
+compartido de Codex la app copia tu `auth.json` de Codex a su propia carpeta de Codex y devuelve a
+la tuya el inicio de sesión renovado (el modo de «sesión propia» no copia nada). La demo usa el modelo predeterminado de cada
 cliente; todavía no incluye un selector ni certifica modelos específicos.
 El MCP local solo describe la carpeta sintética. No usa MCP productivos.
 El flujo produce texto; solo el motor escribe el archivo tras la aprobación.
@@ -152,10 +154,26 @@ Fuera de alcance: múltiples proyectos, Notion, Roblox Studio, API de edición
 libre, sincronización entre equipos y memoria autónoma.
 
 
+## Your own subscriptions / Tus propias suscripciones
+
+**English.** Sheansuke Agents has no models of its own and sells no AI access. It drives the official
+Claude Code, Codex and Antigravity programs on your computer, signed in with **your own accounts**, so your
+agents run on the plans you already pay for. Each user is responsible for their own accounts, plan limits and
+for following each provider's terms; providers may limit, change or forbid automated or third-party use of
+their products, and the project cannot promise they will not. See the [FAQ](docs/FAQ.md) and the
+[Terms of Use](docs/TERMS.md).
+
+**Español.** Sheansuke Agents no tiene modelos propios ni vende acceso a IA. Maneja en tu computadora los
+programas oficiales de Claude Code, Codex y Antigravity, con sesión iniciada con **tus propias cuentas**, así
+que tus agentes usan los planes que ya pagas. Cada usuario es responsable de sus cuentas, de los límites de su
+plan y de cumplir los términos de cada proveedor; los proveedores pueden limitar, cambiar o prohibir el uso
+automatizado o de terceros de sus productos, y el proyecto no puede prometer que no lo harán. Ver las
+[preguntas frecuentes](docs/FAQ.es.md) y los [términos de uso](docs/TERMS.es.md).
+
 ## License
 
 Sheansuke Agents is open source under the [Apache License 2.0](LICENSE). Copyright 2026 Sheansuke.
 If you redistribute it or a work based on it, keep the license and the [NOTICE](NOTICE) file with the
 author's credit. The name "Sheansuke" and the logo are not licensed for endorsing other versions.
 Third-party components and their licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-See also the [Terms of Use](docs/TERMS.md) and the [FAQ](docs/FAQ.md) (both are drafts pending legal review).
+See also the [Terms of Use](docs/TERMS.md) and the [FAQ](docs/FAQ.md) (Spanish: [términos](docs/TERMS.es.md), [preguntas frecuentes](docs/FAQ.es.md)); both are drafts pending legal review.
