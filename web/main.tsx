@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
+import {startWebSession} from "./session";
 import {DEFAULT_DEPARTMENT,PROVIDERS,type DepartmentAgent,type DepartmentInfo,type Provider,type ModelChoice} from "./types";
 import * as transport from "./transport";
 import {messages as translations,departmentDisplayName} from "./i18n";
@@ -18,7 +19,7 @@ import {ChatDelivery,StatusDock,FlowHint,FlowOrder,FlowOrderFor,FlowSceneBanner,
 import {usePanelFocus,PanelFocusButton,HiddenPanelTab} from "./panelFocus";
 import "./style.css";
 function App(){
-  const {language,setLanguage,theme,setTheme,showNerdMetrics,setShowNerdMetrics}=useSettings();
+  const {language,setLanguage,theme,setTheme,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice}=useSettings();
   const t=translations[language];
   const [problem,setProblem]=useState("");
   const settingsDialog=useRef<HTMLDialogElement>(null);
@@ -45,7 +46,7 @@ function App(){
   useEffect(()=>{void transport.providerSettings().then(setProviders).catch(e=>setAgentError(String(e)))},[]);
   const enabledProviders=providers.filter(p=>p.enabled).map(p=>p.id);
   const {usage,refreshUsage}=useProviderUsage(Array.from(new Set(agents.map(agent=>agent.provider).filter(provider=>enabledProviders.includes(provider)))));
-  const [catalog,setCatalog]=useState<Record<Provider,ModelChoice[]>>({codex:[],claude:[]});
+  const [catalog,setCatalog]=useState<Record<Provider,ModelChoice[]>>({codex:[],claude:[],antigravity:[]});
   const [catalogLoading,setCatalogLoading]=useState<Partial<Record<Provider,boolean>>>({});
   const [catalogError,setCatalogError]=useState<Partial<Record<Provider,string>>>({});
   async function refreshModels(provider:Provider){setCatalogLoading(c=>({...c,[provider]:true}));try{const models=await transport.models(provider);setCatalog(c=>({...c,[provider]:models}));setCatalogError(c=>({...c,[provider]:undefined}))}catch(e){setCatalogError(c=>({...c,[provider]:e instanceof Error?e.message:String(e)}))}finally{setCatalogLoading(c=>({...c,[provider]:false}))}}
@@ -173,7 +174,7 @@ function App(){
     {activeDepartment&&<FileExplorer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={explorerOpen} onClose={()=>setExplorerOpen(false)} returnFocus={explorerToggle} onBringToChat={bringToChat}/>}
     <dialog ref={settingsDialog} className="settings-dialog" aria-label={t.settings} onClose={()=>settingsToggle.current?.focus()} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close()}}>
       <button type="button" className="settings-close" aria-label={language==="es"?"Cerrar configuración":"Close settings"} onClick={()=>settingsDialog.current?.close()}>×</button>
-      <Settings t={t} language={language} onChange={setLanguage} theme={theme} onThemeChange={setTheme} showNerdMetrics={showNerdMetrics} onNerdMetricsChange={setShowNerdMetrics} section={settingsSection} onSectionChange={setSettingsSection} agents={allAgents} departments={departments} activeDepartmentId={activeDepartment} onAddAgent={addAgent} onMoveAgent={moveAgent} onDuplicateAgent={duplicateAgent} onRestoreAgent={id=>updateAgent(id,{enabled:true})} onRenameAgent={renameAgent} onSaveInstructions={saveInstructions} onCreateDepartment={createDepartment} onRenameDepartment={renameDepartment} onActivateDepartment={switchDepartment} onAgentDeleted={agentDeleted} onAgentRestored={agentRestored} onChatRestored={chat.chatRestored} chatTrashVersion={chat.trashVersion} flowOrder={id=>id===activeDepartment?<FlowOrder state={flow} language={language} disabled={savingAgent} sceneOrder={agents.filter(agent=>!agent.isCoordinator).map(agent=>agent.id)}/>:<FlowOrderFor departmentId={id} language={language} disabled={savingAgent}/>} agentsLoading={agentsLoading||savingAgent} providers={providers} onSaveProvider={saveProvider} catalog={catalog} onRefreshModels={refreshModels} catalogLoading={catalogLoading} catalogError={catalogError}/>
+      <Settings t={t} language={language} onChange={setLanguage} theme={theme} onThemeChange={setTheme} showNerdMetrics={showNerdMetrics} onNerdMetricsChange={setShowNerdMetrics} uiScale={uiScale} onUiScaleChange={setUiScale} fontChoice={fontChoice} onFontChoiceChange={setFontChoice} section={settingsSection} onSectionChange={setSettingsSection} agents={allAgents} departments={departments} activeDepartmentId={activeDepartment} onAddAgent={addAgent} onMoveAgent={moveAgent} onDuplicateAgent={duplicateAgent} onRestoreAgent={id=>updateAgent(id,{enabled:true})} onRenameAgent={renameAgent} onSaveInstructions={saveInstructions} onCreateDepartment={createDepartment} onRenameDepartment={renameDepartment} onActivateDepartment={switchDepartment} onAgentDeleted={agentDeleted} onAgentRestored={agentRestored} onChatRestored={chat.chatRestored} chatTrashVersion={chat.trashVersion} flowOrder={id=>id===activeDepartment?<FlowOrder state={flow} language={language} disabled={savingAgent} sceneOrder={agents.filter(agent=>!agent.isCoordinator).map(agent=>agent.id)}/>:<FlowOrderFor departmentId={id} language={language} disabled={savingAgent}/>} agentsLoading={agentsLoading||savingAgent} providers={providers} onSaveProvider={saveProvider} catalog={catalog} onRefreshModels={refreshModels} catalogLoading={catalogLoading} catalogError={catalogError}/>
       {agentError&&<p role="alert" className="settings-error">{agentError}</p>}
     </dialog>
     {deletingAgent&&<DeleteAgentDialog agent={deletingAgent} language={language} onClose={()=>{const id=deletingAgent.id;setDeletingAgent(null);setTimeout(()=>document.querySelector<HTMLButtonElement>(`[data-agent="${id}"] .agent-label`)?.focus(),0)}} onDeleted={id=>{setDeletingAgent(null);agentDeleted(id);setTimeout(()=>document.querySelector<HTMLElement>(".department-scene .agent-label, .department-team-control button")?.focus(),0)}}/>}
@@ -203,4 +204,4 @@ function migrateLegacyPreferences(){
   }catch{/* Storage may be unavailable; defaults apply. */}
 }
 migrateLegacyPreferences();
-createRoot(document.getElementById("root")!).render(<App/>);
+if(startWebSession())createRoot(document.getElementById("root")!).render(<App/>);

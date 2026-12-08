@@ -1,6 +1,7 @@
 import {invoke, isTauri} from "@tauri-apps/api/core";
 import type {Run,AgentId,Provider,DepartmentAgent,DepartmentInfo,DepartmentFolder,AddedDepartmentFolder,ChatMode,ChatTurn,ModelChoice,AgentModels,Language,ChatReply,UsageWindow} from "./types";
 import {isProvider} from "./types";
+import {webTokenQuery} from "./session";
 const endpoint="/api/runs";
 export async function list():Promise<Run[]> {
   if(isTauri()) return invoke("list_runs");
@@ -13,7 +14,7 @@ export function watch(id:string, update:(run:Run)=>void, report:(message:string)
     const poll=async()=>{try{const found=(await list()).find(r=>r.id===id);if(found&&!stopped)update(found)}catch(e){if(!stopped)report(String(e))}};
     void poll(); const timer=setInterval(()=>void poll(),500); return ()=>{stopped=true;clearInterval(timer)};
   }
-  const s=new EventSource(endpoint+"/"+encodeURIComponent(id)+"/events");
+  const s=new EventSource(endpoint+"/"+encodeURIComponent(id)+"/events"+webTokenQuery());
   s.onmessage=e=>update(JSON.parse(e.data) as Run); return ()=>s.close();
 }
 
@@ -205,6 +206,44 @@ export type CodexLogin={loggedIn:boolean;personalLoginAvailable:boolean;
 export async function codexLogin(action:"status"|"login"):Promise<CodexLogin>{
  if(isTauri())return invoke("codex_login",{action});
  const r=await fetch(`/api/codex-login/${action}`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!r.ok)throw Error(await r.text());return r.json();
+}
+/** Copies a file the user attached to a chat message into the department's resources folder (never over another file),
+ *  8 MB at a time so no file is ever held whole in memory, whatever its size. `onProgress` gets the fraction copied; aborting
+ *  `signal` stops the copy and deletes the partial file. `ref` is what a "#" reference needs; `name` is the name it was
+ *  saved under. */
+export type SavedAttachment={ref:string;name:string;size:number};
+const ATTACHMENT_CHUNK=8*1024*1024;
+export async function saveChatAttachment(departmentId:string,file:File,onProgress?:(fraction:number)=>void,signal?:AbortSignal):Promise<SavedAttachment>{
+ const upload=(globalThis.crypto?.randomUUID?.()??`${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`).replace(/[^A-Za-z0-9-]/g,"");
+ const cancel=()=>{try{if(isTauri())void invoke("cancel_chat_attachment",{upload}).catch(()=>{});else void fetch(`/api/chat-attachments/${upload}/cancel`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}}).catch(()=>{})}catch{/* best effort */}};
+ const chunks=Math.max(1,Math.ceil(file.size/ATTACHMENT_CHUNK));
+ try{
+  for(let index=0;index<chunks;index++){
+   if(signal?.aborted)throw new Error("attachment.cancelled");
+   const body=new Uint8Array(await file.slice(index*ATTACHMENT_CHUNK,(index+1)*ATTACHMENT_CHUNK).arrayBuffer());
+   const last=index===chunks-1;
+   let answer:SavedAttachment|{more:boolean};
+   if(isTauri()){
+    answer=await invoke<SavedAttachment|{more:boolean}>("save_chat_attachment",body,{headers:{"department-id":departmentId,"upload-id":upload,"file-name":encodeURIComponent(file.name),"chunk-index":String(index),"last-chunk":last?"1":"0"}}).catch(e=>{throw Error(String(e))});
+   }else{
+    const r=await fetch(`/api/departments/${encodeURIComponent(departmentId)}/chat-attachments/${upload}?name=${encodeURIComponent(file.name)}&index=${index}&last=${last}`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"},body,signal});
+    if(!r.ok)throw new Error((await r.text()).trim()||(r.status===413?"attachment.tooLarge":"attachment.disk"));
+    answer=await r.json();
+   }
+   onProgress?.((index+1)/chunks);
+   if(last){if("ref" in answer)return answer;throw new Error("attachment.disk")}
+  }
+  throw new Error("attachment.disk");
+ }catch(e){cancel();if(signal?.aborted)throw new Error("attachment.cancelled");throw e}
+}
+
+/** Antigravity sign-in run by the app (`agy acp --login`): the link agy prints, then the code the user pastes. The code is only
+ *  passed to agy; the engine keeps no copy. */
+export type AgyLogin={running:boolean;url:string|null;error:string|null};
+export async function agyLogin(action:"status"|"start"|"code"|"cancel",code?:string):Promise<AgyLogin>{
+ const body=code===undefined?{}:{code};
+ if(isTauri())return invoke<AgyLogin>("agy_login",{action,body}).catch(e=>{throw Error(String(e))});
+ const r=await fetch(`/api/agy-login/${action}`,{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw Error(await r.text());return r.json();
 }
 export async function updateProviderSettings(body:ProviderSettings):Promise<void> {
  if(isTauri())return invoke("update_provider_settings",{body});
