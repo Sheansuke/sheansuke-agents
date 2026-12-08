@@ -5,12 +5,12 @@ import {notificationPrefs,notify,plainExcerpt,primeDesktopPermission} from "./no
 /** Shapes read from the department status and chat hooks (structural, so this module imports none of them). */
 type FlowBriefLike={id:string;status:string;updatedAt?:string;failed:{position:number;agentName:string}|null;current:{position:number;agentName:string}|null;delivery:{agentName:string;excerpt:string}|null};
 type ApprovalLike={id:string;agentName:string;op:string;path:string};
-type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[];planDraft?:boolean};
+type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[];planDraft?:boolean;planning?:{agentName:string|null;turns:number;error:string|null}|null};
 type DirectLike={seq:number;departmentId:string;agentName:string;ok:boolean;text:string};
 
 const copy={
   es:{
-    reply:(agent:string)=>`${agent} respondió`,replyFailed:(agent:string)=>`${agent} no pudo responder`,replyBody:"Su respuesta está en el chat.",
+    reply:(agent:string)=>`${agent} respondió`,replyFailed:(agent:string)=>`${agent} no pudo responder`,replyBody:"Su respuesta está en el chat.",coordinator:"El coordinador",
     flowDone:(dept:string)=>dept?`Flujo terminado · ${dept}`:"Flujo terminado",flowDelivered:(agent:string)=>`${agent} entregó el resultado.`,
     flowFailed:(dept:string)=>dept?`El flujo se detuvo · ${dept}`:"El flujo se detuvo",failedStep:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedStep:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
     flowFailedHint:"Reintenta, pasa al siguiente o detenlo.",
@@ -19,7 +19,7 @@ const copy={
     ops:{list:"Ver el contenido de",read:"Leer",find:"Buscar en",write:"Escribir",edit:"Editar",createFolder:"Crear la carpeta",move:"Mover",delete:"Borrar (a la papelera)",restore:"Restaurar",mcp:"Usar la herramienta MCP",ask:"Pide permiso para",agentDelete:"Eliminar el agente",agentRestore:"Restaurar el agente",chatDelete:"Eliminar el chat",chatRestore:"Restaurar el chat"} as Record<string,string>,
   },
   en:{
-    reply:(agent:string)=>`${agent} replied`,replyFailed:(agent:string)=>`${agent} could not reply`,replyBody:"The reply is in the chat.",
+    reply:(agent:string)=>`${agent} replied`,replyFailed:(agent:string)=>`${agent} could not reply`,replyBody:"The reply is in the chat.",coordinator:"The coordinator",
     flowDone:(dept:string)=>dept?`Flow finished · ${dept}`:"Flow finished",flowDelivered:(agent:string)=>`${agent} delivered the result.`,
     flowFailed:(dept:string)=>dept?`The flow stopped · ${dept}`:"The flow stopped",failedStep:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedStep:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
     flowFailedHint:"Retry, pass to the next or stop it.",
@@ -88,6 +88,14 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
       }
       // The coordinator left a plan for the user (same priority as an approval).
       if(now.planDraft&&!was.planDraft)notify("approval",c.planReady(where),c.planBody,{tag:"plan-"+now.departmentId,otherDepartment:other(now.departmentId)});
+      // A planning turn of the coordinator ended (counted by the engine, so a fast turn between two polls is not lost). A turn
+      // that left a plan is already notified above; a plain answer, a question or a failure is notified here.
+      const turned=(now.planning?.turns??0)>(was.planning?.turns??0);
+      if(turned&&!(now.planDraft&&!was.planDraft)){
+        const who=now.planning?.agentName||c.coordinator;
+        if(now.planning?.error)notify("reply",withDepartment(c.replyFailed(who),where),"",{tag:"reply-"+now.departmentId,otherDepartment:other(now.departmentId)});
+        else notify("reply",withDepartment(c.reply(who),where),c.replyBody,{tag:"reply-"+now.departmentId,otherDepartment:other(now.departmentId)});
+      }
       const known=new Set(was.approvals.map(a=>a.id));
       const items=now.approvals.filter(a=>!known.has(a.id));
       if(items.length)fresh.push({department:where,other:other(now.departmentId),items});

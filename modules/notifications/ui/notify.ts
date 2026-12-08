@@ -1,4 +1,5 @@
 import {isTauri} from "@tauri-apps/api/core";
+import faviconUrl from "../../../web/assets/favicon.png?inline";
 
 /** Desktop notifications: the browser's Notification API in local web mode; in the desktop app the Tauri notification
  * plugin replaces window.Notification with a bridge to the system notifications, so the same calls work in both. */
@@ -66,7 +67,7 @@ let tabCount=0,tabAlert=false,tabBase="",tabIcon:HTMLLinkElement|null=null,tabLi
 const ALERT_EVENTS:NotificationEvent[]=["approval","flowFailed"];
 function tabIconHref(alert:boolean):string{
   const dot=alert?"#e5484d":"#3b82f6";
-  return "data:image/svg+xml,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#2f3a4f"/><text x="30" y="43" font-family="Arial,sans-serif" font-size="34" font-weight="700" text-anchor="middle" fill="#fff">S</text><circle cx="48" cy="16" r="13" fill="${dot}" stroke="#fff" stroke-width="4"/></svg>`);
+  return "data:image/svg+xml,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><image href="${faviconUrl}" width="64" height="64"/><circle cx="48" cy="16" r="13" fill="${dot}" stroke="#fff" stroke-width="4"/></svg>`);
 }
 export function clearTabIndicator(){
   if(!tabCount&&!tabIcon)return;
@@ -91,6 +92,14 @@ function markTab(event:NotificationEvent){
 }
 onNotificationPrefs(()=>{if(!notificationPrefs().enabled||!notificationPrefs().tab)clearTabIndicator()});
 
+/** What the last call to notify() did, for the diagnostic in Settings (the tab indicator moves before the permission is
+ * checked, so a changing tab alone does not prove the system notification is allowed). */
+export type NotifyOutcome="shown"|"sent"|"off"|"event-off"|"in-focus"|"no-permission"|"error";
+export type NotifyAttempt={at:number;event:NotificationEvent;outcome:NotifyOutcome;detail?:string};
+let lastAttempt:NotifyAttempt|null=null;
+export const lastNotifyAttempt=()=>lastAttempt;
+const record=(event:NotificationEvent,outcome:NotifyOutcome,detail?:string)=>{lastAttempt={at:Date.now(),event,outcome,detail}};
+
 /** Shows a notification when enabled for that event, permitted, and the app is not in focus (or the event is from
  * another department). force skips the focus and
  * event checks (the settings' "Send a test" button). Clicking it brings the app's tab or window forward. */
@@ -99,21 +108,44 @@ export function notify(event:NotificationEvent,title:string,body:string,options:
    * nothing on screen shows it (only the small badges of the switcher). */
   otherDepartment?:boolean}={}):boolean{
   const prefs=notificationPrefs();
-  if(!options.force&&(!prefs.enabled||!prefs.events[event]||(appInFocus()&&!options.otherDepartment)))return false;
+  if(!options.force){
+    if(!prefs.enabled){record(event,"off");return false}
+    if(!prefs.events[event]){record(event,"event-off");return false}
+    if(appInFocus()&&!options.otherDepartment){record(event,"in-focus");return false}
+  }
   if(!options.force)markTab(event);
-  if(notificationSupport()!=="granted")return false;
+  if(notificationSupport()!=="granted"){record(event,"no-permission",String(typeof window!=="undefined"&&"Notification" in window?window.Notification.permission:"unsupported"));return false}
   try{
     const tag=options.tag??event;
     // A same-tag notification replaces the previous one silently unless renotify is set. The previous one is NOT closed
     // by hand: Chrome derives the notification id from origin + tag, so a late close() could dismiss the new toast.
     const n=new window.Notification(title||"Sheansuke Agents",{body:body.slice(0,240),tag,renotify:true} as NotificationOptions) as Notification|undefined;
     if(n){
-      n.onshow=()=>console.debug("[notify] shown",tag);
-      n.onerror=()=>console.warn("[notify] the browser or the OS refused to show",tag,"permission:",window.Notification.permission);
+      n.onshow=()=>{console.debug("[notify] shown",tag);record(event,"shown")};
+      n.onerror=()=>{console.warn("[notify] the browser or the OS refused to show",tag,"permission:",window.Notification.permission);record(event,"error","the browser or the system refused it")};
       if("onclick" in n)n.onclick=()=>{try{window.focus();n.close?.()}catch{/* already gone */}};
     }
+    record(event,"sent");
     return true;
-  }catch(error){console.warn("[notify] could not create the notification",error);return false}
+  }catch(error){console.warn("[notify] could not create the notification",error);record(event,"error",error instanceof Error?error.message:String(error));return false}
+}
+
+/** The settings' test: asks the permission first when it was never decided (call it from a click), then shows a notification
+ * with a tag of its own (so nothing replaces it) and waits briefly to learn whether the browser really showed it.
+ * "unconfirmed": created without error but no "show" event: the system may be muting it (Focus assist / Do not disturb). */
+export async function sendTestNotification(title:string,body:string):Promise<"shown"|"unconfirmed"|"error"|"denied"|"unsupported">{
+  if(notificationSupport()==="unsupported")return "unsupported";
+  if(notificationSupport()==="default"&&await requestNotificationPermission()!=="granted")return notificationSupport()==="denied"?"denied":"unsupported";
+  if(notificationSupport()!=="granted")return "denied";
+  return new Promise(resolve=>{
+    let done=false;const finish=(result:"shown"|"unconfirmed"|"error")=>{if(!done){done=true;resolve(result)}};
+    try{
+      const n=new window.Notification(title,{body,tag:`test-${Date.now()}`} as NotificationOptions);
+      n.onshow=()=>{record("reply","shown","test");finish("shown")};
+      n.onerror=()=>{record("reply","error","test");finish("error")};
+      window.setTimeout(()=>finish("unconfirmed"),3000);
+    }catch(error){record("reply","error",error instanceof Error?error.message:String(error));finish("error")}
+  });
 }
 
 /** One line of plain text from chat Markdown, for a notification body. */

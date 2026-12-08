@@ -10,7 +10,9 @@ export type FlowBrief={id:string;status:"running"|"failed"|"interrupted"|"done"|
   stages?:number;working?:FlowBriefStep[];current:FlowBriefStep|null;failed:FlowBriefStep|null;delivery:{position:number;agentName:string;excerpt:string;cut:boolean}|null};
 export type SummaryApproval={id:string;agentId:string;agentName:string;op:string;path:string;flowId?:string|null};
 /** planDraft: the coordinator left a plan that waits for the user's decision. */
-export type DepartmentSummary={departmentId:string;flow:FlowBrief|null;approvals:SummaryApproval[];planDraft?:boolean};
+export type DepartmentSummary={departmentId:string;flow:FlowBrief|null;approvals:SummaryApproval[];planDraft?:boolean;
+  /** The coordinator's planning turns: how many finished since the engine started and the last error (null/absent: none yet). */
+  planning?:{agentName:string|null;busy:boolean;turns:number;error:string|null}|null};
 
 /** What a department reports, most urgent first: someone waits for an approval, a plan waits for the user's decision, its
  * flow stopped on a failure, it is working, or it finished and the user has not opened it since. A flow the user
