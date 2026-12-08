@@ -1,0 +1,203 @@
+<a id="top"></a>
+
+<div align="center">
+
+<img width="128" alt="Icono de Sheansuke Agents" src="assets/brand/app-icon-1024.png" />
+
+<h1>Sheansuke Agents</h1>
+
+<p><strong>Una oficina en pixel art donde tus propias suscripciones de Claude, Codex y Antigravity trabajan como un equipo.</strong></p>
+
+<p>
+<img src="https://img.shields.io/badge/estado-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Estado: MVP">
+<img src="https://img.shields.io/badge/Windows-verificado-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="Windows: verificado">
+<img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-sin%20verificar-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="macOS y Linux: sin verificar">
+<img src="https://img.shields.io/badge/Rust%20%C2%B7%20Tauri%20%C2%B7%20React-4C6FB8?style=for-the-badge&labelColor=1B2A2E" alt="Rust, Tauri, React">
+<a href="LICENSE"><img src="https://img.shields.io/badge/Apache--2.0-D3C0F5?style=for-the-badge&labelColor=1B2A2E" alt="Licencia: Apache 2.0"></a>
+</p>
+
+<p>
+<a href="README.md"><strong>English</strong></a> &bull;
+<a href="#instalar"><strong>Instalar</strong></a> &bull;
+<a href="#funciones"><strong>Funciones</strong></a> &bull;
+<a href="docs/FAQ.es.md"><strong>Preguntas frecuentes</strong></a> &bull;
+<a href="docs/TERMS.es.md"><strong>Términos</strong></a> &bull;
+<a href="#informar-de-un-error"><strong>Informar de un error</strong></a>
+</p>
+
+<br/>
+
+<p>
+Un agente de IA en una ventana de chat es fácil. Un equipo de ellos, cada uno con su rol, trabajando sobre tus
+carpetas reales, pasándose el trabajo y pidiéndote permiso antes de tocar algo importante, no lo es.
+<strong>Sheansuke Agents es la oficina para ese equipo</strong>, y funciona con las suscripciones que ya pagas.
+</p>
+
+</div>
+
+> **MVP en desarrollo activo.** Las cosas cambian y no todo está verificado fuera del equipo del autor.
+> Windows es la única plataforma probada. El instalador de Windows **no está firmado**, así que Windows SmartScreen
+> avisará (ver [Instalar](#instalar)). **Haz copias de seguridad de las carpetas que das a los agentes.**
+
+---
+
+## Tus propias suscripciones
+
+Sheansuke Agents no tiene modelos propios ni vende acceso a IA. Maneja en tu computadora los programas oficiales de
+**Claude Code**, **Codex** y **Antigravity**, con sesión iniciada con **tus propias cuentas**, así que tus agentes usan
+los planes que ya pagas. Cada usuario es responsable de sus cuentas, de los límites de su plan y de cumplir los
+términos de cada proveedor; los proveedores pueden limitar, cambiar o prohibir el uso automatizado o de terceros de sus
+productos, y el proyecto no puede prometer que no lo harán. La app nunca pide claves de API y quita las variables de
+API de los programas que lanza. Ver las [preguntas frecuentes](docs/FAQ.es.md) y los
+[términos de uso](docs/TERMS.es.md) (en inglés: [FAQ](docs/FAQ.md), [Terms](docs/TERMS.md)).
+
+## Funciones
+
+### Departamentos como espacios de trabajo
+
+Un **departamento** es un espacio de trabajo con su propia carpeta (`resources/`, `outputs/`, skills), sus agentes, chats
+e historial. Asigna a un departamento carpetas extra de tus proyectos reales: los agentes trabajan ahí sin copiar nada.
+Los agentes que aún no has ubicado esperan en el lobby y se pueden mover o duplicar entre departamentos.
+
+### Agentes con roles
+
+Cada agente tiene un proveedor (Claude, Codex o Antigravity), un nombre, un modelo predeterminado e **instrucciones** que
+definen su rol (puedes soltar un archivo `.md` en el cuadro de instrucciones). Dales **skills** (por agente o compartidas
+por el departamento; importación de `.zip` arrastrando) y conecta **servidores MCP** que configures tú.
+
+### Chat con referencias `#` y adjuntos
+
+Habla con un agente en un chat privado, o dirígete a ellos con `@nombre` en el chat general. Escribe `#` para señalar un
+archivo o carpeta del departamento. Adjunta archivos con el botón **+** o arrastrándolos al chat:
+
+- las imágenes (PNG, JPEG, GIF, WebP) llegan al agente como imágenes reales; las grandes se reducen automáticamente para el modelo y el original no se toca;
+- los PDF, Word, PowerPoint, Excel y OpenDocument se leen en local y el texto llega al agente;
+- todo lo demás, vídeos incluidos, viaja como ruta con una nota de que el agente no puede abrirlo. No hay límite de tamaño; los archivos grandes se copian por partes con una barra de progreso.
+
+### Flujos, etapas en paralelo y coordinador
+
+Pon agentes en un orden para ejecutar un **flujo**: cada paso entrega su resultado al siguiente, y los agentes pueden
+pedir tu aprobación en medio. Las etapas pueden correr **en paralelo**. Un departamento puede tener un **coordinador** que
+lee tu petición, propone un plan (etapas y tareas) y, cuando lo editas y apruebas, lo convierte en un flujo.
+
+### Tú mantienes el control
+
+- **Aprobaciones de archivos:** los agentes usan libremente las carpetas del departamento; lo que esté fuera, los archivos sensibles (claves, `.env`), los enlaces y los comandos de shell (Antigravity) esperan tu aprobación en una tarjeta. Lo borrado va a una papelera de la que puedes restaurar, y se guarda la versión anterior de un archivo reemplazado.
+- **Explorador de archivos** lateral, un **terminal y panel de salida** inferior, y la escena de oficina en pixel art que muestra quién trabaja.
+- **Notificaciones** (apagadas por defecto) cuando una respuesta, el resultado de un flujo o una aprobación te necesita, con un diagnóstico en Ajustes.
+- Interfaz en inglés y español.
+
+*Aún no está construido:* deshacer de un clic un turno o flujo completo (planeado), integración con git, un terminal para agentes.
+
+## Instalar
+
+### Requisito previo: los programas de los proveedores
+
+Necesitas al menos uno de estos instalado **y con sesión iniciada** (sigue las instrucciones de cada proveedor para
+instalarlos). Compruébalos en una terminal:
+
+| Proveedor | Comprobar | Iniciar sesión |
+| --- | --- | --- |
+| Claude Code | `claude --version` | ejecuta `claude` una vez e inicia sesión |
+| Codex | `codex --version` | `codex login` |
+| Antigravity | `agy --version` | ejecuta `agy` e inicia sesión, o pulsa **Iniciar sesión** en Ajustes › Proveedores › Antigravity |
+
+La app los necesita en el `PATH`; si no encuentra uno, indica su ruta completa en Ajustes › Proveedores.
+
+### App de escritorio para Windows
+
+1. Cuando haya una versión publicada, descarga `Sheansuke Agents_<versión>_x64-setup.exe` desde la página de **Releases** de
+   este repositorio. Mientras tanto, compílala tú (abajo).
+2. Ejecútalo. El instalador **no está firmado**: SmartScreen muestra «Windows protegió su PC». Elige **Más información ›
+   Ejecutar de todas formas** solo si obtuviste el instalador del autor o lo compilaste tú.
+3. Windows necesita el **WebView2 Runtime** (incluido en Windows 11).
+
+### Modo web local
+
+Necesita Node.js, pnpm o npm, y Rust (estable, edición 2024). Desde la raíz del proyecto:
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+cargo run
+```
+
+El programa abre tu navegador en `http://127.0.0.1:4380/?token=…`. El código cambia en cada inicio: usa el enlace que abre o
+imprime (con `SHEANSUKE_NO_BROWSER=1` no abre el navegador). Solo ese enlace funciona; otros programas de tu computadora no
+pueden usar la API. El servidor escucha solo en `127.0.0.1`.
+
+### Compilar el instalador tú mismo
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+pnpm build:windows        # instalador NSIS en src-tauri/target/release/bundle/nsis/
+pnpm build:web            # servidor y archivos web en dist-web/<plataforma>-<arquitectura>/ (se inicia con iniciar.bat / iniciar.sh)
+```
+
+`pnpm build:mac` y `pnpm build:linux` existen pero **no se han verificado**; cada comando debe ejecutarse en su propia
+plataforma. Para desarrollar el escritorio usa `npm run desktop:dev`.
+
+## Primeros pasos
+
+1. Abre **Ajustes › Proveedores** y activa los proveedores que uses. Comprueba que se detecte su sesión.
+2. Crea un **departamento** y añade agentes: elige un proveedor, un nombre y, si quieres, un modelo e instrucciones.
+3. Saluda: escribe `@nombre hola` en el chat general, o abre un chat privado con un agente. Empieza en modo **simulado** para
+   probar sin gastar cupo y luego pasa al modo **real**.
+4. Prueba `#` para referenciar un archivo, o adjunta uno con **+**.
+5. Añade un **coordinador**, describe una tarea, revisa el plan que propone y apruébalo para iniciar un flujo. Aprueba o
+   rechaza las tarjetas que aparecen cuando los agentes quieren salir de las carpetas del departamento.
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+  UI["Interfaz React<br/>(ventana de escritorio o navegador)"] -- "IPC o HTTP local" --> Engine["Motor en Rust<br/>ejecuciones, aprobaciones, archivos, flujos"]
+  Engine -- "stdin/stdout" --> Claude["claude"]
+  Engine -- "app-server / exec" --> Codex["codex"]
+  Engine -- "agy acp" --> Agy["agy"]
+  Claude & Codex & Agy -- "MCP (local, token por turno)" --> Gate["Herramientas de archivos y flujos<br/>+ aprobaciones + registro"]
+  Gate --> Folders[("Carpetas del departamento")]
+```
+
+El motor en Rust es la única fuente de verdad de las ejecuciones, aprobaciones y archivos; la app de escritorio y el modo
+web local usan el mismo motor. Los agentes llegan a los archivos solo por las herramientas del motor, que hacen cumplir
+las carpetas del departamento, piden aprobación cuando hace falta, guardan una papelera y registran cada cambio. Tus datos
+viven en `%USERPROFILE%\.sheansukeagents` (ver las [preguntas frecuentes](docs/FAQ.es.md)).
+
+## Proveedores compatibles
+
+| Proveedor | Estado |
+| --- | --- |
+| Claude Code | Funciona; chat, flujos y coordinador verificados por el autor. La entrada de imágenes se corrigió tras una prueba fallida y no se ha vuelto a verificar |
+| Codex | Funciona; chat, flujos y coordinador verificados por el autor. Los adjuntos de imágenes y documentos están construidos pero menos probados |
+| Antigravity (`agy`) | Funciona con el Agent Client Protocol: chat, flujos e imágenes verificados; las tarjetas de permisos, Detener y el inicio de sesión de la app necesitan más pruebas |
+| Cursor, Grok, OpenCode | Aún no disponibles |
+
+## Informar de un error
+
+Usa el botón redondo del insecto en la app, o **Ajustes › General › Ayuda**. Copia un bloque de diagnóstico (versión,
+sistema, versiones de los programas, últimos errores; sin chats, claves, nombre de usuario ni carpetas) y abre el
+[formulario público](https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6) en tu navegador; pega el bloque en la
+Descripción. Al proyecto solo llega lo que envías.
+
+## Documentación
+
+- [Preguntas frecuentes](docs/FAQ.es.md) · [FAQ](docs/FAQ.md)
+- [Términos de uso](docs/TERMS.es.md) · [Terms of Use](docs/TERMS.md) (borradores pendientes de revisión legal)
+- [NOTICE](NOTICE) · [Avisos de terceros](THIRD-PARTY-NOTICES.md)
+
+## Contribuir
+
+Las contribuciones son bienvenidas. Abre un issue (o envía un informe de error) antes de un cambio grande y mantén los pull
+requests pequeños. Al contribuir aceptas que tu contribución se licencia bajo la Licencia Apache 2.0 (sección 5 de la Licencia).
+
+## Licencia
+
+Sheansuke Agents es de código abierto bajo la [Licencia Apache 2.0](LICENSE). Copyright 2026 Jean Suero (Sheansuke).
+Si lo redistribuyes, o una obra basada en él, conserva la licencia y el archivo [NOTICE](NOTICE) con el crédito del autor.
+El nombre «Sheansuke» y el logotipo no están licenciados para respaldar otras versiones. Los componentes de terceros y sus
+licencias están en [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Ver también los [términos de uso](docs/TERMS.es.md) y las
+[preguntas frecuentes](docs/FAQ.es.md) (en inglés: [Terms](docs/TERMS.md), [FAQ](docs/FAQ.md)); ambos son borradores
+pendientes de revisión legal.
+
+<p align="right"><a href="#top">Volver arriba</a></p>

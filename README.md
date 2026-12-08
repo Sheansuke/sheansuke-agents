@@ -1,128 +1,120 @@
-# Sheansuke Agents · MVP 0
+<a id="top"></a>
 
-Orquestador local de demostración: Rust/Axum/Tokio, React/TypeScript/Vite.
-No necesita Notion ni Roblox Studio. No modifica la escena ni otras carpetas.
-Datos y entregables locales en .sheansuke/runs (ignorados en Git).
-No se reintentan llamadas a agentes automáticamente. Si se cierra el motor
-durante una ejecución, esta aparecerá como interrumpida; las propuestas listas
-se pueden aprobar tras volver a abrirlo. La demo guarda estado en JSON.
+<div align="center">
 
-> Estado: MVP en desarrollo activo. Las funciones descritas aquí pueden cambiar
-> y no todas están verificadas fuera del equipo de desarrollo.
+<img width="128" alt="Sheansuke Agents app icon" src="assets/brand/app-icon-1024.png" />
 
-## Compilar distribuciones
+<h1>Sheansuke Agents</h1>
 
-Instala Node.js, pnpm, Rust y los requisitos de Tauri para la plataforma.
-Ejecuta `pnpm install --frozen-lockfile` desde la raíz y después:
+<p><strong>A pixel-art office where your own Claude, Codex and Antigravity subscriptions work as a team.</strong></p>
 
-| Comando | Resultado |
-| --- | --- |
-| `pnpm run build:mac` | Aplicación de escritorio en `.dmg` (macOS). |
-| `pnpm run build:linux` | Paquete de escritorio `.deb` (Linux). |
-| `pnpm run build:windows` | Instalador de escritorio NSIS `.exe` (Windows). |
-| `pnpm run build:web` | Servidor y archivos web en `dist-web/<plataforma>-<arquitectura>/`. |
+<p>
+<img src="https://img.shields.io/badge/status-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Status: MVP">
+<img src="https://img.shields.io/badge/Windows-verified-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="Windows: verified">
+<img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux-unverified-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="macOS and Linux: unverified">
+<img src="https://img.shields.io/badge/Rust%20%C2%B7%20Tauri%20%C2%B7%20React-4C6FB8?style=for-the-badge&labelColor=1B2A2E" alt="Rust, Tauri, React">
+<a href="LICENSE"><img src="https://img.shields.io/badge/Apache--2.0-D3C0F5?style=for-the-badge&labelColor=1B2A2E" alt="License: Apache 2.0"></a>
+</p>
 
-Cada comando se ejecuta en el sistema de destino; no configura compilación
-cruzada. El resultado depende de la arquitectura del equipo y de las herramientas
-nativas instaladas. Los instaladores de escritorio quedan en
-`src-tauri/target/release/bundle/`. La firma y notarización no están configuradas.
+<p>
+<a href="README.es.md"><strong>Español</strong></a> &bull;
+<a href="#install"><strong>Install</strong></a> &bull;
+<a href="#features"><strong>Features</strong></a> &bull;
+<a href="docs/FAQ.md"><strong>FAQ</strong></a> &bull;
+<a href="docs/TERMS.md"><strong>Terms</strong></a> &bull;
+<a href="#report-a-bug"><strong>Report a bug</strong></a>
+</p>
 
-Para distribuir la versión web, comprime la carpeta generada completa. En el
-equipo de destino, descomprímela en una ubicación donde se pueda escribir y
-ejecuta `iniciar.sh` (macOS/Linux) o `iniciar.bat` (Windows); el navegador
-se abre solo con un enlace que lleva un código nuevo en cada inicio. La carpeta contiene datos de ejecución locales.
-El modo real requiere los clientes oficiales instalados y autenticados.
-La compatibilidad de los paquetes debe verificarse en cada sistema de destino.
+<br/>
 
-## Requisitos
+<p>
+One AI agent in one chat window is easy. A team of them, each with its own role, working on your real
+folders, handing work to each other, and asking you before they touch anything important, is not.
+<strong>Sheansuke Agents is the office for that team</strong>, and it runs on the subscriptions you already pay for.
+</p>
 
-- Windows 10/11 con WebView2 Runtime (para la app de escritorio).
-- Rust estable con Cargo (edición 2024).
-- Node.js y npm.
-- Opcional, para el modo real: los clientes oficiales de Codex y Claude Code
-  autenticados y disponibles en el PATH.
+</div>
 
-Compilación rápida (web local): `npm ci`, `npm run build` y `cargo run`
-(detalles abajo en «Web local para desarrollo»).
+> **MVP in active development.** Things change and not everything has been verified outside the author's machine.
+> Windows is the only platform that has been tested. The Windows installer is **not code-signed**, so Windows
+> SmartScreen will warn you (see [Install](#install)). **Keep backups of the folders you give to agents.**
 
-## Aplicación de escritorio (Windows)
+---
 
-Abre `src-tauri/target/release/sheansuke-agents-desktop.exe` con doble clic,
-conservando la carpeta `demo` que está junto al ejecutable. También se puede
-generar un instalador con `npm run desktop:build`; el instalador queda en
-`src-tauri/target/release/bundle/nsis/`. Se necesita WebView2 Runtime.
-La ventana incorpora el motor mediante IPC y no inicia el servidor HTTP.
+## Your own subscriptions
 
-La app guarda su brief de trabajo, MCP de demostración y ejecuciones en
-`%LOCALAPPDATA%/com.sheansuke.agents/`. La primera vez copia los archivos de
-`demo`; no sobrescribe el brief existente. El historial de escritorio es
-independiente del historial web en `.sheansuke/runs`. El plan se crea en
-`%LOCALAPPDATA%/com.sheansuke.agents/.sheansuke/runs/<id>/artifacts/plan.md`
-únicamente tras aprobar. El departamento es opcional y la lista mantiene los controles.
-Evita abrir más de una instancia: el motor de escritorio bloquea la segunda.
+Sheansuke Agents has no models of its own and sells no AI access. It drives the official **Claude Code**, **Codex** and
+**Antigravity** programs on your computer, signed in with **your own accounts**, so your agents run on the plans you
+already pay for. Each user is responsible for their own accounts, plan limits and for following each provider's terms;
+providers may limit, change or forbid automated or third-party use of their products, and the project cannot promise
+they will not. The app never asks for API keys and removes API-key variables from the programs it starts. See the
+[FAQ](docs/FAQ.md) and the [Terms of Use](docs/TERMS.md) (Spanish: [preguntas frecuentes](docs/FAQ.es.md),
+[términos](docs/TERMS.es.md)).
 
-Para desarrollar escritorio, instala las dependencias con `npm install` y ejecuta
-`npm run desktop:dev`. Tauri inicia Vite en `127.0.0.1:5173` automáticamente;
-los cambios de React y CSS se actualizan en la ventana sin reconstruir `dist`.
-Si el puerto está ocupado, libera el 5173 antes de iniciar. Para cambios en Rust,
-reinicia el comando si Tauri no detecta el archivo compartido. La compilación de
-producción sigue disponible con `npm run desktop:build`.
-El modo real necesita los clientes oficiales autenticados y disponibles en el
-PATH de Windows; consume cupo y no usa claves de API como alternativa.
+## Features
 
-## Language / Idioma
+### Departments as workspaces
 
-Open **Settings** in the app header to switch between English and Spanish. The
-selection is stored locally and applies to interface labels and simulated replies.
-In live direct chat, agents are instructed to answer in the language of the
-user’s latest message unless asked otherwise. The existing brief workflow still
-uses the interface language. Existing messages and saved plans are not translated.
-Desktop and the local web app store preferences separately.
+A **department** is a workspace with its own folder (`resources/`, `outputs/`, skills), its own agents, chats and
+history. Assign extra folders of your real projects to a department: agents work there without copying anything.
+Agents you have not placed yet wait in the lobby, and can be moved or duplicated between departments.
 
-Abre **Configuración** en la cabecera para cambiar entre inglés y español. La
-preferencia se guarda localmente y se aplica a la interfaz y las respuestas
-simuladas. En el chat real, se indica a los agentes que respondan en el idioma
-del último mensaje del usuario, salvo que se les pida otro. El flujo existente
-del brief sigue usando el idioma de la interfaz. Los mensajes y planes guardados
-no se traducen; escritorio y web guardan sus preferencias por separado.
+### Agents with roles
 
-## Departamento y chat
+Each agent has a provider (Claude, Codex or Antigravity), a name, a default model and **instructions** that define its
+role (you can drop a `.md` file into the instructions box). Give agents **skills** (per agent or shared by the
+department; `.zip` import by drag and drop) and connect **MCP servers** you configure yourself.
 
-El departamento muestra los agentes seleccionados para las próximas ejecuciones.
-Abre las opciones de un agente con clic derecho o el botón de su nombre para
-escribirle o removerlo; puedes agregarlo de nuevo. Removerlo no modifica una
-ejecución anterior. Con ambos agentes se mantiene el orden Codex → Claude;
-con uno solo, su resultado queda pendiente de aprobación antes de crear el plan.
-El orden libre y la configuración de instrucciones y skills aún no existen.
-En el menú de cada agente puedes elegir su modelo predeterminado o mantener el
-del cliente. Los modelos se consultan en los clientes locales; son catálogos,
-no una garantía de acceso del plan. Se pueden actualizar desde el menú. El
-modelo seleccionado se registra en las nuevas ejecuciones y se aplica mediante
-la opción `--model` del cliente, sin cambiar la configuración oficial.
+### Chat with `#` references and attachments
 
-Para usar otro modelo solo en un mensaje, escribe o selecciona `@codex` o
-`@claude` y escoge un modelo en la lista que aparece después del espacio. Si
-continúas escribiendo sin elegir uno se usa el modelo predeterminado del agente.
-La selección temporal solo afecta a ese mensaje. Tras elegir un modelo,
-puedes elegir un nivel de razonamiento para ese mensaje entre los anunciados
-por el cliente. Si no eliges uno, se usa el predeterminado. Antes de una
-consulta real se vuelve a comprobar que el modelo admita el nivel elegido. Si un modelo no está disponible,
-el cliente devuelve un error y la app no lo sustituye automáticamente.
+Talk to one agent in a private chat, or address agents with `@name` in the general chat. Write `#` to point at a file or
+folder of the department. Attach files with the **+** button or by dragging them onto the chat:
 
-En el chat escribe `@codex` o `@claude` y un mensaje. La mención se completa
-con los agentes presentes en el departamento. El modo simulado responde con un
-mensaje de prueba sin llamar a los clientes. El modo real usa las sesiones
-oficiales y puede consumir cupo; no usa claves API como alternativa. El chat
-es de texto y no concede herramientas para modificar archivos. Su historial es
-independiente por agente y modo, limitado y solo vive en la sesión de la ventana.
-Una respuesta fallida no se reintenta automáticamente. Las conversaciones no
-se comparten con el flujo del brief ni lo aprueban automáticamente.
+- images (PNG, JPEG, GIF, WebP) go to the agent as real images; big ones are shrunk automatically for the model and the original is untouched;
+- PDF, Word, PowerPoint, Excel and OpenDocument files are read locally and the text goes to the agent;
+- everything else, videos included, travels as a path with a note that the agent cannot open it. There is no size limit; large files are copied in chunks with a progress bar.
 
-## Web local para desarrollo
+### Flows, parallel stages and the coordinator
 
+Put agents in an order to run a **flow**: each step hands its result to the next, and agents can ask for your approval
+in the middle. Stages can run **in parallel**. A department can have a **coordinator** that reads your request, proposes
+a plan (stages and tasks) and, once you edit and approve it, turns it into a flow.
 
+### You stay in control
 
-Desde la raíz del proyecto:
+- **File approvals:** agents can freely use the department's folders; anything outside them, sensitive files (keys, `.env`), links, and shell commands (Antigravity) wait for your approval on a card. Deleted files go to a trash you can restore from, and the previous version of a replaced file is kept.
+- **File explorer** sidebar, a bottom **terminal and Output panel**, and the pixel-art office scene that shows who is working.
+- **Notifications** (off by default) when a reply, a flow result or an approval needs you, with a diagnostic in Settings.
+- English and Spanish interface.
+
+*Not built yet:* one-click undo of a whole turn or flow (planned), git integration, an agent terminal.
+
+## Install
+
+### Prerequisites: the provider programs
+
+You need at least one of these installed **and signed in** (follow each provider's own instructions to install them).
+Check them in a terminal:
+
+| Provider | Check | Sign in |
+| --- | --- | --- |
+| Claude Code | `claude --version` | run `claude` once and sign in |
+| Codex | `codex --version` | `codex login` |
+| Antigravity | `agy --version` | run `agy` and sign in, or press **Sign in** under Settings › Providers › Antigravity |
+
+The app needs them on your `PATH`; if it cannot find one, set its full path under Settings › Providers.
+
+### Windows desktop app
+
+1. When a release is published, download `Sheansuke Agents_<version>_x64-setup.exe` from this repository's **Releases** page.
+   Until then, build it yourself (below).
+2. Run it. The installer is **not signed**: SmartScreen shows "Windows protected your PC". Choose **More info › Run anyway**
+   only if you got the installer from the author or built it yourself.
+3. Windows needs the **WebView2 Runtime** (included in Windows 11).
+
+### Local web mode
+
+Needs Node.js, pnpm or npm, and Rust (stable, edition 2024). From the project root:
 
 ```powershell
 npm ci --ignore-scripts --no-audit --no-fund
@@ -130,45 +122,74 @@ npm run build
 cargo run
 ```
 
-Se abre solo en el navegador con un enlace que lleva un código nuevo en cada inicio (`http://127.0.0.1:4380/?token=…`); si no se abre, copia ese enlace de la ventana de comandos. Una pestaña de una ejecución anterior avisa de que hay que usar el enlace nuevo. Con `SHEANSUKE_NO_BROWSER=1` no se abre el navegador. Primero prueba el modo simulado. El modo real
-usa los clientes locales ya autenticados de Codex, Claude Code y Antigravity (tus propias
-suscripciones); cuenta contra los cupos de sus planes. La app no pide ni guarda claves de API
-y elimina las variables de API de los procesos hijos. Una excepción que conviene conocer: en el modo
-compartido de Codex la app copia tu `auth.json` de Codex a su propia carpeta de Codex y devuelve a
-la tuya el inicio de sesión renovado (el modo de «sesión propia» no copia nada). La demo usa el modelo predeterminado de cada
-cliente; todavía no incluye un selector ni certifica modelos específicos.
-El MCP local solo describe la carpeta sintética. No usa MCP productivos.
-El flujo produce texto; solo el motor escribe el archivo tras la aprobación.
-No apunta a proyectos, documentos o servicios reales. No expongas el puerto
-fuera de tu máquina. Para detenerlo, Ctrl+C.
+The program opens your browser at `http://127.0.0.1:4380/?token=…`. The code changes on every start: use the link it
+opens or prints (set `SHEANSUKE_NO_BROWSER=1` to stop it opening the browser). Only that link works; other programs on
+your computer cannot use the API. The server listens on `127.0.0.1` only.
 
-## Prueba de aceptación
+### Build the installer yourself
 
-1. Inicia una ejecución. El brief leído es demo/brief.md.
-2. Revisa el análisis y la propuesta. Todavía no existe artifacts/plan.md.
-3. Recarga la página, vuelve a abrir la ejecución y aprueba.
-4. Comprueba que aparece artifacts/plan.md dentro de la ejecución.
-5. Repite en modo real para probar el traspaso Codex → Claude y el MCP local.
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+pnpm build:windows        # NSIS installer in src-tauri/target/release/bundle/nsis/
+pnpm build:web            # server + web files in dist-web/<platform>-<arch>/ (start with iniciar.bat / iniciar.sh)
+```
 
-Fuera de alcance: múltiples proyectos, Notion, Roblox Studio, API de edición
-libre, sincronización entre equipos y memoria autónoma.
+`pnpm build:mac` and `pnpm build:linux` exist but have **not been verified**; each command must run on its own platform.
+For desktop development use `npm run desktop:dev`.
 
+## First steps
 
-## Your own subscriptions / Tus propias suscripciones
+1. Open **Settings › Providers** and switch on the providers you use. Check that their session is detected.
+2. Create a **department** and add agents: pick a provider, a name and, optionally, a model and instructions.
+3. Say hello: write `@name hello` in the general chat, or open a private chat with an agent. Start in **simulated** mode to
+   try things without using your quota, then switch to **live**.
+4. Try `#` to reference a file, or attach one with **+**.
+5. Add a **coordinator**, describe a task, review the plan it proposes and approve it to start a flow. Approve or reject the
+   cards that appear when agents want to leave the department's folders.
 
-**English.** Sheansuke Agents has no models of its own and sells no AI access. It drives the official
-Claude Code, Codex and Antigravity programs on your computer, signed in with **your own accounts**, so your
-agents run on the plans you already pay for. Each user is responsible for their own accounts, plan limits and
-for following each provider's terms; providers may limit, change or forbid automated or third-party use of
-their products, and the project cannot promise they will not. See the [FAQ](docs/FAQ.md) and the
-[Terms of Use](docs/TERMS.md).
+## How it works
 
-**Español.** Sheansuke Agents no tiene modelos propios ni vende acceso a IA. Maneja en tu computadora los
-programas oficiales de Claude Code, Codex y Antigravity, con sesión iniciada con **tus propias cuentas**, así
-que tus agentes usan los planes que ya pagas. Cada usuario es responsable de sus cuentas, de los límites de su
-plan y de cumplir los términos de cada proveedor; los proveedores pueden limitar, cambiar o prohibir el uso
-automatizado o de terceros de sus productos, y el proyecto no puede prometer que no lo harán. Ver las
-[preguntas frecuentes](docs/FAQ.es.md) y los [términos de uso](docs/TERMS.es.md).
+```mermaid
+flowchart LR
+  UI["React interface<br/>(desktop window or browser)"] -- "IPC or local HTTP" --> Engine["Rust engine<br/>runs, approvals, files, flows"]
+  Engine -- "stdin/stdout" --> Claude["claude"]
+  Engine -- "app-server / exec" --> Codex["codex"]
+  Engine -- "agy acp" --> Agy["agy"]
+  Claude & Codex & Agy -- "MCP (local, per-turn token)" --> Gate["File and flow tools<br/>+ approvals + activity log"]
+  Gate --> Folders[("Department folders")]
+```
+
+The Rust engine is the single source of truth for runs, approvals and files; the desktop app and the local web mode use
+the same engine. Agents reach files only through the engine's tools, which enforce the department's folders, ask for
+approval when needed, keep a trash and log every change. Your data lives in `%USERPROFILE%\.sheansukeagents` (see the
+[FAQ](docs/FAQ.md)).
+
+## Supported providers
+
+| Provider | Status |
+| --- | --- |
+| Claude Code | Working; chat, flows and coordinator verified by the author. Image input was fixed after a failed test and has not been re-verified |
+| Codex | Working; chat, flows and coordinator verified by the author. Image and document attachments are built but less tested |
+| Antigravity (`agy`) | Working through the Agent Client Protocol: chat, flows and images verified; permission cards, Stop and the in-app login need more testing |
+| Cursor, Grok, OpenCode | Not available yet |
+
+## Report a bug
+
+Use the round bug button in the app, or **Settings › General › Help**. It copies a diagnostics block (version, system,
+program versions, latest errors; no chats, keys, user name or folders) and opens the
+[public form](https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6) in your browser; paste the block into the
+Description. Only what you submit reaches the project.
+
+## Documentation
+
+- [FAQ](docs/FAQ.md) · [Preguntas frecuentes](docs/FAQ.es.md)
+- [Terms of Use](docs/TERMS.md) · [Términos de uso](docs/TERMS.es.md) (drafts pending legal review)
+- [NOTICE](NOTICE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+
+## Contributing
+
+Contributions are welcome. Open an issue (or send a bug report) before a big change, and keep pull requests small.
+By contributing you agree that your contribution is licensed under the Apache License 2.0 (section 5 of the License).
 
 ## License
 
@@ -176,4 +197,7 @@ Sheansuke Agents is open source under the [Apache License 2.0](LICENSE). Copyrig
 If you redistribute it or a work based on it, keep the license and the [NOTICE](NOTICE) file with the
 author's credit. The name "Sheansuke" and the logo are not licensed for endorsing other versions.
 Third-party components and their licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-See also the [Terms of Use](docs/TERMS.md) and the [FAQ](docs/FAQ.md) (Spanish: [términos](docs/TERMS.es.md), [preguntas frecuentes](docs/FAQ.es.md)); both are drafts pending legal review.
+See also the [Terms of Use](docs/TERMS.md) and the [FAQ](docs/FAQ.md) (Spanish: [términos](docs/TERMS.es.md),
+[preguntas frecuentes](docs/FAQ.es.md)); both are drafts pending legal review.
+
+<p align="right"><a href="#top">Back to top</a></p>
