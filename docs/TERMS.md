@@ -49,4 +49,11 @@ These terms can change as the project grows. The version in the repository is th
 
 ## 8. Contact
 
-Use the in-app **Report a bug** button, or open an issue in the project repository.
+Author: Jean Suero (Sheansuke). Copyright 2026 Jean Suero (Sheansuke).
+
+- Discord: `sheansuke`
+- GitHub: <https://github.com/sheansuke>
+- X: <https://x.com/Sheansuke>
+- Email: <sheansuke@gmail.com>
+
+You can also use the in-app **Report a bug** button, or open an issue in the project repository.

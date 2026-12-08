@@ -172,7 +172,7 @@ automatizado o de terceros de sus productos, y el proyecto no puede prometer que
 
 ## License
 
-Sheansuke Agents is open source under the [Apache License 2.0](LICENSE). Copyright 2026 Sheansuke.
+Sheansuke Agents is open source under the [Apache License 2.0](LICENSE). Copyright 2026 Jean Suero (Sheansuke).
 If you redistribute it or a work based on it, keep the license and the [NOTICE](NOTICE) file with the
 author's credit. The name "Sheansuke" and the logo are not licensed for endorsing other versions.
 Third-party components and their licenses are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -22,7 +22,7 @@ pub(super) fn legal_link(name: &str) -> Option<String> {
 /// "About and legal" for Settings: version, license line and the links.
 pub(super) fn about() -> Value {
     let links: serde_json::Map<String, Value> = ["license", "terms", "faq", "terms-es", "faq-es"].iter().filter_map(|n| legal_link(n).map(|u| ((*n).to_owned(), json!(u)))).collect();
-    json!({"version": env!("CARGO_PKG_VERSION"), "license": "Apache 2.0", "copyright": "Copyright 2026 Sheansuke", "links": links})
+    json!({"version": env!("CARGO_PKG_VERSION"), "license": "Apache 2.0", "copyright": "Copyright 2026 Jean Suero (Sheansuke)", "links": links})
 }
 /// How many of the latest error entries go into the block, and how long each may be.
 const MAX_ERRORS: usize = 8;

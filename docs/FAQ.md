@@ -53,3 +53,7 @@ Donations are voluntary. They give no support, priority, rights or warranty, and
 ## What license is it under?
 
 Apache License 2.0: you can use, copy, modify and distribute it, also commercially, as long as you keep the license and the [NOTICE](../NOTICE) (with the author's credit). The software comes without warranty. The name and logo are not licensed for endorsing other versions. Third-party components are listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). *Review.*
+
+## How can I contact the author?
+
+Jean Suero (Sheansuke): Discord `sheansuke`, GitHub <https://github.com/sheansuke>, X <https://x.com/Sheansuke>, email <sheansuke@gmail.com>. For bugs, please use **Report a bug** so the report arrives with diagnostics.

@@ -53,3 +53,7 @@ Las donaciones son voluntarias. No dan soporte, prioridad, derechos ni garantía
 ## ¿Con qué licencia se publica?
 
 Licencia Apache 2.0: puedes usarla, copiarla, modificarla y distribuirla, también comercialmente, siempre que conserves la licencia y el [NOTICE](../NOTICE) (con el crédito del autor). El software se entrega sin garantía. El nombre y el logotipo no están licenciados para respaldar otras versiones. Los componentes de terceros están en [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). *Revisar.*
+
+## ¿Cómo contacto al autor?
+
+Jean Suero (Sheansuke): Discord `sheansuke`, GitHub <https://github.com/sheansuke>, X <https://x.com/Sheansuke>, correo <sheansuke@gmail.com>. Para errores, usa **Informar de un error** para que el informe llegue con el diagnóstico.

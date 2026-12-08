@@ -49,4 +49,11 @@ Estos términos pueden cambiar a medida que el proyecto crezca. La versión del 
 
 ## 8. Contacto
 
-Usa el botón **Informar de un error** de la app, o abre un issue en el repositorio del proyecto.
+Autor: Jean Suero (Sheansuke). Copyright 2026 Jean Suero (Sheansuke).
+
+- Discord: `sheansuke`
+- GitHub: <https://github.com/sheansuke>
+- X: <https://x.com/Sheansuke>
+- Correo: <sheansuke@gmail.com>
+
+También puedes usar el botón **Informar de un error** de la app, o abrir un issue en el repositorio del proyecto.
