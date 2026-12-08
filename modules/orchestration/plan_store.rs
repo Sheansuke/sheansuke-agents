@@ -47,6 +47,9 @@ pub(super) struct Task {
     #[serde(default)] pub uses: Vec<String>,
     #[serde(default)] pub skip: bool,
     #[serde(default)] pub skip_reason: Option<String>,
+    /// The coordinator marked this task as one that must create or change files: the flow pauses when the step ends
+    /// without any write (see core.rs, `flow.noFiles`). Plans saved before this field read as false: no pause.
+    #[serde(default)] pub produces_files: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,6 +162,8 @@ pub(super) struct RawTask {
     pub uses: Vec<String>,
     pub skip: bool,
     #[serde(alias = "skipReason")] pub skip_reason: String,
+    /// Required for every task that takes part: true when the task creates or changes files, false when its answer is text.
+    #[serde(alias = "producesFiles")] pub produces_files: Option<bool>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -207,9 +212,10 @@ pub(super) fn validate(p: &Proposal, layout: &Layout) -> Result<Vec<Task>, Strin
         } else if task.is_empty() { return Err(format!("agent \"{}\" has no \"task\" (give it a task or skip it with a reason)", agents[at].name)); }
         if too_long(&task, MAX_TASK_CHARS) { return Err(format!("the task of \"{}\" is longer than {MAX_TASK_CHARS} characters", agents[at].name)); }
         if too_long(&output, MAX_OUTPUT_CHARS) { return Err(format!("\"expected_output\" of \"{}\" is longer than {MAX_OUTPUT_CHARS} characters", agents[at].name)); }
+        if !raw.skip && raw.produces_files.is_none() { return Err(format!("agent \"{}\": set \"produces_files\" explicitly (true when its task creates or changes files, false when its answer is text only)", agents[at].name)); }
         let uses = clean_notes("uses", &raw.uses)?;
         if uses.len() > MAX_USES { return Err(format!("\"uses\" of \"{}\" has more than {MAX_USES} items", agents[at].name)); }
-        tasks[at] = Some(Task { agent_id: agents[at].agent_id.clone(), agent_name: agents[at].name.clone(), task, expected_output: output, uses, skip: raw.skip, skip_reason: raw.skip.then_some(reason) });
+        tasks[at] = Some(Task { agent_id: agents[at].agent_id.clone(), agent_name: agents[at].name.clone(), task, expected_output: output, uses, skip: raw.skip, skip_reason: raw.skip.then_some(reason), produces_files: raw.produces_files.unwrap_or(false) && !raw.skip });
     }
     let missing: Vec<&str> = agents.iter().zip(&tasks).filter(|(_, t)| t.is_none()).map(|(a, _)| a.name.as_str()).collect();
     if !missing.is_empty() { return Err(format!("missing tasks for: {}; every active agent needs a task or a skip with a reason", missing.join(", "))); }
@@ -257,7 +263,7 @@ pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> {
     let request = if clean(&d.proposal.request).is_empty() { d.request.trim().to_owned() } else { clean(&d.proposal.request) };
     if request.len() > super::flow_store::MAX_REQUEST_BYTES { return Err(invalid(format!("\"request\" is longer than {} bytes", super::flow_store::MAX_REQUEST_BYTES))); }
     let tx = db.transaction().map_err(db_err)?;
-    let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general')", params![d.conversation, d.department], |r| r.get(0)).map_err(db_err)?;
+    let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", params![d.conversation, d.department], |r| r.get(0)).map_err(db_err)?;
     if !general { return Err(io::Error::other("flow.invalidConversation")); }
     let layout = layout_in(&tx, d.department)?;
     let tasks = validate(d.proposal, &layout).map_err(invalid)?;
@@ -294,7 +300,7 @@ pub(super) fn edit_in(db: &mut Connection, id: &str, edits: &[TaskEdit]) -> io::
         if task.skip { task.skip_reason = Some(clean(e.skip_reason.as_deref().or(task.skip_reason.as_deref()).unwrap_or(""))); }
     }
     // Validate through the same path as a proposal.
-    let proposal = Proposal { request: plan.request.clone(), goal: plan.goal.clone(), summary: plan.summary.clone(), tasks: plan.tasks.iter().map(|t| RawTask { agent: t.agent_id.clone(), task: t.task.clone(), expected_output: t.expected_output.clone(), uses: t.uses.clone(), skip: t.skip, skip_reason: t.skip_reason.clone().unwrap_or_default() }).collect(), ..Default::default() };
+    let proposal = Proposal { request: plan.request.clone(), goal: plan.goal.clone(), summary: plan.summary.clone(), tasks: plan.tasks.iter().map(|t| RawTask { agent: t.agent_id.clone(), task: t.task.clone(), expected_output: t.expected_output.clone(), uses: t.uses.clone(), skip: t.skip, skip_reason: t.skip_reason.clone().unwrap_or_default(), produces_files: Some(t.produces_files) }).collect(), ..Default::default() };
     let tasks = validate(&proposal, &plan.layout).map_err(invalid)?;
     tx.execute("UPDATE plans SET tasks=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![id, json_text(&tasks)]).map_err(db_err)?;
     let plan = load_in(&tx, id)?;
@@ -318,7 +324,7 @@ pub(super) fn approve_in(db: &Connection, id: &str) -> io::Result<(Plan, super::
     if !same_layout(&layout_in(db, &plan.department_id)?, &plan.layout) { return Err(code("layoutChanged")); }
     let changed = db.execute("UPDATE plans SET status='approved', updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='draft'", [id]).map_err(db_err)?;
     if changed == 0 { return Err(code("notDraft")); }
-    let tasks = plan.tasks.iter().filter(|t| !t.skip).map(|t| (t.agent_id.clone(), json!({"task": t.task, "expectedOutput": t.expected_output, "uses": t.uses}))).collect();
+    let tasks = plan.tasks.iter().filter(|t| !t.skip).map(|t| (t.agent_id.clone(), json!({"task": t.task, "expectedOutput": t.expected_output, "uses": t.uses, "producesFiles": t.produces_files}))).collect();
     let message = if plan.es() { format!("Plan aprobado: {}", plan.goal) } else { format!("Plan approved: {}", plan.goal) };
     Ok((plan.clone(), super::flow_store::PlanStart { plan_id: plan.id, tasks, message }))
 }
@@ -448,7 +454,7 @@ mod tests {
         db
     }
     fn ids(xs: &[&[&str]]) -> Vec<Vec<String>> { xs.iter().map(|s| s.iter().map(|x| x.to_string()).collect()).collect() }
-    fn task(agent: &str, text: &str) -> RawTask { RawTask { agent: agent.into(), task: text.into(), expected_output: "un archivo".into(), ..Default::default() } }
+    fn task(agent: &str, text: &str) -> RawTask { RawTask { agent: agent.into(), task: text.into(), expected_output: "un archivo".into(), produces_files: Some(false), ..Default::default() } }
     fn proposal(tasks: Vec<RawTask>) -> Proposal { Proposal { goal: "Hacer el informe".into(), summary: "Dos pasos".into(), tasks, ..Default::default() } }
     fn draft<'a>(p: &'a Proposal) -> Draft<'a> { Draft { department: "d1", conversation: "g1", request: "haz el informe", mode: "simulated", language: "es", references: &[], proposal: p } }
 
@@ -497,6 +503,8 @@ mod tests {
         assert!(validate(&proposal(vec![task("ana", "x"), task("beto", "y"), task("nadie", "w")]), &layout).unwrap_err().contains("unknown agent \"nadie\"") );
         assert!(validate(&proposal(vec![task("ana", ""), task("beto", "y"), task("caro_ruiz", "w")]), &layout).unwrap_err().contains("has no \"task\""));
         // A skip needs its reason, and somebody has to work.
+        let mut undeclared = task("ana", "x"); undeclared.produces_files = None;
+        assert!(validate(&proposal(vec![undeclared, task("beto", "y"), task("caro_ruiz", "w")]), &layout).unwrap_err().contains("set \"produces_files\" explicitly"), "every working task declares whether it makes files");
         let mut skipped = vec![task("ana", "x"), task("beto", "y"), RawTask { agent: "caro_ruiz".into(), skip: true, ..Default::default() }];
         assert!(validate(&proposal(skipped.clone()), &layout).unwrap_err().contains("skip_reason"));
         skipped[2].skip_reason = "no hace falta".into();
@@ -544,7 +552,7 @@ mod tests {
     fn approval_checks_the_layout_and_starts_a_flow_with_one_task_per_agent() {
         let mut db = database();
         flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"], &["b", "c"]])).unwrap();
-        let mut p = proposal(vec![task("ana", "Investiga"), task("beto", "Escribe"), RawTask { agent: "caro_ruiz".into(), skip: true, skip_reason: "no hace falta".into(), ..Default::default() }]);
+        let mut p = proposal(vec![task("ana", "Investiga"), RawTask { produces_files: Some(true), ..task("beto", "Escribe") }, RawTask { agent: "caro_ruiz".into(), skip: true, skip_reason: "no hace falta".into(), produces_files: Some(true), ..Default::default() }]);
         p.direct = false;
         let plan = propose_in(&mut db, &draft(&p)).unwrap();
         // The layout changed after the plan was made: refused, still a draft.
@@ -559,6 +567,9 @@ mod tests {
         let flow = flow_store::create_in(&mut db, &flow_store::NewFlow { department: "d1", conversation: "g1", mode: "simulated", language: "es", request: &approved.request, references: &[], plan: Some(&start) }).unwrap();
         assert_eq!(flow.steps.iter().map(|s| (s.position, s.stage, s.agent_name.as_str())).collect::<Vec<_>>(), vec![(1, 1, "ana"), (2, 2, "beto")], "stages are renumbered without the skipped agent");
         assert_eq!(flow.steps[1].task.as_ref().unwrap()["task"], "Escribe");
+        // The coordinator's "produces_files" flag travels with each task into the step (a skipped task never carries it; plans without it read as false).
+        assert_eq!((flow.steps[0].task.as_ref().unwrap()["producesFiles"].as_bool(), flow.steps[1].task.as_ref().unwrap()["producesFiles"].as_bool()), (Some(false), Some(true)));
+        assert!(!serde_json::from_str::<Task>(r#"{"agentId":"a","agentName":"ana","task":"t"}"#).unwrap().produces_files);
         assert_eq!(flow.request, "haz el informe", "the original request stays the request");
         assert_eq!(flow.plan.as_ref().unwrap()["goal"], "Hacer el informe");
         let announced: String = db.query_row("SELECT body FROM messages WHERE flow_id=?1 AND role='user'", [&flow.id], |r| r.get(0)).unwrap();

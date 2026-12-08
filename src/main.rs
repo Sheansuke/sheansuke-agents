@@ -39,10 +39,13 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/exec_path.rs"] mod exec_path;
 #[path = "../modules/agents-chat/codex_sessions.rs"] mod codex_sessions;
 #[path = "../modules/agents-chat/backend.rs"] mod agents_chat;
+#[path = "../modules/agents-chat/steering.rs"] mod chat_steering;
+#[path = "../modules/agents-chat/codex_server.rs"] mod codex_server;
 #[path = "../modules/agents-chat/storage.rs"] mod chat_storage;
 #[path = "../modules/agents-chat/references.rs"] mod chat_refs;
 #[path = "../modules/file-explorer/backend.rs"] mod file_explorer;
 #[path = "../modules/agents-chat/deletion.rs"] mod agent_deletion;
+#[path = "../modules/agents-chat/chat_trash.rs"] mod chat_trash;
 #[path = "../modules/agent-skills/catalog.rs"] mod skill_catalog;
 #[path = "../modules/agent-skills/store.rs"] mod skill_store;
 #[path = "../modules/agent-skills/import.rs"] mod skill_import;
@@ -457,6 +460,38 @@ async fn rename_conversation_api(UrlPath(id):UrlPath<String>, headers:HeaderMap,
     ui_write(&headers)?;
     chat_storage::rename_conversation(&id,&body.title).map(Json).map_err(|e|{let code=e.to_string();failure(if code=="conversation.notFound"{StatusCode::NOT_FOUND}else{StatusCode::BAD_REQUEST},if code.starts_with("conversation."){code}else{"conversation.renameFailed".into()})})
 }
+// Chat trash: deleting a chat moves it to the trash (chat_trash.rs); errors carry a "chatDelete.*" code.
+fn chat_trash_failure(e:io::Error) -> Failure {
+    let message = e.to_string();
+    let status = match message.as_str() {
+        "chatDelete.turn" | "chatDelete.planning" | "chatDelete.flow" | "chatDelete.approvals" | "chatDelete.agentGone" => StatusCode::CONFLICT,
+        "chatDelete.notFound" => StatusCode::NOT_FOUND,
+        _ => return disk(),
+    };
+    failure(status, message)
+}
+/// Same operations for the desktop command chat_trash(action, id) (unused by the web server).
+#[allow(dead_code)]
+fn chat_trash_action(action:&str, id:&str) -> Result<Value, String> {
+    let value = match action {
+        "delete" => serde_json::to_value(chat_trash::delete(id).map_err(|e| e.to_string())?),
+        "list" => serde_json::to_value(chat_trash::list().map_err(|e| e.to_string())?),
+        "restore" => serde_json::to_value(chat_trash::restore(id).map_err(|e| e.to_string())?),
+        _ => return Err("chatDelete.invalidAction".into()),
+    };
+    value.map_err(|e| e.to_string())
+}
+async fn delete_conversation_api(UrlPath(id):UrlPath<String>, headers:HeaderMap) -> Api<Json<chat_trash::Deleted>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || chat_trash::delete(&id)).await.map_err(|_| disk())?.map(Json).map_err(chat_trash_failure)
+}
+async fn deleted_chats_api() -> Api<Json<chat_trash::DeletedChats>> {
+    tokio::task::spawn_blocking(chat_trash::list).await.map_err(|_| disk())?.map(Json).map_err(chat_trash_failure)
+}
+async fn restore_deleted_chat_api(UrlPath(id):UrlPath<String>, headers:HeaderMap) -> Api<Json<chat_trash::Restored>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || chat_trash::restore(&id)).await.map_err(|_| disk())?.map(Json).map_err(chat_trash_failure)
+}
 async fn history_api() -> Api<Json<Vec<chat_storage::StoredMessage>>> {
     chat_storage::messages().map(Json).map_err(|_| disk())
 }
@@ -556,6 +591,16 @@ async fn flow_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, J
     if action == "state" || action == "summary" { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
     flow_action(&action, body).await.map(Json)
 }
+/// Sends a message to the private-chat turn that is running (see chat_steering): steered into it, or told to queue.
+async fn chat_steer_api(headers: HeaderMap, Json(body): Json<chat_steering::SteerRequest>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    Ok(Json(json!(chat_steering::steer_chat(body).await?)))
+}
+/// Stops the private-chat turn that is running.
+async fn chat_stop_api(headers: HeaderMap, Json(body): Json<chat_steering::StopRequest>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    Ok(Json(json!({"stopped": chat_steering::stop(&body.conversation, &body.agent)})))
+}
 async fn chat_api(State(app): State<Shared>, headers: HeaderMap, Json(body): Json<ChatRequest>) -> Api<Json<Value>> {
     ui_write(&headers)?;
     Ok(Json(json!({"reply": direct_chat(&app, body).await?})))
@@ -581,6 +626,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = Router::new()
         .route("/api/runs", get(runs_api))
         .route("/api/chat", post(chat_api))
+        .route("/api/chat/steer", post(chat_steer_api))
+        .route("/api/chat/stop", post(chat_stop_api))
         .route("/api/agents", get(list_agents_api).post(add_agent_api))
         .route("/api/providers", get(list_providers_api).put(update_provider_api))
         .route("/api/agents/{id}", axum::routing::put(update_agent_api).delete(delete_agent_api))
@@ -630,7 +677,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/codex-login/{action}", post(codex_login_api))
         .route("/api/chat/history", get(history_api).post(save_message_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
-        .route("/api/chat/conversations/{id}", axum::routing::put(rename_conversation_api))
+        .route("/api/chat/conversations/{id}", axum::routing::put(rename_conversation_api).delete(delete_conversation_api))
+        .route("/api/deleted-chats", get(deleted_chats_api))
+        .route("/api/deleted-chats/{id}/restore", post(restore_deleted_chat_api))
         .route("/api/models/{agent}", get(models_api))
         .route("/api/usage/{agent}", post(usage_api))
         .route("/api/runs/{id}/events", get(events))
@@ -682,6 +731,30 @@ mod tests {
         let runs = load_runs(&app.root).unwrap();
         assert_eq!(runs[&id].proposal.as_deref(), Some("old"));
         assert_eq!(runs[&other].phase, Phase::Interrupted);
+        fs::remove_dir_all(&app.root).unwrap();
+    }
+    #[tokio::test]
+    async fn a_busy_simulated_chat_can_be_queued_against_and_stopped() {
+        let app = make_app();
+        fn find(id: &str) -> io::Result<chat_storage::DepartmentAgent> {
+            Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false })
+        }
+        let body = ChatRequest { references: Vec::new(), conversation: Some("c-busy".into()), agent: "codex".into(), mode: Mode::Simulated, language: Language::En, turns: vec![ChatTurn { role: "user".into(), text: "work [sim:slow]".into() }], effort: None, model: None };
+        let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false };
+        // Without the marker a simulated reply stays instant and nothing is registered.
+        assert!(chat_steering::steer_chat(chat_steering::SteerRequest { conversation: "c-busy".into(), agent: "codex".into(), message: message("hola") }).await.unwrap().status == "idle");
+        let (result, ()) = tokio::join!(direct_chat_with(&app, body, find), async {
+            // Codex cannot take messages mid-turn: the UI is told to queue, and nothing is saved.
+            let reply = loop {
+                let reply = chat_steering::steer_chat(chat_steering::SteerRequest { conversation: "c-busy".into(), agent: "codex".into(), message: message("y luego esto") }).await.unwrap();
+                if reply.status != "idle" { break reply; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            assert_eq!((reply.status, reply.saved), ("unsupported", false));
+            assert!(chat_steering::stop("c-busy", "codex"));
+        });
+        assert_eq!(result.err().map(|(status, text)| (status, text)), Some((StatusCode::CONFLICT, chat_steering::STOPPED.to_owned())));
+        assert!(!chat_steering::stop("c-busy", "codex"), "nothing runs any more");
         fs::remove_dir_all(&app.root).unwrap();
     }
     #[tokio::test]

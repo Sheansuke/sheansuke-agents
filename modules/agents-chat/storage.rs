@@ -153,6 +153,8 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_flows(db)?;
     migrate_flow_stages(db)?;
     migrate_coordinator(db)?;
+    ensure_steer_column(db)?;
+    ensure_deleted_column(db)?;
     Ok(())
 }
 
@@ -406,6 +408,24 @@ fn migrate_flow_stages(db: &mut Connection) -> io::Result<()> {
     tx.commit().map_err(io::Error::other)
 }
 
+/// Mid-turn indications of private chats (steering): `messages.steer` marks a user message that was delivered to an agent
+/// while it was answering. A plain added column guarded by its own existence, NOT a schema version: the database
+/// stays at the version it has, so an older build still opens it (it just never reads the column).
+fn ensure_steer_column(db: &mut Connection) -> io::Result<()> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='steer')", [], |r| r.get(0)).map_err(io::Error::other)?;
+    if has { return Ok(()); }
+    db.execute_batch("ALTER TABLE messages ADD COLUMN steer INTEGER NOT NULL DEFAULT 0 CHECK(steer IN (0,1));").map_err(io::Error::other)
+}
+
+/// Deleted chats (chat trash): `conversations.deleted_at` (ms since 1970, NULL = alive) marks a chat the user moved to the
+/// trash. The chat keeps its row, messages, steering marks and flow/plan links, so restoring it is clearing the mark.
+/// Like `steer`, a plain added column guarded by its own existence, NOT a schema version.
+fn ensure_deleted_column(db: &mut Connection) -> io::Result<()> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name='deleted_at')", [], |r| r.get(0)).map_err(io::Error::other)?;
+    if has { return Ok(()); }
+    db.execute_batch("ALTER TABLE conversations ADD COLUMN deleted_at INTEGER; CREATE INDEX IF NOT EXISTS conversations_deleted ON conversations(deleted_at) WHERE deleted_at IS NOT NULL;").map_err(io::Error::other)
+}
+
 /// Version 12 (planning coordinator): one agent per department may be the coordinator (`agents.is_coordinator`, never
 /// with a turn in the flow), a department switches planning on with `departments.coordinator_enabled`, plans are
 /// stored in `plans`, and a flow started from an approved plan keeps `flows.plan_id` and each step its `task`.
@@ -598,10 +618,10 @@ pub(super) const DEFAULT_PRIVATE_TITLE: &str = "Principal";
 /// so calling it again (at every startup) creates nothing new. Lobby agents get no chat here: chats always
 /// belong to a department, so an agent gets its private chat when it joins one. Returns how many chats were created.
 fn ensure_default_conversations_in(db:&Connection, department:&str) -> io::Result<usize> {
-    let mut created = db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) SELECT ?1,?2,'general',NULL,?3 WHERE EXISTS(SELECT 1 FROM departments WHERE id=?2) AND NOT EXISTS(SELECT 1 FROM conversations WHERE department_id=?2 AND kind='general')",
+    let mut created = db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) SELECT ?1,?2,'general',NULL,?3 WHERE EXISTS(SELECT 1 FROM departments WHERE id=?2) AND NOT EXISTS(SELECT 1 FROM conversations WHERE department_id=?2 AND kind='general' AND deleted_at IS NULL)",
         rusqlite::params![uuid::Uuid::new_v4().to_string(), department, DEFAULT_GENERAL_TITLE]).map_err(io::Error::other)?;
     let missing:Vec<String> = {
-        let mut q = db.prepare("SELECT a.id FROM agents a WHERE a.department_id=?1 AND NOT EXISTS(SELECT 1 FROM conversations c WHERE c.kind='private' AND c.agent_id=a.id AND c.department_id=?1) ORDER BY a.rowid").map_err(io::Error::other)?;
+        let mut q = db.prepare("SELECT a.id FROM agents a WHERE a.department_id=?1 AND NOT EXISTS(SELECT 1 FROM conversations c WHERE c.kind='private' AND c.agent_id=a.id AND c.department_id=?1 AND c.deleted_at IS NULL) ORDER BY a.rowid").map_err(io::Error::other)?;
         let rows = q.query_map([department], |r| r.get(0)).map_err(io::Error::other)?;
         rows.collect::<rusqlite::Result<_>>().map_err(io::Error::other)?
     };
@@ -623,14 +643,14 @@ fn ensure_all_default_conversations_in(db:&mut Connection) -> io::Result<usize> 
 /// Conversations of the active department. Its default chats are created first if any is missing
 /// (a safety net for chats lost or never created; it never adds a second default chat).
 pub(super) fn list_conversations() -> io::Result<Vec<Conversation>> { list_conversations_in(&mut open()?) }
-fn list_conversations_in(db:&mut Connection) -> io::Result<Vec<Conversation>> {
+pub(super) fn list_conversations_in(db:&mut Connection) -> io::Result<Vec<Conversation>> {
     let department = active_department_in(db)?;
     {
         let tx = db.transaction().map_err(io::Error::other)?;
         ensure_default_conversations_in(&tx, &department)?;
         tx.commit().map_err(io::Error::other)?;
     }
-    let mut q = db.prepare("SELECT id, kind, agent_id, title FROM conversations WHERE department_id=?1 ORDER BY rowid DESC").map_err(io::Error::other)?;
+    let mut q = db.prepare("SELECT id, kind, agent_id, title FROM conversations WHERE department_id=?1 AND deleted_at IS NULL ORDER BY rowid DESC").map_err(io::Error::other)?;
     let rows = q.query_map([department], |r| Ok(Conversation { id:r.get(0)?, kind:r.get(1)?, agent_id:r.get(2)?, title:r.get(3)? })).map_err(io::Error::other)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
 }
@@ -656,7 +676,7 @@ pub(super) fn rename_conversation(id: &str, title: &str) -> io::Result<Conversat
 pub(super) fn rename_conversation_in(db: &Connection, id: &str, title: &str) -> io::Result<Conversation> {
     let clean = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.is_empty() || clean.chars().count() > MAX_CONVERSATION_TITLE || title.chars().any(char::is_control) { return Err(io::Error::other("conversation.invalidTitle")); }
-    let changed = db.execute("UPDATE conversations SET title=?2 WHERE id=?1", rusqlite::params![id, clean]).map_err(io::Error::other)?;
+    let changed = db.execute("UPDATE conversations SET title=?2 WHERE id=?1 AND deleted_at IS NULL", rusqlite::params![id, clean]).map_err(io::Error::other)?;
     if changed == 0 { return Err(io::Error::other("conversation.notFound")); }
     db.query_row("SELECT id,kind,agent_id,title FROM conversations WHERE id=?1", [id], |r| Ok(Conversation { id: r.get(0)?, kind: r.get(1)?, agent_id: r.get(2)?, title: r.get(3)? })).map_err(io::Error::other)
 }
@@ -672,12 +692,14 @@ pub(super) struct StoredMessage {
     #[serde(default, skip_serializing_if="Option::is_none")] pub flow_step:Option<i64>,
     /// When it was saved, "YYYY-MM-DD HH:MM:SS" in UTC (for "copy whole chat"). Ignored when the UI saves a message.
     #[serde(default, skip_serializing_if="Option::is_none")] pub created_at:Option<String>,
+    /// A message the user sent while the agent was answering, delivered into that same turn (private chats).
+    #[serde(default, skip_serializing_if="std::ops::Not::not")] pub steer:bool,
 }
 pub(super) fn messages() -> io::Result<Vec<StoredMessage>> {
     let db=open()?;
     let department=active_department_in(&db)?;
-    let mut q=db.prepare("SELECT m.agent_id,m.agent_name,c.id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.department_id=?1 ORDER BY m.rowid").map_err(io::Error::other)?;
-    let rows=q.query_map([department],|r|Ok(StoredMessage{agent:r.get(0)?,agent_name:r.get(1)?,thread:r.get(2)?,mode:r.get(3)?,role:r.get(4)?,text:r.get(5)?,model:r.get(6)?,effort:r.get(7)?,flow_id:r.get(8)?,flow_step:r.get(9)?,created_at:r.get(10)?})).map_err(io::Error::other)?;
+    let mut q=db.prepare("SELECT m.agent_id,m.agent_name,c.id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at,m.steer FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.department_id=?1 AND c.deleted_at IS NULL ORDER BY m.rowid").map_err(io::Error::other)?;
+    let rows=q.query_map([department],|r|Ok(StoredMessage{agent:r.get(0)?,agent_name:r.get(1)?,thread:r.get(2)?,mode:r.get(3)?,role:r.get(4)?,text:r.get(5)?,model:r.get(6)?,effort:r.get(7)?,flow_id:r.get(8)?,flow_step:r.get(9)?,created_at:r.get(10)?,steer:r.get::<_,i64>(11)?!=0})).map_err(io::Error::other)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
 }
 pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
@@ -690,9 +712,9 @@ pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
     let tx=db.transaction().map_err(io::Error::other)?;
     // Checked against the chat's own department, not the active one: a direct reply that arrives after the user
     // switched to another department is still saved in the chat it belongs to.
-    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN agents a ON a.id=?2 AND a.department_id=c.department_id AND a.enabled=1 WHERE c.id=?1 AND (c.kind='general' OR c.agent_id=a.id))",rusqlite::params![m.thread,m.agent],|r|r.get(0)).map_err(io::Error::other)?;
+    let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN agents a ON a.id=?2 AND a.department_id=c.department_id AND a.enabled=1 WHERE c.id=?1 AND c.deleted_at IS NULL AND (c.kind='general' OR c.agent_id=a.id))",rusqlite::params![m.thread,m.agent],|r|r.get(0)).map_err(io::Error::other)?;
     if !valid { return Err(io::Error::other("Invalid conversation or agent")); }
-    tx.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",rusqlite::params![uuid::Uuid::new_v4().to_string(),m.thread,m.role,m.agent,m.agent_name,m.text,m.mode,m.model,m.effort]).map_err(io::Error::other)?;
+    tx.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort,steer) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",rusqlite::params![uuid::Uuid::new_v4().to_string(),m.thread,m.role,m.agent,m.agent_name,m.text,m.mode,m.model,m.effort,m.steer&&m.role=="user"]).map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)
 }
 
@@ -1190,6 +1212,8 @@ mod department_tests {
         migrate_flow_stages(&mut db).unwrap();
         migrate_coordinator(&mut db).unwrap();
         migrate_coordinator(&mut db).unwrap();
+        ensure_deleted_column(&mut db).unwrap();
+        ensure_deleted_column(&mut db).unwrap();
         db
     }
     #[test]
@@ -1256,8 +1280,8 @@ mod department_tests {
         assert_eq!(key, "active_department");
         let leftovers: i64 = db.query_row("SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%office%'", [], |r| r.get(0)).unwrap();
         assert_eq!(leftovers, 0, "no table, column or index keeps the old name");
-        db.execute("INSERT INTO conversations VALUES('g','default','general',NULL,'General')", []).unwrap();
-        assert!(db.execute("INSERT INTO conversations VALUES('x','missing','general',NULL,'General')", []).is_err(), "the foreign key follows the renamed table");
+        db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g','default','general',NULL,'General')", []).unwrap();
+        assert!(db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('x','missing','general',NULL,'General')", []).is_err(), "the foreign key follows the renamed table");
     }
     #[test]
     fn lobby_migration_keeps_existing_agents_in_their_department() {
@@ -1321,7 +1345,7 @@ mod department_tests {
     fn agents_move_between_lobby_and_departments_and_duplicate() {
         let mut db = database();
         let second = create_department_in(&mut db, "Second").unwrap();
-        db.execute("INSERT INTO conversations VALUES('p','default','private','old','Private')", []).unwrap();
+        db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('p','default','private','old','Private')", []).unwrap();
         let moved = move_agent_in(&mut db, "old", None).unwrap();
         assert_eq!((moved.department_id, moved.enabled), (None, true));
         let department: String = db.query_row("SELECT department_id FROM conversations WHERE id='p'", [], |r| r.get(0)).unwrap();

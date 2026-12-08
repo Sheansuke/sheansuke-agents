@@ -1,6 +1,6 @@
 use super::*;
 
-fn sanitize_child(c: &mut Command) {
+pub(super) fn sanitize_child(c: &mut Command) {
     for var in [
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -362,7 +362,7 @@ pub(super) fn codex_session_missing(error: &str) -> bool { error.contains("no ro
 
 /// The extra settings of every app Codex turn that depend on the Codex provider setting: without the personal
 /// config the user's skills catalog is left out (the agent's own skills travel in developer_instructions).
-fn codex_profile_args(personal: bool) -> Vec<String> {
+pub(super) fn codex_profile_args(personal: bool) -> Vec<String> {
     if personal { Vec::new() } else { vec!["-c".into(), "skills.include_instructions=false".into()] }
 }
 

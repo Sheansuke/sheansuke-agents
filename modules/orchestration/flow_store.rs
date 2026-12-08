@@ -217,7 +217,7 @@ pub(super) struct PlanStart { pub plan_id: String, pub tasks: Vec<(String, serde
 pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> {
     if new.request.trim().is_empty() || new.request.len() > MAX_REQUEST_BYTES || !matches!(new.mode, "simulated" | "live") || !matches!(new.language, "es" | "en") { return Err(code("invalidRequest")); }
     let tx = db.transaction().map_err(db_err)?;
-    let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general')", params![new.conversation, new.department], |r| r.get(0)).map_err(db_err)?;
+    let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", params![new.conversation, new.department], |r| r.get(0)).map_err(db_err)?;
     if !general { return Err(code("invalidConversation")); }
     if unfinished_in(&tx, new.department)?.is_some() { return Err(code("busy")); }
     let mut steps = active_in(&tx, new.department)?;
@@ -282,6 +282,37 @@ pub(super) fn step_failed_in(db: &Connection, flow: &str, position: i64, error: 
     db.execute("UPDATE flow_steps SET status='failed', error=?3, finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND position=?2", params![flow, position, error]).map_err(db_err)?;
     db.execute("UPDATE flows SET status='failed', error=?2 WHERE id=?1 AND status='running'", params![flow, error]).map_err(db_err)?;
     touch(db, flow)
+}
+/// Error code of a step that ended without the files its plan task asked for (`producesFiles`).
+pub(super) const NO_FILES: &str = "flow.noFiles";
+/// A step that was meant to produce files ended without writing any: its reply is kept and posted in the chat, but the step
+/// waits for the user like a failed one (retry, continue anyway, stop). Only this step pauses; its stage-mates keep working.
+pub(super) fn step_no_files_in(db: &mut Connection, flow: &str, position: i64, text: &str, summary: Option<&str>) -> io::Result<()> {
+    let tx = db.transaction().map_err(db_err)?;
+    let f = load_in(&tx, flow)?;
+    let step = f.step(position).ok_or_else(|| code("notFound"))?.clone();
+    tx.execute("UPDATE flow_steps SET status='failed', result=?3, summary=?4, error=?5, finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND position=?2", params![flow, position, text, summary, NO_FILES]).map_err(db_err)?;
+    tx.execute("UPDATE flows SET status='failed', error=?2 WHERE id=?1 AND status='running'", params![flow, NO_FILES]).map_err(db_err)?;
+    let model = step.snapshot.as_ref().and_then(|s| s["model"].as_str().map(str::to_owned));
+    let effort = step.snapshot.as_ref().and_then(|s| s["effort"].as_str().map(str::to_owned));
+    tx.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode, model, effort, flow_id, flow_step) VALUES(?1,?2,'assistant',?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![uuid::Uuid::new_v4().to_string(), f.conversation_id, step.agent_id, step.agent_name, text, f.mode, model, effort, flow, position]).map_err(db_err)?;
+    touch(&tx, flow)?;
+    tx.commit().map_err(db_err)
+}
+/// "Continue anyway": the steps that ended without files (`position` picks one, None every one) count as done, keeping their
+/// result for the next stage and a trace of the warning (`error` stays `flow.noFiles` on a done step). The flow runs again
+/// once no failed step is left. Refused ("flow.notPaused") when no such step waits.
+pub(super) fn accept_in(db: &Connection, flow: &str, position: Option<i64>) -> io::Result<Flow> {
+    let f = load_in(db, flow)?;
+    if !matches!(f.status.as_str(), "failed" | "interrupted") { return Err(code("notPaused")); }
+    let chosen: Vec<i64> = f.steps.iter().filter(|s| s.status == "failed" && s.error.as_deref() == Some(NO_FILES) && s.result.is_some() && position.is_none_or(|p| p == s.position)).map(|s| s.position).collect();
+    if chosen.is_empty() { return Err(code("notPaused")); }
+    for p in &chosen { db.execute("UPDATE flow_steps SET status='done' WHERE flow_id=?1 AND position=?2", params![flow, p]).map_err(db_err)?; }
+    let still_failed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM flow_steps WHERE flow_id=?1 AND status='failed')", [flow], |r| r.get(0)).map_err(db_err)?;
+    if !still_failed { db.execute("UPDATE flows SET status='running', error=NULL WHERE id=?1", [flow]).map_err(db_err)?; }
+    touch(db, flow)?;
+    load_in(db, flow)
 }
 /// The user stopped the flow: the working (or failed) step is marked stopped, the remaining ones skipped.
 pub(super) fn stop_in(db: &Connection, flow: &str) -> io::Result<()> {
@@ -504,6 +535,45 @@ mod tests {
         set_stages_in(&mut db, "d1", &stages(&[&["a"], &["b"], &["c"]])).unwrap();
         db.execute("UPDATE agents SET enabled=0 WHERE id='b'", []).unwrap();
         assert_eq!(active_in(&db, "d1").unwrap().iter().map(|e| (e.agent_id.as_str(), e.stage)).collect::<Vec<_>>(), vec![("a", Some(1)), ("c", Some(2))]);
+    }
+
+    #[test]
+    fn a_step_without_the_files_it_was_planned_to_make_pauses_and_can_retry_continue_or_stop() {
+        let mut db = database();
+        set_stages_in(&mut db, "d1", &stages(&[&["a", "b"], &["c"]])).unwrap();
+        let flow = create_in(&mut db, &new("d1", "g1", "paralelo")).unwrap();
+        step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        step_started_in(&db, &flow.id, 2, &serde_json::json!({})).unwrap();
+        // a ends without files: it waits like a failed step, keeping its reply (also posted in the chat); b is not touched.
+        step_no_files_in(&mut db, &flow.id, 1, "pegué el código aquí", Some("sin archivos")).unwrap();
+        let paused = load_in(&db, &flow.id).unwrap();
+        assert_eq!((paused.status.as_str(), paused.steps[0].status.as_str(), paused.steps[0].error.as_deref(), paused.steps[0].result.as_deref()), ("failed", "failed", Some(NO_FILES), Some("pegué el código aquí")));
+        assert_eq!(paused.steps[1].status, "running", "a stage-mate keeps working");
+        assert_eq!(paused.current_stage(), Some(1), "the next stage does not start");
+        // Only a no-files step can be accepted: an ordinary failure cannot.
+        step_failed_in(&db, &flow.id, 2, "boom").unwrap();
+        assert_eq!(accept_in(&db, &flow.id, Some(2)).unwrap_err().to_string(), "flow.notPaused");
+        // Continue anyway on a: it counts as done with its result, the warning stays on it; b still waits for its own decision.
+        let accepted = accept_in(&db, &flow.id, Some(1)).unwrap();
+        assert_eq!((accepted.status.as_str(), accepted.steps[0].status.as_str(), accepted.steps[0].error.as_deref()), ("failed", "done", Some(NO_FILES)));
+        resume_in(&db, &flow.id, Some(2), true).unwrap();
+        let next = load_in(&db, &flow.id).unwrap();
+        assert_eq!((next.status.as_str(), next.current_stage()), ("running", Some(2)));
+        assert_eq!(previous_results_in(&db, &flow.id, 3).unwrap().iter().find(|s| s.position == 1).and_then(|s| s.result.clone()).as_deref(), Some("pegué el código aquí"), "the next stage reads the accepted result");
+        // Retry runs the step again; stop ends the flow.
+        let mut db2 = database();
+        set_order_in(&mut db2, "d1", &ids(&["a", "b"])).unwrap();
+        let f2 = create_in(&mut db2, &new("d1", "g1", "cadena")).unwrap();
+        step_started_in(&db2, &f2.id, 1, &serde_json::json!({})).unwrap();
+        step_no_files_in(&mut db2, &f2.id, 1, "texto", None).unwrap();
+        assert_eq!(load_in(&db2, &f2.id).unwrap().status, "failed");
+        let retried = resume_in(&db2, &f2.id, None, false).unwrap();
+        assert_eq!((retried.status.as_str(), retried.steps[0].status.as_str()), ("running", "pending"));
+        step_started_in(&db2, &f2.id, 1, &serde_json::json!({})).unwrap();
+        step_no_files_in(&mut db2, &f2.id, 1, "otra vez texto", None).unwrap();
+        stop_in(&db2, &f2.id).unwrap();
+        let stopped = load_in(&db2, &f2.id).unwrap();
+        assert_eq!((stopped.status.as_str(), stopped.steps[1].status.as_str()), ("stopped", "skipped"));
     }
 
     #[test]

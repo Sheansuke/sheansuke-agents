@@ -28,7 +28,7 @@ fn sessions() -> std::sync::MutexGuard<'static, HashMap<(String, String), Sessio
 
 /// The session side of one direct-chat turn of a Codex agent.
 pub(super) struct ChatSession {
-    key: (String, String),
+    pub(super) key: (String, String),
     /// The user's new message (rowid): the session has seen everything up to it once the turn succeeds.
     start_rowid: i64,
     /// The messages since this agent's last turn (JSON, like the full history), when the saved session can take them.
@@ -75,15 +75,15 @@ pub(super) fn fingerprint(profile: &AgentProfile, setup_notes: &str, model: Opti
     h.finish()
 }
 
-fn resumable(key: &(String, String), fingerprint: u64) -> Option<(String, PathBuf, TokenUsage)> {
+pub(super) fn resumable(key: &(String, String), fingerprint: u64) -> Option<(String, PathBuf, TokenUsage)> {
     let list = sessions();
     let s = list.get(key)?;
     (s.fingerprint == fingerprint && !s.too_big && s.used.elapsed() < IDLE).then(|| (s.thread_id.clone(), s.cwd.clone(), s.totals.clone()))
 }
 
-fn minus(a: Option<u64>, b: Option<u64>) -> Option<u64> { a.map(|a| a.saturating_sub(b.unwrap_or(0))) }
+pub(super) fn minus(a: Option<u64>, b: Option<u64>) -> Option<u64> { a.map(|a| a.saturating_sub(b.unwrap_or(0))) }
 /// Codex reports a resumed session's usage as the total of the whole session: this turn is the difference.
-fn turn_usage(total: &TokenUsage, before: &TokenUsage) -> TokenUsage {
+pub(super) fn turn_usage(total: &TokenUsage, before: &TokenUsage) -> TokenUsage {
     TokenUsage { input_tokens: minus(total.input_tokens, before.input_tokens), output_tokens: minus(total.output_tokens, before.output_tokens),
         cached_input_tokens: minus(total.cached_input_tokens, before.cached_input_tokens), cache_creation_input_tokens: minus(total.cache_creation_input_tokens, before.cache_creation_input_tokens) }
 }
@@ -116,11 +116,15 @@ pub(super) async fn turn(session: &ChatSession, cwd: &Path, fingerprint: u64, fu
     }
 }
 
-fn remember(session: &ChatSession, thread_id: String, fingerprint: u64, cwd: &Path, totals: TokenUsage, turn: Option<&TokenUsage>) {
+pub(super) fn remember(session: &ChatSession, thread_id: String, fingerprint: u64, cwd: &Path, totals: TokenUsage, turn: Option<&TokenUsage>) {
     let too_big = turn.and_then(|u| u.input_tokens).is_some_and(|n| n > MAX_TURN_INPUT_TOKENS);
     sessions().insert(session.key.clone(), Session { thread_id, fingerprint, last_rowid: session.start_rowid, cwd: cwd.to_path_buf(), used: Instant::now(), totals, too_big });
 }
-fn forget(key: &(String, String)) { sessions().remove(key); }
+pub(super) fn forget(key: &(String, String)) { sessions().remove(key); }
+/// Drops the saved session of this chat and agent (a turn the user stopped is not resumed).
+pub(super) fn discard(conversation: &str, agent: &str) { forget(&(conversation.to_owned(), agent.to_owned())); }
+/// Forgets every agent's session of a chat (the chat went to the trash: a restored chat starts fresh sessions).
+pub(super) fn discard_conversation(conversation: &str) { sessions().retain(|(c, _), _| c != conversation); }
 
 #[cfg(test)]
 mod tests {

@@ -147,7 +147,9 @@ pub(super) enum Op { List, Read, Find, Write, Edit, CreateFolder, Move, Delete, 
     /// An agent of an ordered flow asks the user before an important action (tool request_approval, phase D.1).
     Ask,
     /// The user deleted an agent for good, or restored one from the trash (phase E; logged with agent_id "user").
-    AgentDelete, AgentRestore }
+    AgentDelete, AgentRestore,
+    /// The user moved a chat to the trash, or restored one from it (logged with agent_id "user"; the path is the chat's title).
+    ChatDelete, ChatRestore }
 impl Op {
     pub(super) fn writes(&self) -> bool { !matches!(self, Self::List | Self::Read | Self::Find) }
 }
@@ -648,7 +650,7 @@ static LOG_LOCK: Mutex<()> = Mutex::new(());
 fn report(entry: &LogEntry) {
     let op = serde_json::to_value(entry.op).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let outcome = serde_json::to_value(entry.outcome).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-    let source = match entry.op { Op::Mcp => "mcp", Op::Ask => "approval", Op::AgentDelete | Op::AgentRestore => "agents", _ => "file" };
+    let source = match entry.op { Op::Mcp => "mcp", Op::Ask => "approval", Op::AgentDelete | Op::AgentRestore => "agents", Op::ChatDelete | Op::ChatRestore => "chat", _ => "file" };
     let level = match entry.outcome { Outcome::Done => if entry.op.writes() { "success" } else { "info" }, Outcome::Failed => "error", Outcome::Rejected | Outcome::Expired => "warning" };
     let agent = if entry.agent_id == "user" { (String::new(), String::new()) } else { (entry.agent_id.clone(), entry.agent_name.clone()) };
     let detail = match &entry.to { Some(to) => format!("{} → {to}", entry.path), None => entry.path.clone() };

@@ -23,6 +23,7 @@ mod engine {
     pub fn switch_agent_skill(id:String,origin:String,name:String,enabled:bool) -> Result<serde_json::Value,String> { skills_json(skill_store::set_skill_enabled(&id,&origin,&name,enabled)) }
     pub fn copy_agent_skill(id:String,name:String,target_agent_id:String) -> Result<serde_json::Value,String> { skills_json(skill_store::copy_skill(&id,&name,&target_agent_id)) }
     pub fn agent_deletion_action(action:String,id:String) -> Result<serde_json::Value,String> { deletion_action(&action,&id) }
+    pub fn chat_trash_command(action:String,id:String) -> Result<serde_json::Value,String> { chat_trash_action(&action,&id) }
     pub fn agents() -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::list_agents().map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
     pub fn add_agent(name:String,provider:String,department_id:Option<String>) -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::add_agent(&name,&provider,department_id.as_deref()).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
     pub fn move_agent(id:String,department_id:Option<String>) -> Result<serde_json::Value,String> { if flow_store::agent_in_unfinished_flow(&id).unwrap_or(false) { return Err("flow.locked".into()); } serde_json::to_value(chat_storage::move_agent(&id,department_id.as_deref()).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
@@ -59,25 +60,25 @@ mod engine {
         let roots=chat_refs::department_roots(&department_id).map_err(|_|"refs.departmentNotFound".to_owned())?;
         serde_json::to_value(refs.iter().map(|r|chat_refs::resolve(&roots,r)).collect::<Vec<_>>()).map_err(|e|e.to_string())
     }
-    fn explorer_roots(id:&str) -> Result<Vec<chat_refs::Root>,String> { chat_refs::department_roots(id).map_err(|_|"explorer.departmentNotFound".to_owned()) }
+    fn explorer_roots_owned(id:&str) -> Result<Vec<chat_refs::Root>,String> { chat_refs::department_roots(id).map_err(|_|"explorer.departmentNotFound".to_owned()) }
     pub fn explorer_list(department_id:String,path:String) -> Result<serde_json::Value,String> {
         if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
-        let listing=file_explorer::list(&explorer_roots(&department_id)?,&path).map_err(str::to_owned)?;
+        let listing=file_explorer::list(&explorer_roots_owned(&department_id)?,&path).map_err(str::to_owned)?;
         serde_json::to_value(listing).map_err(|e|e.to_string())
     }
     pub fn explorer_preview(department_id:String,path:String) -> Result<serde_json::Value,String> {
         if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
-        let preview=file_explorer::preview(&explorer_roots(&department_id)?,&path).map_err(str::to_owned)?;
+        let preview=file_explorer::preview(&explorer_roots_owned(&department_id)?,&path).map_err(str::to_owned)?;
         serde_json::to_value(preview).map_err(|e|e.to_string())
     }
     pub fn explorer_open(department_id:String,path:String,target:String) -> Result<(),String> {
         if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
         let target:file_explorer::Target=serde_json::from_value(serde_json::Value::String(target)).map_err(|_|"explorer.openFailed".to_owned())?;
-        file_explorer::open(&explorer_roots(&department_id)?,&path,target).map_err(str::to_owned)
+        file_explorer::open(&explorer_roots_owned(&department_id)?,&path,target).map_err(str::to_owned)
     }
     pub fn explorer_delete(department_id:String,path:String) -> Result<serde_json::Value,String> {
         if path.chars().count()>chat_refs::MAX_REF_CHARS { return Err("explorer.notFound".into()); }
-        let entry=file_explorer::delete(&explorer_roots(&department_id)?,&department_id,&path)?;
+        let entry=file_explorer::delete(&explorer_roots_owned(&department_id)?,&department_id,&path)?;
         Ok(serde_json::json!({"deleted":true,"entryId":entry}))
     }
     pub fn explorer_editors() -> Result<serde_json::Value,String> { serde_json::to_value(file_explorer::editors()).map_err(|e|e.to_string()) }
@@ -137,6 +138,16 @@ mod engine {
         }
         pub async fn list(&self) -> serde_json::Value {
             serde_json::to_value(runs(State(self.0.clone())).await.0).unwrap()
+        }
+        /// Message sent while a private-chat agent answers (see chat_steering).
+        pub async fn steer(body: serde_json::Value) -> Result<serde_json::Value, String> {
+            let request: chat_steering::SteerRequest = serde_json::from_value(body).map_err(|_| "Solicitud inválida".to_string())?;
+            let reply = chat_steering::steer_chat(request).await.map_err(|(_, msg)| msg)?;
+            serde_json::to_value(reply).map_err(|e| e.to_string())
+        }
+        pub fn stop(body: serde_json::Value) -> Result<serde_json::Value, String> {
+            let request: chat_steering::StopRequest = serde_json::from_value(body).map_err(|_| "Solicitud inválida".to_string())?;
+            Ok(serde_json::json!({"stopped": chat_steering::stop(&request.conversation, &request.agent)}))
         }
         pub async fn chat(&self, body: serde_json::Value) -> Result<serde_json::Value, String> {
             let request: ChatRequest = serde_json::from_value(body).map_err(|_| "Solicitud de chat inválida".to_string())?;
@@ -254,6 +265,8 @@ fn chat_conversations() -> Result<serde_json::Value,String> { engine::conversati
 #[tauri::command]
 fn create_chat_conversation(kind:String,agent:Option<String>,title:String) -> Result<serde_json::Value,String> { engine::create_conversation(kind,agent,title) }
 #[tauri::command]
+async fn chat_trash(action:String,id:String) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::chat_trash_command(action,id)).await.map_err(|e|e.to_string())? }
+#[tauri::command]
 fn rename_chat_conversation(id:String,title:String) -> Result<serde_json::Value,String> { engine::rename_conversation(id,title) }
 #[tauri::command]
 fn chat_history() -> Result<serde_json::Value,String> { engine::history() }
@@ -263,6 +276,10 @@ fn save_chat_message(body:serde_json::Value) -> Result<(),String> { engine::save
 async fn list_runs(app: tauri::State<'_, engine::Desktop>) -> Result<serde_json::Value, String> { Ok(app.list().await) }
 #[tauri::command]
 async fn agent_flow(action: String, body: serde_json::Value) -> Result<serde_json::Value, String> { engine::agent_flow(action, body).await }
+#[tauri::command]
+async fn chat_steer(body: serde_json::Value) -> Result<serde_json::Value, String> { engine::Desktop::steer(body).await }
+#[tauri::command]
+fn chat_stop(body: serde_json::Value) -> Result<serde_json::Value, String> { engine::Desktop::stop(body) }
 #[tauri::command]
 async fn chat_agent(app: tauri::State<'_, engine::Desktop>, body: serde_json::Value) -> Result<serde_json::Value, String> { app.chat(body).await }
 #[tauri::command]
@@ -324,7 +341,7 @@ fn main() {
             app.manage(engine::Desktop::new(root)?);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![agent_deletion, app_mcp, codex_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
+        .invoke_handler(tauri::generate_handler![chat_steer, chat_stop, agent_deletion, app_mcp, codex_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_history, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
         .run(|_, event| { if let tauri::RunEvent::Exit = event { engine::terminal_close_all(); } });

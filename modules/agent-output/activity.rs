@@ -116,6 +116,8 @@ impl Tracker {
         }).abort_handle();
         Self { watch, provider: provider.to_owned(), last, idle }
     }
+    /// Counts as activity without a line to summarize (the app-server path writes its own entries).
+    pub(super) fn touch(&self) { self.last.store(now_ms(), Ordering::Relaxed); }
     pub(super) fn line(&self, line: &[u8]) {
         self.last.store(now_ms(), Ordering::Relaxed);
         let Ok(text) = std::str::from_utf8(line) else { return };
