@@ -10,6 +10,7 @@
 
 <p>
 <img src="https://img.shields.io/badge/status-MVP-D68265?style=for-the-badge&labelColor=1B2A2E" alt="Status: MVP">
+<img src="https://img.shields.io/github/last-commit/Sheansuke/sheansuke-agents/main?style=for-the-badge&label=last%20update&color=4F998B&labelColor=1B2A2E" alt="Last update on main">
 <img src="https://img.shields.io/badge/Windows-verified-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="Windows: verified">
 <img src="https://img.shields.io/badge/macOS-verified-4F998B?style=for-the-badge&labelColor=1B2A2E" alt="macOS: verified">
 <img src="https://img.shields.io/badge/Linux-unverified-8A8F98?style=for-the-badge&labelColor=1B2A2E" alt="Linux: unverified">
