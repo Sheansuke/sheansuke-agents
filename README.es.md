@@ -91,7 +91,9 @@ lee tu petición, propone un plan (etapas y tareas) y, cuando lo editas y aprueb
 
 ## Instalar
 
-### Requisito previo: los programas de los proveedores
+No necesitas Node.js, npm ni Rust para usar la app. Eso es solo para [desarrolladores](#para-desarrolladores).
+
+### 1. Instala un programa de proveedor e inicia sesión
 
 Necesitas al menos uno de estos instalado **y con sesión iniciada** (sigue las instrucciones de cada proveedor para
 instalarlos). Compruébalos en una terminal:
@@ -104,38 +106,25 @@ instalarlos). Compruébalos en una terminal:
 
 La app los necesita en el `PATH`; si no encuentra uno, indica su ruta completa en Ajustes › Proveedores.
 
-### App de escritorio para Windows
+### 2. Descarga la app
 
-1. Cuando haya una versión publicada, descarga `Sheansuke Agents_<versión>_x64-setup.exe` desde la página de **Releases** de
-   este repositorio. Mientras tanto, compílala tú (abajo).
-2. Ejecútalo. El instalador **no está firmado**: SmartScreen muestra «Windows protegió su PC». Elige **Más información ›
-   Ejecutar de todas formas** solo si obtuviste el instalador del autor o lo compilaste tú.
-3. Windows necesita el **WebView2 Runtime** (incluido en Windows 11).
+Ve a la página de [**Releases**](https://github.com/Sheansuke/sheansuke-agents/releases) de este repositorio y descarga el archivo de tu sistema:
 
-### Modo web local
+| Sistema | Archivo | Estado |
+| --- | --- | --- |
+| Windows 10/11 (64 bits) | `Sheansuke-Agents_<versión>_x64-setup.exe` | **Verificado** |
+| macOS | `.dmg` | Próximamente; aún sin compilar ni verificar |
+| Linux | `.AppImage` / `.deb` | Próximamente; aún sin compilar ni verificar |
 
-Necesita Node.js, pnpm o npm, y Rust (estable, edición 2024). Desde la raíz del proyecto:
+Cada versión incluye la suma SHA-256 de los archivos para que verifiques tu descarga.
 
-```powershell
-npm ci --ignore-scripts --no-audit --no-fund
-npm run build
-cargo run
-```
+### 3. Windows: instalar y abrir
 
-El programa abre tu navegador en `http://127.0.0.1:4380/?token=…`. El código cambia en cada inicio: usa el enlace que abre o
-imprime (con `SHEANSUKE_NO_BROWSER=1` no abre el navegador). Solo ese enlace funciona; otros programas de tu computadora no
-pueden usar la API. El servidor escucha solo en `127.0.0.1`.
+1. Ejecuta el instalador. **No está firmado**, así que SmartScreen muestra «Windows protegió su PC». Elige
+   **Más información › Ejecutar de todas formas**, solo si lo descargaste de la página de Releases de este repositorio.
+2. Windows necesita el **WebView2 Runtime** (incluido en Windows 11).
+3. Abre **Sheansuke Agents** y sigue los [Primeros pasos](#primeros-pasos).
 
-### Compilar el instalador tú mismo
-
-```powershell
-npm ci --ignore-scripts --no-audit --no-fund
-pnpm build:windows        # instalador NSIS en src-tauri/target/release/bundle/nsis/
-pnpm build:web            # servidor y archivos web en dist-web/<plataforma>-<arquitectura>/ (se inicia con iniciar.bat / iniciar.sh)
-```
-
-`pnpm build:mac` y `pnpm build:linux` existen pero **no se han verificado**; cada comando debe ejecutarse en su propia
-plataforma. Para desarrollar el escritorio usa `npm run desktop:dev`.
 
 ## Primeros pasos
 
@@ -185,6 +174,35 @@ Descripción. Al proyecto solo llega lo que envías.
 - [Preguntas frecuentes](docs/FAQ.es.md) · [FAQ](docs/FAQ.md)
 - [Términos de uso](docs/TERMS.es.md) · [Terms of Use](docs/TERMS.md) (borradores pendientes de revisión legal)
 - [NOTICE](NOTICE) · [Avisos de terceros](THIRD-PARTY-NOTICES.md)
+
+## Para desarrolladores
+
+Todo lo siguiente es para quien quiera ejecutar o compilar el código. Si solo quieres usar la app, [instálala](#instalar) desde Releases.
+
+### Modo web local
+
+Necesita Node.js, pnpm o npm, y Rust (estable, edición 2024). Desde la raíz del proyecto:
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+npm run build
+cargo run
+```
+
+El programa abre tu navegador en `http://127.0.0.1:4380/?token=…`. El código cambia en cada inicio: usa el enlace que abre o
+imprime (con `SHEANSUKE_NO_BROWSER=1` no abre el navegador). Solo ese enlace funciona; otros programas de tu computadora no
+pueden usar la API. El servidor escucha solo en `127.0.0.1`.
+
+### Compilar el instalador tú mismo
+
+```powershell
+npm ci --ignore-scripts --no-audit --no-fund
+pnpm build:windows        # instalador NSIS en src-tauri/target/release/bundle/nsis/
+pnpm build:web            # servidor y archivos web en dist-web/<plataforma>-<arquitectura>/ (se inicia con iniciar.bat / iniciar.sh)
+```
+
+`pnpm build:mac` y `pnpm build:linux` existen pero **no se han verificado**; cada comando debe ejecutarse en su propia
+plataforma. Para desarrollar el escritorio usa `npm run desktop:dev`.
 
 ## Contribuir
 
