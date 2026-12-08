@@ -19,6 +19,10 @@ vt100 = "0.18"
 
 rusqlite = { version = "0.32", features = ["bundled"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Shrinks big images before they go to a model (the original file is never touched).
+# Text of PDF files attached to a chat (documents are read locally; the file is never changed).
+pdf-extract = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # HTTP MCP servers configured in the app (phase C.3). rustls with ring: no OpenSSL or extra build tools on Windows.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 

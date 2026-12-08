@@ -21,6 +21,13 @@ pub(super) const MAX_FILE_CHARS: usize = 20_000;
 pub(super) const MAX_TOTAL_CHARS: usize = 60_000;
 /// Files bigger than this are never read: they travel as path and size.
 pub(super) const MAX_READ_BYTES: u64 = 256 * 1024;
+/// Images up to this size go to the agent as real images (the first `MAX_IMAGES` of a message); the rest travel as a path.
+pub(super) const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_IMAGES: usize = 4;
+/// The mime type of a file the providers take as an image (PNG, JPEG, GIF, WebP), by its extension.
+pub(super) fn image_mime(path: &str) -> Option<&'static str> {
+    match Path::new(path).extension()?.to_str()?.to_ascii_lowercase().as_str() { "png" => Some("image/png"), "jpg" | "jpeg" => Some("image/jpeg"), "gif" => Some("image/gif"), "webp" => Some("image/webp"), _ => None }
+}
 /// Most entries listed for a referenced folder.
 pub(super) const MAX_FOLDER_ENTRIES: usize = 100;
 /// Most suggestions returned while typing after "#".
@@ -197,7 +204,9 @@ pub(super) fn resolve(roots: &[Root], reference: &str) -> Resolved {
     let sensitive = sensitive_path(&relative, meta.is_dir());
     let (status, size, path_only) = if meta.is_dir() { (Status::Dir, None, sensitive) } else {
         let size = meta.len();
-        (Status::File, Some(size), sensitive || size > MAX_READ_BYTES || read_text(&target).is_none())
+        let image = !sensitive && size <= MAX_IMAGE_BYTES && image_mime(&target.to_string_lossy()).is_some();
+        let document = !sensitive && size <= super::doc_text::MAX_DOC_BYTES && super::doc_text::Kind::of(&target.to_string_lossy()).is_some();
+        (Status::File, Some(size), !image && !document && (sensitive || size > MAX_READ_BYTES || read_text(&target).is_none()))
     };
     Resolved { reference: reference.to_owned(), status, path: target.to_string_lossy().into_owned(), origin: root.origin.clone(), size, sensitive, path_only }
 }
@@ -299,7 +308,15 @@ pub(super) fn suggest(roots: &[Root], query: &str) -> Vec<Entry> {
 /// Why a file travels as path only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum PathOnly { Sensitive, Large, Binary, Budget }
+pub(super) enum PathOnly { Sensitive, Large, Binary, Budget,
+    /// A small image: the agent receives it as a real image next to the message.
+    Image,
+    /// A document (PDF, Word, Excel, PowerPoint, OpenDocument) with no text in it, typically scanned pages.
+    NoText,
+    /// A document that could not be read (damaged, encrypted, too slow).
+    Unreadable,
+    /// An image that could not go as an image (over the size limit, or more images than a message may carry).
+    ImageLimit }
 
 /// One reference as it is attached to the message for the agent.
 #[derive(Debug, Clone, Serialize)]
@@ -316,6 +333,85 @@ pub(super) struct Attachment {
     #[serde(skip_serializing_if = "Option::is_none")] pub more_entries: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")] pub path_only: Option<PathOnly>,
     pub note: String,
+    /// The file that really goes to the model when it is not the referenced one: a smaller copy of a big image (the original stays untouched).
+    #[serde(skip)] pub image_path: Option<PathBuf>,
+}
+
+/// An image of the message that goes to the agent as a real image.
+#[derive(Debug, Clone)]
+pub(super) struct ImageFile { pub mime: &'static str, pub path: PathBuf }
+/// The images of the attachments that were marked to travel as images (at most `MAX_IMAGES`).
+pub(super) fn image_files(attachments: &[Attachment]) -> Vec<ImageFile> {
+    attachments.iter().filter(|a| a.kind == "file" && a.path_only == Some(PathOnly::Image)).filter_map(|a| {
+        let path = a.image_path.clone().unwrap_or_else(|| PathBuf::from(&a.path));
+        Some(ImageFile { mime: image_mime(&path.to_string_lossy())?, path })
+    }).take(MAX_IMAGES).collect()
+}
+
+/// First line of the text files the app writes next to documents; only a file that starts with it is ever replaced.
+const SIDECAR_MARK: &str = "[Texto extraído por Sheansuke Agents; archivo generado, se puede borrar]";
+/// Saves the full extracted text of a document next to it: `report.pdf.txt`, or `report.pdf.extracted.txt` when that name is
+/// a file of the user's. A file is replaced only when it starts with `SIDECAR_MARK`, and never through a link. Returns the
+/// ending that was used (".txt" or ".extracted.txt"), or None when nothing could be written (a read-only folder): the
+/// agent then only has the text that was inlined.
+fn save_sidecar(original: &Path, text: &str) -> Option<&'static str> {
+    let content = format!("{SIDECAR_MARK}\n\n{text}\n");
+    for ending in [".txt", ".extracted.txt"] {
+        let path = PathBuf::from(format!("{}{ending}", original.display()));
+        match fs::symlink_metadata(&path) {
+            Err(_) => {
+                // Not there: created only if still not there (no link can be followed to a file that is not ours).
+                if fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut file| std::io::Write::write_all(&mut file, content.as_bytes())).is_ok() { return Some(ending); }
+            }
+            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() && fs::read_to_string(&path).is_ok_and(|existing| existing.starts_with(SIDECAR_MARK)) => {
+                if fs::read_to_string(&path).is_ok_and(|existing| existing == content) || fs::write(&path, content.as_bytes()).is_ok() { return Some(ending); }
+            }
+            Ok(_) => {}
+        }
+    }
+    None
+}
+
+/// A copy of a big image that fits a model: at most 4 MB, the longest side 2048 pixels or less (smaller when needed), JPEG
+/// (a transparent background becomes white). Kept in the app's cache folder under a name made from the file's path, size and
+/// date, so the same image is shrunk once. None when the image cannot be decoded or shrunk (the caller sends the path).
+pub(super) fn shrink_image(path: &Path) -> Option<PathBuf> {
+    let cache = super::chat_storage::app_root().ok()?.join("cache").join("images");
+    shrink_image_in(path, &cache)
+}
+fn shrink_image_in(path: &Path, cache: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let meta = fs::metadata(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (path, meta.len(), meta.modified().ok()).hash(&mut hasher);
+    let target = cache.join(format!("{:016x}.jpg", hasher.finish()));
+    if fs::metadata(&target).is_ok_and(|m| m.len() > 0 && m.len() <= MAX_IMAGE_BYTES) { return Some(target); }
+    let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(30_000);
+    limits.max_image_height = Some(30_000);
+    limits.max_alloc = Some(1024 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    let mut flat = image::RgbaImage::from_pixel(decoded.width(), decoded.height(), image::Rgba([255, 255, 255, 255]));
+    image::imageops::overlay(&mut flat, &decoded.to_rgba8(), 0, 0);
+    let base = image::DynamicImage::ImageRgba8(flat);
+    fs::create_dir_all(cache).ok()?;
+    for side in [2048u32, 1568, 1024, 768, 512] {
+        let sized = if base.width().max(base.height()) > side { base.resize(side, side, image::imageops::FilterType::Triangle) } else { base.clone() };
+        let rgb = sized.to_rgb8();
+        for quality in [85u8, 70, 50] {
+            let mut bytes = Vec::new();
+            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality).encode_image(&rgb).is_err() { continue; }
+            if bytes.len() as u64 <= MAX_IMAGE_BYTES {
+                let part = cache.join(format!(".{:016x}.part", hasher.finish()));
+                fs::write(&part, &bytes).ok()?;
+                fs::rename(&part, &target).ok()?;
+                return Some(target);
+            }
+        }
+    }
+    None
 }
 
 /// Turns the references of a message into attachments. References that do not exist, point outside the roots or are
@@ -325,14 +421,33 @@ pub(super) fn attach(roots: &[Root], references: &[String]) -> Result<Vec<Attach
     for r in references { if !distinct.iter().any(|d| same(d, r)) { distinct.push(r); } }
     if distinct.len() > MAX_REFERENCES { return Err("refs.tooMany"); }
     let mut budget = MAX_TOTAL_CHARS;
+    let mut images = 0usize;
     let mut out = Vec::new();
     for reference in distinct {
         let found = resolve(roots, reference);
         match found.status {
             Status::Dir => out.push(folder_attachment(&found)),
             Status::File => {
-                let mut item = Attachment { reference: reference.clone(), kind: "file", path: found.path.clone(), size: found.size, content: None, truncated: false, total_chars: None, entries: None, more_entries: None, path_only: None, note: String::new() };
-                let text = if found.sensitive { Err(PathOnly::Sensitive) } else if found.size.unwrap_or(0) > MAX_READ_BYTES { Err(PathOnly::Large) } else { read_text(Path::new(&found.path)).ok_or(PathOnly::Binary) };
+                let mut item = Attachment { reference: reference.clone(), kind: "file", path: found.path.clone(), size: found.size, content: None, truncated: false, total_chars: None, entries: None, more_entries: None, path_only: None, note: String::new(), image_path: None };
+                let is_image = image_mime(&found.path).is_some();
+                let document = super::doc_text::Kind::of(&found.path).filter(|_| !is_image);
+                let text = if found.sensitive { Err(PathOnly::Sensitive) }
+                    else if is_image && found.size.unwrap_or(0) > 0 && found.size.unwrap_or(0) <= MAX_IMAGE_BYTES && images < MAX_IMAGES { images += 1; Err(PathOnly::Image) }
+                    else if is_image && images < MAX_IMAGES && found.size.unwrap_or(0) > MAX_IMAGE_BYTES {
+                        // Too big for a model: a smaller copy goes instead, and the original stays where it is.
+                        match shrink_image(Path::new(&found.path)) { Some(small) => { images += 1; item.image_path = Some(small); item.note = "Image: the original is big, so a smaller copy is attached to this message as a real image and you can see it. The original file is unchanged at its path.".into(); Err(PathOnly::Image) } None => Err(PathOnly::ImageLimit) }
+                    }
+                    else if is_image { Err(PathOnly::ImageLimit) }
+                    else if let Some(kind) = document {
+                        // The text of a PDF or Office document, read locally: the original is binary and stays untouched.
+                        match super::doc_text::extract(Path::new(&found.path), kind) {
+                            Ok(text) => Ok(text),
+                            Err(super::doc_text::Failure::NoText) => Err(PathOnly::NoText),
+                            Err(super::doc_text::Failure::Unreadable) => Err(PathOnly::Unreadable),
+                            Err(super::doc_text::Failure::TooBig) => Err(PathOnly::Large),
+                        }
+                    }
+                    else if found.size.unwrap_or(0) > MAX_READ_BYTES { Err(PathOnly::Large) } else { read_text(Path::new(&found.path)).ok_or(PathOnly::Binary) };
                 let text = text.and_then(|t| if budget == 0 { Err(PathOnly::Budget) } else { Ok(t) });
                 match text {
                     Ok(text) => {
@@ -341,7 +456,16 @@ pub(super) fn attach(roots: &[Root], references: &[String]) -> Result<Vec<Attach
                         let content: String = text.chars().take(limit).collect();
                         budget -= content.chars().count();
                         item.truncated = total > limit;
-                        item.note = if item.truncated { format!("Content cut: only the first {limit} of {total} characters are included.") } else { "Full content included.".into() };
+                        item.note = match document {
+                            None if item.truncated => format!("Content cut: only the first {limit} of {total} characters are included."),
+                            None => "Full content included.".into(),
+                            Some(kind) if item.truncated => {
+                                // The rest of the text goes next to the original so the agent can read it with its file tools.
+                                let saved = save_sidecar(Path::new(&found.path), &text).map(|ending| format!(" The full extracted text is saved as {reference}{ending}: read it with your file tools."));
+                                format!("Text extracted from this {} document (the original is binary and unchanged). Content cut: only the first {limit} of {total} characters are included.{}", kind.label(), saved.unwrap_or_default())
+                            }
+                            Some(kind) => format!("Text extracted from this {} document (the original is binary and unchanged). Full text included.", kind.label()),
+                        };
                         item.total_chars = Some(total);
                         item.content = Some(content);
                     }
@@ -349,8 +473,13 @@ pub(super) fn attach(roots: &[Root], references: &[String]) -> Result<Vec<Attach
                         item.note = match reason {
                             PathOnly::Sensitive => "Content NOT included: the app never sends files that may hold secrets (keys, .env, credentials).",
                             PathOnly::Large => "Content NOT included: the file is too big; only its path and size are sent.",
-                            PathOnly::Binary => "Content NOT included: binary or non UTF-8 file; only its path and size are sent.",
+                            PathOnly::Binary => "Content NOT included: binary or non UTF-8 file (a video, audio, archive or program, for example) that your file tools cannot read; only its path and size are sent. Do not claim to have seen it; say you cannot open this kind of file if the task needs its content.",
                             PathOnly::Budget => "Content NOT included: this message already carries the most file text allowed.",
+                            PathOnly::NoText => "Content NOT included: this document has no readable text (it looks like scanned pages or images), so you cannot read it; only its path and size are sent. Tell the user it needs OCR or a text version.",
+                            PathOnly::Unreadable => "Content NOT included: this document could not be read (damaged, password-protected or an unsupported variant); only its path and size are sent.",
+                            PathOnly::Image if item.image_path.is_some() => item.note.as_str(),
+                            PathOnly::Image => "Image: it is attached to this message as a real image, so you can see it. Its path is given too.",
+                            PathOnly::ImageLimit => "Image NOT attached as an image (it could not be shrunk, or this message already carries 4 images): only its path and size are sent; you cannot see it.",
                         }.into();
                         item.path_only = Some(reason);
                     }
@@ -376,7 +505,7 @@ fn folder_attachment(found: &Resolved) -> Attachment {
     let entries: Vec<String> = names.into_iter().take(MAX_FOLDER_ENTRIES).map(|n| n.1).collect();
     let note = if found.sensitive { "Folder that may hold secrets: its content is not listed.".to_owned() }
         else if more > 0 { format!("Shallow listing: first {MAX_FOLDER_ENTRIES} entries, {more} more not shown.") } else { "Shallow listing of the folder (subfolders end with /).".to_owned() };
-    Attachment { reference: found.reference.clone(), kind: "dir", path: found.path.clone(), size: None, content: None, truncated: false, total_chars: None, entries: Some(entries), more_entries: (more > 0).then_some(more), path_only: None, note }
+    Attachment { reference: found.reference.clone(), kind: "dir", path: found.path.clone(), size: None, content: None, truncated: false, total_chars: None, entries: Some(entries), more_entries: (more > 0).then_some(more), path_only: None, note, image_path: None }
 }
 
 /// The roots of a department from the database: its folder and its assigned folders.
@@ -541,6 +670,77 @@ mod tests {
     }
 
     #[test]
+    fn documents_are_read_into_text_with_the_rest_saved_next_to_them_and_a_scan_says_so() {
+        use std::io::Write;
+        let t = tmp();
+        let roots = setup(&t.0);
+        let dir = t.0.join("departments").join("d1").join("resources");
+        let docx = |name: &str, words: usize| {
+            let paragraph = "<w:p><w:r><w:t>palabra </w:t></w:r></w:p>".repeat(words);
+            let mut writer = zip::ZipWriter::new(fs::File::create(dir.join(name)).unwrap());
+            writer.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(format!("<w:document><w:body>{paragraph}</w:body></w:document>").as_bytes()).unwrap();
+            writer.finish().unwrap();
+        };
+        docx("corto.docx", 3);
+        docx("largo.docx", 8_000);
+        write(&dir.join("escaneo.pdf"), b"%PDF-1.4 not really a pdf");
+        let refs: Vec<String> = ["resources/corto.docx", "resources/largo.docx", "resources/escaneo.pdf"].iter().map(|s| s.to_string()).collect();
+        let got = attach(&roots, &refs).unwrap();
+        assert!(got[0].content.as_deref().is_some_and(|c| c.contains("palabra")) && got[0].path_only.is_none() && !got[0].truncated);
+        assert!(got[0].note.contains("Text extracted from this Word document") && got[0].note.contains("Full text included"), "{}", got[0].note);
+        assert!(got[1].truncated && got[1].note.contains("resources/largo.docx.txt"), "{}", got[1].note);
+        let sidecar = fs::read_to_string(dir.join("largo.docx.txt")).unwrap();
+        assert!(sidecar.chars().count() > MAX_FILE_CHARS && sidecar.starts_with(SIDECAR_MARK) && sidecar.contains("palabra"), "the whole text is saved next to the original");
+        assert!(dir.join("largo.docx").is_file(), "the original stays");
+        assert_eq!(got[2].path_only, Some(PathOnly::Unreadable));
+        let resolved = resolve(&roots, "resources/corto.docx");
+        assert!(!resolved.path_only, "a readable document is not marked as path only");
+    }
+
+    #[test]
+    fn the_saved_text_never_replaces_a_file_of_the_user_and_never_goes_through_a_link() {
+        let t = tmp();
+        let original = t.0.join("informe.pdf");
+        write(&original, b"%PDF");
+        // Free name: created with the app's mark; saving again replaces it (it is ours).
+        assert_eq!(save_sidecar(&original, "uno"), Some(".txt"));
+        assert_eq!(save_sidecar(&original, "dos"), Some(".txt"));
+        assert!(fs::read_to_string(t.0.join("informe.pdf.txt")).unwrap().contains("dos"));
+        // A file of the user with that name is left alone: the other name is used.
+        write(&t.0.join("otro.pdf.txt"), b"mis notas");
+        let other = t.0.join("otro.pdf");
+        write(&other, b"%PDF");
+        assert_eq!(save_sidecar(&other, "texto"), Some(".extracted.txt"));
+        assert_eq!(fs::read(t.0.join("otro.pdf.txt")).unwrap(), b"mis notas");
+        // Both names taken by the user's files: nothing is written.
+        write(&t.0.join("otro.pdf.extracted.txt"), b"tambien mio");
+        assert_eq!(save_sidecar(&other, "texto"), None);
+        assert_eq!(fs::read(t.0.join("otro.pdf.extracted.txt")).unwrap(), b"tambien mio");
+    }
+
+    #[test]
+    fn a_big_image_is_shrunk_into_the_cache_and_the_original_is_left_alone() {
+        let t = tmp();
+        let big = t.0.join("noise.png");
+        let mut seed = 12345u32;
+        let noise = image::RgbImage::from_fn(2600, 2600, |_, _| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); image::Rgb([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8]) });
+        noise.save(&big).unwrap();
+        let before = fs::metadata(&big).unwrap().len();
+        assert!(before > MAX_IMAGE_BYTES, "the test image must be over the limit ({before})");
+        let cache = t.0.join("cache");
+        let small = shrink_image_in(&big, &cache).expect("it can be shrunk");
+        let bytes = fs::metadata(&small).unwrap().len();
+        assert!(bytes > 0 && bytes <= MAX_IMAGE_BYTES, "{bytes}");
+        let (w, h) = image::image_dimensions(&small).unwrap();
+        assert!(w.max(h) <= 2048, "{w}x{h}");
+        assert_eq!(fs::metadata(&big).unwrap().len(), before, "the original is untouched");
+        assert_eq!(shrink_image_in(&big, &cache), Some(small), "the same image is shrunk once");
+        assert_eq!(shrink_image_in(&t.0.join("missing.png"), &cache), None);
+        assert_eq!(shrink_image_in(&t.0.join("not-an-image.png"), &cache), None);
+    }
+
+    #[test]
     fn attachments_carry_content_paths_listings_and_clear_limits() {
         let t = tmp();
         let roots = setup(&t.0);
@@ -549,7 +749,7 @@ mod tests {
         assert_eq!(got.len(), 5, "missing and invalid references stay as text; repeated ones count once");
         assert_eq!(got[0].content.as_deref(), Some("# Brief\nhola"));
         assert!(got[0].path_only.is_none() && !got[0].truncated);
-        assert_eq!((got[1].path_only, got[1].size), (Some(PathOnly::Binary), Some(7)));
+        assert_eq!((got[1].path_only, got[1].size), (Some(PathOnly::Image), Some(7)), "a small image goes as an image");
         assert_eq!(got[2].path_only, Some(PathOnly::Large));
         assert_eq!(got[3].path_only, Some(PathOnly::Sensitive));
         assert!(got[3].content.is_none(), "secrets are never sent");

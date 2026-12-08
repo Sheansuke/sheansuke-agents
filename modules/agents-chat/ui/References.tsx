@@ -23,6 +23,8 @@ export function referenceError(message:string,language:Language):string{
   if(message.includes("refs.tooMany")||message===TEXT.es.tooMany)return t.tooMany;
   if(message.includes("refs.noDepartment"))return t.noDepartment;
   if(message.includes("refs.departmentNotFound"))return t.departmentNotFound;
+  if(message.includes("attachment.tooLarge"))return language==="es"?"El archivo es demasiado grande para adjuntarlo (máximo 1 GB).":"The file is too large to attach (1 GB maximum).";
+  if(message.includes("attachment.disk")||message.includes("attachment.invalid"))return language==="es"?"No pude copiar el archivo adjunto a la carpeta del departamento.":"Could not copy the attached file into the department folder.";
   return message;
 }
 const key=(ref:string)=>ref.toLowerCase().replace(/\\/g,"/").replace(/\/+$/,"");
@@ -81,7 +83,7 @@ export function ReferenceList({refs,language,onPick}:{refs:References;language:L
   return <div ref={list} className="suggestions ref-suggestions" role="listbox" id="ref-suggestions" aria-label={t.list}>
     <small className="ref-hint">{t.hint}</small>
     {refs.items.map((entry,i)=><div key={entry.ref} className="ref-row"><button type="button" role="option" id={`ref-option-${i}`} aria-selected={i===refs.choice} title={entry.path} onMouseDown={e=>e.preventDefault()} onClick={()=>onPick(entry,false)}>
-      {entry.kind==="dir"?<FolderIcon/>:<FileIcon/>}<span className="ref-name">{entry.name}{entry.kind==="dir"?"/":""}</span><small className="ref-path">{entry.ref}</small><small className="ref-origin">{originLabel(entry,language)}{entry.size!=null?` · ${sizeLabel(entry.size)}`:""}</small></button>
+      {entry.kind==="dir"?<FolderIcon/>:<FileIcon/>}<span className="ref-name">{entry.name}{entry.kind==="dir"?"/":""}</span>{entry.ref.replace(/[\/]+$/,"")!==entry.name&&<small className="ref-path">{entry.ref}</small>}<small className="ref-origin">{originLabel(entry,language)}{entry.size!=null?` · ${sizeLabel(entry.size)}`:""}</small></button>
       {entry.kind==="dir"&&<button type="button" className="ref-open" tabIndex={-1} aria-label={`${t.open}: ${entry.name}`} title={t.open} onMouseDown={e=>e.preventDefault()} onClick={()=>onPick(entry,true)}>›</button>}</div>)}
     {!refs.items.length&&<small className="ref-empty">{refs.loading?t.loading:t.empty}</small>}
   </div>;
