@@ -24,14 +24,22 @@ export function newPending(before:Map<string,number>,pending:InboundPending[]):I
   return pending.filter(p=>p.count>(before.get(p.departmentId)??0));
 }
 
-const slug=(name:string)=>name.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"")||"sheansuke";
-/** Connection examples for a new token. The syntax follows each tool's own `mcp add` help; they were not run end to end against every client version. */
-export function clientExamples(url:string,secret:string,tokenName:string){
-  const name="sheansuke-"+slug(tokenName);
+/** The name every example gives the server in the client's list. */
+export const SERVER_NAME="sheansuke-agents";
+/** Connection examples for a new token. The syntax follows each tool's own `mcp add` help; they were not run end to end against every client version.
+ *  Codex reads the token from an environment variable of the process that launches it, so the variable must be saved (setx / profile) and Codex restarted. */
+export function clientExamples(url:string,secret:string){
   return {
-    claude:`claude mcp add --transport http ${name} ${url} --header "Authorization: Bearer ${secret}"`,
-    codex:`$env:SHEANSUKE_MCP_TOKEN = "${secret}"\ncodex mcp add ${name} --url ${url} --bearer-token-env-var SHEANSUKE_MCP_TOKEN`,
-    json:JSON.stringify({mcpServers:{[name]:{type:"http",url,headers:{Authorization:`Bearer ${secret}`}}}},null,2),
+    claude:`claude mcp add --transport http ${SERVER_NAME} ${url} --header "Authorization: Bearer ${secret}"`,
+    codexWindows:`setx SHEANSUKE_MCP_TOKEN "${secret}"
+# close this window, open a new PowerShell, then:
+codex mcp add ${SERVER_NAME} --url ${url} --bearer-token-env-var SHEANSUKE_MCP_TOKEN`,
+    codexUnix:`echo 'export SHEANSUKE_MCP_TOKEN="${secret}"' >> ~/.profile
+export SHEANSUKE_MCP_TOKEN="${secret}"
+codex mcp add ${SERVER_NAME} --url ${url} --bearer-token-env-var SHEANSUKE_MCP_TOKEN`,
+    json:JSON.stringify({mcpServers:{[SERVER_NAME]:{type:"http",url,headers:{Authorization:`Bearer ${secret}`}}}},null,2),
+    testWindows:`curl.exe -s -X POST ${url} -H "Authorization: Bearer ${secret}" -H "Content-Type: application/json" -d '{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"tools/list\\"}'`,
+    testUnix:`curl -s -X POST ${url} -H "Authorization: Bearer ${secret}" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
   };
 }
 /** A port as typed: 1024 to 65535 or null. */

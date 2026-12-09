@@ -342,6 +342,13 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             let port = blocking(|db| store::settings_in(db).map(|s| s.port)).await?;
             Ok(secret_reply(view, secret, running_port().unwrap_or(port)))
         }
+        // Whether something answers on the configured port of this computer (what an outside tool would reach first).
+        "test" => {
+            let port = running_port().unwrap_or(blocking(|db| store::settings_in(db).map(|s| s.port)).await?);
+            let started = Instant::now();
+            let listening = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::TcpStream::connect(("127.0.0.1", port))).await.is_ok_and(|r| r.is_ok());
+            Ok(json!({"listening": listening, "ms": started.elapsed().as_millis() as u64, "port": port}))
+        }
         "revokeToken" => { let id = text(&body, "tokenId")?.to_owned(); blocking(move |db| store::revoke_token_in(db, &id)).await?; overview().await }
         "inbox" => { let department = text(&body, "departmentId")?.to_owned(); Ok(json!({"items": blocking(move |db| store::items_in(db, &department, None)).await?})) }
         "reject" => {

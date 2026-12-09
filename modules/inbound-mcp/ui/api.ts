@@ -17,6 +17,7 @@ export const setInboundEnabled=(enabled:boolean)=>action<InboundOverview>("setEn
 export const setInboundPort=(port:number)=>action<InboundOverview>("setPort",{port});
 export const createInboundToken=(departmentId:string,name:string)=>action<InboundSecret>("createToken",{departmentId,name});
 export const rotateInboundToken=(tokenId:string)=>action<InboundSecret>("rotateToken",{tokenId});
+export const testInbound=()=>action<{listening:boolean;ms:number}>("test");
 export const revokeInboundToken=(tokenId:string)=>action<InboundOverview>("revokeToken",{tokenId});
 export const inboundItems=(departmentId:string)=>action<{items:InboundItem[]}>("inbox",{departmentId}).then(r=>r.items);
 export const acceptInboundItem=(itemId:string,mode:InboundMode,language:Language)=>action<{item:InboundItem}>("accept",{itemId,mode,language});

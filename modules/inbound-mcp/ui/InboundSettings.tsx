@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import type {DepartmentInfo,Language} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
-import {createInboundToken,inboundOverview,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
+import {createInboundToken,inboundOverview,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
 import {inboundErrorText} from "./errors";
 import {clientExamples,errorCode,parsePort,timeLabel} from "./logic";
 import type {InboundOverview,InboundSecret,InboundToken} from "./types";
@@ -20,10 +20,12 @@ const copy={
     revoke:"Revocar",rotate:"Renovar",revokeQuestion:(n:string)=>`¿Revocar la llave «${n}»? Deja de funcionar al instante. Las peticiones que ya dejó siguen en la bandeja.`,
     rotateQuestion:(n:string)=>`¿Renovar la llave «${n}»? La actual deja de funcionar y se crea otra igual (mismo nombre y departamento).`,confirmRevoke:"Revocar",confirmRotate:"Renovar",cancel:"Cancelar",
     create:"Crear llave",name:"Nombre de la herramienta",nameHint:"Por ejemplo codex-portatil. Aparece en la bandeja y en el chat cuando aceptas.",department:"Departamento",createButton:"Crear llave",
-    secretTitle:(n:string)=>`Llave «${n}» creada`,secretWarn:"Cópiala ahora: no se vuelve a mostrar. Si la pierdes, renuévala.",
+    secretTitle:(n:string)=>`Llave «${n}» creada`,secretWarn:"Cópiala ahora: no se vuelve a mostrar. Si la pierdes, renuévala.",secretKeep:"Una llave es un secreto: quien la tenga puede dejar peticiones en la bandeja de ese departamento. No la pegues en chats ni la subas a repositorios. Puedes revocarla cuando quieras.",
     url:"Dirección",secret:"Llave",copy:"Copiar",copied:"Copiado",done:"Ya la copié",
     examples:"Ejemplos de conexión",examplesNote:"La sintaxis sale de la ayuda de «mcp add» de cada herramienta; no se probó de punta a punta con todas las versiones.",
-    claude:"Claude Code",codex:"Codex (PowerShell)",json:"JSON genérico",
+    claude:"Claude Code",codexWindows:"Codex (Windows PowerShell)",codexUnix:"Codex (macOS / Linux)",json:"JSON genérico",testWindows:"Probar desde PowerShell",testUnix:"Probar desde macOS / Linux",
+    needs:"Para que funcione: esta app debe estar abierta con el interruptor encendido. Codex lee la llave de una variable de entorno del proceso que lo lanza: guárdala (setx o tu perfil), abre una terminal nueva y reinicia Codex. Si Codex corre en un entorno aislado, puede que no llegue a 127.0.0.1.",
+    test:"Probar la conexión",testing:"Probando…",testOk:(ms:number)=>`El puerto responde (${ms} ms).`,testDown:"Nadie escucha en ese puerto: enciende el interruptor y revisa el puerto.",
     tools:"Herramientas que ofrece: submit_task (deja una petición en la bandeja), list_tasks, get_task_status y get_plan (solo lectura). Ninguna aprueba, detiene ni edita nada.",
     activity:"Actividad reciente",noActivity:"Sin actividad todavía.",outcome:{ok:"hecho",refused:"rechazada"} as Record<string,string>,
     loading:"Cargando…",loadFailed:"No se pudo leer el estado.",retry:"Reintentar",
@@ -40,10 +42,12 @@ const copy={
     revoke:"Revoke",rotate:"Rotate",revokeQuestion:(n:string)=>`Revoke the token “${n}”? It stops working at once. The requests it already left stay in the Inbox.`,
     rotateQuestion:(n:string)=>`Rotate the token “${n}”? The current one stops working and a new one is created (same name and department).`,confirmRevoke:"Revoke",confirmRotate:"Rotate",cancel:"Cancel",
     create:"Create a token",name:"Name of the tool",nameHint:"For example codex-laptop. It shows in the Inbox and in the chat when you accept.",department:"Department",createButton:"Create token",
-    secretTitle:(n:string)=>`Token “${n}” created`,secretWarn:"Copy it now: it is not shown again. If you lose it, rotate it.",
+    secretTitle:(n:string)=>`Token “${n}” created`,secretWarn:"Copy it now: it is not shown again. If you lose it, rotate it.",secretKeep:"A token is a secret: whoever holds it can leave requests in that department's Inbox. Do not paste it into chats or commit it to repositories. You can revoke it at any time.",
     url:"Address",secret:"Token",copy:"Copy",copied:"Copied",done:"I copied it",
     examples:"Connection examples",examplesNote:"The syntax comes from each tool's own “mcp add” help; it was not tested end to end with every version.",
-    claude:"Claude Code",codex:"Codex (PowerShell)",json:"Generic JSON",
+    claude:"Claude Code",codexWindows:"Codex (Windows PowerShell)",codexUnix:"Codex (macOS / Linux)",json:"Generic JSON",testWindows:"Test from PowerShell",testUnix:"Test from macOS / Linux",
+    needs:"For it to work: this app must be open with the switch on. Codex reads the token from an environment variable of the process that launches it: save it (setx or your profile), open a new terminal and restart Codex. If Codex runs in a sandbox, it may not reach 127.0.0.1.",
+    test:"Test the connection",testing:"Testing…",testOk:(ms:number)=>`The port answers (${ms} ms).`,testDown:"Nothing is listening on that port: turn the switch on and check the port.",
     tools:"Tools it offers: submit_task (leaves a request in the Inbox), list_tasks, get_task_status and get_plan (read only). None of them approves, stops or edits anything.",
     activity:"Recent activity",noActivity:"No activity yet.",outcome:{ok:"done",refused:"refused"} as Record<string,string>,
     loading:"Loading…",loadFailed:"The state could not be read.",retry:"Retry",
@@ -57,17 +61,19 @@ function CopyButton({text,c,label}:{text:string;c:typeof copy.es;label:string}){
 
 /** The token text, once. It lives only in this component's state and leaves with it. */
 function SecretCard({secret,c,onClose}:{secret:InboundSecret;c:typeof copy.es;onClose:()=>void}){
-  const ex=clientExamples(secret.url,secret.secret,secret.token.name);
+  const ex=clientExamples(secret.url,secret.secret);
   const heading=useRef<HTMLElement>(null);
   useEffect(()=>{heading.current?.focus()},[]);
   return <section className="ib-secret" aria-labelledby="ib-secret-title">
     <strong id="ib-secret-title" ref={heading} tabIndex={-1}>{c.secretTitle(secret.token.name)}</strong>
     <p className="mcp-warning" role="note">⚠ {c.secretWarn}</p>
+    <small className="mcp-note">🔒 {c.secretKeep}</small>
     <div className="ib-field"><span>{c.url}</span><code>{secret.url}</code><CopyButton text={secret.url} c={c} label={c.url}/></div>
     <div className="ib-field"><span>{c.secret}</span><code className="ib-token">{secret.secret}</code><CopyButton text={secret.secret} c={c} label={c.secret}/></div>
     <details className="ib-examples"><summary>{c.examples}</summary>
       <small>{c.examplesNote}</small>
-      {([["claude",ex.claude],["codex",ex.codex],["json",ex.json]] as const).map(([key,text])=><div key={key} className="ib-example"><span className="ib-example-head"><b>{c[key]}</b><CopyButton text={text} c={c} label={c[key]}/></span><pre>{text}</pre></div>)}
+      <small>{c.needs}</small>
+      {([["claude",ex.claude],["codexWindows",ex.codexWindows],["codexUnix",ex.codexUnix],["json",ex.json],["testWindows",ex.testWindows],["testUnix",ex.testUnix]] as const).map(([key,text])=><div key={key} className="ib-example"><span className="ib-example-head"><b>{c[key]}</b><CopyButton text={text} c={c} label={c[key]}/></span><pre>{text}</pre></div>)}
     </details>
     <span className="inline-actions"><button type="button" onClick={onClose}>{c.done}</button></span>
   </section>;
@@ -98,6 +104,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
   const [name,setName]=useState("");
   const [department,setDepartment]=useState("");
   const [secret,setSecret]=useState<InboundSecret|null>(null);
+  const [probe,setProbe]=useState("");
   const alive=useRef(true);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
   const apply=(next:InboundOverview)=>{if(!alive.current)return;setData(next);setPortText(String(next.port));inboundChanged()};
@@ -122,6 +129,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
         <small id="ib-port-hint">{c.portHint}</small>
       </form>
       <small className="mcp-note">{c.tools}</small>
+      <span className="inline-actions"><button type="button" className="alt compact" disabled={busy||!data.enabled} onClick={()=>void run(()=>testInbound(),r=>setProbe(r.listening?c.testOk(r.ms):c.testDown))}>{c.test}</button>{probe&&<small role="status">{probe}</small>}</span>
       {error&&<p className="error" role="alert">{error}</p>}
       {secret&&<SecretCard secret={secret} c={c} onClose={()=>setSecret(null)}/>}
       <h4>{c.tokens}</h4>

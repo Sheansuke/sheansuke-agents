@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal} from "./logic.ts";
+import {SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal} from "./logic.ts";
 
 const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,log:[]}) as any;
 
@@ -39,10 +39,16 @@ test("ports are 1024 to 65535",()=>{
   assert.equal(parsePort("1024"),1024);assert.equal(parsePort("65535"),65535);
 });
 
-test("the examples carry the url and the token, and a plain name",()=>{
-  const e=clientExamples("http://127.0.0.1:4391/mcp","shg_abc","Codex Laptop!");
-  assert.match(e.claude,/^claude mcp add --transport http sheansuke-codex-laptop http:\/\/127\.0\.0\.1:4391\/mcp --header "Authorization: Bearer shg_abc"$/);
-  assert.match(e.codex,/codex mcp add sheansuke-codex-laptop --url http:\/\/127\.0\.0\.1:4391\/mcp --bearer-token-env-var SHEANSUKE_MCP_TOKEN/);
-  assert.ok(e.codex.includes('"shg_abc"'));
-  assert.equal(JSON.parse(e.json).mcpServers["sheansuke-codex-laptop"].headers.Authorization,"Bearer shg_abc");
+test("the examples name the server sheansuke-agents and carry the url and the token",()=>{
+  const e=clientExamples("http://127.0.0.1:4391/mcp","shg_abc");
+  assert.equal(SERVER_NAME,"sheansuke-agents");
+  assert.match(e.claude,/^claude mcp add --transport http sheansuke-agents http:\/\/127\.0\.0\.1:4391\/mcp --header "Authorization: Bearer shg_abc"$/);
+  for(const codex of [e.codexWindows,e.codexUnix]){
+    assert.match(codex,/codex mcp add sheansuke-agents --url http:\/\/127\.0\.0\.1:4391\/mcp --bearer-token-env-var SHEANSUKE_MCP_TOKEN/);
+    assert.ok(codex.includes("shg_abc"));
+  }
+  assert.match(e.codexWindows,/^setx SHEANSUKE_MCP_TOKEN/,"saved for new windows, not just this one");
+  assert.equal(JSON.parse(e.json).mcpServers["sheansuke-agents"].headers.Authorization,"Bearer shg_abc");
+  assert.ok(e.testUnix.includes("tools/list")&&e.testWindows.includes("curl.exe"));
+  assert.ok(!JSON.stringify(e).includes("sheansuke-codex"));
 });
