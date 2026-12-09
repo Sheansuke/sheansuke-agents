@@ -437,7 +437,7 @@ fn simulated_reply(agent: &str, provider: &str, profile: &AgentProfile, language
     let chars = profile.instructions.trim().chars().count();
     let count = (chars > 0).then_some(chars);
     let channel = if provider == "codex" { "developer_instructions" } else { "--append-system-prompt-file" };
-    let (full, catalog_only, omitted) = profile.skills_summary(skill_catalog::SKILLS_PROMPT_BUDGET);
+    let (full, catalog_only, omitted) = profile.skills_summary();
     let skills = full + catalog_only;
     let detail = skills_detail(full, catalog_only, omitted, language);
     let base = match (language, count) {
@@ -492,7 +492,7 @@ mod prompt_tests {
 #[cfg(test)]
 mod instructions_tests {
     use super::*;
-    fn profile(text: &str) -> AgentProfile { AgentProfile { name: "ana".into(), instructions: text.into(), skills: Vec::new(), skill_paths: None } }
+    fn profile(text: &str) -> AgentProfile { AgentProfile { name: "ana".into(), instructions: text.into(), skills: Vec::new(), skill_paths: None, skills_budget: Default::default() } }
     fn temp() -> PathBuf { let dir = std::env::temp_dir().join(format!("sheansuke-instr-{}", Uuid::new_v4())); fs::create_dir(&dir).unwrap(); dir }
 
     #[test]
@@ -555,7 +555,7 @@ mod skills_delivery_tests {
     fn with_skills(instructions: &str, skills: &[(&str, &str, &str)]) -> AgentProfile {
         let docs = skills.iter().map(|(n, d, b)| SkillDoc { name: (*n).into(), description: (*d).into(), body: (*b).into(), ..SkillDoc::default() }).collect();
         let catalog = skill_catalog::resolve(&[SkillSource { origin: SkillOrigin::Agent, skills: docs, problems: vec![] }], &Default::default());
-        AgentProfile { name: "ana".into(), instructions: instructions.into(), skills: catalog, skill_paths: None }
+        AgentProfile { name: "ana".into(), instructions: instructions.into(), skills: catalog, skill_paths: None, skills_budget: Default::default() }
     }
 
     #[test]
@@ -604,6 +604,48 @@ mod skills_delivery_tests {
         assert!(!text.contains("- other:"), "a skill without a readable path is not offered");
         profile.skill_paths = None;
         assert!(instructions_text(Some(&profile)).unwrap().contains("SECRET-BODY-1"), "without file tools the old delivery is the fallback");
+    }
+
+    #[test]
+    fn the_chosen_skills_budget_decides_what_each_turn_receives() {
+        let big = "y".repeat(8_000);
+        let skills = [("a", "d", big.as_str()), ("b", "d", big.as_str()), ("c", "d", big.as_str())];
+        let mut profile = with_skills("Rol", &skills);
+        assert_eq!(profile.skills_summary(), (1, 2, 0), "the default budget fits one whole skill");
+        profile.skills_budget = skill_catalog::SkillsBudget::Chars(30_000);
+        assert_eq!(profile.skills_summary(), (3, 0, 0));
+        assert_eq!(instructions_text(Some(&profile)).unwrap().matches("<skill name=").count(), 3);
+        profile.skills_budget = skill_catalog::SkillsBudget::Chars(1_000);
+        assert_eq!(profile.skills_summary(), (0, 3, 0));
+        assert!(!instructions_text(Some(&profile)).unwrap().contains("yyyy"), "only the catalog travels");
+        profile.skills_budget = skill_catalog::SkillsBudget::Unlimited;
+        assert_eq!(profile.skills_summary(), (3, 0, 0), "no limit sends every active skill whole");
+        assert_eq!(instructions_text(Some(&profile)).unwrap().matches("<skill name=").count(), 3);
+    }
+
+    #[test]
+    fn codex_keeps_its_command_line_limit_even_with_no_limit_and_says_so() {
+        let big = "z".repeat(skill_catalog::MAX_SKILL_BODY);
+        let skills: Vec<(String, String)> = (0..6).map(|i| (format!("s{i}"), big.clone())).collect();
+        let refs: Vec<(&str, &str, &str)> = skills.iter().map(|(n, b)| (n.as_str(), "d", b.as_str())).collect();
+        let mut profile = with_skills("Rol", &refs);
+        profile.name = format!("reduced-{}", uuid::Uuid::new_v4());
+        profile.skills_budget = skill_catalog::SkillsBudget::Unlimited;
+        let before = agent_output::since(0, None).last;
+        let args = codex_exec_args(None, None, Some(&profile)).unwrap();
+        let setting = args.iter().find(|a| a.starts_with("developer_instructions=")).unwrap();
+        assert!(setting.encode_utf16().count() <= skill_catalog::CODEX_ARG_LIMIT, "72,000 characters of skills never reach the command line");
+        let logged: Vec<_> = agent_output::since(before, None).entries.into_iter().filter(|e| e.agent_name.as_deref() == Some(profile.name.as_str())).collect();
+        assert_eq!(logged.len(), 1, "the cut is reported");
+        assert_eq!((logged[0].kind.as_str(), logged[0].level), ("chat.skillsReduced", "warning"));
+        assert!(logged[0].detail.as_deref().is_some_and(|d| d.parse::<usize>().is_ok_and(|n| n <= 16_000)));
+        // A turn that fits is not reported.
+        let mut small = with_skills("Rol", &[("a", "d", "b")]);
+        small.name = format!("fits-{}", uuid::Uuid::new_v4());
+        small.skills_budget = skill_catalog::SkillsBudget::Unlimited;
+        let before = agent_output::since(0, None).last;
+        codex_exec_args(None, None, Some(&small)).unwrap();
+        assert!(agent_output::since(before, None).entries.iter().all(|e| e.agent_name.as_deref() != Some(small.name.as_str())));
     }
 
     #[test]

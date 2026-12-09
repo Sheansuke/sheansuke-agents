@@ -722,6 +722,17 @@ button.danger:not(:disabled):hover{background:#912018}
 .agent-skills-how summary:focus-visible{outline:3px solid var(--focus,#17656a);outline-offset:2px}
 .agent-skills-budget{display:grid;gap:4px;font-size:.76rem}
 .agent-skills-budget meter{width:100%;height:10px}
+.agent-skills-plan{display:grid;gap:3px}
+.agent-skills-plan ul{margin:0;padding:0;list-style:none;display:grid;gap:2px}
+.agent-skills-plan li{overflow-wrap:anywhere}
+.agent-skills-plan li.is-warning{color:#8a4b00}
+:root[data-theme="dark"] .agent-skills:not(.is-scene) .agent-skills-plan li.is-warning{color:#f0b866}
+.settings-skills-budget{display:grid;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--line,#d8dee6)}
+.settings-skills-budget form{display:grid;gap:8px}
+.skills-budget-mode{display:grid;gap:8px;margin:0;padding:0;border:0;min-width:0}
+.skills-budget-field{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:22px}
+.skills-budget-field input{width:9em}
+.skills-budget-warning{border-left:3px solid #b45309;padding-left:8px}
 .agent-skills-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .agent-skills-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .agent-skill{display:grid;gap:5px;min-width:0;padding:8px 10px;border-left:3px solid #729e8b;border-radius:10px;background:var(--muted-surface)}

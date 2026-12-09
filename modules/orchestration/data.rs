@@ -215,15 +215,17 @@ pub(super) fn token_usage(value: &Value, agent: &str) -> Option<TokenUsage> {
 pub(super) struct AgentProfile { pub(super) name: String, pub(super) instructions: String, pub(super) skills: Vec<skill_catalog::CatalogEntry>,
     /// Set when the turn has the app's file tools (phase C.1): path of each active skill's SKILL.md, keyed by
     /// "<origin key>/<name>". Skills are then listed with their paths and read on demand instead of pasted.
-    pub(super) skill_paths: Option<HashMap<String, String>> }
+    pub(super) skill_paths: Option<HashMap<String, String>>,
+    /// The skills budget the user chose in Settings, read when the turn starts like the catalog itself.
+    pub(super) skills_budget: skill_catalog::SkillsBudget }
 impl AgentProfile {
     pub(super) fn of(agent: &chat_storage::DepartmentAgent) -> Self {
-        Self { name: agent.name.clone(), instructions: agent.instructions.clone(), skills: skill_store::catalog_for_turn(&agent.id), skill_paths: None }
+        Self { name: agent.name.clone(), instructions: agent.instructions.clone(), skills: skill_store::catalog_for_turn(&agent.id), skill_paths: None, skills_budget: skill_store::skills_budget() }
     }
     /// How many active skills go with their full content, as catalog only, or not at all, within `budget`.
-    pub(super) fn skills_summary(&self, budget: usize) -> (usize, usize, usize) {
+    pub(super) fn skills_summary(&self) -> (usize, usize, usize) {
         let mut entries = self.skills.clone();
-        skill_catalog::plan_delivery(&mut entries, budget);
+        skill_catalog::plan_delivery(&mut entries, self.skills_budget.limit());
         let count = |d: skill_catalog::Delivery| entries.iter().filter(|e| e.delivery == Some(d)).count();
         (count(skill_catalog::Delivery::Full), count(skill_catalog::Delivery::CatalogOnly), count(skill_catalog::Delivery::Omitted))
     }
@@ -231,7 +233,7 @@ impl AgentProfile {
 
 /// Text handed to the provider as system/developer instructions, or None when the agent has neither instructions
 /// nor active skills. Skills use the standard budget (see `agent_text`).
-pub(super) fn instructions_text(profile: Option<&AgentProfile>) -> Option<String> { agent_text(profile, skill_catalog::SKILLS_PROMPT_BUDGET) }
+pub(super) fn instructions_text(profile: Option<&AgentProfile>) -> Option<String> { agent_text(profile, profile.map_or(usize::MAX, |p| p.skills_budget.limit())) }
 
 /// The agent's instructions followed by its skills, with at most `skills_budget` characters of skills.
 /// Until agents have file tools (phase C) a skill cannot be loaded on demand, so the catalog and the content of
@@ -275,8 +277,6 @@ fn toml_basic_string(text: &str) -> String {
     out
 }
 
-/// Windows limits a whole command line to 32,767 UTF-16 units; keep the instructions argument well below it.
-const MAX_CODEX_INSTRUCTIONS_ARG: usize = 30_000;
 
 /// Arguments for an isolated `codex exec` turn (no user config, read-only sandbox, no shell or apps).
 /// Instructions travel as Codex's own `developer_instructions` setting, a developer message separate from the
@@ -305,14 +305,19 @@ pub(super) fn codex_exec_args(model: Option<&str>, effort: Option<&str>, profile
         ].iter().map(|s| s.to_string()).collect();
     if let Some(model) = model { args.splice(3..3, ["--model".to_owned(), model.to_owned()]); }
     if let Some(value) = effort { args.splice(3..3, ["-c".to_owned(), format!("model_reasoning_effort=\"{value}\"")]); }
-    // The whole setting must fit on a Windows command line. Normal text always fits with the full skills budget;
-    // text that needs a lot of escaping (many quotes or backslashes) is retried with less skill content.
-    let budget = skill_catalog::SKILLS_PROMPT_BUDGET;
-    for skills_budget in [budget, budget / 2, budget / 4, 0] {
+    // The whole setting must fit on a Windows command line. Normal text fits with the configured skills budget;
+    // text that needs a lot of escaping (many quotes or backslashes), or a high or absent limit, is retried with
+    // less skill content. The cut is never silent: it goes to the Output log.
+    let configured = profile.map_or(skill_catalog::SKILLS_PROMPT_BUDGET, |p| p.skills_budget.limit());
+    for skills_budget in skill_catalog::codex_fallback_budgets(configured) {
         let Some(text) = agent_text(profile, skills_budget) else { return Ok(args) };
         let setting = format!("developer_instructions={}", toml_basic_string(&text));
-        if setting.encode_utf16().count() <= MAX_CODEX_INSTRUCTIONS_ARG {
-            if skills_budget < budget { eprintln!("[sheansuke] Codex: skills reducidas a {skills_budget} caracteres para caber en la línea de comandos."); }
+        if setting.encode_utf16().count() <= skill_catalog::CODEX_ARG_LIMIT {
+            if skills_budget < configured {
+                eprintln!("[sheansuke] Codex: skills reducidas a {skills_budget} caracteres para caber en la línea de comandos.");
+                let name = profile.map(|p| p.name.as_str()).unwrap_or_default();
+                agent_output::push(agent_output::Event::new("chat", "chat.skillsReduced", "warning").agent("", name).detail(skills_budget.to_string()));
+            }
             args.splice(3..3, ["-c".to_owned(), setting]);
             return Ok(args);
         }

@@ -5,7 +5,7 @@ import type {ChatRestored} from "../../../web/transport";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
 import {DepartmentFolders} from "./DepartmentFolders";
 import {AgentInstructionsEditor} from "./AgentInstructions";
-import {AgentSkillsEditor,DepartmentSkillsEditor} from "../../agent-skills";
+import {AgentSkillsEditor,DepartmentSkillsEditor,SkillsBudgetSettings} from "../../agent-skills";
 import {AgentFolder} from "./AgentFolder";
 import {DeleteAgentDialog,DeletedAgentsPanel} from "./DeleteAgent";
 import {cleanAgentName,validAgentName,sameAgentName,DeletedChatsPanel} from "../../agents-chat";
@@ -186,6 +186,7 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
           :<div className="space-empty"><span aria-hidden="true">{space===LOBBY?"☕":"🪑"}</span><p>{space===LOBBY?c.lobbyEmpty:c.departmentEmpty}</p></div>}
       </section>
     </div>
+    <SkillsBudgetSettings language={language} disabled={disabled}/>
     {onChatRestored&&<DeletedChatsPanel language={language} disabled={disabled} refreshKey={chatTrashVersion??0} onRestored={onChatRestored}/>}
     {onAgentRestored&&<DeletedAgentsPanel language={language} disabled={disabled} refreshKey={trashVersion} onRestored={onAgentRestored}/>}
   </div>;

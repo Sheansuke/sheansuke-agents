@@ -3,7 +3,7 @@ import type {DepartmentAgent,DepartmentInfo,Language} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
 import {useFileDrop} from "../../../web/useFileDrop";
 import * as api from "./api";
-import {checkDroppedZip,checkSkill,choiceProblems,cleanBody,cleanDescription,countChars,defaultChoices,formatBytes,hasExecutables,MAX_ZIP_BYTES,originKind,problemsByOrigin,resources,suggestSkillName,
+import {checkDroppedZip,checkSkill,choiceProblems,cleanBody,cleanDescription,countChars,defaultChoices,deliverySummary,formatBytes,hasExecutables,MAX_ZIP_BYTES,originKind,problemsByOrigin,resources,suggestSkillName,
   type AgentSkill,type AgentSkills,type ImportChoice,type ImportPreview,type SkillCheck,type SkillFiles,type SkillInput} from "./rules";
 
 const n=(value:number,language:Language)=>value.toLocaleString(language);
@@ -23,8 +23,11 @@ const copy={
     reload:"Reload",
     hint:"Reusable know-how: a name, when to use it and its content (SKILL.md format).",
     howTitle:"How do they reach the agent?",
-    delivery:(budget:string)=>`For now the agent receives the list and the SKILL.md content of its active skills on every turn, up to ${budget} characters (other files of the skill are stored but not sent). Skills that do not fit go as name and description only. Later, when agents can read files, they will load a skill only when they need it.`,
-    used:(used:string,budget:string)=>`Skills budget: ${used} of ${budget} characters per turn`,
+    delivery:(budget:string)=>`For now the agent receives the list and the SKILL.md content of its active skills on every turn, within this limit: ${budget} (other files of the skill are stored but not sent). Skills that do not fit go as name and description only, or are not sent. Later, when agents can read files, they will load a skill only when they need it.`,
+    used:(used:string,budget:string)=>`${used} of ${budget} characters used per turn`,usedNoLimit:(used:string)=>`${used} characters used per turn (no limit)`,
+    noLimit:"no limit",charsUnit:"characters",
+    planTitle:"What this agent receives each turn",planFull:"Sent whole",planCatalog:"Name and description only (content did not fit)",planOmitted:"Not sent at all (not even the name fit)",planNone:"none",
+    planWarn:"Every skill that is not sent whole is listed above: nothing is dropped silently.",changeLimit:"Change the limit in Settings âº Agents.",
     loading:"Loading skills…",empty:"This agent has no skills yet (its own, its department's or its folders').",
     add:"New skill",limitReached:(max:number)=>`Limit reached: ${max} skills per agent.`,
     origin:{agent:"Agent",department:"Department",folder:"Folder"} as Record<string,string>,
@@ -100,8 +103,11 @@ const copy={
     reload:"Recargar",
     hint:"Conocimiento reutilizable: un nombre, cuándo usarla y su contenido (formato SKILL.md).",
     howTitle:"¿Cómo llegan al agente?",
-    delivery:(budget:string)=>`Por ahora el agente recibe la lista y el contenido de SKILL.md de sus skills activas en cada turno, hasta ${budget} caracteres (los demás archivos de la skill se guardan pero no se envían). Las que no caben van solo con nombre y descripción. Más adelante, cuando los agentes puedan leer archivos, cargarán cada skill solo cuando la necesiten.`,
-    used:(used:string,budget:string)=>`Presupuesto de skills: ${used} de ${budget} caracteres por turno`,
+    delivery:(budget:string)=>`Por ahora el agente recibe la lista y el contenido de SKILL.md de sus skills activas en cada turno, dentro de este límite: ${budget} (los demás archivos de la skill se guardan pero no se envían). Las que no caben van solo con nombre y descripción, o no se envían. Más adelante, cuando los agentes puedan leer archivos, cargarán cada skill solo cuando la necesiten.`,
+    used:(used:string,budget:string)=>`${used} de ${budget} caracteres usados por turno`,usedNoLimit:(used:string)=>`${used} caracteres usados por turno (sin lÃ­mite)`,
+    noLimit:"sin lÃ­mite",charsUnit:"caracteres",
+    planTitle:"QuÃ© recibe este agente en cada turno",planFull:"Se envÃ­an completas",planCatalog:"Solo nombre y descripciÃ³n (el contenido no cupo)",planOmitted:"No se envÃ­an (ni siquiera cupo el nombre)",planNone:"ninguna",
+    planWarn:"Toda skill que no se envÃ­a completa aparece arriba: nada se descarta en silencio.",changeLimit:"Cambia el lÃ­mite en Ajustes âº Agentes.",
     loading:"Cargando skills…",empty:"Este agente aún no tiene skills (propias, del departamento ni de sus carpetas).",
     add:"Nueva skill",limitReached:(max:number)=>`Límite alcanzado: ${max} skills por agente.`,
     origin:{agent:"Agente",department:"Departamento",folder:"Carpeta"} as Record<string,string>,
@@ -176,6 +182,18 @@ type EditorProps={agents:DepartmentAgent[];departments:DepartmentInfo[];language
  * each one is sent, plus create, edit, delete, import, switch on/off, copy to another agent and promote to the
  * department. Used in the scene's agent panel (variant "scene", retro look) and in Settings > Agents.
  */
+/** Which of the agent's skills go whole, as name and description only, or not at all, as the engine planned them. */
+function DeliveryPlan({c,skills}:{c:typeof copy.en;skills:AgentSkill[]}){
+  const plan=deliverySummary(skills);
+  if(!plan.full.length&&!plan.catalogOnly.length&&!plan.omitted.length)return null;
+  const row=(label:string,names:string[],warn:boolean)=><li className={warn&&names.length?"is-warning":undefined}><strong>{warn&&names.length?"â² ":"â "}{label} ({names.length}):</strong> {names.length?names.join(", "):c.planNone}</li>;
+  return <div className="agent-skills-plan" role="group" aria-label={c.planTitle}>
+    <strong>{c.planTitle}</strong>
+    <ul>{row(c.planFull,plan.full,false)}{row(c.planCatalog,plan.catalogOnly,true)}{row(c.planOmitted,plan.omitted,true)}</ul>
+    {(plan.catalogOnly.length>0||plan.omitted.length>0)&&<small>{c.planWarn}</small>}
+  </div>;
+}
+
 export function AgentSkillsEditor({agent,...props}:{agent:DepartmentAgent}&EditorProps){
   return <SkillsEditor owner={{kind:"agent",agent}} {...props}/>;
 }
@@ -391,10 +409,14 @@ function SkillsEditor({owner,agents,departments,language,disabled=false,onClose,
     </div>
     {drop.over&&<p className="drop-banner" role="status">⇪ {c.dropHint}</p>}
     <p className="agent-instructions-hint">{isAgent?c.hint:c.departmentHint}</p>
-    {isAgent&&<details className="agent-skills-how"><summary>{c.howTitle}</summary><p className="agent-instructions-hint">{c.delivery(n(data?.budget??16000,language))}</p></details>}
+    {isAgent&&<details className="agent-skills-how"><summary>{c.howTitle}</summary><p className="agent-instructions-hint">{c.delivery(data?.budget===null?c.noLimit:`${n(data?.budget??16000,language)} ${c.charsUnit}`)}</p></details>}
     {isAgent&&data&&<div className="agent-skills-budget">
-      <label htmlFor={`${id}-budget`}>{c.used(n(data.used,language),n(data.budget,language))}</label>
-      <meter id={`${id}-budget`} min={0} max={data.budget} value={data.used} high={data.budget*.85} optimum={0}/>
+      {data.budget===null
+        ?<span id={`${id}-budget`}>{c.usedNoLimit(n(data.used,language))}</span>
+        :<><label htmlFor={`${id}-budget`}>{c.used(n(data.used,language),n(data.budget,language))}</label>
+          <meter id={`${id}-budget`} min={0} max={data.budget} value={data.used} high={data.budget*.85} optimum={0}/></>}
+      <DeliveryPlan c={c} skills={data.skills}/>
+      <small>{c.changeLimit}</small>
     </div>}
     {confirmingClose==="panel"&&<div className="agent-instructions-confirm" role="alert">
       <span>{c.confirmClose}</span>

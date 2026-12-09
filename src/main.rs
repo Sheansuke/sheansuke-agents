@@ -315,6 +315,13 @@ async fn update_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:H
 async fn delete_skill_api(UrlPath((id,name)):UrlPath<(String,String)>, headers:HeaderMap) -> SkillsReply {
     ui_write(&headers)?; skill_store::delete_skill(&id,&name).map(Json).map_err(skill_failure)
 }
+async fn skills_budget_api() -> Api<Json<skill_store::SkillsBudgetSetting>> { tokio::task::spawn_blocking(|| skill_store::skills_budget_setting()).await.map(Json).map_err(|_| disk()) }
+/// {"budget": 24000} or {"budget": null} (no limit). A body without the key is refused: leaving it out must never mean "no limit".
+async fn set_skills_budget_api(headers:HeaderMap, Json(body):Json<serde_json::Value>) -> Api<Json<skill_store::SkillsBudgetSetting>> {
+    ui_write(&headers)?;
+    let budget = match body.get("budget") { Some(serde_json::Value::Null) => None, Some(value) => Some(value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "skill.budgetInvalid"))?), None => return Err(failure(StatusCode::BAD_REQUEST, "skill.budgetInvalid")) };
+    skill_store::set_skills_budget(budget).map(Json).map_err(skill_failure)
+}
 #[derive(Deserialize)]
 struct SkillSwitch { origin:String, name:String, enabled:bool }
 async fn skill_switch_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<SkillSwitch>) -> SkillsReply {
@@ -755,6 +762,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/agents/{id}/move", post(move_agent_api))
         .route("/api/agents/{id}/duplicate", post(duplicate_agent_api))
         .route("/api/agents/{id}/instructions", axum::routing::put(agent_instructions_api))
+        .route("/api/skills-budget", get(skills_budget_api).put(set_skills_budget_api))
         .route("/api/agents/{id}/skills", get(agent_skills_api).post(create_skill_api))
         .route("/api/agents/{id}/skill-switches", axum::routing::put(skill_switch_api))
         .route("/api/agents/{id}/skills/{name}", axum::routing::put(update_skill_api).delete(delete_skill_api))

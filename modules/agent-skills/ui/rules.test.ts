@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {checkDroppedZip,checkSkill,choiceProblems,defaultChoices,formatBytes,freeName,hasExecutables,MAX_ZIP_BYTES,originKind,problemsByOrigin,resources,suggestSkillName,validSkillName,type ImportPreview} from "./rules.ts";
+import {checkDroppedZip,checkSkill,choiceProblems,defaultChoices,deliverySummary,formatBytes,parseBudgetInput,freeName,hasExecutables,MAX_ZIP_BYTES,originKind,problemsByOrigin,resources,suggestSkillName,validSkillName,type AgentSkill,type ImportPreview} from "./rules.ts";
 
 const limits={maxDescription:1024,maxBody:12000};
 
@@ -62,4 +62,22 @@ test("a drop must be exactly one .zip within the size limit",()=>{
   assert.equal(checkDroppedZip([{name:"zip",size:1}]),"notZip");
   assert.equal(checkDroppedZip([{name:"SKILLS.ZIP",size:MAX_ZIP_BYTES}]),"ok");
   assert.equal(checkDroppedZip([{name:"big.zip",size:MAX_ZIP_BYTES+1}]),"tooBig");
+});
+
+const skill=(name:string,status:AgentSkill["status"],delivery:AgentSkill["delivery"]):AgentSkill=>({name,description:"d",origin:{kind:"agent"},originKey:"agent",status,shadowedBy:null,chars:10,delivery});
+
+test("every active skill shows up in exactly one delivery list, switched-off ones in none",()=>{
+  const summary=deliverySummary([skill("a","active","full"),skill("b","active","catalogOnly"),skill("c","active","omitted"),skill("d","active","full"),skill("e","disabled",null),skill("f","shadowed",null)]);
+  assert.deepEqual(summary,{full:["a","d"],catalogOnly:["b"],omitted:["c"]});
+  assert.deepEqual(deliverySummary([]),{full:[],catalogOnly:[],omitted:[]});
+});
+
+test("the limit field accepts whole numbers in range, like the engine, and nothing else",()=>{
+  const limits={min:1000,max:200000};
+  assert.equal(parseBudgetInput("16000",limits),16000);
+  assert.equal(parseBudgetInput(" 24.000 ",limits),24000);
+  assert.equal(parseBudgetInput("24,000",limits),24000);
+  assert.equal(parseBudgetInput("1000",limits),1000);
+  assert.equal(parseBudgetInput("200000",limits),200000);
+  for(const bad of ["","abc","999","200001","-5","1e5","12k","0","99999999999"])assert.equal(parseBudgetInput(bad,limits),null,bad);
 });

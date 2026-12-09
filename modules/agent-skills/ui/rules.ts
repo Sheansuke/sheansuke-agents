@@ -15,8 +15,9 @@ export type SkillFiles={list:SkillFile[];truncated:boolean};
 export type AgentSkill={name:string;description:string;origin:SkillOrigin;originKey:string;status:SkillStatus;shadowedBy:string|null;chars:number;delivery:SkillDelivery|null;body?:string;bodyTruncated?:boolean;files?:SkillFiles};
 /** folder: skill folder name, or the whole path when the place itself has the problem. origin: origin key where it was found. */
 export type SkillProblem={folder:string;code:string;origin?:string};
-/** For an agent: its resolved catalog. For a department: its own skills plus those of its assigned folders (budget/used 0). */
-export type AgentSkills={skills:AgentSkill[];problems:SkillProblem[];budget:number;used:number;maxBody:number;maxDescription:number;maxSkills:number;maxSourceSkills?:number};
+/** For an agent: its resolved catalog and the engine's delivery plan (`used` characters of `budget`, each active skill's `delivery`).
+ * budget null = no limit. For a department: its own skills plus those of its assigned folders (budget 0, used 0). */
+export type AgentSkills={skills:AgentSkill[];problems:SkillProblem[];budget:number|null;used:number;maxBody:number;maxDescription:number;maxSkills:number;maxSourceSkills?:number};
 export type SkillInput={name:string;description:string;body:string};
 
 /** A skill found in a .zip, before it is imported. */
@@ -113,4 +114,23 @@ export function checkDroppedZip(files:{name:string;size:number}[]):ZipDropCheck{
   if(!/\.zip$/i.test(files[0].name.trim()))return "notZip";
   if(files[0].size>MAX_ZIP_BYTES)return "tooBig";
   return "ok";
+}
+
+/** The global limit of skills text sent per turn (Settings › Agents). budget null = no limit. */
+export type SkillsBudgetSetting={budget:number|null;default:number;min:number;max:number;codexLimit:number};
+
+/** The active skills grouped by how the engine delivers them: nothing is dropped without showing up in one of these lists. */
+export function deliverySummary(skills:AgentSkill[]){
+  const active=skills.filter(skill=>skill.status==="active");
+  const names=(kind:SkillDelivery)=>active.filter(skill=>skill.delivery===kind).map(skill=>skill.name);
+  return {full:names("full"),catalogOnly:names("catalogOnly"),omitted:names("omitted")};
+}
+
+/** What the user typed in the limit field: a whole number of characters within range (thousands separators and spaces
+ * are ignored), or null when it is not one. Same range as the engine, which validates again. */
+export function parseBudgetInput(text:string,limits:{min:number;max:number}):number|null{
+  const digits=text.replace(/[\s.,_']/g,"");
+  if(!/^\d{1,9}$/.test(digits))return null;
+  const value=Number(digits);
+  return value>=limits.min&&value<=limits.max?value:null;
 }
