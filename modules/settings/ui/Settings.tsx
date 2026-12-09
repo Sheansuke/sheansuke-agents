@@ -15,9 +15,9 @@ import type {ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
 import {McpServers} from "../../app-mcps";
 import {NotificationSettings} from "../../notifications";
+import {THEME_KEY,parseThemePref,resolveTheme,toggledPref,themePrefs,type Theme,type ThemePref} from "./theme";
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const providerIcons: Record<Provider,string> = {codex:openaiIcon,claude:claudeIcon,antigravity:antigravityIcon};
-type Theme = "light" | "dark";
 export type FontChoice = "system"|"segoe"|"sans"|"serif"|"mono";
 const fontStacks: Record<FontChoice,string> = {system:"system-ui,sans-serif",segoe:'"Segoe UI",system-ui,sans-serif',sans:'Inter,Roboto,"Helvetica Neue",Arial,sans-serif',serif:'Georgia,"Times New Roman",serif',mono:'ui-monospace,"Cascadia Mono",Consolas,monospace'};
 const fontChoices=Object.keys(fontStacks) as FontChoice[];
@@ -28,18 +28,23 @@ function readFont():FontChoice{const v=localStorage.getItem("department-font") a
 export function useSettings(){
   const [language,setLanguage]=useState<Language>(()=>localStorage.getItem("department-language")==="es"?"es":"en");
   useEffect(()=>{document.documentElement.lang=language;localStorage.setItem("department-language",language)},[language]);
-  const [theme,setTheme]=useState<Theme>(()=>localStorage.getItem("department-theme")==="dark"?"dark":"light");
-  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem("department-theme",theme)},[theme]);
+  const [themePref,setThemePref]=useState<ThemePref>(()=>parseThemePref(localStorage.getItem(THEME_KEY)));
+  const [systemDark,setSystemDark]=useState(()=>window.matchMedia("(prefers-color-scheme: dark)").matches);
+  useEffect(()=>{const query=window.matchMedia("(prefers-color-scheme: dark)");const sync=()=>setSystemDark(query.matches);sync();query.addEventListener("change",sync);return()=>query.removeEventListener("change",sync)},[]);
+  const theme=resolveTheme(themePref,systemDark);
+  useEffect(()=>{document.documentElement.dataset.theme=theme},[theme]);
+  useEffect(()=>{localStorage.setItem(THEME_KEY,themePref)},[themePref]);
+  const toggleTheme=()=>setThemePref(toggledPref(theme));
   const [showNerdMetrics,setShowNerdMetrics]=useState(()=>localStorage.getItem("department-nerd-metrics")!=="false");
   useEffect(()=>{localStorage.setItem("department-nerd-metrics",String(showNerdMetrics))},[showNerdMetrics]);
   const [uiScale,setUiScale]=useState(readScale);
   useEffect(()=>{document.documentElement.style.fontSize=`${(BASE_FONT_PX*uiScale/100).toFixed(2)}px`;localStorage.setItem("department-ui-scale",String(uiScale))},[uiScale]);
   const [fontChoice,setFontChoice]=useState<FontChoice>(readFont);
   useEffect(()=>{document.documentElement.style.fontFamily=fontStacks[fontChoice];localStorage.setItem("department-font",fontChoice)},[fontChoice]);
-  return {language,setLanguage,theme,setTheme,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice};
+  return {language,setLanguage,theme,themePref,setThemePref,toggleTheme,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice};
 }
 export type SettingsSection="general"|"agents"|"providers"|"mcps";
-export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,...agentProps}:{t:UIStrings;language:Language;onChange:(language:Language)=>void;theme:Theme;onThemeChange:(theme:Theme)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>}&AgentsManagerProps) {
+export function Settings({t,language,onChange,themePref,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,...agentProps}:{t:UIStrings;language:Language;onChange:(language:Language)=>void;themePref:ThemePref;onThemeChange:(theme:ThemePref)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>}&AgentsManagerProps) {
   const setSection=onSectionChange;
   return <div className="settings-layout">
     <nav className="settings-nav" aria-label={t.settings}>
@@ -55,7 +60,7 @@ export function Settings({t,language,onChange,theme,onThemeChange,showNerdMetric
       {section==="general"?<div className="settings-section">
         <h2>General</h2>
         <div className="settings-row"><label htmlFor="language-setting">{t.language}</label><select id="language-setting" value={language} onChange={e=>onChange(e.target.value as Language)}><option value="en">English</option><option value="es">Español</option></select></div>
-        <div className="settings-row"><label htmlFor="theme-setting">{t.theme}</label><select id="theme-setting" value={theme} onChange={e=>onThemeChange(e.target.value as Theme)}><option value="light">{t.lightTheme}</option><option value="dark">{t.darkTheme}</option></select></div>
+        <div className="settings-row"><label htmlFor="theme-setting">{t.theme}</label><select id="theme-setting" value={themePref} onChange={e=>onThemeChange(e.target.value as ThemePref)}>{themePrefs.map(p=><option key={p} value={p}>{p==="system"?t.systemTheme:p==="light"?t.lightTheme:t.darkTheme}</option>)}</select></div>
         <div className="settings-row"><label htmlFor="font-setting">{language==="es"?"Tipo de letra":"Font"}</label><select id="font-setting" value={fontChoice} onChange={e=>onFontChoiceChange(e.target.value as FontChoice)}>{fontChoices.map(f=><option key={f} value={f}>{fontLabels[f][language]}</option>)}</select></div>
         <div className="settings-row"><label htmlFor="scale-setting">{language==="es"?"Tamaño de la interfaz":"Interface size"}</label><span className="settings-scale"><input id="scale-setting" type="range" min={MIN_SCALE} max={MAX_SCALE} step={5} value={uiScale} onChange={e=>onUiScaleChange(Number(e.target.value))} aria-valuetext={`${uiScale}%`}/><output htmlFor="scale-setting">{uiScale}%</output><button type="button" className="alt compact" onClick={()=>onUiScaleChange(DEFAULT_SCALE)} disabled={uiScale===DEFAULT_SCALE}>{language==="es"?"Restablecer":"Reset"}</button></span></div>
         <div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" type="checkbox" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div>

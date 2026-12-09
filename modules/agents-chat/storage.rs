@@ -90,21 +90,40 @@ pub(super) fn open_agent_folder(id:&str) -> io::Result<()> {
 pub(super) fn reveal_in_explorer(path:&Path, is_file:bool) -> io::Result<()> {
     if !is_file { return open_in_explorer(path); }
     #[cfg(windows)]
-    { let mut arg = std::ffi::OsString::from("/select,"); arg.push(path.as_os_str()); return std::process::Command::new("explorer.exe").arg(arg).spawn().map(|_| ()); }
+    { return shell_open("explorer.exe", Some(&explorer_select_args(path))); }
     #[cfg(target_os = "macos")]
     { return std::process::Command::new("open").arg("-R").arg(path).spawn().map(|_| ()); }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     { open_in_explorer(path.parent().unwrap_or(path)) }
 }
+/// Arguments that make Explorer open the parent folder with the file selected (the path is quoted: it may hold spaces or commas).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn explorer_select_args(path:&Path) -> String { format!("/select,\"{}\"", path.display()) }
+/// Windows: a child started with CreateProcess (std's `Command`) may not take the foreground, so Explorer opened behind the app.
+/// ShellExecute, after allowing any process to set the foreground (we just received the user's click), brings the window in front.
+#[cfg(windows)]
+fn shell_open(target:&str, args:Option<&str>) -> io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL}};
+    let wide = |text:&std::ffi::OsStr| text.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let verb = wide("open".as_ref());
+    let file = wide(target.as_ref());
+    let params = args.map(|a| wide(a.as_ref()));
+    // SAFETY: every pointer is a NUL-terminated UTF-16 buffer that outlives the call; the null ones are optional arguments.
+    let code = unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ref().map_or(null(), |p| p.as_ptr()), null(), SW_SHOWNORMAL) as usize
+    };
+    // Values above 32 mean success.
+    if code > 32 { Ok(()) } else { Err(io::Error::other(format!("ShellExecute failed ({code})"))) }
+}
 fn open_in_explorer(folder:&Path) -> io::Result<()> {
     #[cfg(windows)]
-    let program = "explorer.exe";
+    { return shell_open(&folder.to_string_lossy(), None); }
     #[cfg(target_os = "macos")]
-    let program = "open";
+    { return std::process::Command::new("open").arg(folder).spawn().map(|_| ()); }
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let program = "xdg-open";
-    // explorer.exe reports exit code 1 even when it opens the folder, so only a failure to start counts.
-    std::process::Command::new(program).arg(folder).spawn().map(|_| ())
+    { std::process::Command::new("xdg-open").arg(folder).spawn().map(|_| ()) }
 }
 
 /// Default subfolders of every department folder.
@@ -1771,5 +1790,14 @@ mod default_conversation_tests {
     }
     fn get_agent_in_department(db:&Connection, id:&str, department:&str) -> bool {
         db.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND department_id=?2)", [id, department], |r| r.get(0)).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod explorer_launch_tests {
+    use super::*;
+    #[test]
+    fn select_arguments_quote_the_path() {
+        assert_eq!(explorer_select_args(Path::new(r"C:\Users\A B\notes, v2.md")), r#"/select,"C:\Users\A B\notes, v2.md""#);
     }
 }
