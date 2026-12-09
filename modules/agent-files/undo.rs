@@ -267,6 +267,33 @@ pub(super) fn summary_in(scope: &Scope, turns: &[String], flows: &[String], step
     }
     serde_json::json!({"turns": turn_counts, "flows": flow_counts, "steps": step_counts})
 }
+/// One file change an agent made inside a flow, for the task history.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FlowChange {
+    pub entry_id: String,
+    pub step: Option<i64>,
+    /// "created", "edited" (a write over an existing file or an edit), "deleted", "moved" or "folder" (a folder created).
+    pub kind: &'static str,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub to: Option<String>,
+    /// A previous Undo already took it back.
+    pub undone: bool,
+}
+/// Most changes listed for one task.
+pub(super) const MAX_FLOW_CHANGES: usize = 300;
+
+/// The file changes the agents made in one flow, oldest first (the same log entries Undo uses). Only what was logged: shell commands,
+/// MCP tools and the own file tools of some agents are not here.
+pub(super) fn flow_changes_in(scope: &Scope, flow_id: &str) -> Vec<FlowChange> {
+    let all = access::read_log_all(scope);
+    let undone: HashSet<&str> = all.iter().filter_map(|e| e.meta.undid.as_deref()).collect();
+    all.iter().filter(|e| e.outcome == Outcome::Done && is_change(e.op) && e.meta.flow_id.as_deref() == Some(flow_id)).take(MAX_FLOW_CHANGES).map(|e| FlowChange {
+        entry_id: e.id.clone(), step: e.meta.flow_step, path: e.path.clone(), to: e.to.clone(), undone: undone.contains(e.id.as_str()),
+        kind: match e.op { Op::Write if e.meta.created => "created", Op::Write | Op::Edit => "edited", Op::CreateFolder => "folder", Op::Move => "moved", _ => "deleted" },
+    }).collect()
+}
+
 fn bump(map: &mut serde_json::Map<String, serde_json::Value>, id: &str) {
     let n = map.get(id).and_then(|v| v.as_u64()).unwrap_or(0) + 1;
     map.insert(id.to_owned(), serde_json::json!(n));
@@ -434,6 +461,64 @@ mod tests {
         apply_in(&scope, "d1", &turn("t1"), &[]);
         let after = summary_in(&scope, &["t1".into()], &["f1".into()], &[]);
         assert!(after["turns"]["t1"].is_null() && after["flows"]["f1"].is_null(), "{after}");
+    }
+
+    /// Writes a file and logs it as a step of the given flow (the helper above always uses flow "f1").
+    fn write_in_flow(scope: &Scope, given: &str, text: &str, flow: &str, step: i64) -> String {
+        let t = target(scope, given);
+        let done = access::write(scope, &t, text, true).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        access::append_log(scope, &LogEntry { id: id.clone(), time: access::now_ms(), department_id: "d1".into(), agent_id: "a1".into(), agent_name: "ana".into(), op: Op::Write, path: t.path.display().to_string(),
+            to: None, outcome: Outcome::Done, approval: Approval::NotNeeded, reasons: vec![], bytes: done.bytes, trash_id: done.trash_id.clone(), error: None, restorable: false,
+            meta: LogMeta { turn_id: Some(format!("{flow}-turn")), flow_id: Some(flow.to_owned()), flow_step: Some(step), created: done.created, after_size: done.after.map(|s| s.size), after_hash: done.after.map(|s| s.hash), undid: None } });
+        id
+    }
+    fn flow_scope(id: &str) -> UndoScope { UndoScope::Flow { flow_id: id.into() } }
+
+    #[test]
+    fn the_task_history_lists_what_each_step_of_a_flow_changed_and_what_undo_already_took_back() {
+        let (_t, scope) = setup();
+        fs::write(target(&scope, "resources/old.md").path, "v0").unwrap();
+        write(&scope, "resources/old.md", "v1", "t1", Some(1));
+        write(&scope, "outputs/new.md", "new", "t1", Some(1));
+        fs::write(target(&scope, "resources/gone.md").path, "bye").unwrap();
+        let gone = target(&scope, "resources/gone.md");
+        let done = access::delete(&scope, &gone).unwrap();
+        log(&scope, Op::Delete, &gone, None, &done, "t2", Some(2));
+        let folder = target(&scope, "outputs/dir");
+        let done = access::create_folder(&folder).unwrap();
+        log(&scope, Op::CreateFolder, &folder, None, &done, "t2", Some(2));
+        write(&scope, "outputs/other-flow.md", "x", "t9", None);
+        let changes = flow_changes_in(&scope, "f1");
+        assert_eq!(changes.iter().map(|c| (c.step, c.kind)).collect::<Vec<_>>(), vec![(Some(1), "edited"), (Some(1), "created"), (Some(2), "deleted"), (Some(2), "folder")], "only this flow's changes, oldest first");
+        assert!(changes.iter().all(|c| !c.undone) && flow_changes_in(&scope, "nope").is_empty());
+        // The same entries Undo uses: after Undo they are marked, not hidden, so the history stays true.
+        apply_in(&scope, "d1", &flow_scope("f1"), &[]);
+        assert!(flow_changes_in(&scope, "f1").iter().all(|c| c.undone), "{:?}", flow_changes_in(&scope, "f1"));
+        assert_eq!(flow_changes_in(&scope, "f1").len(), 4);
+    }
+
+    #[test]
+    fn undoing_a_task_that_a_later_task_edited_the_same_file_after_asks_before_touching_it() {
+        let (_t, scope) = setup();
+        let first = write_in_flow(&scope, "outputs/report.md", "first task", "f1", 1);
+        write_in_flow(&scope, "outputs/other.md", "only the first", "f1", 1);
+        let second = write_in_flow(&scope, "outputs/report.md", "second task rewrote it", "f2", 1);
+        let preview = preview_in(&scope, &flow_scope("f1"));
+        let by_path = |p: &Preview, name: &str| p.items.iter().find(|i| i.path.ends_with(name)).map(|i| i.status);
+        assert_eq!(by_path(&preview, "report.md"), Some(Status::Changed), "a later task changed it: the same check as for the user's own edits");
+        assert_eq!(by_path(&preview, "other.md"), Some(Status::Ready));
+        let skipped = apply_in(&scope, "d1", &flow_scope("f1"), &[]);
+        assert_eq!((skipped.done, skipped.skipped), (1, 1), "{:?}", skipped.items);
+        assert_eq!(read(&scope, "outputs/report.md"), "second task rewrote it", "the later task's work is not thrown away without a tick");
+        // With the tick the later version first goes to the trash, so even that can be reverted.
+        let ticked = apply_in(&scope, "d1", &flow_scope("f1"), &[first.clone()]);
+        assert_eq!(ticked.done, 1, "{:?}", ticked.items);
+        assert!(!target(&scope, "outputs/report.md").path.exists());
+        let kept = fs::read_dir(&scope.trash_dir).unwrap().flatten().filter_map(|e| fs::read_to_string(e.path().join("item").join("report.md")).ok()).collect::<Vec<_>>();
+        assert!(kept.contains(&"second task rewrote it".to_owned()), "{kept:?}");
+        // The second flow still lists its own change.
+        assert_eq!(flow_changes_in(&scope, "f2").iter().map(|c| (c.entry_id.clone(), c.kind)).collect::<Vec<_>>(), vec![(second, "edited")]);
     }
 
     #[test]

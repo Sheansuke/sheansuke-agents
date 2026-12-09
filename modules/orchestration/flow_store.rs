@@ -318,12 +318,12 @@ pub(super) fn accept_in(db: &Connection, flow: &str, position: Option<i64>) -> i
 pub(super) fn stop_in(db: &Connection, flow: &str) -> io::Result<()> {
     db.execute("UPDATE flow_steps SET status='stopped', finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status='running'", [flow]).map_err(db_err)?;
     db.execute("UPDATE flow_steps SET status='skipped' WHERE flow_id=?1 AND status='pending'", [flow]).map_err(db_err)?;
-    db.execute(&format!("UPDATE flows SET status='stopped' WHERE id=?1 AND status IN {UNFINISHED}"), [flow]).map_err(db_err)?;
+    db.execute(&format!("UPDATE flows SET status='stopped', finished_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN {UNFINISHED}"), [flow]).map_err(db_err)?;
     touch(db, flow)
 }
 /// No pending step is left: the flow is done.
 pub(super) fn finish_in(db: &Connection, flow: &str) -> io::Result<()> {
-    db.execute("UPDATE flows SET status='done', error=NULL WHERE id=?1 AND status='running'", [flow]).map_err(db_err)?;
+    db.execute("UPDATE flows SET status='done', error=NULL, finished_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'", [flow]).map_err(db_err)?;
     touch(db, flow)
 }
 /// A failed or interrupted step goes again (`skip` false), or is passed over so the next stage continues with what
@@ -384,7 +384,7 @@ pub(super) fn recover_in(db: &Connection) -> io::Result<usize> {
                 db.execute("UPDATE flow_steps SET status='failed', error='flow.interrupted', finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND stage=?2 AND status IN ('pending','running')", params![id, st]).map_err(db_err)?;
                 db.execute("UPDATE flows SET status='interrupted', error='flow.interrupted' WHERE id=?1", [id]).map_err(db_err)?;
             }
-            None => { db.execute("UPDATE flows SET status='done' WHERE id=?1", [id]).map_err(db_err)?; }
+            None => { db.execute("UPDATE flows SET status='done', finished_at=CURRENT_TIMESTAMP WHERE id=?1", [id]).map_err(db_err)?; }
         }
         touch(db, id)?;
     }
