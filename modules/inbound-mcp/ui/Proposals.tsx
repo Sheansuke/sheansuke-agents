@@ -13,8 +13,8 @@ const copy={
     empty:"No hay cambios esperando.",loadFailed:"No se pudieron leer los cambios propuestos.",from:"De",provenance:"Este texto viene de otra herramienta, no de ti.",
     steer:(folders:string[])=>folders.length?`Si lo aplicas, este texto guiará a agentes que pueden editar archivos en: ${folders.join(", ")}.`:"Si lo aplicas, este texto guiará a los agentes de este departamento (que pueden editar archivos en su carpeta).",
     apply:"Aplicar",reject:"Rechazar",working:"Aplicando…",now:"Ahora",proposed:"Propuesto",
-    kind:{instructions:"Instrucciones",skill:"Skill nueva",flow:"Orden del flujo",move:"Mover agente"} as Record<string,string>,
-    skillName:"Nombre",skillDesc:"Descripción",skillBody:"Contenido",for:"Para",none:"(vacío)",noActive:"(sin agentes activos)",to:"A",
+    kind:{instructions:"Instrucciones",skill:"Skill nueva",flow:"Orden del flujo",move:"Mover agente",coordinator:"Coordinador"} as Record<string,string>,
+    coordNow:"Coordinador ahora",coordNext:"Coordinador propuesto",coordNone:"(ninguno)",coordRemove:"(se quita el coordinador)",planningLabel:"Planificación con el coordinador",planOn:"encendida",planOff:"apagada",planKeep:"sin cambios",coordLosesTurn:(n:string)=>`${n} saldrá del orden del flujo: perderá su turno. El coordinador solo planifica y lee; no escribe archivos.`,coordReplaces:(n:string)=>`${n} seguirá en el departamento como agente normal, sin turno.`,skillName:"Nombre",skillDesc:"Descripción",skillBody:"Contenido",for:"Para",none:"(vacío)",noActive:"(sin agentes activos)",to:"A",
     applied:"Cambio aplicado.",decided:"Decididos",status:{pending:"Esperando",applying:"Aplicando",applied:"Aplicado",rejected:"Rechazado",expired:"Venció",stale:"Obsoleto",failed:"Falló"} as Record<string,string>,
     created:"Creado por otras herramientas",createdKind:{department:"departamento",agent:"agente"} as Record<string,string>,createdNote:"Se crearon vacíos (sin instrucciones ni skills) y los agentes quedan fuera del flujo. Puedes eliminarlos como cualquier agente.",
   },
@@ -23,8 +23,8 @@ const copy={
     empty:"No changes are waiting.",loadFailed:"The proposed changes could not be read.",from:"From",provenance:"This text came from another tool, not from you.",
     steer:(folders:string[])=>folders.length?`If you apply it, this text will guide agents that can edit files in: ${folders.join(", ")}.`:"If you apply it, this text will guide this department's agents (which can edit files in its folder).",
     apply:"Apply",reject:"Reject",working:"Applying…",now:"Now",proposed:"Proposed",
-    kind:{instructions:"Instructions",skill:"New skill",flow:"Flow order",move:"Move agent"} as Record<string,string>,
-    skillName:"Name",skillDesc:"Description",skillBody:"Content",for:"For",none:"(empty)",noActive:"(no active agents)",to:"To",
+    kind:{instructions:"Instructions",skill:"New skill",flow:"Flow order",move:"Move agent",coordinator:"Coordinator"} as Record<string,string>,
+    coordNow:"Coordinator now",coordNext:"Proposed coordinator",coordNone:"(none)",coordRemove:"(the coordinator is removed)",planningLabel:"Planning with the coordinator",planOn:"on",planOff:"off",planKeep:"unchanged",coordLosesTurn:(n:string)=>`${n} will leave the flow order and lose its turn. The coordinator only plans and reads; it never writes files.`,coordReplaces:(n:string)=>`${n} stays in the department as an ordinary agent without a turn.`,skillName:"Name",skillDesc:"Description",skillBody:"Content",for:"For",none:"(empty)",noActive:"(no active agents)",to:"To",
     applied:"Change applied.",decided:"Decided",status:{pending:"Waiting",applying:"Applying",applied:"Applied",rejected:"Rejected",expired:"Expired",stale:"Stale",failed:"Failed"} as Record<string,string>,
     created:"Created by other tools",createdKind:{department:"department",agent:"agent"} as Record<string,string>,createdNote:"They were created empty (no instructions or skills) and the agents stay out of the flow. You can delete them like any agent.",
   },
@@ -46,6 +46,15 @@ function Diff({p,c}:{p:InboundProposal;c:typeof copy.es}){
   if(p.kind==="flow"){
     const now=list(p.payload.beforeNames),next=list(p.payload.names);
     return <div className="ib-diff"><div><b>{c.now}</b><pre className="ib-text">{now.length?now.join(" → "):c.noActive}</pre></div><div><b>{c.proposed}</b><pre className="ib-text">{next.length?next.join(" → "):c.noActive}</pre></div></div>;
+  }
+  if(p.kind==="coordinator"){
+    const next=p.payload.remove===true?c.coordRemove:(str(p.payload.agentName)||c.planKeep);
+    const planning=typeof p.payload.planning==="boolean"?(p.payload.planning?c.planOn:c.planOff):c.planKeep;
+    const nowPlanning=before?.planning===true?c.planOn:c.planOff;
+    return <div className="ib-diff"><div><b>{c.coordNow}</b><pre className="ib-text">{`${str(before?.coordinatorName)||c.coordNone}\n${c.planningLabel}: ${nowPlanning}`}</pre></div>
+      <div><b>{c.coordNext}</b><pre className="ib-text">{`${next}\n${c.planningLabel}: ${planning}`}</pre></div>
+      {p.payload.losesFlowTurn===true&&<small className="ib-why">{c.coordLosesTurn(str(p.payload.agentName))}</small>}
+      {!!str(p.payload.agentName)&&!!str(before?.coordinatorName)&&before?.coordinatorId!==p.targetId&&<small className="ib-why">{c.coordReplaces(str(before?.coordinatorName))}</small>}</div>;
   }
   return <div className="ib-diff"><div><b>{str(p.payload.agentName)}</b><pre className="ib-text">{`${str(before?.departmentName)||c.none} → ${str(p.payload.toDepartmentName)}`}</pre></div></div>;
 }

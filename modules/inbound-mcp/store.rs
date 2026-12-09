@@ -501,7 +501,7 @@ pub(super) const DEFAULT_BURST_AGENTS: i64 = 30;
 pub(super) const MAX_COOLDOWN_SECS: i64 = 86_400;
 pub(super) const MAX_BURST: i64 = 500;
 /// A proposal nobody decided expires like an Inbox item.
-pub(super) const PROPOSAL_KINDS: [&str; 4] = ["instructions", "skill", "flow", "move"];
+pub(super) const PROPOSAL_KINDS: [&str; 5] = ["instructions", "skill", "flow", "move", "coordinator"];
 
 /// What a token may do with the configuration. `None` (tasks only) is what every token had before schema 16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,7 +521,7 @@ impl Default for Limits {
 
 pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
-    if version >= 16 { return Ok(()); }
+    if version >= 17 { return Ok(()); }
     let tx = db.transaction().map_err(db_err)?;
     let have: Vec<String> = { let mut q = tx.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
     for (name, definition) in [
@@ -543,12 +543,26 @@ pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
             department_id TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE TABLE IF NOT EXISTS inbound_proposals (
+        {PROPOSALS_DDL}
+        CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);
+        PRAGMA user_version=17;
+    ")).map_err(db_err)?;
+    // Version 16 databases were made before the 'coordinator' kind existed: rebuild the table with the wider CHECK.
+    let sql: String = tx.query_row("SELECT sql FROM sqlite_master WHERE name='inbound_proposals'", [], |r| r.get(0)).map_err(db_err)?;
+    if !sql.contains("'coordinator'") {
+        tx.execute_batch(&format!("ALTER TABLE inbound_proposals RENAME TO inbound_proposals_old; DROP INDEX IF EXISTS inbound_proposals_by_department;
+            {}
+            INSERT INTO inbound_proposals SELECT * FROM inbound_proposals_old; DROP TABLE inbound_proposals_old;
+            CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);", PROPOSALS_DDL.replace("IF NOT EXISTS ", ""))).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)
+}
+const PROPOSALS_DDL: &str = "CREATE TABLE IF NOT EXISTS inbound_proposals (
             id TEXT PRIMARY KEY,
             department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
             token_id TEXT NOT NULL,
             token_name TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK(kind IN ('instructions','skill','flow','move')),
+            kind TEXT NOT NULL CHECK(kind IN ('instructions','skill','flow','move','coordinator')),
             target_id TEXT,
             summary TEXT NOT NULL DEFAULT '',
             payload_json TEXT NOT NULL,
@@ -558,12 +572,7 @@ pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
             error TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             decided_at TEXT
-        );
-        CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);
-        PRAGMA user_version=16;
-    ")).map_err(db_err)?;
-    tx.commit().map_err(db_err)
-}
+        );";
 
 pub(super) fn validate_limits(l: &Limits) -> io::Result<()> {
     if !(0..=MAX_COOLDOWN_SECS).contains(&l.cooldown_secs) || !(1..=MAX_BURST).contains(&l.burst_departments) || !(1..=MAX_BURST).contains(&l.burst_agents) { return Err(code("invalidLimits")); }
@@ -979,6 +988,25 @@ mod tests {
         assert_eq!(resolve_target_in(&db, &ana, Some("Uno")).unwrap(), "d1");
         // Another department, by id or by name, and one that does not exist: the very same refusal, so names cannot be probed.
         for other in ["d2", "Dos", "nope", "uno"] { assert_eq!(err(resolve_target_in(&db, &ana, Some(other))), "inbound.departmentNotAllowed", "{other}"); }
+    }
+
+    #[test]
+    fn a_version_16_database_gets_the_coordinator_kind_and_keeps_its_proposals() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE departments(id TEXT PRIMARY KEY, name TEXT); INSERT INTO departments VALUES('d1','Uno');
+            CREATE TABLE inbound_tokens (id TEXT PRIMARY KEY, name TEXT);
+            CREATE TABLE inbound_proposals (id TEXT PRIMARY KEY, department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE, token_id TEXT NOT NULL, token_name TEXT NOT NULL,
+              kind TEXT NOT NULL CHECK(kind IN ('instructions','skill','flow','move')), target_id TEXT, summary TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL, before_json TEXT NOT NULL DEFAULT 'null',
+              base_hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applying','applied','rejected','expired','stale','failed')), error TEXT,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, decided_at TEXT);
+            INSERT INTO inbound_proposals(id,department_id,token_id,token_name,kind,payload_json) VALUES('p1','d1','t','bot','move','{}');
+            PRAGMA user_version=16;").unwrap();
+        db.execute_batch("ALTER TABLE inbound_tokens ADD COLUMN config TEXT NOT NULL DEFAULT 'none'; ALTER TABLE inbound_tokens ADD COLUMN cooldown_secs INTEGER NOT NULL DEFAULT 0; ALTER TABLE inbound_tokens ADD COLUMN burst_departments INTEGER NOT NULL DEFAULT 1; ALTER TABLE inbound_tokens ADD COLUMN burst_agents INTEGER NOT NULL DEFAULT 1;").unwrap();
+        migrate_config(&mut db).unwrap();
+        migrate_config(&mut db).unwrap();
+        assert_eq!(db.query_row::<i64,_,_>("SELECT COUNT(*) FROM inbound_proposals WHERE id='p1'", [], |r| r.get(0)).unwrap(), 1);
+        db.execute("INSERT INTO inbound_proposals(id,department_id,token_id,token_name,kind,payload_json) VALUES('p2','d1','t','bot','coordinator','{}')", []).unwrap();
+        assert_eq!(db.pragma_query_value::<i64,_>(None, "user_version", |r| r.get(0)).unwrap(), 17);
     }
 
     #[test]

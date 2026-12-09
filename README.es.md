@@ -147,9 +147,9 @@ con todas las versiones.
 #### Opcional: acceso a agentes y departamentos (apagado salvo que lo elijas por llave)
 
 Al crear una llave (o después, en sus ajustes) puedes darle acceso de **lectura** o **escritura** a agentes y departamentos.
-Herramientas añadidas solo para esas llaves: `list_agents`, `get_agent`, `get_flow`, `get_proposal_status` (lectura);
+Herramientas añadidas solo para esas llaves: `list_agents`, `get_agent`, `get_flow`, `get_coordinator`, `get_proposal_status` (lectura);
 `create_department` (solo llaves de todos los departamentos) y `create_agent` (escritura); `propose_set_instructions`,
-`propose_add_skill`, `propose_set_flow` y `propose_move_agent` (escritura).
+`propose_add_skill`, `propose_set_flow`, `propose_set_coordinator` (asignar, reemplazar o quitar el coordinador del departamento y encender o apagar la planificación) y `propose_move_agent` (escritura).
 
 - **Crear es directo pero vacío.** Un departamento o agente nuevo no tiene instrucciones, skills ni carpetas extra, y el agente
   queda fuera del flujo. Hay un **enfriamiento** por llave (2 minutos por defecto, o sin enfriamiento) tras un **lote**

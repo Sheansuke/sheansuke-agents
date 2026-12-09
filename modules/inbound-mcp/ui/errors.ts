@@ -21,6 +21,8 @@ const texts:Record<string,[string,string]>={
   "plan.busy":["El coordinador sigue trabajando en otro mensaje. Espera su respuesta.","The coordinator is still working on another message. Wait for its reply."],
   "plan.disabled":["La planificación con el coordinador está apagada en este departamento.","Planning with the coordinator is off in this department."],
   "plan.noCoordinator":["Este departamento no tiene coordinador.","This department has no coordinator."],
+  "plan.agentNotInDepartment":["Ese agente ya no está en este departamento.","That agent is no longer in this department."],
+  "plan.providerNotSupported":["Solo los agentes de Claude, Codex o Antigravity pueden ser coordinador.","Only Claude, Codex or Antigravity agents can be the coordinator."],
   "refs.tooMany":["Las referencias de esta tarea no son válidas.","This task's references are not valid."],
   "refs.invalid":["Una referencia de esta tarea no existe en las carpetas del departamento.","A reference of this task does not exist in the department's folders."],
 };

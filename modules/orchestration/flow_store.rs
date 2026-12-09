@@ -509,7 +509,7 @@ mod tests {
     fn migration_keeps_existing_agents_messages_and_runs_untouched() {
         let db = database();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
         let (agents, positions): (i64, i64) = db.query_row("SELECT COUNT(*), COUNT(flow_position) + COUNT(flow_stage) FROM agents", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((agents, positions), (5, 0));
     }

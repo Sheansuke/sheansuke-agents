@@ -13,7 +13,7 @@ export type InboundItem={id:string;departmentId:string;tokenId:string;tokenName:
 /** What creating or rotating a token returns: the token text exists only in this answer. */
 export type InboundSecret={token:InboundToken;secret:string;url:string};
 export type InboundMode="simulated"|"live";
-export type InboundProposalKind="instructions"|"skill"|"flow"|"move";
+export type InboundProposalKind="instructions"|"skill"|"flow"|"move"|"coordinator";
 export type InboundProposalStatus="pending"|"applying"|"applied"|"rejected"|"expired"|"stale"|"failed";
 /** A change an outside tool asked for; it waits for the user's Apply. `payload`/`before` hold plain text the tool wrote or what is there now. */
 export type InboundProposal={id:string;departmentId:string;tokenId:string;tokenName:string;kind:InboundProposalKind;targetId:string|null;summary:string;payload:Record<string,unknown>;before:Record<string,unknown>|unknown[]|null;status:InboundProposalStatus;error:string|null;createdAt:string;decidedAt:string|null};

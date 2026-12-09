@@ -68,7 +68,7 @@ test("pending items and proposals count together per department",()=>{
 
 test("configuration tools never include deleting, folders, approvals, MCP, tokens or running things",()=>{
   for(const t of CONFIG_TOOLS)assert.ok(!/delete|folder|approv|mcp|token|start|stop|run|path/.test(t.name),t.name);
-  assert.deepEqual(CONFIG_TOOLS.filter(t=>t.level==="read").map(t=>t.name).sort(),["get_agent","get_flow","get_proposal_status","list_agents"]);
+  assert.deepEqual(CONFIG_TOOLS.filter(t=>t.level==="read").map(t=>t.name).sort(),["get_agent","get_coordinator","get_flow","get_proposal_status","list_agents"]);
   assert.ok(CONFIG_TOOLS.filter(t=>t.level==="read").every(t=>!t.write));
   assert.equal(cooldownLabel(0,"en"),"Off");assert.equal(cooldownLabel(30,"en"),"30 s");assert.equal(cooldownLabel(600,"es"),"10 min");
 });

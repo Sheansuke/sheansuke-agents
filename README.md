@@ -146,9 +146,9 @@ follow each client's own `mcp add` help and were not tested end to end with ever
 #### Optional: access to agents and departments (off unless you choose it per token)
 
 When you create a token (or later, in its settings) you can give it **read** or **write** access to agents and departments.
-Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_proposal_status` (read); `create_department`
+Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_coordinator`, `get_proposal_status` (read); `create_department`
 (all-departments tokens only) and `create_agent` (write); `propose_set_instructions`, `propose_add_skill`, `propose_set_flow`
-and `propose_move_agent` (write).
+`propose_set_coordinator` (assign, replace or remove the department's coordinator, and switch planning on or off) and `propose_move_agent` (write).
 
 - **Creating is direct but empty.** A new department or agent has no instructions, no skills and no extra folders, and a new
   agent stays out of the flow. Creation is limited by a per-token **cooldown** (default 2 minutes, or Off) after a **burst**

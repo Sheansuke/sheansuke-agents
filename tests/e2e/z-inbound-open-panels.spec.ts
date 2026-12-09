@@ -31,6 +31,16 @@ test("an open instructions editor and the scene follow outside changes without a
   await page.getByRole("button",{name:"Load the new text"}).click();
   await expect(box).toHaveValue("Segundo texto del MCP.");
   await page.keyboard.press("Escape");
+  // Coordinator: read tool says there is none, the proposal applies, the scene shows the badge with no refresh, then it is removed again.
+  const none=await call(made.url,made.secret,"get_coordinator",{department:"default"});
+  expect(typeof none.hasCoordinator).toBe("boolean");
+  expect(none.candidates.some((x:any)=>x.id===ag.id)).toBe(true);
+  const pc=await call(made.url,made.secret,"propose_set_coordinator",{agentId:ag.id,planning:true});
+  await j("/api/inbound/applyProposal",{method:"POST",data:{proposalId:pc.proposalId}});
+  await expect(page.locator(".coordinator-badge[aria-label*=\"PanelAna\"]")).toBeVisible({timeout:15000});
+  const pr=await call(made.url,made.secret,"propose_set_coordinator",{agentId:"none",department:"default"});
+  await j("/api/inbound/applyProposal",{method:"POST",data:{proposalId:pr.proposalId}});
+  await expect(page.locator(".coordinator-badge[aria-label*=\"PanelAna\"]")).toHaveCount(0,{timeout:15000});
   const dep=await j("/api/departments",{method:"POST",data:{name:"PanelDest"}}).catch(()=>null);
   if(dep){
     const pm=await call(made.url,made.secret,"propose_move_agent",{agentId:ag.id,toDepartment:dep.id??"PanelDest"});

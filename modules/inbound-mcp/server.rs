@@ -174,6 +174,7 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
         tools.push(tool("list_agents", &format!("Lists the agents of a department (id, name, provider, model, whether it is the coordinator, its flow position, and how long its instructions are). {DATA_NOTE}"), schema(dept.clone(), &[]), true));
         tools.push(tool("get_agent", &format!("One agent, including its instructions text. {DATA_NOTE}"), schema(json!({"id": {"type": "string"}}), &["id"]), true));
         tools.push(tool("get_flow", &format!("The ordered flow of a department: stages (agents of one stage work at the same time), inactive agents, and whether a flow is running (then the order is locked). {DATA_NOTE}"), schema(dept, &[]), true));
+        tools.push(tool("get_coordinator", &format!("Who the department's coordinator is (null when it has none), whether planning with it is on, whether a flow is unfinished (then it cannot change) and which agents could become the coordinator. {DATA_NOTE}"), schema(json!({"department": {"type": "string", "description": "Optional for a single-department token. Otherwise the department id or exact name from list_departments."}}), &[]), true));
         tools.push(tool("get_proposal_status", &format!("Status of a proposal this token made: pending, applied, rejected, expired, stale or failed, with the reason. {DATA_NOTE}"), schema(json!({"id": {"type": "string"}}), &["id"]), true));
     }
     if who.config.can_write() {
@@ -190,6 +191,8 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
             schema(json!({"agentId": {"type": "string", "description": "Optional: the agent that gets the skill. Without it the skill is the department's."}, "department": dept, "name": {"type": "string"}, "description": {"type": "string"}, "body": {"type": "string"}}), &["name", "description", "body"]), false));
         tools.push(tool("propose_set_flow", &format!("Proposes the flow order of a department: `stages` is a list of stages, each a list of agent ids (agents of one stage work at the same time). Agents not listed become inactive. {proposal}"),
             schema(json!({"department": dept, "stages": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}), &["stages"]), false));
+        tools.push(tool("propose_set_coordinator", &format!("Proposes who coordinates the department and/or switches planning on or off. `agentId` is an existing agent of the department (id or unique exact name; create it first with create_agent) or \"none\" to remove the coordinator; `planning` is true or false. One coordinator per department: a new coordinator replaces the old one (which stays as an ordinary agent without a flow turn) and the new one loses its own flow turn. The coordinator only plans and reads files; it never writes. Refused while a flow is unfinished. {proposal}"),
+            schema(json!({"department": dept, "agentId": {"type": "string"}, "planning": {"type": "boolean"}}), &[]), false));
         if who.own_department().is_none() {
             tools.push(tool("propose_move_agent", &format!("Proposes moving an agent to another department. {proposal}"), schema(json!({"agentId": {"type": "string"}, "toDepartment": {"type": "string", "description": "Department id or exact name."}}), &["agentId", "toDepartment"]), false));
         }
@@ -225,6 +228,7 @@ fn explain(error: &str) -> String {
         "inbound.proposalsFull" => "This token already has 20 pending proposals. The user must apply or reject some first.",
         "instructions.tooLong" => "The instructions are longer than 8000 characters. Shorten them.",
         "instructions.invalid" => "The instructions have control characters other than line breaks and tabs.",
+        "inbound.providerNotSupported" => "Only Claude, Codex or Antigravity agents can be the coordinator.",
         "inbound.agentAmbiguous" => "Several agents have that name. Use the agent's id from list_agents.",
         "inbound.agentNotFound" => "No agent with that id in a department this token can reach.",
         "inbound.invalidName" => "The name is empty, longer than 40 characters, has control characters or is already used.",
@@ -256,15 +260,17 @@ fn run_tool(ctx: &Ctx, who: &Principal, name: &str, args: &Value) -> Result<Stri
         "list_agents" => config::list_agents(&db, who, args),
         "get_agent" => config::get_agent(&db, who, args),
         "get_flow" => config::get_flow(&db, who, args),
+        "get_coordinator" => config::get_coordinator(&db, who, args),
         "get_proposal_status" => config::get_proposal_status(&db, who, args),
         "create_department" => config::create_department(&mut db, who, args, store::unix_now()).map(|(text, department)| { notify_config(who, "inbound.created", &department); text }),
         "create_agent" => config::create_agent(&mut db, who, args, store::unix_now()).map(|(text, department)| { notify_config(who, "inbound.created", &department); text }),
-        "propose_set_instructions" | "propose_add_skill" | "propose_set_flow" | "propose_move_agent" => {
+        "propose_set_instructions" | "propose_add_skill" | "propose_set_flow" | "propose_move_agent" | "propose_set_coordinator" => {
             if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now()) { Err("inbound.rateLimited".into()) } else {
                 let made = match name {
                     "propose_set_instructions" => config::propose_set_instructions(&db, who, args),
                     "propose_add_skill" => config::propose_add_skill(&db, who, args),
                     "propose_set_flow" => config::propose_set_flow(&db, who, args),
+                    "propose_set_coordinator" => config::propose_set_coordinator(&db, who, args),
                     _ => config::propose_move_agent(&db, who, args),
                 };
                 made.map(|(text, department)| { notify_config(who, "inbound.proposed", &department); text })

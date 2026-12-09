@@ -63,9 +63,9 @@ export const MCP_TOOLS:readonly {name:string;write:boolean}[]=[
 ];
 /** The configuration tools, offered only to tokens with "read" or "write" access. `write` = changes something (directly for empty creation, otherwise as a proposal). */
 export const CONFIG_TOOLS:readonly {name:string;write:boolean;level:"read"|"write"}[]=[
-  {name:"list_agents",write:false,level:"read"},{name:"get_agent",write:false,level:"read"},{name:"get_flow",write:false,level:"read"},{name:"get_proposal_status",write:false,level:"read"},
+  {name:"list_agents",write:false,level:"read"},{name:"get_agent",write:false,level:"read"},{name:"get_flow",write:false,level:"read"},{name:"get_coordinator",write:false,level:"read"},{name:"get_proposal_status",write:false,level:"read"},
   {name:"create_department",write:true,level:"write"},{name:"create_agent",write:true,level:"write"},
-  {name:"propose_set_instructions",write:true,level:"write"},{name:"propose_add_skill",write:true,level:"write"},{name:"propose_set_flow",write:true,level:"write"},{name:"propose_move_agent",write:true,level:"write"},
+  {name:"propose_set_instructions",write:true,level:"write"},{name:"propose_add_skill",write:true,level:"write"},{name:"propose_set_flow",write:true,level:"write"},{name:"propose_move_agent",write:true,level:"write"},{name:"propose_set_coordinator",write:true,level:"write"},
 ];
 /** What the token list shows for a token's reach: the department's name, or null for an all-departments token (the caller labels it). */
 export const tokenReach=(token:{scope:string;departmentName:string|null}):string|null=>token.scope==="all"?null:(token.departmentName??"");
