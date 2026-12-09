@@ -13,7 +13,8 @@ pub(super) fn app_root() -> io::Result<PathBuf> {
 pub(super) fn initialize() -> io::Result<()> {
     let root = app_root()?;
     std::fs::create_dir_all(&root)?;
-    let mut db = Connection::open(root.join("sheansukeagens.db")).map_err(io::Error::other)?;
+    // Same connection settings as every other caller (WAL, busy_timeout, foreign keys), also while migrating.
+    let mut db = open_at(&root.join("sheansukeagens.db"))?;
     prepare(&mut db)?;
     // Folders are a convenience: a missing permission must not stop the app from starting.
     match list_departments_in(&db) {
@@ -675,8 +676,10 @@ pub(super) struct Conversation {
 
 /// The app database for the flow store (phase D.1), with the same settings as every other caller.
 pub(super) fn open_db() -> io::Result<Connection> { open() }
-fn open() -> io::Result<Connection> {
-    let path = app_root()?.join("sheansukeagens.db");
+fn open() -> io::Result<Connection> { open_at(&app_root()?.join("sheansukeagens.db")) }
+/// Opens the database at `path` with the app's one connection configuration. Startup (migrations) and `open()` both
+/// go through here so they can never drift apart.
+fn open_at(path: &Path) -> io::Result<Connection> {
     let mut db = Connection::open(path).map_err(io::Error::other)?;
     db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;").map_err(io::Error::other)?;
     // Several departments can run flows at once, each writing from its own connection. WAL lets readers and the writer
@@ -1908,5 +1911,45 @@ mod explorer_launch_tests {
     #[test]
     fn select_arguments_quote_the_path() {
         assert_eq!(explorer_select_args(Path::new(r"C:\Users\A B\notes, v2.md")), r#"/select,"C:\Users\A B\notes, v2.md""#);
+    }
+}
+
+#[cfg(test)]
+mod startup_connection_tests {
+    use super::*;
+
+    /// Migrations must run on a connection configured like every other one (WAL, busy_timeout, foreign keys).
+    /// Works on a copy of a database inside a temp dir; never touches the real app folder.
+    #[test]
+    fn migrations_run_on_a_copy_with_the_shared_connection_settings() {
+        let dir = std::env::temp_dir().join(format!("sheansuke-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("original.db");
+        {
+            let old = Connection::open(&original).unwrap();
+            old.execute_batch("CREATE TABLE offices(id TEXT PRIMARY KEY, name TEXT NOT NULL); INSERT INTO offices VALUES('default','Default office'); CREATE TABLE agents(id TEXT PRIMARY KEY,office_id TEXT,name TEXT,provider TEXT,enabled INTEGER,default_model TEXT,default_effort TEXT,created_at TEXT,updated_at TEXT); INSERT INTO agents VALUES('a','default','Alice','codex',1,'model','high','created','updated'); CREATE TABLE providers(id TEXT PRIMARY KEY,enabled INTEGER,selected_models TEXT,updated_at TEXT); INSERT INTO providers VALUES('codex',1,'[\"model\"]','updated'); PRAGMA user_version=3;").unwrap();
+        }
+        let copy = dir.join("copy.db");
+        std::fs::copy(&original, &copy).unwrap();
+
+        let mut db = open_at(&copy).unwrap();
+        prepare(&mut db).unwrap();
+
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let journal: String = db.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
+        assert_eq!(journal.to_lowercase(), "wal");
+        let busy: i64 = db.pragma_query_value(None, "busy_timeout", |r| r.get(0)).unwrap();
+        assert_eq!(busy, 5000);
+        let fk: i64 = db.pragma_query_value(None, "foreign_keys", |r| r.get(0)).unwrap();
+        assert_eq!(fk, 1);
+        let name: String = db.query_row("SELECT name FROM agents WHERE id='a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(name, "Alice");
+        // The untouched original keeps its old schema version.
+        let untouched = Connection::open(&original).unwrap();
+        let old_version: i64 = untouched.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(old_version, 3);
+        drop((db, untouched));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
