@@ -22,6 +22,12 @@ jobs:
       - run: npm run build
       - name: Run TypeScript tests
         run: node --test 'modules/**/*.test.ts'
+      - name: Build isolated web engine
+        run: cargo build --locked
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Run Git changes browser test
+        run: npm run test:e2e
 
   engine:
     name: Rust engine tests

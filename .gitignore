@@ -6,6 +6,8 @@
 /dist/
 /dist-*/
 /node_modules/
+/playwright-report/
+/test-results/
 
 # Local app data: runs, chats, approvals
 /.sheansuke/

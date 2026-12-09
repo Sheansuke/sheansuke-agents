@@ -75,6 +75,15 @@ use agent_clients::*;
 use agents_chat::*;
 
 const HOST: &str = "127.0.0.1:4380";
+/// Scripts and parallel local instances may select another loopback port without widening the bind address.
+fn web_host() -> String {
+    std::env::var("SHEANSUKE_WEB_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|port| *port != 0)
+        .map(|port| format!("127.0.0.1:{port}"))
+        .unwrap_or_else(|| HOST.to_owned())
+}
 const LIMIT: usize = 256 * 1024;
 type Failure = (StatusCode, String);
 type Api<T> = Result<T, Failure>;
@@ -210,10 +219,12 @@ fn api_allowed(path: &str, query: Option<&str>, headers: &HeaderMap, token: &str
     headers.get("x-sheansuke-ui").and_then(|x| x.to_str().ok()).is_some_and(|value| same_secret(value, token))
 }
 async fn loopback(req: axum::extract::Request, next: Next) -> Response {
+    let host = web_host();
+    let origin = format!("http://{host}");
     let h = req.headers();
-    if h.get("host").and_then(|x| x.to_str().ok()) != Some(HOST)
+    if h.get("host").and_then(|x| x.to_str().ok()) != Some(host.as_str())
         || h.get("origin")
-            .is_some_and(|x| x.to_str().ok() != Some("http://127.0.0.1:4380"))
+            .is_some_and(|x| x.to_str().ok() != Some(origin.as_str()))
         || h.get("sec-fetch-site")
             .is_some_and(|x| matches!(x.to_str(), Ok("cross-site" | "same-site")))
     {
@@ -850,8 +861,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .fallback_service(ServeDir::new(root.join("dist")))
         .layer(middleware::from_fn(loopback))
         .with_state(app);
-    let listener = tokio::net::TcpListener::bind(HOST).await?;
-    let link = format!("http://{HOST}/?token={}", *WEB_TOKEN);
+    let host = web_host();
+    let listener = tokio::net::TcpListener::bind(&host).await?;
+    let link = format!("http://{host}/?token={}", *WEB_TOKEN);
     println!("Sheansuke Agents | {link}");
     println!("Se abre en el navegador. Si no, copia el enlace completo (lleva un código que cambia en cada inicio).");
     open_in_browser(&link);

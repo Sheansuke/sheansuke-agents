@@ -266,6 +266,12 @@ plataforma. Para desarrollar el escritorio usa `npm run desktop:dev`.
 Las contribuciones son bienvenidas. Abre un issue (o envía un informe de error) antes de un cambio grande y mantén los pull
 requests pequeños. Al contribuir aceptas que tu contribución se licencia bajo la Licencia Apache 2.0 (sección 5 de la Licencia).
 
+### Ejecutar la prueba de Git en el navegador
+
+Ejecuta npm ci, npm run build, cargo build --locked, npx playwright install chromium y, al final, npm run test:e2e.
+La prueba inicia el motor con un perfil temporal y crea un repositorio Git temporal fuera del checkout. Las peticiones a
+proveedores y al chat se simulan o bloquean; no usa cuentas reales ni lee archivos .env del proyecto.
+
 ## Licencia
 
 Sheansuke Agents es de código abierto bajo la [Licencia Apache 2.0](LICENSE). Copyright 2026 Jean Suero (Sheansuke).
