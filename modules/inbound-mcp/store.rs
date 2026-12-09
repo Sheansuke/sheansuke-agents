@@ -605,6 +605,10 @@ pub(super) fn record_creation_in(db: &Connection, who: &Principal, kind: &str, o
     }
     db.execute("INSERT INTO inbound_created(token_id, token_name, kind, object_id, department_id) VALUES(?1,?2,?3,?4,?5)", params![who.token_id, who.name, kind, object_id, department]).map(|_| ()).map_err(db_err)
 }
+/// Changes whenever an outside tool created something or the user applied a proposal: lets the UI reload agents and departments by itself.
+pub(super) fn config_revision_in(db: &Connection) -> io::Result<i64> {
+    db.query_row("SELECT (SELECT COUNT(*) FROM inbound_created) + (SELECT COUNT(*) FROM inbound_proposals WHERE status='applied')", [], |r| r.get(0)).map_err(db_err)
+}
 /// What outside tools created in a department (and departments themselves when `department` is None), newest first.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

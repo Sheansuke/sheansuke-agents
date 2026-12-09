@@ -3,7 +3,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
 
-const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,proposalsPending:[],defaults:{cooldownSecs:120,burstDepartments:10,burstAgents:30},log:[]}) as any;
+const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,configRevision:0,proposalsPending:[],defaults:{cooldownSecs:120,burstDepartments:10,burstAgents:30},log:[]}) as any;
 
 test("the error code is found inside whatever the transport wraps it in",()=>{
   assert.equal(errorCode("inbound.coordinatorOff"),"inbound.coordinatorOff");

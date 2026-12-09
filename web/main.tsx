@@ -153,6 +153,17 @@ function App(){
   const inbound=useInboundOverview();
   useInboundNotifications({language,overview:inbound.overview,departmentName,activeDepartment});
   const inboxHere=pendingIn(inbound.overview,activeDepartment)?.count??0;
+  // Something an outside tool created, or a proposal the user applied, changes agents, departments and the flow: reload them without a manual refresh.
+  const configRevision=useRef<number|null>(null);
+  useEffect(()=>{
+    const now=inbound.overview?.configRevision;
+    if(now===undefined)return;
+    const before=configRevision.current;configRevision.current=now;
+    if(before===null||before===now)return;
+    void reloadAgents();
+    transport.listDepartments().then(setDepartments).catch(()=>{});
+    void flow.refresh();void departmentsStatus.refresh();
+  },[inbound.overview?.configRevision]);
   const {chatPending,chatAgent}=chat;
   // An unfinished flow or a pending reply locks moving this department's agents, not switching department: other
   // departments keep working (each reports its state in the switcher and the scene).

@@ -412,7 +412,7 @@ fn overview_in(db: &Connection) -> io::Result<Value> {
     let port = live.unwrap_or(settings.port);
     Ok(json!({"enabled": settings.enabled, "running": live.is_some(), "port": settings.port, "defaultPort": store::DEFAULT_PORT, "url": format!("http://127.0.0.1:{port}/mcp"), "error": *lock(last_error()),
         "tokens": store::list_tokens_in(db)?, "pending": store::pending_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
-        "proposalsPending": store::pending_proposals_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
+        "configRevision": store::config_revision_in(db)?, "proposalsPending": store::pending_proposals_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
         "defaults": {"cooldownSecs": store::DEFAULT_COOLDOWN_SECS, "burstDepartments": store::DEFAULT_BURST_DEPARTMENTS, "burstAgents": store::DEFAULT_BURST_AGENTS},
         "log": store::log_list_in(db, 40)?}))
 }

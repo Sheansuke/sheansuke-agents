@@ -331,6 +331,7 @@ mod tests {
         let agent = chat_storage::find_agent(&db, &id).unwrap();
         assert_eq!((agent.instructions.as_str(), agent.flow_position, agent.enabled), ("", None, true), "empty and out of the flow");
         assert!(store::created_in(&db, "d1").unwrap()[0].token_name.starts_with("tester"));
+        assert_eq!(store::config_revision_in(&db).unwrap(), 1, "a creation changes the revision the UI watches");
         assert_eq!(err(create_agent(&mut db, &me, &json!({"name": "Nuevo", "provider": "codex"}), 1001)), "inbound.invalidAgent", "names stay unique");
         assert_eq!(err(create_agent(&mut db, &me, &json!({"name": "B", "provider": "nope"}), 1002)), "inbound.invalidAgent");
         db.execute("UPDATE providers SET enabled=0 WHERE id='grok'", []).unwrap();
@@ -393,6 +394,7 @@ mod tests {
         let id = pending[0].id.clone();
         let done = apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap();
         assert_eq!(done.status, "applied");
+        assert_eq!(store::config_revision_in(&db).unwrap(), 1, "applying changes the revision the UI watches");
         assert_eq!(instructions_of(&db, "a"), "Be careful.");
         assert_eq!(apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap_err(), "inbound.alreadyDecided", "no second apply");
         // The target changes after the proposal: it is stale and nothing is written.
