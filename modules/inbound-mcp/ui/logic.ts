@@ -29,6 +29,8 @@ export function timeLabel(text:string|null|undefined,language:"es"|"en"):string{
   return t===null?"":new Date(t).toLocaleString(language==="es"?"es":"en",{dateStyle:"short",timeStyle:"short"});
 }
 export const pendingIn=(overview:InboundOverview|null,departmentId:string):InboundPending|null=>overview?.pending.find(p=>p.departmentId===departmentId&&p.count>0)??null;
+/** Everything waiting for the user in a department's Tasks: Inbox requests plus proposed changes (the badge of the Tasks button). */
+export const waitingIn=(overview:InboundOverview|null,departmentId:string):number=>(pendingIn(overview,departmentId)?.count??0)+(overview?.proposalsPending?.find(p=>p.departmentId===departmentId)?.count??0);
 export const pendingTotal=(overview:InboundOverview|null):number=>overview?.pending.reduce((n,p)=>n+p.count,0)??0;
 /** Names of the callers that left something, for the sentence of a notification ("codex-laptop, bot"). */
 export const callersLabel=(callers:string[],max=3):string=>callers.length<=max?callers.join(", "):`${callers.slice(0,max).join(", ")} +${callers.length-max}`;

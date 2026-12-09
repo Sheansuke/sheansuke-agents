@@ -185,7 +185,7 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
         tools.push(tool("create_agent", &format!("Creates an agent with EMPTY instructions and no skills; it stays INACTIVE in the department's flow. Applied at once. {limits} Everything that steers the agent goes through the propose_* tools."),
             schema(json!({"department": dept, "name": {"type": "string"}, "provider": {"type": "string", "description": "claude, codex, antigravity, grok or cursor (must be enabled in the app)."}}), &["name", "provider"]), false));
         let proposal = "Creates a PROPOSAL: nothing changes until the user presses Apply in the app, where they see the full text. The text may be refused if the target changed meanwhile.";
-        tools.push(tool("propose_set_instructions", &format!("Proposes new instructions for an agent (replaces them; at most 8000 characters). {proposal}"), schema(json!({"agentId": {"type": "string"}, "instructions": {"type": "string"}}), &["agentId", "instructions"]), false));
+        tools.push(tool("propose_set_instructions", &format!("Proposes new instructions for an agent (replaces them entirely; at most 8000 characters; agentId is the id from list_agents, or the agent's exact name when it is unique). {proposal}"), schema(json!({"agentId": {"type": "string"}, "instructions": {"type": "string"}}), &["agentId", "instructions"]), false));
         tools.push(tool("propose_add_skill", &format!("Proposes a new skill (a SKILL.md: name, description, body; no files or scripts) for one agent, or for the whole department when agentId is left out. {proposal}"),
             schema(json!({"agentId": {"type": "string", "description": "Optional: the agent that gets the skill. Without it the skill is the department's."}, "department": dept, "name": {"type": "string"}, "description": {"type": "string"}, "body": {"type": "string"}}), &["name", "description", "body"]), false));
         tools.push(tool("propose_set_flow", &format!("Proposes the flow order of a department: `stages` is a list of stages, each a list of agent ids (agents of one stage work at the same time). Agents not listed become inactive. {proposal}"),
@@ -223,6 +223,9 @@ fn explain(error: &str) -> String {
         "inbound.cooldown" => return format!("inbound.cooldown: This token created things too quickly. Wait {} seconds and try again (the user can change the cooldown in Settings > MCP).", error.split(':').nth(1).unwrap_or("a few").trim()),
         "inbound.agentCeiling" => "This department already holds 100 agents created by outside tools. The user must remove some or lift the limit.",
         "inbound.proposalsFull" => "This token already has 20 pending proposals. The user must apply or reject some first.",
+        "instructions.tooLong" => "The instructions are longer than 8000 characters. Shorten them.",
+        "instructions.invalid" => "The instructions have control characters other than line breaks and tabs.",
+        "inbound.agentAmbiguous" => "Several agents have that name. Use the agent's id from list_agents.",
         "inbound.agentNotFound" => "No agent with that id in a department this token can reach.",
         "inbound.invalidName" => "The name is empty, longer than 40 characters, has control characters or is already used.",
         "inbound.invalidAgent" => "The agent name or provider is invalid, or the name is already used in that department.",

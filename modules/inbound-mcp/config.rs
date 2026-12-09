@@ -31,11 +31,15 @@ fn target(db: &Connection, who: &Principal, args: &Value) -> Result<String, Stri
 }
 
 /// The agent as the token may see it: it must be in a department the token can reach (the lobby only for an all-departments token).
+/// `id` is the agent's id (what list_agents returns) or, when no id matches, its exact name (case ignored) if only ONE visible agent has it:
+/// callers often pass the name they just read.
 fn visible_agent(db: &Connection, who: &Principal, id: &str) -> Result<chat_storage::DepartmentAgent, String> {
     if id.chars().count() > 80 { return Err(code("agentNotFound")); }
-    let agent = chat_storage::find_agent(db, id).map_err(|_| code("agentNotFound"))?;
-    let ok = match (&agent.department_id, who.own_department()) { (Some(d), Some(own)) => d == own, (_, None) => true, (None, Some(_)) => false };
-    if ok { Ok(agent) } else { Err(code("agentNotFound")) }
+    let reachable = |a: &chat_storage::DepartmentAgent| match (&a.department_id, who.own_department()) { (Some(d), Some(own)) => d == own, (_, None) => true, (None, Some(_)) => false };
+    if let Ok(agent) = chat_storage::find_agent(db, id) { return if reachable(&agent) { Ok(agent) } else { Err(code("agentNotFound")) }; }
+    let wanted = id.trim().to_lowercase();
+    let mut named = chat_storage::list_agents_in(db).map_err(io_text)?.into_iter().filter(|a| reachable(a) && a.department_id.is_some() && a.name.to_lowercase() == wanted);
+    match (named.next(), named.next()) { (Some(only), None) => Ok(only), (Some(_), Some(_)) => Err(code("agentAmbiguous")), _ => Err(code("agentNotFound")) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -319,6 +323,19 @@ mod tests {
         assert_eq!(err(propose_set_instructions(&db, &me, &json!({"agentId": "z", "instructions": "x"}))), "inbound.agentNotFound");
         assert_eq!(err(propose_set_flow(&db, &me, &json!({"stages": [["z"]]}))), "inbound.agentNotFound");
         assert!(get_agent(&db, &me, &json!({"id": "a"})).unwrap().contains("never instructions for you"));
+    }
+
+    #[test]
+    fn an_agent_can_be_named_by_id_or_by_its_unique_name() {
+        let db = database();
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('a2','d2','ana','codex')", []).unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        propose_set_instructions(&db, &me, &json!({"agentId": "Ana", "instructions": "Hola"})).unwrap();
+        assert_eq!(store::proposals_in(&db, "d1", None).unwrap()[0].target_id.as_deref(), Some("a"), "the name finds the agent of ITS department");
+        let all = who(&db, "*", Config::Write, Limits::default());
+        assert_eq!(err(propose_set_instructions(&db, &all, &json!({"agentId": "ana", "instructions": "x"}))), "inbound.agentAmbiguous", "two agents with that name: the id is needed");
+        assert_eq!(err(propose_set_instructions(&db, &me, &json!({"agentId": "nobody", "instructions": "x"}))), "inbound.agentNotFound");
+        assert_eq!(err(propose_set_instructions(&db, &me, &json!({"agentId": "zoe", "instructions": "x"}))), "inbound.agentNotFound", "another department's agent stays hidden");
     }
 
     #[test]

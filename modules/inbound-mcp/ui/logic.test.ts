@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
+import {waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
 
 const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,configRevision:0,dataFingerprint:"x",proposalsPending:[],defaults:{cooldownSecs:120,burstDepartments:10,burstAgents:30},log:[]}) as any;
 
@@ -71,4 +71,9 @@ test("configuration tools never include deleting, folders, approvals, MCP, token
   assert.deepEqual(CONFIG_TOOLS.filter(t=>t.level==="read").map(t=>t.name).sort(),["get_agent","get_flow","get_proposal_status","list_agents"]);
   assert.ok(CONFIG_TOOLS.filter(t=>t.level==="read").every(t=>!t.write));
   assert.equal(cooldownLabel(0,"en"),"Off");assert.equal(cooldownLabel(30,"en"),"30 s");assert.equal(cooldownLabel(600,"es"),"10 min");
+});
+
+test("the Tasks badge counts Inbox requests and proposed changes together",()=>{
+  const o={...overview([{departmentId:"a",count:2,callers:["x"]}]),proposalsPending:[{departmentId:"a",count:3,callers:["x"]},{departmentId:"b",count:1,callers:["y"]}]};
+  assert.equal(waitingIn(o,"a"),5);assert.equal(waitingIn(o,"b"),1);assert.equal(waitingIn(o,"c"),0);assert.equal(waitingIn(null,"a"),0);
 });
