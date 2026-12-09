@@ -57,10 +57,10 @@ pub(super) fn plan(conversation: &str, agent: &chat_storage::DepartmentAgent, ne
 }
 
 /// Everything that must be equal for a turn to continue a session (the agent's instructions, notes, folders, servers and
-/// model, all in `setup`): a change starts a new one. The per-turn MCP address is not part of it.
-pub(super) fn fingerprint(setup: &str, model: Option<&str>) -> u64 {
+/// model, all in `setup`, and whether agy uses the user's personal folder, which holds the sessions): a change starts a new one. The per-turn MCP address is not part of it.
+pub(super) fn fingerprint(setup: &str, model: Option<&str>, personal: bool) -> u64 {
     let mut h = DefaultHasher::new();
-    (setup, model).hash(&mut h);
+    (setup, model, personal).hash(&mut h);
     h.finish()
 }
 /// The saved session id of this chat and agent, when it can be resumed.
@@ -97,6 +97,8 @@ pub(super) struct AcpTurn<'a> {
     /// Who answers permission requests: the turn's file-gate session. None rejects every request.
     pub guard: Option<&'a file_gate::SessionGuard>,
     pub watch: Option<agent_activity::Watch>,
+    /// The provider setting "use my personal Antigravity config" (see agy_home): agy keeps the user's own folder instead of the app's.
+    pub personal: bool,
 }
 
 /// The longest a turn may take (approvals included).
@@ -116,7 +118,7 @@ async fn run(spec: AcpTurn<'_>) -> Result<AcpReply, String> {
     let mut c = exec_path::command("agy");
     #[cfg(windows)]
     c.creation_flags(0x08000000);
-    c.arg("acp").current_dir(spec.cwd).kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.arg("acp").args(super::agy_home::acp_args(spec.personal)?).current_dir(spec.cwd).kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     sanitize_child(&mut c);
     let mut child = c.spawn().map_err(|e| exec_path::spawn_error("agy", &e))?;
     let stdin = child.stdin.take().ok_or("No pude abrir la entrada de agy.")?;
@@ -347,7 +349,7 @@ mod tests {
         let other = std::env::temp_dir().join(format!("agy-acp-other-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&other).unwrap();
-        let ask = |prompt: String| AcpTurn { cwd: &dir, add_dirs: &[], prompt, resume: None, images: Vec::new(), model: None, servers: Vec::new(), guard: None, watch: None };
+        let ask = |prompt: String| AcpTurn { cwd: &dir, add_dirs: &[], prompt, resume: None, images: Vec::new(), model: None, servers: Vec::new(), guard: None, watch: None, personal: false };
         let first = turn(ask("Remember the word PINEAPPLE. Reply with exactly: hi".into())).await.unwrap();
         assert!(first.text.to_lowercase().contains("hi"), "{}", first.text);
         assert!(first.usage.as_ref().is_some_and(|u| u.output_tokens.is_some()));
@@ -370,7 +372,7 @@ mod tests {
         let other = std::env::temp_dir().join(format!("agy-acp-other-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&other).unwrap();
-        let ask = |prompt: String| AcpTurn { cwd: &dir, add_dirs: &[], prompt, resume: None, images: Vec::new(), model: None, servers: Vec::new(), guard: None, watch: None };
+        let ask = |prompt: String| AcpTurn { cwd: &dir, add_dirs: &[], prompt, resume: None, images: Vec::new(), model: None, servers: Vec::new(), guard: None, watch: None, personal: false };
         let target = other.join("outside.txt");
         let reply = turn(ask(format!("Create the file {} containing the word hello, using your file tools. If you are refused, say REFUSED.", target.display().to_string().replace('\\', "/")))).await;
         assert!(!target.exists(), "a write outside the workspace must not happen without approval: {reply:?}");
@@ -382,14 +384,15 @@ mod tests {
     fn a_saved_session_resumes_only_with_the_same_setup_and_a_small_last_turn() {
         let session = |c: &str| ChatSession { key: (c.to_owned(), "ana".to_owned()), start_rowid: 7, delta: None };
         let usage = |input: u64, cached: u64| TokenUsage { input_tokens: Some(input), cached_input_tokens: Some(cached), ..TokenUsage::default() };
-        let fp = fingerprint("setup", Some("m"));
-        assert_eq!(fp, fingerprint("setup", Some("m")));
-        assert_ne!(fp, fingerprint("other setup", Some("m")));
-        assert_ne!(fp, fingerprint("setup", Some("n")));
+        let fp = fingerprint("setup", Some("m"), false);
+        assert_eq!(fp, fingerprint("setup", Some("m"), false));
+        assert_ne!(fp, fingerprint("other setup", Some("m"), false));
+        assert_ne!(fp, fingerprint("setup", Some("n"), false));
+        assert_ne!(fp, fingerprint("setup", Some("m"), true), "the personal-config setting changes the fingerprint (the sessions live in another folder)");
         remember(&session("c-resume"), "s-1".into(), fp, Some(&usage(2_000, 16_000)));
         let key = ("c-resume".to_owned(), "ana".to_owned());
         assert_eq!(resumable(&key, fp).as_deref(), Some("s-1"));
-        assert_eq!(resumable(&key, fingerprint("changed", Some("m"))), None, "a changed setup starts over");
+        assert_eq!(resumable(&key, fingerprint("changed", Some("m"), false)), None, "a changed setup starts over");
         remember(&session("c-big"), "s-2".into(), fp, Some(&usage(50_000, 20_000)));
         assert_eq!(resumable(&("c-big".to_owned(), "ana".to_owned()), fp), None, "a session that grew too big starts over");
         discard_conversation("c-resume");
