@@ -1894,10 +1894,12 @@ a.button{display:inline-block;text-decoration:none}
 .notify-diagnostic details { max-width: 60ch; }
 
 /* Report a bug: round button under the explorer's, note beside it, and the Settings entries */
-.report-toggle { top: 144px; }
-@media (max-width: 680px) { .report-toggle { top: 122px; } }
-.report-toggle-note { position: absolute; z-index: 21; top: 144px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
-@media (max-width: 680px) { .report-toggle-note { top: 122px; left: 64px; } }
+/* Slot 4 (196px) is left free for the MCP indicator; the bug report is always last. */
+.report-toggle { top: 248px; color: #b42318; }
+:root[data-theme="dark"] .report-toggle { color: #f87171; }
+@media (max-width: 680px) { .report-toggle { top: 226px; } }
+.report-toggle-note { position: absolute; z-index: 21; top: 248px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
+@media (max-width: 680px) { .report-toggle-note { top: 226px; left: 64px; } }
 .bug-note { margin: 4px 0 0; overflow-wrap: anywhere; }
 .bug-note p { margin: 0 0 6px; }
 .bug-note textarea { width: 100%; font: .75rem/1.4 ui-monospace, Consolas, monospace; }
@@ -1927,9 +1929,6 @@ a.button{display:inline-block;text-decoration:none}
 .undo-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap}
 .undo-button{justify-self:start}
 
-/* Quick light/dark toggle: fifth button of the left stack (settings, explorer, report a bug, tasks, theme). */
-.theme-toggle { top: 248px; }
-@media (max-width: 680px) { .theme-toggle { top: 226px; } }
 
 /* Native controls in dark mode: the OS picker list takes its colours from <option>, so give it explicit, readable ones. */
 :root[data-theme="dark"] :is(select, optgroup) { color: var(--text); }
@@ -1947,8 +1946,8 @@ a.button{display:inline-block;text-decoration:none}
 :root .coordinator-slot-form option:disabled, :root[data-theme="dark"] .coordinator-slot-form option:disabled { color: #6b5d63; }
 
 /* Tasks: read-only history of the department's plans and flows (modules/tasks) */
-.tasks-toggle { top: 196px; }
-@media (max-width: 680px) { .tasks-toggle { top: 174px; } }
+.tasks-toggle { top: 144px; }
+@media (max-width: 680px) { .tasks-toggle { top: 122px; } }
 .tasks-toggle-dot { position: absolute; top: 7px; right: 7px; width: 10px; height: 10px; border-radius: 50%; background: #d9480f; box-shadow: 0 0 0 2px var(--surface); }
 .tk-drawer { --tk-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(460px, 100vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--tk-line); animation: fx-in .18s ease-out; }
 aside.tk-drawer { left: 0; margin: 0; padding: 0; border-radius: 0; border-left: 0; }
@@ -2091,9 +2090,18 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .conversation-drawer .conversation-icon.conversation-delete-button:not(:disabled):hover { background: #fde8e6; color: #b42318; }
 :root[data-theme="dark"] .conversation-drawer .conversation-icon.conversation-delete-button:not(:disabled):hover { background: #3a1f1d; color: #ff9d94; }
 
+/* Dark-mode switch in Settings > General (disabled while "Follow system theme" is on). */
+.settings-row input.theme-switch { appearance: none; -webkit-appearance: none; flex: none; width: 40px; height: 22px; border-radius: 11px; background: var(--border-strong, #8ca3ab); position: relative; cursor: pointer; transition: background .15s; }
+.settings-row input.theme-switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.settings-row input.theme-switch:checked { background: var(--accent); }
+.settings-row input.theme-switch:checked::after { transform: translateX(18px); }
+.settings-row input.theme-switch:disabled { opacity: .5; cursor: not-allowed; }
+.settings-row input.theme-switch:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .settings-row input.theme-switch, .settings-row input.theme-switch::after { transition: none; } }
+
 /* Inbound coordinator MCP: the "MCP on" indicator, the Settings block and the Inbox in the Tasks drawer. */
-.inbound-indicator { top: 300px; width: auto; min-width: 44px; padding: 0 12px; gap: 8px; grid-auto-flow: column; font-size: .78rem; font-weight: 700; white-space: nowrap; }
-@media (max-width: 680px) { .inbound-indicator { top: 278px; } }
+.inbound-indicator { top: 196px; width: auto; min-width: 44px; padding: 0 12px; gap: 8px; grid-auto-flow: column; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+@media (max-width: 680px) { .inbound-indicator { top: 174px; } }
 .inbound-dot { width: 10px; height: 10px; border-radius: 50%; background: #1f9d55; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #1f9d5555; }
 .ib-wrap { padding-top: 0; }
 .ib-settings { display: grid; gap: 10px; border-top: 1px solid var(--muted-surface); padding-top: 22px; }
