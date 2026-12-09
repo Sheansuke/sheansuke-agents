@@ -82,7 +82,7 @@ test.describe.serial("promotional feature evidence",()=>{
     await expect(toggle).toHaveAttribute("aria-checked","true");
     await page.locator(".composer-input textarea").fill("[sim:plan] Create a tiny word game for the demo");
     await page.locator(".composer-send").click();
-    const plan=page.locator(".plan-card");
+    const plan=page.locator(".plan-card.is-draft");
     await expect(plan).toBeVisible({timeout:15_000});
     await expect(plan).toContainText("Evidence Builder");
     await expect(plan).toContainText("Approve and start");
