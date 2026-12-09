@@ -1916,6 +1916,25 @@ a.button{display:inline-block;text-decoration:none}
 .undo-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap}
 .undo-button{justify-self:start}
 
+/* Quick light/dark toggle: fifth button of the left stack (settings, explorer, report a bug, tasks, theme). */
+.theme-toggle { top: 248px; }
+@media (max-width: 680px) { .theme-toggle { top: 226px; } }
+
+/* Native controls in dark mode: the OS picker list takes its colours from <option>, so give it explicit, readable ones. */
+:root[data-theme="dark"] :is(select, optgroup) { color: var(--text); }
+:root[data-theme="dark"] option { color: var(--text); background: var(--input-surface); }
+:root[data-theme="dark"] option:disabled, :root[data-theme="dark"] select:disabled { color: var(--slate-400); }
+:root[data-theme="dark"] select:disabled { opacity: 1; background: var(--muted-surface); }
+/* Fallback for text fields no component styled (zero specificity, so any component rule still wins). */
+:where(:root[data-theme="dark"]) :where(input:not([type=checkbox],[type=radio],[type=range],[type=button],[type=submit],[type=file],[type=color])) { color: var(--text); background: var(--input-surface); border-color: var(--border-strong); }
+:where(:root[data-theme="dark"]) :where(input)::placeholder { color: var(--muted); }
+/* The "Create agent" form keeps its paper look in both themes, so its select and options must too (dark select rules used to leave dark ink on dark paper). */
+:root .coordinator-slot-form :is(input, select), :root[data-theme="dark"] .coordinator-slot-form :is(input, select), :root[data-theme="dark"] .agent-menu option { background: #fff9e7; color: #382f40; }
+:root .coordinator-slot-form :is(input, select), :root[data-theme="dark"] .coordinator-slot-form :is(input, select) { color: #382f40; background: #fff9e7; border-color: #79616a; }
+:root .coordinator-slot-form select:disabled, :root[data-theme="dark"] .coordinator-slot-form select:disabled { color: #6b5d63; background: #efe3c8; }
+:root .coordinator-slot-form option, :root[data-theme="dark"] .coordinator-slot-form option { color: #382f40; background: #fff9e7; }
+:root .coordinator-slot-form option:disabled, :root[data-theme="dark"] .coordinator-slot-form option:disabled { color: #6b5d63; }
+
 /* Tasks: read-only history of the department's plans and flows (modules/tasks) */
 .tasks-toggle { top: 196px; }
 @media (max-width: 680px) { .tasks-toggle { top: 174px; } }
