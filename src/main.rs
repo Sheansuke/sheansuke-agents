@@ -61,6 +61,8 @@ use uuid::Uuid;
 #[path = "../modules/agent-files/undo.rs"] mod file_undo;
 #[path = "../modules/app-mcps/store.rs"] mod app_mcp_store;
 #[path = "../modules/app-mcps/proxy.rs"] mod app_mcp;
+#[path = "../modules/inbound-mcp/store.rs"] mod inbound_store;
+#[path = "../modules/inbound-mcp/server.rs"] mod inbound_mcp;
 #[path = "../modules/terminal/backend.rs"] mod terminal;
 #[path = "../modules/terminal/web.rs"] mod terminal_web;
 #[path = "../modules/agent-output/log.rs"] mod agent_output;
@@ -668,6 +670,12 @@ async fn agy_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Jso
     ui_write(&headers)?;
     agy_login::action(&action, &body).await.map(Json).map_err(|message| failure(StatusCode::BAD_REQUEST, &message))
 }
+/// The inbound coordinator MCP (see inbound_mcp): GET the overview, POST /api/inbound/{action} for everything else.
+async fn inbound_overview_api() -> Api<Json<Value>> { inbound_mcp::action("overview", Value::Null).await.map(Json).map_err(|code| failure(StatusCode::BAD_REQUEST, code)) }
+async fn inbound_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    inbound_mcp::action(&action, body).await.map(Json).map_err(|code| failure(if code.starts_with("inbound.notFound") { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, code))
+}
 async fn mcp_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
     app_mcp::action(&action, body).await.map(Json).map_err(|code| failure(if code == "mcp.notFound" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST }, code))
@@ -717,6 +725,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     chat_storage::initialize()?;
     app_mcp_store::harden_existing_file();
+    // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).
+    tokio::spawn(inbound_mcp::autostart());
     exec_path::warm();
     let runs = load_runs(&root)?;
     let app = Arc::new(App {
@@ -778,6 +788,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/file-activity/{entry}/restore", post(restore_file_api))
         .route("/api/mcp", get(mcp_overview_api))
         .route("/api/mcp/{action}", post(mcp_action_api))
+        .route("/api/inbound", get(inbound_overview_api))
+        .route("/api/inbound/{action}", post(inbound_action_api))
         .route("/api/codex-login/{action}", post(codex_login_api))
         .route("/api/agy-login/{action}", post(agy_login_api))
         .route("/api/bug-report", get(bug_report_api))

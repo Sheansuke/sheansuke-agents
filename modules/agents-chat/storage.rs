@@ -154,7 +154,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -173,6 +173,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_flow_stages(db)?;
     migrate_coordinator(db)?;
     migrate_subtasks(db)?;
+    migrate_inbound(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
@@ -529,6 +530,13 @@ fn migrate_subtasks(db: &mut Connection) -> io::Result<()> {
         PRAGMA user_version=13;
     ").map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)
+}
+
+/// Version 14: the inbound coordinator MCP (tokens, Inbox and log; see modules/inbound-mcp/store.rs).
+fn migrate_inbound(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(io::Error::other)?;
+    if version >= 14 { return Ok(()); }
+    super::inbound_store::migrate(db)
 }
 
 /// Longest instructions an agent can keep, in characters (Unicode scalar values, as the UI counts them).
@@ -1290,6 +1298,8 @@ mod department_tests {
         migrate_coordinator(&mut db).unwrap();
         migrate_subtasks(&mut db).unwrap();
         migrate_subtasks(&mut db).unwrap();
+        migrate_inbound(&mut db).unwrap();
+        migrate_inbound(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         db
