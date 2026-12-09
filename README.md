@@ -264,6 +264,12 @@ For desktop development use `npm run desktop:dev`.
 Contributions are welcome. Open an issue (or send a bug report) before a big change, and keep pull requests small.
 By contributing you agree that your contribution is licensed under the Apache License 2.0 (section 5 of the License).
 
+### Run the Git browser test
+
+Run npm ci, npm run build, cargo build --locked, npx playwright install chromium, then npm run test:e2e.
+The test starts the engine with a temporary profile and a temporary Git repository outside the checkout. Provider and chat
+requests are stubbed or blocked; it does not use real provider accounts or read project .env files.
+
 ## License
 
 Sheansuke Agents is open source under the [Apache License 2.0](LICENSE). Copyright 2026 Jean Suero (Sheansuke).
