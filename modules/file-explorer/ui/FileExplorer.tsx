@@ -126,7 +126,7 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
       if(document.querySelector("dialog[open]"))return;
       const target=event.target as HTMLElement|null;
       if(target&&(target.closest("input,textarea,select,[contenteditable=true]")))return;
-      onClose();returnFocus.current?.focus();
+      onClose();returnFocus.current?.focus({preventScroll:true});
     };
     document.addEventListener("keydown",key);
     return()=>document.removeEventListener("keydown",key);
@@ -249,11 +249,11 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
     <header className="fx-header">
       <div className="fx-heading"><h2>{c.title}</h2><small title={departmentName}>{departmentName}</small></div>
       <button type="button" className="fx-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>void refresh()}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
-      <button type="button" className="fx-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
+      <button type="button" className="fx-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus({preventScroll:true})}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
     {changesTab&&<div className="fx-tabs" role="tablist" aria-label={c.title} onKeyDown={event=>{if(event.key==="ArrowRight"||event.key==="ArrowLeft"||event.key==="Home"||event.key==="End"){const next=tab==="files"?"changes":"files";setTab(next);event.preventDefault();window.setTimeout(()=>document.getElementById("fx-tab-"+next)?.focus(),0)}}}>
-      <button type="button" role="tab" id="fx-tab-files" aria-selected={tab==="files"} aria-controls="fx-files-panel" tabIndex={tab==="files"?0:-1} className={"fx-tab"+(tab==="files"?" is-on":"")} onClick={()=>setTab("files")}>{c.title}</button>
-      <button type="button" role="tab" id="fx-tab-changes" aria-selected={tab==="changes"} aria-controls="gx-panel" tabIndex={tab==="changes"?0:-1} className={"fx-tab"+(tab==="changes"?" is-on":"")} onClick={()=>setTab("changes")}>{changesTab.label}</button>
+      <button type="button" role="tab" id="fx-tab-files" aria-selected={tab==="files"} aria-controls="fx-files-panel" tabIndex={tab==="files"?0:-1} className={"fx-tab"+(tab==="files"?" is-on":"")} onClick={()=>setTab("files")}><Icon d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>{c.title}</button>
+      <button type="button" role="tab" id="fx-tab-changes" aria-selected={tab==="changes"} aria-controls="gx-panel" tabIndex={tab==="changes"?0:-1} className={"fx-tab"+(tab==="changes"?" is-on":"")} onClick={()=>setTab("changes")}><Icon d="M6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm12-14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 7v10M18 7a6 6 0 0 1-6 6H6"/>{changesTab.label}</button>
     </div>}
     <div id="fx-files-panel" className="fx-files" role={changesTab?"tabpanel":undefined} aria-labelledby={changesTab?"fx-tab-files":undefined} hidden={tab!=="files"}>
     <p className="fx-hint">{c.hint}</p>

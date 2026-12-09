@@ -2,16 +2,19 @@ import {execFileSync} from "node:child_process";
 import {mkdir,mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {expect,request as playwrightRequest,test,type APIRequestContext,type Page} from "@playwright/test";
 
 const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const token="playwright-fixture-token-not-a-secret";
+const repo=join(fileURLToPath(new URL("../..",import.meta.url)));
 const department="default";
 const secret="PLAYWRIGHT_FIXTURE_SECRET_MUST_NEVER_APPEAR";
 let fixture="";
 let globalConfig="";
 let hooks="";
 let api:APIRequestContext;
+let coordinatorId="";
 let assignedFolderId:string|undefined;
 
 async function apiJson<T>(path:string,init?:Parameters<APIRequestContext["fetch"]>[1]):Promise<T>{
@@ -36,6 +39,10 @@ test.beforeAll(async()=>{
   api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":token}});
   const departments=await apiJson<Array<{id:string}>>("/api/departments");
   expect(departments.some(item=>item.id===department),"isolated app profile should contain the default department").toBe(true);
+  const coordinator=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Git Evidence Coordinator",provider:"codex",departmentId:department}});
+  coordinatorId=coordinator.id;
+  await apiJson("/api/flow/setCoordinator",{method:"POST",data:{departmentId:department,agentId:coordinatorId}});
+  await apiJson("/api/flow/setCoordinatorEnabled",{method:"POST",data:{departmentId:department,enabled:true}});
 
   fixture=await mkdtemp(join(tmpdir(),"sheansuke-git-e2e-repo-"));
   globalConfig=fixture+".global-config";
@@ -55,6 +62,7 @@ test.beforeAll(async()=>{
   await writeFile(join(fixture,"tracked.txt"),"before\nafter\n");
   await writeFile(join(fixture,"staged.txt"),"staged fixture\n");
   git(["add","staged.txt"]);
+  await writeFile(join(fixture,"hola.md"),"hola");
   await writeFile(join(fixture,".env"),secret+"=do-not-display\n");
 
   const added=await apiJson<{folder:{id:string}}>("/api/departments/default/folders",{
@@ -64,6 +72,10 @@ test.beforeAll(async()=>{
 });
 
 test.afterAll(async()=>{
+  if(coordinatorId){
+    await api.fetch("/api/flow/setCoordinatorEnabled",{method:"POST",data:{departmentId:department,enabled:false}}).catch(()=>{});
+    await api.fetch("/api/flow/setCoordinator",{method:"POST",data:{departmentId:department,agentId:null}}).catch(()=>{});
+  }
   if(assignedFolderId)await api.fetch("/api/departments/"+department+"/folders/"+encodeURIComponent(assignedFolderId),{method:"DELETE"}).catch(()=>{});
   await api?.dispose();
   if(fixture)await rm(fixture,{recursive:true,force:true});
@@ -73,6 +85,8 @@ test.afterAll(async()=>{
 
 test("shows Git status and diff without exposing a sensitive untracked file",async({page})=>{
   await isolateProviders(page);
+  await page.setViewportSize({width:1090,height:870});
+  await page.addInitScript(()=>localStorage.setItem("department-layout-focus","department"));
   await page.goto("/?token="+token);
 
   await page.getByRole("button",{name:"Open file explorer"}).click();
@@ -88,6 +102,12 @@ test("shows Git status and diff without exposing a sensitive untracked file",asy
   await page.getByRole("button",{name:/staged\.txt/}).click();
   await expect(page.getByText("staged fixture",{exact:false})).toBeVisible();
   await expect(page.getByRole("region",{name:"Diff of staged.txt"}).first()).toBeVisible();
+  await page.getByRole("button",{name:/Back/}).click();
+
+  await page.getByRole("button",{name:/hola\.md/}).click();
+  await expect(page.locator("#gx-panel .gx-l.is-add .gx-text")).toHaveText("hola");
+  await expect(page.locator(".coordinator-toggle-scene")).toHaveAttribute("aria-checked","true");
+  await page.screenshot({path:join(repo,"evidencias","git-changes.png"),fullPage:true});
   await page.getByRole("button",{name:/Back/}).click();
 
   await page.getByRole("button",{name:/\.env/}).click();

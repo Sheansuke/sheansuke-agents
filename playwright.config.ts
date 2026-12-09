@@ -11,7 +11,7 @@ export default defineConfig({
   reporter:"list",
   timeout:30_000,
   expect:{timeout:8_000},
-  use:{baseURL,locale:"en-US",headless:true,trace:"retain-on-failure"},
+  use:{baseURL,locale:"en-US",headless:true,viewport:{width:1440,height:1000},animations:"disabled",trace:"retain-on-failure"},
   webServer:{
     command:"node scripts/e2e/start-server.mjs",
     url:baseURL,

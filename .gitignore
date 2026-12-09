@@ -52,3 +52,7 @@ desktop.ini
 .vscode/
 .idea/
 *.swp
+
+# Local screenshots and visual evidence for demos
+/evidencias/
+/outputs/

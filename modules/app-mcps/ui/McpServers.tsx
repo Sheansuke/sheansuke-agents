@@ -214,7 +214,7 @@ export function McpServers({language}:{language:Language}){
     <p className="mcp-intro">{c.intro}</p>
     <p className="mcp-warning" role="note">⚠ {c.warning}</p>
     {loadFailed?<p role="alert" className="error">{c.loadFailed} <button type="button" className="alt compact" onClick={()=>void load()}>{c.retry}</button></p>:!data?<p>{c.loading}</p>:<>
-      <div className="settings-row"><label htmlFor="mcp-allow">{c.allow}<small className="mcp-row-hint">{c.allowHint}</small></label><input id="mcp-allow" type="checkbox" checked={data.allowAgents} disabled={busy} onChange={e=>void run(()=>setMcpAllowAgents(e.target.checked))}/></div>
+      <div className="settings-row"><label htmlFor="mcp-allow">{c.allow}<small className="mcp-row-hint">{c.allowHint}</small></label><input id="mcp-allow" className="theme-switch" type="checkbox" role="switch" checked={data.allowAgents} disabled={busy} onChange={e=>void run(()=>setMcpAllowAgents(e.target.checked))}/></div>
       <small className="mcp-note">🔒 {data.protection==="dpapi"?c.protectedDpapi:c.protectedPlain(data.file)}</small>
       {error&&<p className="error" role="alert">{error}</p>}
       {notice&&<p role="status" className="mcp-notice">{notice}</p>}
