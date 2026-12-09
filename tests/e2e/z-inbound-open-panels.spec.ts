@@ -16,7 +16,7 @@ test("an open instructions editor and the scene follow outside changes without a
   const ag=await j("/api/agents",{method:"POST",data:{name:"PanelAna",provider:"claude",departmentId:"default"}});
   await page.goto("/?token="+uiToken);
   await page.getByText("PanelAna").first().waitFor();
-  await page.locator("button.agent-label").first().click();
+  await page.locator("button.agent-label",{hasText:"PanelAna"}).first().click();
   await page.getByRole("button",{name:/Instructions…/}).click();
   const box=page.getByRole("textbox",{name:/Instructions for PanelAna/});
   await expect(box).toHaveValue("");
