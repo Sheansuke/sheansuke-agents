@@ -579,11 +579,11 @@ mod tests {
         // Back to a database written by the build before this column: no finished_at, same schema version.
         db.execute_batch("ALTER TABLE flows DROP COLUMN finished_at;").unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 15, "the column never needed a schema version");
+        assert_eq!(version, 16, "the column never needed a schema version");
         super::super::chat_storage::prepare(&mut db).unwrap();
         super::super::chat_storage::prepare(&mut db).unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, 16);
         let items = all(&db);
         assert_eq!(items.len(), 2, "existing flows and plans are listed");
         let old = item(&items, &ended.id);
