@@ -251,7 +251,7 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
 }
 pub(super) fn create(new: &NewFlow) -> io::Result<Flow> { create_in(&mut super::chat_storage::open_db()?, new) }
 
-fn touch(db: &Connection, flow: &str) -> io::Result<()> {
+pub(super) fn touch(db: &Connection, flow: &str) -> io::Result<()> {
     db.execute("UPDATE flows SET revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?1", [flow]).map_err(db_err)?;
     Ok(())
 }
@@ -509,7 +509,7 @@ mod tests {
     fn migration_keeps_existing_agents_messages_and_runs_untouched() {
         let db = database();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         let (agents, positions): (i64, i64) = db.query_row("SELECT COUNT(*), COUNT(flow_position) + COUNT(flow_stage) FROM agents", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((agents, positions), (5, 0));
     }

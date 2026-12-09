@@ -83,3 +83,9 @@ export function firstLine(text:string|null|undefined,max=140):string{
 }
 /** Whether the open task still changes by itself (so it is refreshed while it is open). */
 export const isLive=(task:Pick<TaskItem,"status">)=>task.status==="running"||task.status==="paused"||task.status==="pending";
+
+/** How a step's checklist stands, counting only what the agent reported. */
+export function subtaskSummary(subtasks:{state:string}[]){
+  const count=(state:string)=>subtasks.filter(s=>s.state===state).length;
+  return {total:subtasks.length,done:count("done"),failed:count("failed"),notReported:count("notReported"),pending:count("pending")};
+}
