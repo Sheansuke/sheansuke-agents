@@ -6,6 +6,8 @@
 
 <h1>Sheansuke Agents</h1>
 
+<p>Created by <a href="https://github.com/Sheansuke">Jean Suero (Sheansuke)</a></p>
+
 <p><strong>Your team of AI agents, organized your way.</strong></p>
 
 <p>
