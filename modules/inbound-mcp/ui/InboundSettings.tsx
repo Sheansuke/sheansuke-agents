@@ -143,7 +143,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
     <p className="mcp-intro">{c.intro}</p>
     {loadFailed?<p role="alert" className="error">{c.loadFailed} <button type="button" className="alt compact" onClick={()=>void load()}>{c.retry}</button></p>:!data?<p>{c.loading}</p>:<>
       <div className="settings-row"><label htmlFor="ib-switch">{c.switchLabel}<small className="mcp-row-hint" id="ib-status">{!data.enabled?c.off:data.running?c.on(data.url):c.starting}</small></label>
-        <input id="ib-switch" type="checkbox" role="switch" checked={data.enabled} disabled={busy} aria-describedby="ib-status" onChange={e=>void run(()=>setInboundEnabled(e.target.checked),apply)}/></div>
+        <input id="ib-switch" className="theme-switch" type="checkbox" role="switch" checked={data.enabled} disabled={busy} aria-describedby="ib-status" onChange={e=>void run(()=>setInboundEnabled(e.target.checked),apply)}/></div>
       {data.error&&<p className="error" role="alert">{inboundErrorText(data.error,language)}</p>}
       <ul className="ib-rules">{c.rules.map(r=><li key={r}>{r}</li>)}</ul>
       <form className="ib-port" onSubmit={e=>{e.preventDefault();if(port)void run(()=>setInboundPort(port),apply)}}>

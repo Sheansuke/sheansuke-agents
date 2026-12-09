@@ -39,9 +39,10 @@ para que te proponga un plan. <strong>Tu equipo, tus proyectos, tu forma de trab
 
 </div>
 
-> **MVP en desarrollo activo.** Las cosas cambian y no todo está verificado fuera del equipo del autor.
-> Windows es la única plataforma probada. El instalador de Windows **no está firmado**, así que Windows SmartScreen
-> avisará (ver [Instalar](#instalar)). **Haz copias de seguridad de las carpetas que das a los agentes.**
+> **MVP en desarrollo activo.** Las funciones siguen en pruebas y mejoras; los comentarios y reportes de errores de la comunidad ayudan a orientar el trabajo.
+> Windows y macOS se han probado; Linux aún no. No se han verificado todas las funciones ni combinaciones de proveedores.
+> El instalador de Windows **no está firmado**, así que Windows SmartScreen avisará (ver [Instalar](#instalar)).
+> **Haz copias de seguridad de las carpetas que das a los agentes.**
 
 ---
 
@@ -49,9 +50,10 @@ para que te proponga un plan. <strong>Tu equipo, tus proyectos, tu forma de trab
 
 - **Coordina hablando.** Describe tu objetivo al coordinador, revisa y ajusta el plan que propone y apruébalo para iniciar el flujo.
 - **Elige quién participa.** Activa solo los agentes que necesitas y organiza su trabajo en cadena, por etapas o en paralelo. La oficina visual muestra sus turnos y actividad.
-- **Define tus agentes y reutilízalos.** Asigna a cada uno instrucciones y skills propias; muévelo entre departamentos o crea una copia independiente que puedas adaptar a otro proyecto.
+- **Define tus agentes y reutilízalos.** Asigna a cada uno instrucciones y skills propias; muévelo entre departamentos, cámbialo a otro proveedor sin reconstruir su configuración o crea una copia independiente para otro proyecto.
 - **Trabaja con el contexto de tu proyecto.** Cada departamento reúne su equipo, conversaciones y carpetas. Habla con un agente en privado o menciónalo en el chat general.
 - **Usa tus propias cuentas.** La aplicación ejecuta en tu computadora los clientes de proveedores compatibles con tus sesiones existentes.
+- **La app no envía telemetría.** Una revisión del código de la versión 0.1.0 no encontró analítica ni informes de errores de Sheansuke Agents (no es una auditoría del tráfico de red). Los proveedores y servidores MCP que conectes tienen sus propias políticas; consulta [Seguridad](SECURITY.es.md).
 - **Mantén el control de tus archivos.** La app solicita aprobación para operaciones fuera de las carpetas permitidas y ciertos accesos sensibles; ofrece papelera y recuperación de versiones anteriores, como se detalla en [Funciones](#funciones).
 
 Por ejemplo: de cuatro agentes en un departamento, activa solo al arquitecto y al revisor. Describe el objetivo al
@@ -85,8 +87,9 @@ por el departamento; importación de `.zip` arrastrando) y conecta **servidores 
 
 ### Chat con referencias `#` y adjuntos
 
-Habla con un agente en un chat privado, o dirígete a ellos con `@nombre` en el chat general. Escribe `#` para señalar un
-archivo o carpeta del departamento. Adjunta archivos con el botón **+** o arrastrándolos al chat:
+Habla con un agente en su chat privado o menciónalo con `@nombre` en el chat general. El chat general conserva contexto
+reciente compartido para los agentes que convocas y el coordinador. Escribe `#` para señalar un archivo o carpeta del
+departamento. Adjunta archivos con el botón **+** o arrastrándolos al chat:
 
 - las imágenes (PNG, JPEG, GIF, WebP) llegan al agente como imágenes reales; las grandes se reducen automáticamente para el modelo y el original no se toca;
 - los PDF, Word, PowerPoint, Excel y OpenDocument se leen en local y el texto llega al agente;
@@ -101,11 +104,13 @@ lee tu petición, propone un plan (etapas y tareas) y, cuando lo editas y aprueb
 ### Tú mantienes el control
 
 - **Aprobaciones de archivos:** los agentes usan libremente las carpetas del departamento; lo que esté fuera, los archivos sensibles (claves, `.env`), los enlaces y los comandos de shell (Antigravity) esperan tu aprobación en una tarjeta. Lo borrado va a una papelera de la que puedes restaurar, y se guarda la versión anterior de un archivo reemplazado.
+- **Deshacer:** restaura cambios por respuesta, flujo o paso. Solo cubre las herramientas de archivos de la app; no cubre comandos de shell, herramientas MCP ni las herramientas de archivos propias de Antigravity.
+- **Cambios de Git (solo lectura):** consulta repositorios, ramas, estados de archivos modificados y diferencias desde la app. Sheansuke Agents no hace stage, commits, cambios de rama ni crea worktrees.
 - **Explorador de archivos** lateral, un **terminal y panel de salida** inferior, y la escena de oficina en pixel art que muestra quién trabaja.
 - **Notificaciones** (apagadas por defecto) cuando una respuesta, el resultado de un flujo o una aprobación te necesita, con un diagnóstico en Ajustes.
 - Interfaz en inglés y español.
 
-*Aún no está construido:* deshacer de un clic un turno o flujo completo (planeado), integración con git, un terminal para agentes.
+*Aún no está construido:* acceso al terminal y ejecución de comandos para agentes. El terminal integrado es para ti.
 
 ### Dejar que otras herramientas pasen trabajo a un departamento (opcional, apagado por defecto)
 
@@ -211,9 +216,9 @@ viven en `%USERPROFILE%\.sheansukeagents` (ver las [preguntas frecuentes](docs/F
 
 | Proveedor | Estado |
 | --- | --- |
-| Claude Code | Funciona; chat, flujos y coordinador verificados por el autor. La entrada de imágenes se corrigió tras una prueba fallida y no se ha vuelto a verificar |
-| Codex | Funciona; chat, flujos y coordinador verificados por el autor. Los adjuntos de imágenes y documentos están construidos pero menos probados |
-| Antigravity (`agy`) | Funciona con el Agent Client Protocol: chat, flujos e imágenes verificados; las tarjetas de permisos, Detener y el inicio de sesión de la app necesitan más pruebas |
+| Claude Code | Funciona; chat, flujos y coordinador probados por el autor. También se probaron los adjuntos de imágenes y documentos en la app |
+| Codex | Funciona; chat, flujos y coordinador probados por el autor. También se probaron los adjuntos de imágenes y documentos en la app |
+| Antigravity (`agy`) | Funciona con Agent Client Protocol; el autor probó chat, flujos, imágenes, coordinador, tarjetas de permisos, Detener e inicio de sesión en la app |
 | Cursor, Grok, OpenCode | Aún no disponibles |
 
 ## Informar de un error

@@ -39,9 +39,10 @@ and review its proposed plan. <strong>Your team, your projects, your way of work
 
 </div>
 
-> **MVP in active development.** Things change and not everything has been verified outside the author's machine.
-> Windows is the only platform that has been tested. The Windows installer is **not code-signed**, so Windows
-> SmartScreen will warn you (see [Install](#install)). **Keep backups of the folders you give to agents.**
+> **MVP in active development.** Features are still being tested and refined; community feedback and bug reports help guide improvements.
+> Windows and macOS have been tested; Linux has not yet been tested. Not every feature or provider combination has been verified.
+> The Windows installer is **not code-signed**, so Windows SmartScreen will warn you (see [Install](#install)).
+> **Keep backups of the folders you give to agents.**
 
 ---
 
@@ -49,9 +50,10 @@ and review its proposed plan. <strong>Your team, your projects, your way of work
 
 - **Coordinate by talking.** Describe your goal to the coordinator, review and adjust its proposed plan, and approve it to start the flow.
 - **Choose who takes part.** Activate only the agents you need and organize their work in a chain, in stages or in parallel. The visual office shows their turns and activity.
-- **Define your agents and reuse them.** Give each agent its own instructions and skills; move it between departments or create an independent copy to adapt to another project.
+- **Define your agents and reuse them.** Give each agent its own instructions and skills; move it between departments, switch it to another provider without rebuilding its setup, or create an independent copy for another project.
 - **Work with your project's context.** Each department brings together its team, conversations and folders. Talk to an agent privately or mention it in the general chat.
 - **Use your own accounts.** The app runs compatible provider clients on your computer using your existing sessions.
+- **No app telemetry.** A code review of v0.1.0 found no analytics or crash reporting from Sheansuke Agents (not a network-capture audit). Connected providers and MCP servers follow their own policies; see [Security](SECURITY.md).
 - **Stay in control of your files.** The app requests approval for operations outside allowed folders and certain sensitive access; it provides a trash and recovery of previous versions, as described in [Features](#features).
 
 For example: with four agents in a department, activate only the architect and reviewer. Describe the goal to the
@@ -85,8 +87,9 @@ department; `.zip` import by drag and drop) and connect **MCP servers** you conf
 
 ### Chat with `#` references and attachments
 
-Talk to one agent in a private chat, or address agents with `@name` in the general chat. Write `#` to point at a file or
-folder of the department. Attach files with the **+** button or by dragging them onto the chat:
+Talk to an agent in its private chat, or address agents with `@name` in the general chat. The general chat carries recent
+shared context for agents you address and the coordinator. Write `#` to point at a file or folder of the department.
+Attach files with the **+** button or by dragging them onto the chat:
 
 - images (PNG, JPEG, GIF, WebP) go to the agent as real images; big ones are shrunk automatically for the model and the original is untouched;
 - PDF, Word, PowerPoint, Excel and OpenDocument files are read locally and the text goes to the agent;
@@ -101,11 +104,13 @@ a plan (stages and tasks) and, once you edit and approve it, turns it into a flo
 ### You stay in control
 
 - **File approvals:** agents can freely use the department's folders; anything outside them, sensitive files (keys, `.env`), links, and shell commands (Antigravity) wait for your approval on a card. Deleted files go to a trash you can restore from, and the previous version of a replaced file is kept.
+- **Undo:** restore file changes per response, flow or flow step. This covers the app's file tools, not shell commands, MCP tools or Antigravity's own file tools.
+- **Git changes (read-only):** inspect repositories, branches, changed-file states and diffs from the app. Sheansuke Agents does not stage, commit, switch branches or create worktrees.
 - **File explorer** sidebar, a bottom **terminal and Output panel**, and the pixel-art office scene that shows who is working.
 - **Notifications** (off by default) when a reply, a flow result or an approval needs you, with a diagnostic in Settings.
 - English and Spanish interface.
 
-*Not built yet:* one-click undo of a whole turn or flow (planned), git integration, an agent terminal.
+*Not built yet:* terminal access and command execution for agents. The integrated terminal is for you.
 
 ### Let other tools hand work to a department (optional, off by default)
 
@@ -209,9 +214,9 @@ approval when needed, keep a trash and log every change. Your data lives in `%US
 
 | Provider | Status |
 | --- | --- |
-| Claude Code | Working; chat, flows and coordinator verified by the author. Image input was fixed after a failed test and has not been re-verified |
-| Codex | Working; chat, flows and coordinator verified by the author. Image and document attachments are built but less tested |
-| Antigravity (`agy`) | Working through the Agent Client Protocol: chat, flows and images verified; permission cards, Stop and the in-app login need more testing |
+| Claude Code | Working; chat, flows and coordinator tested by the author. Image and document attachments have also been tested in the app |
+| Codex | Working; chat, flows and coordinator tested by the author. Image and document attachments have also been tested in the app |
+| Antigravity (`agy`) | Working through the Agent Client Protocol; chat, flows, images, coordinator, permission cards, Stop and in-app login tested by the author |
 | Cursor, Grok, OpenCode | Not available yet |
 
 ## Report a bug

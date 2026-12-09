@@ -74,7 +74,7 @@ export function NotificationSettings({language}:{language:Language}){
   const blocked=permission==="denied"||permission==="unsupported";
   return <section className="notify-settings" aria-labelledby="notify-title">
     <h3 id="notify-title">{c.title}</h3>
-    <div className="settings-row"><label htmlFor="notify-enabled">{c.enable}</label><input id="notify-enabled" type="checkbox" checked={on} disabled={permission==="unsupported"} onChange={e=>void toggle(e.target.checked)}/></div>
+    <div className="settings-row"><label htmlFor="notify-enabled">{c.enable}</label><input id="notify-enabled" className="theme-switch" type="checkbox" role="switch" checked={on} disabled={permission==="unsupported"} onChange={e=>void toggle(e.target.checked)}/></div>
     <p className="notify-hint">{c.hint}</p>
     {blocked&&<p role="alert" className="notify-warning">{permission==="denied"?c.denied:c.unsupported}</p>}
     {prefs.enabled&&permission!=="granted"&&permission!=="unsupported"&&<p role="alert" className="notify-warning">{c.mismatch}</p>}
