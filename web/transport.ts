@@ -83,7 +83,7 @@ export async function saveChatMessage(body:StoredChatMessage):Promise<void> {
   if(!r.ok)throw Error("No se pudo guardar el mensaje.");
 }
 
-export type Conversation={id:string;kind:"general"|"private";agent_id:AgentId|null;title:string};
+export type Conversation={id:string;kind:"general"|"private";agent_id:AgentId|null;title:string;/** UTC "YYYY-MM-DD HH:MM:SS" of the newest message (the chat's creation when it has none). */last_at:string;/** Start of the newest message, null while the chat is empty. */preview:string|null;/** UTC creation time, to number chats that share a title. */created_at:string};
 export async function conversations():Promise<Conversation[]> {
  if(isTauri())return invoke("chat_conversations");
  const r=await fetch("/api/chat/conversations");if(!r.ok)throw Error("Cannot load conversations");return r.json();
