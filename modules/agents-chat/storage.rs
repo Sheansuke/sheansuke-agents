@@ -179,6 +179,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
     ensure_finished_column(db)?;
+    ensure_message_order_index(db)?;
     Ok(())
 }
 
@@ -447,6 +448,13 @@ fn ensure_turn_column(db: &mut Connection) -> io::Result<()> {
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='turn_id')", [], |r| r.get(0)).map_err(io::Error::other)?;
     if has { return Ok(()); }
     db.execute_batch("ALTER TABLE messages ADD COLUMN turn_id TEXT;").map_err(io::Error::other)
+}
+
+/// Messages are paged by `rowid` inside one chat (`messages_page_in`). An index on `conversation_id` alone is stored in
+/// (conversation_id, rowid) order, so "the newest N before this rowid" reads only N entries instead of sorting the whole chat.
+/// A plain `CREATE INDEX IF NOT EXISTS`, NOT a schema version.
+fn ensure_message_order_index(db: &Connection) -> io::Result<()> {
+    db.execute_batch("CREATE INDEX IF NOT EXISTS messages_by_conversation_seq ON messages(conversation_id);").map_err(io::Error::other)
 }
 
 /// Deleted chats (chat trash): `conversations.deleted_at` (ms since 1970, NULL = alive) marks a chat the user moved to the
@@ -782,13 +790,37 @@ pub(super) struct StoredMessage {
     #[serde(default, skip_serializing_if="std::ops::Not::not")] pub steer:bool,
     /// The agent turn that wrote this reply (set by the UI from the reply it received; see messages.turn_id).
     #[serde(default, skip_serializing_if="Option::is_none")] pub turn_id:Option<String>,
+    /// The message's position in the history (its rowid); the cursor of `messages_page`. Set when reading, ignored when the UI saves a message.
+    #[serde(default, skip_serializing_if="Option::is_none")] pub seq:Option<i64>,
 }
-pub(super) fn messages() -> io::Result<Vec<StoredMessage>> {
+/// Messages in a page when the UI does not say, and the most it can ask for.
+pub(super) const MESSAGE_PAGE_DEFAULT: usize = 50;
+pub(super) const MESSAGE_PAGE_MAX: usize = 500;
+
+/// One page of a chat's history, oldest message first. `has_more` says whether older messages exist before the first one.
+#[derive(serde::Serialize)]
+#[serde(rename_all="camelCase")]
+pub(super) struct MessagePage { pub messages:Vec<StoredMessage>, pub has_more:bool }
+
+/// The newest `limit` messages of a chat of the active department (or the newest `limit` older than the cursor `before`,
+/// a `seq` taken from an earlier page). Never loads the rest of the chat. Error: "conversation.notFound".
+pub(super) fn messages_page(conversation:&str, before:Option<i64>, limit:Option<usize>) -> io::Result<MessagePage> {
     let db=open()?;
     let department=active_department_in(&db)?;
-    let mut q=db.prepare("SELECT m.agent_id,m.agent_name,c.id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at,m.steer,m.turn_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.department_id=?1 AND c.deleted_at IS NULL ORDER BY m.rowid").map_err(io::Error::other)?;
-    let rows=q.query_map([department],|r|Ok(StoredMessage{agent:r.get(0)?,agent_name:r.get(1)?,thread:r.get(2)?,mode:r.get(3)?,role:r.get(4)?,text:r.get(5)?,model:r.get(6)?,effort:r.get(7)?,flow_id:r.get(8)?,flow_step:r.get(9)?,created_at:r.get(10)?,steer:r.get::<_,i64>(11)?!=0,turn_id:r.get(12)?})).map_err(io::Error::other)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
+    messages_page_in(&db,&department,conversation,before,limit)
+}
+fn messages_page_in(db:&Connection, department:&str, conversation:&str, before:Option<i64>, limit:Option<usize>) -> io::Result<MessagePage> {
+    let limit=limit.unwrap_or(MESSAGE_PAGE_DEFAULT).clamp(1,MESSAGE_PAGE_MAX);
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND deleted_at IS NULL)",rusqlite::params![conversation,department],|r|r.get(0)).map_err(io::Error::other)?;
+    if !exists { return Err(io::Error::other("conversation.notFound")); }
+    let mut q=db.prepare("SELECT m.rowid,m.agent_id,m.agent_name,m.conversation_id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at,m.steer,m.turn_id FROM messages m WHERE m.conversation_id=?1 AND m.rowid<?2 ORDER BY m.rowid DESC LIMIT ?3").map_err(io::Error::other)?;
+    // One more than asked for tells whether older messages remain, without a second query.
+    let rows=q.query_map(rusqlite::params![conversation,before.unwrap_or(i64::MAX),limit as i64+1],|r|Ok(StoredMessage{seq:Some(r.get(0)?),agent:r.get(1)?,agent_name:r.get(2)?,thread:r.get(3)?,mode:r.get(4)?,role:r.get(5)?,text:r.get(6)?,model:r.get(7)?,effort:r.get(8)?,flow_id:r.get(9)?,flow_step:r.get(10)?,created_at:r.get(11)?,steer:r.get::<_,i64>(12)?!=0,turn_id:r.get(13)?})).map_err(io::Error::other)?;
+    let mut messages=rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
+    let has_more=messages.len()>limit;
+    messages.truncate(limit);
+    messages.reverse();
+    Ok(MessagePage{messages,has_more})
 }
 pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
     if !matches!(m.role.as_str(),"user"|"assistant")
@@ -1908,5 +1940,108 @@ mod explorer_launch_tests {
     #[test]
     fn select_arguments_quote_the_path() {
         assert_eq!(explorer_select_args(Path::new(r"C:\Users\A B\notes, v2.md")), r#"/select,"C:\Users\A B\notes, v2.md""#);
+    }
+}
+
+#[cfg(test)]
+mod message_page_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A prepared database in a temp dir (never the real app folder) with two chats in the default department.
+    fn fixture(tag: &str) -> (PathBuf, Connection) {
+        let dir = std::env::temp_dir().join(format!("sheansuke-pages-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = Connection::open(dir.join("pages.db")).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        prepare(&mut db).unwrap();
+        for id in ["big", "small"] {
+            db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES(?1,'default','general',NULL,?1)", [id]).unwrap();
+        }
+        (dir, db)
+    }
+    fn add(db: &Connection, chat: &str, from: usize, to: usize) {
+        let mut ins = db.prepare("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode) VALUES(?1,?2,?3,'a','ana',?4,'live')").unwrap();
+        for i in from..to { ins.execute(rusqlite::params![format!("{chat}-{i}"), chat, if i % 2 == 0 { "user" } else { "assistant" }, format!("{chat} message {i}")]).unwrap(); }
+    }
+    fn texts(page: &MessagePage) -> Vec<String> { page.messages.iter().map(|m| m.text.clone()).collect() }
+
+    #[test]
+    fn pages_walk_a_large_chat_newest_first_without_gaps_or_repeats() {
+        let (dir, mut db) = fixture("large");
+        {
+            let tx = db.transaction().unwrap();
+            // Two chats interleave in the table, as they do in real use: the pages of one must not see the other.
+            for start in (0..50_000).step_by(1000) { add(&tx, "big", start, start + 1000); add(&tx, "small", start / 1000 * 3, start / 1000 * 3 + 3); }
+            tx.commit().unwrap();
+        }
+        let started = Instant::now();
+        let newest = messages_page_in(&db, "default", "big", None, None).unwrap();
+        let newest_latency = started.elapsed();
+        assert!(newest_latency.as_millis() < 100, "newest page of a 50k-message chat took {newest_latency:?}");
+        assert_eq!(newest.messages.len(), MESSAGE_PAGE_DEFAULT);
+        assert!(newest.has_more);
+        assert_eq!(newest.messages.last().unwrap().text, "big message 49999", "the page ends at the newest message");
+        assert_eq!(newest.messages[0].text, "big message 49950", "and is shown oldest first");
+        assert!(newest.messages.iter().all(|m| m.thread == "big" && m.seq.is_some()));
+
+        // Walk back to the start of the chat with the cursor: every message exactly once, in order.
+        let mut all = texts(&newest);
+        let mut cursor = newest.messages[0].seq;
+        loop {
+            let page = messages_page_in(&db, "default", "big", cursor, Some(500)).unwrap();
+            assert!(page.messages.len() <= 500);
+            assert!(page.messages.windows(2).all(|w| w[0].seq < w[1].seq), "oldest first inside a page");
+            assert!(page.messages.last().map_or(true, |m| m.seq < cursor), "a page only holds messages older than the cursor");
+            all.splice(0..0, texts(&page));
+            if !page.has_more { break; }
+            cursor = page.messages[0].seq;
+        }
+        let expected: Vec<String> = (0..50_000).map(|i| format!("big message {i}")).collect();
+        assert_eq!(all, expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn page_edges_and_limits() {
+        let (dir, db) = fixture("edges");
+        add(&db, "small", 0, 5);
+        let exact = messages_page_in(&db, "default", "small", None, Some(5)).unwrap();
+        assert_eq!((exact.messages.len(), exact.has_more), (5, false), "an exact fit has nothing older");
+        let part = messages_page_in(&db, "default", "small", None, Some(2)).unwrap();
+        assert_eq!((texts(&part), part.has_more), (vec!["small message 3".to_string(), "small message 4".to_string()], true));
+        let rest = messages_page_in(&db, "default", "small", part.messages[0].seq, Some(10)).unwrap();
+        assert_eq!((rest.messages.len(), rest.has_more), (3, false));
+        assert_eq!(messages_page_in(&db, "default", "small", Some(1), Some(10)).unwrap().messages.len(), 0, "nothing before the first message");
+        assert_eq!(messages_page_in(&db, "default", "small", None, Some(0)).unwrap().messages.len(), 1, "a limit of 0 is raised to 1");
+        add(&db, "big", 0, MESSAGE_PAGE_MAX + 20);
+        assert_eq!(messages_page_in(&db, "default", "big", None, Some(100_000)).unwrap().messages.len(), MESSAGE_PAGE_MAX, "the page size is capped");
+        assert_eq!(messages_page_in(&db, "default", "big", None, None).unwrap().messages.len(), MESSAGE_PAGE_DEFAULT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_live_chats_of_the_asked_department_can_be_read() {
+        let (dir, db) = fixture("scope");
+        add(&db, "small", 0, 3);
+        db.execute("INSERT INTO departments(id,name) VALUES('lab','Lab')", []).ok();
+        let err = |department: &str, chat: &str| messages_page_in(&db, department, chat, None, None).err().map(|e| e.to_string());
+        assert_eq!(err("default", "nope"), Some("conversation.notFound".into()));
+        assert_eq!(err("lab", "small"), Some("conversation.notFound".into()), "a chat of another department");
+        db.execute("UPDATE conversations SET deleted_at=1 WHERE id='small'", []).unwrap();
+        assert_eq!(err("default", "small"), Some("conversation.notFound".into()), "a chat in the trash");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn messages_keep_their_fields_and_the_cursor_is_not_saved_from_the_ui() {
+        let (dir, db) = fixture("fields");
+        db.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort,steer,turn_id,flow_id,flow_step) VALUES('m','small','assistant','a','ana','hola','live','gpt','high',1,'t-1','f',2)", []).unwrap();
+        let m = messages_page_in(&db, "default", "small", None, None).unwrap().messages.remove(0);
+        assert_eq!((m.agent.as_str(), m.agent_name.as_str(), m.mode.as_str(), m.model.as_deref(), m.effort.as_deref(), m.steer, m.turn_id.as_deref(), m.flow_id.as_deref(), m.flow_step), ("a", "ana", "live", Some("gpt"), Some("high"), true, Some("t-1"), Some("f"), Some(2)));
+        let json = serde_json::to_value(MessagePage { messages: vec![m], has_more: false }).unwrap();
+        assert_eq!(json["hasMore"], false);
+        assert!(json["messages"][0]["seq"].as_i64().unwrap() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

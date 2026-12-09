@@ -520,7 +520,7 @@ mod tests {
         let outside = temp.join("outside"); fs::create_dir_all(&outside).unwrap();
         let secret = outside.join("secret.txt"); fs::write(&secret, "The second word is ZETA.").unwrap();
         let app = App { root: temp.clone(), runs: Mutex::new(HashMap::new()) };
-        let message = |role: &str, text: &str| chat_storage::StoredMessage { agent: agent.id.clone(), agent_name: "tester".into(), thread: conversation.clone(), mode: "live".into(), role: role.into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None };
+        let message = |role: &str, text: &str| chat_storage::StoredMessage { agent: agent.id.clone(), agent_name: "tester".into(), thread: conversation.clone(), mode: "live".into(), role: role.into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None, seq: None };
         let ask = |text: &str| ChatRequest { agent: agent.id.clone(), mode: Mode::Live, turns: vec![ChatTurn { role: "user".into(), text: text.into() }], model: None, effort: None, language: Language::En, references: Vec::new(), conversation: Some(conversation.clone()) };
         let say = |text: &'static str| { chat_storage::save_message(message("user", text)).unwrap(); ask(text) };
         let ratio = |u: &Option<TokenUsage>| u.as_ref().map(|u| (u.input_tokens.unwrap_or(0), u.cached_input_tokens.unwrap_or(0)));

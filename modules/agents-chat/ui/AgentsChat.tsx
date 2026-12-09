@@ -12,6 +12,7 @@ import {ChatMenu} from "./ChatMenu";
 import {chatMarkdown,chatFileName} from "./chatExport";
 import {ConversationDrawer} from "./ConversationDrawer";
 import {chatTrashErrorText} from "./chatTrash";
+import {mergeNewest,prependOlder,oldestSeq,fetchWholeChat,type Page} from "./messagePages";
 
 const MESSAGES_KEY="chat-messages-height",MIN_MESSAGES=160,MAX_MESSAGES=1400;
 const clampMessages=(h:number)=>Math.max(MIN_MESSAGES,Math.min(MAX_MESSAGES,Math.round(h)));
@@ -23,7 +24,11 @@ type ChatMessage={agent:AgentId;agentName:string;thread:string;mode:ChatMode;mod
   /** Messages of an ordered flow (phase D.1): the user's request (no step) and each agent's result (its step). */
   flowId?:string;flowStep?:number;
   /** When it was saved (engine: UTC "YYYY-MM-DD HH:MM:SS"; sent in this session: ISO). */
-  createdAt?:string};
+  createdAt?:string;
+  /** The engine's cursor for a message read from its history (see messagePages.ts). */
+  seq?:number};
+/** Where a chat's paged history stands: its newest page arrived (`loaded`), older ones exist (`hasMore`), one is being read (`loading`) or could not be (`failed`). */
+type PageState={loaded:boolean;hasMore:boolean;loading:boolean;failed:boolean};
 /** A direct reply that arrived (or failed), in whichever department it was asked. */
 export type DirectChatEvent={seq:number;departmentId:string;agentName:string;ok:boolean;text:string};
 /** Sends a message without @mention in the general chat to the department's ordered flow (phase D.1); throws the engine's error. */
@@ -50,7 +55,16 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   // Caret position in the message box, so "@" suggestions work anywhere in the text.
   const [caret,setCaret]=useState(0);
   const [chatMode,setChatMode]=useState<ChatMode>("simulated");
+  // Only the newest page of each shown chat is loaded; older messages come on demand (messagePages.ts). `messagesRef` is the source of
+  // truth (every change goes through commitMessages), so a page that arrives never overwrites a message appended meanwhile.
   const [messages,setMessages]=useState<ChatMessage[]>([]);
+  const messagesRef=useRef<ChatMessage[]>([]);
+  function commitMessages(change:(current:ChatMessage[])=>ChatMessage[]){messagesRef.current=change(messagesRef.current);setMessages(messagesRef.current)}
+  const [pages,setPages]=useState<Record<string,PageState>>({});
+  const pagesRef=useRef<Record<string,PageState>>({});
+  function setPage(id:string,patch:Partial<PageState>){pagesRef.current={...pagesRef.current,[id]:{...({loaded:false,hasMore:false,loading:false,failed:false} as PageState),...pagesRef.current[id],...patch}};setPages(pagesRef.current)}
+  /** Messages that arrived (sent here, or written by a flow) since the department was opened; loading older pages never changes it. Drives the "new messages" badge. */
+  const [arrivals,setArrivals]=useState(0);
   const [historyReady,setHistoryReady]=useState(false);
   const [conversations,setConversations]=useState<transport.Conversation[]>([]);
   const [activeChats,setActiveChats]=useState<Partial<Record<"general"|AgentId,string>>>({});
@@ -59,10 +73,50 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   // Department the loaded conversations belong to (null while loading), so a late reload never mixes departments.
   const loadedDepartment=useRef<string|null>(null);
   // History and conversations belong to the active department; reload them whenever it changes.
-  useEffect(()=>{if(!departmentId)return;let mounted=true;loadedDepartment.current=null;setHistoryReady(false);Promise.all([transport.chatHistory(),transport.conversations()]).then(([history,list])=>{if(mounted){setMessages(history);setConversations(list);setActiveChats(pickChats(list,JSON.parse(localStorage.getItem(chatKey)??"{}")));loadedDepartment.current=departmentId;setHistoryReady(true)}}).catch(error=>{if(mounted)setProblem(error instanceof Error?error.message:String(error))});return()=>{mounted=false}},[setProblem,departmentId]);
+  useEffect(()=>{if(!departmentId)return;let mounted=true;loadedDepartment.current=null;setHistoryReady(false);messagesRef.current=[];setMessages([]);pagesRef.current={};setPages({});setArrivals(0);transport.conversations().then(list=>{if(mounted){setConversations(list);setActiveChats(pickChats(list,JSON.parse(localStorage.getItem(chatKey)??"{}")));loadedDepartment.current=departmentId;setHistoryReady(true)}}).catch(error=>{if(mounted)setProblem(error instanceof Error?error.message:String(error))});return()=>{mounted=false}},[setProblem,departmentId]);
   useEffect(()=>{if(historyReady)localStorage.setItem(chatKey,JSON.stringify(activeChats))},[activeChats,historyReady]);
-  /** Reloads the history from the engine (the flow posts the agents' results there), keeping the timing and usage shown for this session's replies. */
-  async function reloadHistory(){if(!departmentId||loadedDepartment.current!==departmentId)return;try{const history=await transport.chatHistory();if(loadedDepartment.current!==departmentId)return;setMessages(current=>history.map((m,i)=>{const old=current[i];return old&&old.thread===m.thread&&old.text===m.text&&old.role===m.role?{...m,usage:old.usage,elapsedMs:old.elapsedMs}:m}))}catch{/* keep what is shown */}}
+  /** Newest page of a chat from the engine, merged into what is loaded (the first load of a shown chat, or a refresh). */
+  async function loadNewest(id:string){
+    const origin=departmentId,known=pagesRef.current[id];
+    if(!known)setPage(id,{});
+    try{
+      const page=await transport.chatMessages(id);
+      if(loadedDepartment.current!==origin)return;
+      const merged=mergeNewest(messagesRef.current,id,page,known?.hasMore);
+      commitMessages(()=>merged.messages);
+      setPage(id,{loaded:true,hasMore:merged.hasMore});
+      if(known?.loaded&&merged.added>0)setArrivals(n=>n+merged.added);
+    }catch(error){
+      if(loadedDepartment.current!==origin)return;
+      const text=error instanceof Error?error.message:String(error);
+      // A chat that is gone (trashed elsewhere) just disappears; any other failure keeps what is shown and is retried on the next reload.
+      if(text==="conversation.notFound"){commitMessages(current=>current.filter(m=>m.thread!==id));const {[id]:_,...rest}=pagesRef.current;pagesRef.current=rest;setPages(rest)}
+      else if(!known?.loaded){const {[id]:_,...rest}=pagesRef.current;pagesRef.current=rest;setPages(rest);setProblem(text)}
+    }
+  }
+  /** Reloads the loaded chats from the engine (a flow posts the agents' results there), keeping older pages already loaded and the timing and usage shown for this session's replies. */
+  async function reloadHistory(){if(!departmentId||loadedDepartment.current!==departmentId)return;await Promise.all(Object.keys(pagesRef.current).filter(id=>pagesRef.current[id].loaded).map(id=>loadNewest(id)))}
+  // The chats shown (the general chat and each agent's chosen chat) load their newest page as they become active.
+  useEffect(()=>{if(!historyReady||!departmentId||loadedDepartment.current!==departmentId)return;for(const id of Object.values(activeChats))if(id&&!pagesRef.current[id])void loadNewest(id)},[historyReady,activeChats,departmentId]);
+  /** Reads the page of messages before the oldest loaded one of a chat; true when something was added. */
+  async function loadOlder(id:string):Promise<boolean>{
+    const origin=departmentId,state=pagesRef.current[id],before=oldestSeq(messagesRef.current,id);
+    if(!state?.hasMore||state.loading||before===undefined)return false;
+    setPage(id,{loading:true,failed:false});
+    try{
+      const page=await transport.chatMessages(id,before);
+      if(loadedDepartment.current!==origin)return false;
+      const merged=prependOlder(messagesRef.current,id,page);
+      commitMessages(()=>merged.messages);
+      setPage(id,{loading:false,hasMore:page.hasMore});
+      return merged.added>0;
+    }catch{if(loadedDepartment.current===origin)setPage(id,{loading:false,failed:true});return false}
+  }
+  /** The whole chat, read from the engine page by page (copy / download); null (and an error shown) when it could not be read. */
+  async function loadWholeChat(id:string):Promise<ChatMessage[]|null>{
+    try{return await fetchWholeChat<ChatMessage>((before,limit)=>transport.chatMessages(id,before,limit) as Promise<Page<ChatMessage>>)}
+    catch{setProblem(language==="es"?"No se pudo leer el chat completo.":"Could not read the whole chat.");return null}
+  }
   // Agents added, duplicated or moved into this department get their private chat in the backend; reload the list so it is there and selected.
   const agentKey=departmentAgents.map(agent=>agent.id).join(",");
   useEffect(()=>{if(!departmentId||loadedDepartment.current!==departmentId)return;let mounted=true;transport.conversations().then(list=>{if(mounted&&loadedDepartment.current===departmentId){setConversations(list);setActiveChats(current=>pickChats(list,current))}}).catch(error=>{if(mounted)setProblem(error instanceof Error?error.message:String(error))});return()=>{mounted=false}},[agentKey]);
@@ -198,14 +252,14 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     try{
       const userMessage={agent,agentName,thread:conversationId,mode,model,effort,...turn,createdAt:new Date().toISOString(),...(job.saved?{steer:true}:{})};
       if(!job.saved)await transport.saveChatMessage(userMessage);
-      if(here())setMessages(current=>[...current,userMessage]);
+      if(here()){commitMessages(current=>[...current,userMessage]);setArrivals(n=>n+1)}
       job.onSaved?.();
       const reply=await transport.chat(agent,mode,context,model,effort,language,references,conversationId);
       const elapsedMs=performance.now()-started;
       const response={agent,agentName,thread:conversationId,mode,model,effort,role:"assistant" as const,text:reply.text,turnId:reply.turnId,createdAt:new Date().toISOString()};
       await transport.saveChatMessage(response);
       // Shown only if its department is still on screen; otherwise it appears when that department is opened again.
-      setMessages(current=>here()?[...current,{...response,usage:reply.usage,elapsedMs}]:current);
+      if(here()){commitMessages(current=>[...current,{...response,usage:reply.usage,elapsedMs}]);setArrivals(n=>n+1)}
       setDirectEvent({seq:++directSeq.current,departmentId:origin,agentName,ok:true,text:reply.text});
       ok=true;
     }catch(e){
@@ -242,7 +296,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
       const done=await transport.deleteConversation(id);
       const category:"general"|AgentId=chat.kind==="general"?"general":chat.agent_id!;
       if(activeChats[category]===id){setDraft("");setQuote(null)}
-      setMessages(current=>current.filter(m=>m.thread!==id));
+      commitMessages(current=>current.filter(m=>m.thread!==id));{const {[id]:_,...rest}=pagesRef.current;pagesRef.current=rest;setPages(rest)}
       await reloadConversations().catch(()=>{setConversations(current=>current.filter(c=>c.id!==id))});
       setTrashVersion(v=>v+1);setDeletedNotice({id,title:done.title,category});
       return null;
@@ -268,7 +322,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     const message={agent:job.agent,agentName:job.agentName,thread:job.conversationId,mode:job.mode,model:job.model,effort:job.effort,role:"user" as const,text:job.text,createdAt:new Date().toISOString()};
     try{
       const reply=await transport.steerChat(job.conversationId,job.agent,message);
-      if(reply.status==="steered"){if(loadedDepartment.current===job.origin)setMessages(current=>[...current,{...message,steer:true}]);job.onSaved?.();return}
+      if(reply.status==="steered"){if(loadedDepartment.current===job.origin){commitMessages(current=>[...current,{...message,steer:true}]);setArrivals(n=>n+1)}job.onSaved?.();return}
       enqueue({...job,saved:reply.status==="idle"&&reply.saved});job.onSaved?.();
     }catch(e){setProblem(referenceError(e instanceof Error?e.message:String(e),language))}
   }
@@ -282,6 +336,8 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   async function send(){
     if(flowBound){await sendToFlow();return}
     const privateAgent=thread==="general"?undefined:thread;
+    // The earlier messages travel as context: wait for the chat's newest page (it arrives in a moment) instead of sending without them.
+    if(activeChats[thread]&&!pagesRef.current[activeChats[thread]!]?.loaded){setProblem(language==="es"?"Cargando el chat; inténtalo de nuevo en un momento.":"Loading the chat; try again in a moment.");return}
     const body=await draftWithAttachments();if(body===null)return;
     const parsed=parseChat(body,selectedModel,defaultModels,defaultEfforts,agents,agentNames,privateAgent);
     if("error" in parsed){setProblem(parsed.error);return}
@@ -301,7 +357,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   }
   /** The chat being answered right now (shown as "Running…" in the Conversations menu). */
   const runningConversation=chatPending?pendingConversation.current[departmentId]:undefined;
-  return {runningConversation,departmentId_:departmentId,queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,placeCaret,directEvent,flowBound,reloadHistory,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,deleteConversation,deletedNotice,setDeletedNotice,undoDelete,chatRestored,trashVersion,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable};
+  return {runningConversation,departmentId_:departmentId,queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,placeCaret,directEvent,flowBound,reloadHistory,pages,arrivals,loadOlder,loadWholeChat,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,deleteConversation,deletedNotice,setDeletedNotice,undoDelete,chatRestored,trashVersion,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable};
 }
 export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
   /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */
@@ -321,7 +377,7 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
   const agents=departmentAgents.map(agent=>agent.id);
   const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[agent.provider]]));
   const catalogError=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerErrors[agent.provider]]));
-  const {queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable}=chat;
+  const {queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable,pages,loadOlder,loadWholeChat}=chat;
   const drop=useFileDrop({enabled:attachable&&historyReady&&!!activeChats[thread]&&!active&&!(chatPending&&!canSteer),onFiles:addFiles});
   const messagesViewport=useRef<HTMLDivElement>(null);
   // Per-message actions: copy the original text (markdown, not the rendered HTML) and quote it in the composer.
@@ -383,16 +439,19 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
   const currentConversation=chat.conversations.find(c=>c.id===activeChats[thread]);
   const chatTitle=thread==="general"?t.generalChat:`${t.privateChatWith} ${agentNames[thread]}`;
   const exportTitle=()=>currentConversation&&currentConversation.title.toLowerCase()!==chatTitle.toLowerCase()?`${chatTitle} · ${currentConversation.title}`:chatTitle;
-  const exportMessages=()=>visibleMessages.map(m=>({role:m.role,agentName:m.agentName,text:m.failed?localizeMessage(m.text,language):m.text,createdAt:m.createdAt,failed:m.failed,flowId:m.flowId,flowStep:m.flowStep,provider:m.role==="assistant"?PROVIDER_NAMES[providerOf(m.agent)]:undefined}));
+  /** Messages for copy / download: the whole chat from the engine, not just the pages loaded here. null when it could not be read. */
+  const exportMessages=async()=>{const id=activeChats[thread];const all=id?await loadWholeChat(id):[];return all&&all.map(m=>({role:m.role,agentName:m.agentName,text:m.failed?localizeMessage(m.text,language):m.text,createdAt:m.createdAt,failed:m.failed,flowId:m.flowId,flowStep:m.flowStep,provider:m.role==="assistant"?PROVIDER_NAMES[providerOf(m.agent)]:undefined}))};
   async function copyWholeChat(){
-    const text=chatMarkdown({title:exportTitle(),es:language==="es",now:Date.now(),messages:exportMessages()});
+    const exported=await exportMessages();if(!exported)return false;
+    const text=chatMarkdown({title:exportTitle(),es:language==="es",now:Date.now(),messages:exported});
     const ok=await toClipboard(text);
     if(!ok)window.prompt(language==="es"?"Copia el texto:":"Copy the text:",text);
     return ok;
   }
-  function downloadWholeChat(){
+  async function downloadWholeChat(){
+    const exported=await exportMessages();if(!exported)return false;
     const now=Date.now(),title=exportTitle();
-    const text=chatMarkdown({title,es,now,messages:exportMessages()});
+    const text=chatMarkdown({title,es,now,messages:exported});
     const url=URL.createObjectURL(new Blob([text],{type:"text/markdown;charset=utf-8"}));
     const link=document.createElement("a");link.href=url;link.download=chatFileName(title,now);document.body.append(link);link.click();link.remove();
     window.setTimeout(()=>URL.revokeObjectURL(url),10_000);
@@ -404,7 +463,20 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
   const [messagesHeight,setMessagesHeight]=useState<number|null>(()=>{try{const v=Number(localStorage.getItem(MESSAGES_KEY));return v>=MIN_MESSAGES&&v<=MAX_MESSAGES?v:null}catch{return null}});
   useEffect(()=>{try{if(messagesHeight===null)localStorage.removeItem(MESSAGES_KEY);else localStorage.setItem(MESSAGES_KEY,String(Math.round(messagesHeight)))}catch{/* storage unavailable */}},[messagesHeight]);
   const resizing=useRef<{y:number;height:number}|null>(null);
-  useLayoutEffect(()=>{const viewport=messagesViewport.current;if(viewport)viewport.scrollTop=viewport.scrollHeight},[messages,chatPending,thread]);
+  // New messages scroll to the bottom; older ones loaded above keep what is being read where it is.
+  const keepScroll=useRef<{height:number;top:number}|null>(null);
+  useLayoutEffect(()=>{
+    const viewport=messagesViewport.current;if(!viewport)return;
+    const keep=keepScroll.current;keepScroll.current=null;
+    viewport.scrollTop=keep?keep.top+(viewport.scrollHeight-keep.height):viewport.scrollHeight;
+  },[messages,chatPending,thread]);
+  const activeConversation=activeChats[thread];
+  const pageState=activeConversation?pages[activeConversation]:undefined;
+  async function showEarlier(){
+    const viewport=messagesViewport.current;if(!activeConversation||!pageState?.hasMore||pageState.loading)return;
+    keepScroll.current=viewport?{height:viewport.scrollHeight,top:viewport.scrollTop}:null;
+    if(!await loadOlder(activeConversation))keepScroll.current=null;
+  }
   return <section className={"chat-panel"+(messagesHeight?" messages-sized":"")+(drop.over?" is-drop":"")} aria-label={chatTitle} {...drop.props}><div className="chat-header chat-header-compact">
           <div className="chat-header-top">
             <h2>{chatTitle}</h2>
@@ -415,15 +487,15 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
               <ChatMenu label={es?"Más opciones del chat":"More chat options"} footer={<small>{t.chatDisclaimer}</small>} items={[
                 {id:"mode-simulated",group:t.mode,label:t.simulationNoUsage,checked:chatMode==="simulated",disabled:chatPending,run:()=>{setChatMode("simulated");return false}},
                 {id:"mode-live",group:t.mode,label:t.realUsage,checked:chatMode==="live",disabled:chatPending,run:()=>{setChatMode("live");return false}},
-                {id:"copy-all",label:es?"Copiar chat completo":"Copy whole chat",disabled:visibleMessages.length===0,done:es?"Chat copiado":"Chat copied",run:copyWholeChat},
-                {id:"download-all",label:es?"Descargar historial (.md)":"Download history (.md)",disabled:visibleMessages.length===0,done:es?"Historial descargado":"History downloaded",run:downloadWholeChat}]}/>
+                {id:"copy-all",label:es?"Copiar chat completo":"Copy whole chat",disabled:visibleMessages.length===0&&!pageState?.hasMore,done:es?"Chat copiado":"Chat copied",run:copyWholeChat},
+                {id:"download-all",label:es?"Descargar historial (.md)":"Download history (.md)",disabled:visibleMessages.length===0&&!pageState?.hasMore,done:es?"Historial descargado":"History downloaded",run:downloadWholeChat}]}/>
               {headerAction}
             </div>
           </div>
           {infoOpen&&<div id="chat-info" className="chat-info"><p>{thread==="general"?t.chatHint:t.privateChatHint}</p><p>{t.chatDisclaimer}</p></div>}
           <div className="chat-conversation-switch" role="group" aria-label={t.chatConversations}><button type="button" className="compact" aria-pressed={thread==="general"} disabled={chatPending||active} onClick={()=>switchThread("general")}>{t.generalChat}</button>{agents.map(agent=><button type="button" className="compact" key={agent} aria-pressed={thread===agent} disabled={chatPending||active} onClick={()=>switchThread(agent)}>@{agentNames[agent]}</button>)}</div>
         </div>
-        <div ref={messagesViewport} className="chat-messages" aria-live="polite" style={messagesHeight?{height:messagesHeight,maxHeight:"none"}:undefined}>{visibleMessages.length===0?<p className="empty-chat">{thread==="general"?t.emptyChat:t.privateChatEmpty}</p>:visibleMessages.map((m,i)=><div key={i} data-flow={m.flowId} className={"chat-message "+(m.role==="user"?"from-user":"from-agent")+(m.steer?" is-steer":"")}><strong>{m.role==="user"?(m.flowId?`${t.you} → ${language==="es"?"Flujo":"Flow"}`:`${t.you} → @${m.agentName}`):`@${m.agentName}`}{m.flowStep!=null&&<span className="flow-message-step"> · {language==="es"?"paso":"step"} {m.flowStep}</span>}{m.steer&&<span className="steer-tag" title={es?"Enviado mientras el agente respondía; lo leyó dentro del mismo turno":"Sent while the agent was answering; it read it within the same turn"}>↪ {es?"indicación durante el turno":"mid-turn indication"}</span>} <small>{m.flowId&&m.role==="user"?null:<>· {departmentAgents.find(agent=>agent.id===m.agent)?.provider??(isDeletedAgent?.(m.agent)?<span className="deleted-agent-tag">{language==="es"?"agente eliminado":"deleted agent"}</span>:agentProvider?.(m.agent)??m.agent)} </>}· {m.mode==="live"?t.live:t.simulated} · {t.requestedModel}: {m.model??t.clientDefaultUnknown} {agentProvider?.(m.agent)!=="antigravity"&&<> · {t.thinkingLevel}: {m.effort??t.clientDefaultUnknown}</>}</small></strong>{m.role==="assistant"&&!m.failed?<AgentReply text={m.text} language={language}/>:(m.failed?<p className="error">{localizeMessage(m.text,language)}</p>:(()=>{const parts=splitQuote(m.text);return <>{parts&&<blockquote className="message-quote">{parts.attribution&&<span className="message-quote-author">{parts.attribution}</span>}<span className="message-quote-text">{parts.quoted}</span></blockquote>}<p>{historyHighlight(tokenize(parts?parts.body:m.text,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}</p></>})())}{showNerdMetrics&&m.role==="assistant"&&!m.failed&&m.elapsedMs!==undefined&&<div className="chat-metrics"><span>{t.responseTime}: {elapsedLabel(m.elapsedMs)}</span><span>{t.tokensIn}: {m.usage?.input_tokens??t.usageUnavailable}</span><span>{t.tokensOut}: {m.usage?.output_tokens??t.usageUnavailable}</span>{m.usage?.cached_input_tokens!=null&&<span>{t.tokensCached}: {m.usage.cached_input_tokens}</span>}{m.usage?.cache_creation_input_tokens!=null&&<span>{t.tokensCacheWrite}: {m.usage.cache_creation_input_tokens}</span>}</div>}{m.role==="assistant"&&!m.failed&&messageFooter?.(m)}{!m.failed&&<div className="message-actions" role="group" aria-label={language==="es"?"Acciones del mensaje":"Message actions"}><button type="button" className="message-action" title={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar":"Copy")} aria-label={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar mensaje":"Copy message")} onClick={()=>void copyText(m.text,i)}>{copied===i?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>:<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>}{copied===i&&<span className="message-action-note">{language==="es"?"Copiado":"Copied"}</span>}</button><button type="button" className="message-action" title={language==="es"?"Citar (o solo lo seleccionado)":"Quote (or just the selection)"} aria-label={language==="es"?"Citar mensaje":"Quote message"} disabled={chatPending||active} onMouseDown={e=>e.preventDefault()} onClick={e=>quote(m,e.currentTarget.closest(".chat-message"))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 11H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/><path d="M19 11h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/></svg></button></div>}</div>)}{chatPending&&<p>{respondingLabel}</p>}</div>
+        <div ref={messagesViewport} className="chat-messages" aria-live="polite" style={messagesHeight?{height:messagesHeight,maxHeight:"none"}:undefined} onScroll={e=>{if(e.currentTarget.scrollTop<48&&pageState?.hasMore&&!pageState.loading&&!pageState.failed)void showEarlier()}}>{pageState?.hasMore&&<button type="button" className={"load-earlier"+(pageState.failed?" is-error":"")} disabled={pageState.loading} onClick={()=>void showEarlier()}>{pageState.loading?t.loadingEarlier:pageState.failed?t.loadEarlierFailed:t.loadEarlier}</button>}{visibleMessages.length===0?(pageState?.loaded&&<p className="empty-chat">{thread==="general"?t.emptyChat:t.privateChatEmpty}</p>):visibleMessages.map((m,i)=><div key={i} data-flow={m.flowId} className={"chat-message "+(m.role==="user"?"from-user":"from-agent")+(m.steer?" is-steer":"")}><strong>{m.role==="user"?(m.flowId?`${t.you} → ${language==="es"?"Flujo":"Flow"}`:`${t.you} → @${m.agentName}`):`@${m.agentName}`}{m.flowStep!=null&&<span className="flow-message-step"> · {language==="es"?"paso":"step"} {m.flowStep}</span>}{m.steer&&<span className="steer-tag" title={es?"Enviado mientras el agente respondía; lo leyó dentro del mismo turno":"Sent while the agent was answering; it read it within the same turn"}>↪ {es?"indicación durante el turno":"mid-turn indication"}</span>} <small>{m.flowId&&m.role==="user"?null:<>· {departmentAgents.find(agent=>agent.id===m.agent)?.provider??(isDeletedAgent?.(m.agent)?<span className="deleted-agent-tag">{language==="es"?"agente eliminado":"deleted agent"}</span>:agentProvider?.(m.agent)??m.agent)} </>}· {m.mode==="live"?t.live:t.simulated} · {t.requestedModel}: {m.model??t.clientDefaultUnknown} {agentProvider?.(m.agent)!=="antigravity"&&<> · {t.thinkingLevel}: {m.effort??t.clientDefaultUnknown}</>}</small></strong>{m.role==="assistant"&&!m.failed?<AgentReply text={m.text} language={language}/>:(m.failed?<p className="error">{localizeMessage(m.text,language)}</p>:(()=>{const parts=splitQuote(m.text);return <>{parts&&<blockquote className="message-quote">{parts.attribution&&<span className="message-quote-author">{parts.attribution}</span>}<span className="message-quote-text">{parts.quoted}</span></blockquote>}<p>{historyHighlight(tokenize(parts?parts.body:m.text,agents,agentNames,{fixedAgent:privateAgent,refs:refs.status}))}</p></>})())}{showNerdMetrics&&m.role==="assistant"&&!m.failed&&m.elapsedMs!==undefined&&<div className="chat-metrics"><span>{t.responseTime}: {elapsedLabel(m.elapsedMs)}</span><span>{t.tokensIn}: {m.usage?.input_tokens??t.usageUnavailable}</span><span>{t.tokensOut}: {m.usage?.output_tokens??t.usageUnavailable}</span>{m.usage?.cached_input_tokens!=null&&<span>{t.tokensCached}: {m.usage.cached_input_tokens}</span>}{m.usage?.cache_creation_input_tokens!=null&&<span>{t.tokensCacheWrite}: {m.usage.cache_creation_input_tokens}</span>}</div>}{m.role==="assistant"&&!m.failed&&messageFooter?.(m)}{!m.failed&&<div className="message-actions" role="group" aria-label={language==="es"?"Acciones del mensaje":"Message actions"}><button type="button" className="message-action" title={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar":"Copy")} aria-label={copied===i?(language==="es"?"Copiado":"Copied"):(language==="es"?"Copiar mensaje":"Copy message")} onClick={()=>void copyText(m.text,i)}>{copied===i?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>:<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>}{copied===i&&<span className="message-action-note">{language==="es"?"Copiado":"Copied"}</span>}</button><button type="button" className="message-action" title={language==="es"?"Citar (o solo lo seleccionado)":"Quote (or just the selection)"} aria-label={language==="es"?"Citar mensaje":"Quote message"} disabled={chatPending||active} onMouseDown={e=>e.preventDefault()} onClick={e=>quote(m,e.currentTarget.closest(".chat-message"))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 11H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/><path d="M19 11h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v5c0 3-1.5 5-4 6"/></svg></button></div>}</div>)}{chatPending&&<p>{respondingLabel}</p>}</div>
         <div className="chat-resize" role="separator" aria-orientation="horizontal" tabIndex={0} aria-label={es?"Cambiar el alto de los mensajes":"Resize the messages area"} aria-valuemin={MIN_MESSAGES} aria-valuemax={MAX_MESSAGES} aria-valuenow={messagesHeight??undefined}
           title={es?"Arrastra para cambiar el alto (doble clic: tamaño normal)":"Drag to resize (double-click: normal size)"}
           onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);resizing.current={y:e.clientY,height:messagesViewport.current?.getBoundingClientRect().height??300}}}
