@@ -1,3 +1,4 @@
+import {useDataChanged} from "../../../web/dataChanged";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
@@ -109,6 +110,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
   const applyCoordinator=useCallback((next:CoordinatorState|null)=>{setCoordinator(next);const key=coordinatorKey(next);if(key!==coordinatorSeen.current){const first=coordinatorSeen.current==="";coordinatorSeen.current=key;if(!first&&next)changed.current?.()}},[]);
   const refresh=useCallback(async()=>{const id=current.current;if(!id)return;try{const state=await flowState(id);if(current.current===id){setOrder(state.order);apply(state.flow);applyCoordinator(state.coordinator??null)}}catch{/* engine restarting: keep what is shown */}},[apply,applyCoordinator]);
   useEffect(()=>{setOrder([]);setFlow(null);setCoordinator(null);seen.current="";coordinatorSeen.current="";setError("");setPlanError("");if(departmentId)void refresh()},[departmentId,refresh]);
+  useDataChanged(()=>{void refresh()});
   const live=unfinished(flow);
   const planning=!!coordinator?.busy;
   useEffect(()=>{if(!departmentId)return;const timer=setInterval(()=>{if(backgroundPollAllowed())void refresh()},live||planning?1000:5000);return()=>clearInterval(timer)},[departmentId,live,planning,refresh]);

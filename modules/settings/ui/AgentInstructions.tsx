@@ -11,7 +11,7 @@ const copy={
     over:(extra:number)=>`${extra.toLocaleString("en")} characters over the ${MAX_AGENT_INSTRUCTIONS.toLocaleString("en")} limit. Shorten the text to save it.`,
     save:"Save instructions",saving:"Saving…",discard:"Discard changes",shortcut:"Ctrl+Enter saves.",
     saved:"Instructions saved. They apply from the next message or step.",cleared:"Instructions removed. The agent uses its default behavior.",
-    unsaved:"Unsaved changes",empty:"No instructions yet: the agent uses its default behavior.",
+    unsaved:"Unsaved changes",changedElsewhere:"These instructions were changed elsewhere (for example by an outside tool) while you were editing.",loadNew:"Load the new text",keepMine:"Keep my text",empty:"No instructions yet: the agent uses its default behavior.",
     confirmClose:"You have unsaved changes.",discardClose:"Discard and close",keepEditing:"Keep editing",
     errors:{"instructions.tooLong":`The instructions exceed ${MAX_AGENT_INSTRUCTIONS.toLocaleString("en")} characters.`,"instructions.invalid":"The text contains invisible control characters. Remove them (for example, paste it again as plain text).","instructions.agentNotFound":"This agent no longer exists. Reload the page."} as Record<string,string>,
     failed:"The instructions could not be saved. Check that the app is still running and try again.",
@@ -32,7 +32,7 @@ const copy={
     over:(extra:number)=>`Sobran ${extra.toLocaleString("es")} caracteres del límite de ${MAX_AGENT_INSTRUCTIONS.toLocaleString("es")}. Acorta el texto para poder guardarlo.`,
     save:"Guardar instrucciones",saving:"Guardando…",discard:"Descartar cambios",shortcut:"Ctrl+Enter guarda.",
     saved:"Instrucciones guardadas. Se aplican desde el próximo mensaje o paso.",cleared:"Instrucciones borradas. El agente usa su comportamiento por defecto.",
-    unsaved:"Cambios sin guardar",empty:"Aún sin instrucciones: el agente usa su comportamiento por defecto.",
+    unsaved:"Cambios sin guardar",changedElsewhere:"Estas instrucciones se cambiaron desde otro lugar (por ejemplo una herramienta externa) mientras editabas.",loadNew:"Cargar el texto nuevo",keepMine:"Mantener mi texto",empty:"Aún sin instrucciones: el agente usa su comportamiento por defecto.",
     confirmClose:"Tienes cambios sin guardar.",discardClose:"Descartar y cerrar",keepEditing:"Seguir editando",
     errors:{"instructions.tooLong":`Las instrucciones superan los ${MAX_AGENT_INSTRUCTIONS.toLocaleString("es")} caracteres.`,"instructions.invalid":"El texto tiene caracteres de control invisibles. Quítalos (por ejemplo, pégalo de nuevo como texto sin formato).","instructions.agentNotFound":"Este agente ya no existe. Recarga la página."} as Record<string,string>,
     failed:"No se pudieron guardar las instrucciones. Comprueba que la app sigue abierta y vuelve a intentarlo.",
@@ -72,7 +72,8 @@ export function AgentInstructionsEditor({agent,language,disabled=false,onSave,on
   const dirty=normalizeInstructions(draft)!==saved;
   // Keep showing what is stored when it changes elsewhere (other panel, duplicate) and nothing is being edited here.
   const last=useRef(saved);
-  useEffect(()=>{if(last.current!==saved){if(normalizeInstructions(draft)===last.current)setDraft(saved);last.current=saved}},[saved]);
+  const [external,setExternal]=useState<string|null>(null);
+  useEffect(()=>{if(last.current!==saved){if(normalizeInstructions(draft)===last.current){setDraft(saved);setExternal(null)}else if(normalizeInstructions(draft)!==saved)setExternal(saved);else setExternal(null);last.current=saved}},[saved]);
   useEffect(()=>{area.current?.focus()},[]);
   const count=countInstructions(draft);
   const over=count>MAX_AGENT_INSTRUCTIONS;
@@ -125,6 +126,10 @@ export function AgentInstructionsEditor({agent,language,disabled=false,onSave,on
       <small id={`${id}-count`} className={"agent-instructions-count"+(over?" error":"")} aria-live="polite">{over?c.over(count-MAX_AGENT_INSTRUCTIONS):c.count(count)}</small>
       {dirty&&!over&&<small className="agent-instructions-dirty">● {c.unsaved}</small>}
     </div>
+    {external!==null&&dirty&&<div className="agent-instructions-confirm" role="alert">
+      <span>{c.changedElsewhere}</span>
+      <span className="inline-actions"><button type="button" className="compact danger" onClick={()=>{setDraft(external);setExternal(null);setError("");setStatus("")}}>{c.loadNew}</button><button type="button" className="alt compact" onClick={()=>setExternal(null)}>{c.keepMine}</button></span>
+    </div>}
     {error&&<small id={`${id}-error`} className="error" role="alert">{error}</small>}
     {loaded&&!incoming&&<small className="agent-instructions-saved" role="status">✓ {c.imported(loaded)}</small>}
     {incoming&&(()=>{const joined=countText(combineInstructions(draft,incoming.text,"append"));const tooLong=joined>MAX_AGENT_INSTRUCTIONS;

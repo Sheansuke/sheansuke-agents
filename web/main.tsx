@@ -17,6 +17,7 @@ import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
 import {GitChanges,gitTabLabel} from "../modules/git";
 import {TasksDrawer,TasksToggle} from "../modules/tasks";
 import {useDesktopNotifications} from "../modules/notifications";
+import {announceDataChanged} from "./dataChanged";
 import {InboundIndicator,waitingIn,useInboundNotifications,useInboundOverview} from "../modules/inbound-mcp";
 import {BottomPanel} from "../modules/terminal";
 import {OutputLog,useAgentOutput,outputLogLines} from "../modules/agent-output";
@@ -164,6 +165,7 @@ function App(){
     void reloadAgents();
     transport.listDepartments().then(setDepartments).catch(()=>{});
     void flow.refresh();void departmentsStatus.refresh();
+    announceDataChanged();
   },[inbound.overview?.dataFingerprint]);
   const {chatPending,chatAgent}=chat;
   // An unfinished flow or a pending reply locks moving this department's agents, not switching department: other
