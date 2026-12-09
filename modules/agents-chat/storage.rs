@@ -154,7 +154,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -172,6 +172,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_flows(db)?;
     migrate_flow_stages(db)?;
     migrate_coordinator(db)?;
+    migrate_subtasks(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
@@ -503,6 +504,29 @@ fn migrate_coordinator(db: &mut Connection) -> io::Result<()> {
         ALTER TABLE flows ADD COLUMN plan_id TEXT;
         ALTER TABLE flow_steps ADD COLUMN task TEXT;
         PRAGMA user_version=12;
+    ").map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)
+}
+
+/// Version 13 (plan subtasks): what the agents REPORT about the subtasks of their plan step. The subtasks themselves live in the
+/// plan's task JSON (and in `flow_steps.task` once approved); this table only holds reports, one row per attempt and subtask, so a
+/// retry starts with a clean checklist and the Tasks view never shows an old attempt's report as new progress. Only adds a table.
+fn migrate_subtasks(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(io::Error::other)?;
+    if version >= 13 { return Ok(()); }
+    let tx = db.transaction().map_err(io::Error::other)?;
+    tx.execute_batch("
+        CREATE TABLE subtask_reports (
+            flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL CHECK(position >= 1),
+            attempt INTEGER NOT NULL CHECK(attempt >= 1),
+            subtask INTEGER NOT NULL CHECK(subtask >= 1),
+            status TEXT NOT NULL CHECK(status IN ('done','failed')),
+            note TEXT,
+            reported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(flow_id, position, attempt, subtask)
+        );
+        PRAGMA user_version=13;
     ").map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)
 }
@@ -1264,6 +1288,8 @@ mod department_tests {
         migrate_flow_stages(&mut db).unwrap();
         migrate_coordinator(&mut db).unwrap();
         migrate_coordinator(&mut db).unwrap();
+        migrate_subtasks(&mut db).unwrap();
+        migrate_subtasks(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         db
@@ -1274,7 +1300,7 @@ mod department_tests {
         db.execute_batch("PRAGMA user_version=0;").unwrap();
         prepare(&mut db).unwrap();
         // Back to a version 10 database with a chain and a saved flow.
-        db.execute_batch("DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task;
+        db.execute_batch("DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task;
             ALTER TABLE agents DROP COLUMN flow_stage; ALTER TABLE flow_steps DROP COLUMN summary; ALTER TABLE flow_steps DROP COLUMN stage; PRAGMA user_version=10;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO conversations(id,department_id,kind,title) VALUES('g1','d1','general','General');
@@ -1294,7 +1320,7 @@ mod department_tests {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         prepare(&mut db).unwrap();
-        db.execute_batch("DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
+        db.execute_batch("DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO agents(id,department_id,name,provider,flow_position,flow_stage) VALUES('a','d1','ana','claude',1,1),('b','d1','beto','codex',NULL,NULL);").unwrap();
         prepare(&mut db).unwrap();

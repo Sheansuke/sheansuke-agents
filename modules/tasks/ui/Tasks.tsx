@@ -4,8 +4,8 @@ import {flowCommand,flowErrorText,openReference} from "../../agent-flow";
 import {UndoButton,shortPath} from "../../agent-files";
 import {backgroundPollAllowed} from "../../notifications";
 import {listTasks,taskDetail} from "./api";
-import {FILTERS,PAGE_SIZE,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey,type StatusKey} from "./logic";
-import type {FileChange,StepAction,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus} from "./types";
+import {FILTERS,PAGE_SIZE,appendPage,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey,type StatusKey} from "./logic";
+import type {FileChange,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus} from "./types";
 
 /** The department's Tasks: a read-only history over its plans and flows (engine: modules/orchestration/task_store.rs). Every action
  *  reuses what already exists (flow retry / pass on / continue anyway / stop, the plan card, the approval card, Undo). */
@@ -43,6 +43,9 @@ const copy={
     undoNote:"Deshacer revierte archivos, no la tarea: sigue como «Hecha». Si otra tarea editó después el mismo archivo, Deshacer te lo pregunta.",
     plansFile:"Archivo del plan",showFile:"Mostrar el archivo del plan",showChat:"Ver en el chat",chatMissing:"Ese mensaje no está en el chat que se ve ahora (abre el chat general del departamento).",
     gone:"Esta tarea ya no existe.",
+    subtasks:{title:"Subtareas",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} de ${s.total} hechas${s.failed?` · ${s.failed} ${s.failed===1?"falló":"fallaron"}`:""}${s.notReported?` · ${s.notReported} sin informar`:""}`,
+      state:{pending:"Sin informar aún",done:"Hecha",failed:"Falló",notReported:"Sin informar"} as Record<SubtaskState,string>,
+      note:"Solo se muestra lo que el agente informó: lo que no informó no se da por hecho.",row:(done:number,total:number)=>`${done} de ${total} subtareas informadas como hechas`},
   },
   en:{
     open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",back:"Back to the list",
@@ -77,6 +80,9 @@ const copy={
     undoNote:"Undo reverts files, not the task: it stays “Done”. If another task edited the same file afterwards, Undo asks you first.",
     plansFile:"Plan file",showFile:"Show the plan file",showChat:"Show in chat",chatMissing:"That message is not in the chat on screen (open the department's general chat).",
     gone:"This task no longer exists.",
+    subtasks:{title:"Subtasks",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} of ${s.total} done${s.failed?` · ${s.failed} failed`:""}${s.notReported?` · ${s.notReported} not reported`:""}`,
+      state:{pending:"Not reported yet",done:"Done",failed:"Failed",notReported:"Not reported"} as Record<SubtaskState,string>,
+      note:"Only what the agent reported is shown: anything it did not report is never assumed done.",row:(done:number,total:number)=>`${done} of ${total} subtasks reported done`},
   },
 };
 type Copy=typeof copy.es;
@@ -193,11 +199,22 @@ function Row({task,c,language,now,busy,onOpen,onRun,onOpenPlan,onOpenApproval}:{
     <button type="button" className="tk-row-main" onClick={onOpen} aria-label={`${task.title}. ${c.status[key]}. ${reason}`}>
       <span className="tk-row-top"><StatusChip task={task} c={c}/><span className="tk-time">{relativeTime(timeOf(task),now,language)}</span></span>
       <span className="tk-title">{task.title}</span>
-      <span className="tk-reason">{reason}{progress&&task.status!=="done"?` · ${progress}`:""}</span>
+      <span className="tk-reason">{reason}{progress&&task.status!=="done"?` · ${progress}`:""}{task.subtasksTotal>0&&task.status!=="notRun"?` · ${c.subtasks.row(task.subtasksDone,task.subtasksTotal)}`:""}</span>
     </button>
     {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
     {task.status!=="done"&&<TaskActions task={task} c={c} busy={busy} onRun={onRun} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>}
   </li>;
+}
+
+const SUBTASK_ICONS:Record<SubtaskState,string>={pending:"○",done:"✓",failed:"✕",notReported:"–"};
+/** The checklist of a step, folded by default with the counts in its summary. Every state has an icon AND a word. */
+function SubtaskList({subtasks,c}:{subtasks:TaskStep["subtasks"];c:Copy}){
+  const counts=subtaskSummary(subtasks);
+  return <details className="tk-subtasks"><summary>{c.subtasks.title} · {c.subtasks.summary(counts)}</summary>
+    <ol>{subtasks.map(s=><li key={s.id} className={`tk-subtask is-${s.state}`}><span className="tk-subtask-icon" aria-hidden="true">{SUBTASK_ICONS[s.state]}</span>
+      <span className="tk-subtask-text">{s.text}{s.note&&<small> — {s.note}</small>}</span><small className="tk-subtask-state">{c.subtasks.state[s.state]}</small></li>)}</ol>
+    <small className="tk-note">{c.subtasks.note}</small>
+  </details>;
 }
 
 function StepCard({step,c,language,now}:{step:TaskStep;c:Copy;language:Language;now:number}){
@@ -210,6 +227,7 @@ function StepCard({step,c,language,now}:{step:TaskStep;c:Copy;language:Language;
       <span className="tk-step-state">{c.stepStatus[step.status]}{took!==null?` · ${formatDuration(took)}`:running&&startedAt!==null?` · ${formatDuration(Math.max(0,now-startedAt))}`:""}</span></div>
     {step.error&&step.status==="failed"&&<p className="tk-error" role="note">{errorText(step.error,language)}</p>}
     {summary&&<p className="tk-step-summary">{summary}</p>}
+    {step.subtasks.length>0&&<SubtaskList subtasks={step.subtasks} c={c}/>}
     <details className="tk-step-more"><summary>{c.details}</summary>
       {step.task&&<><h4>{c.instruction}</h4><p className="tk-text">{step.task.task}</p>{step.task.expectedOutput&&<><h4>{c.expected}</h4><p className="tk-text">{step.task.expectedOutput}</p></>}</>}
       {step.steering&&<><h4>{c.steering}</h4><p className="tk-text">{step.steering}</p></>}

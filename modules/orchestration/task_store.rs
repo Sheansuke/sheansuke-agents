@@ -15,6 +15,7 @@
 //! Errors the UI shows carry a stable `task.*` code.
 use super::flow_store::{self, NO_FILES};
 use super::plan_store;
+use super::subtasks;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -118,6 +119,10 @@ pub(super) struct Item {
     pub flow_status: Option<String>,
     pub steps_total: i64,
     pub steps_done: i64,
+    /// Subtasks of the whole task: how many the plan gave its steps and how many the agents REPORTED done or failed (current attempts only).
+    pub subtasks_total: i64,
+    pub subtasks_done: i64,
+    pub subtasks_failed: i64,
     pub stages: i64,
     pub current_stage: Option<i64>,
     /// Agents working now.
@@ -187,6 +192,16 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
         let rows = q.query_map([department], |r| Ok((r.get::<_, String>(0)?, StepAgg { total: r.get(1)?, done: r.get(2)?, stages: r.get(3)?, current_stage: r.get(4)? }))).map_err(db_err)?;
         for row in rows { let (id, agg) = row.map_err(db_err)?; aggregates.insert(id, agg); }
     }
+    // Subtask counts per flow: (planned, reported done, reported failed). Only reports of each step's CURRENT attempt count.
+    let mut subtask_counts: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    {
+        let mut q = db.prepare("SELECT s.flow_id, s.task FROM flow_steps s JOIN flows f ON f.id=s.flow_id WHERE f.department_id=?1 AND s.task LIKE '%\"subtasks\":[{%'").map_err(db_err)?;
+        let rows = q.query_map([department], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db_err)?;
+        for row in rows { let (flow, task) = row.map_err(db_err)?; let task: Option<Value> = serde_json::from_str(&task).ok(); subtask_counts.entry(flow).or_default().0 += subtasks::items_of(task.as_ref()).len() as i64; }
+        let mut q = db.prepare("SELECT r.flow_id, COALESCE(SUM(r.status='done'),0), COALESCE(SUM(r.status='failed'),0) FROM subtask_reports r JOIN flow_steps s ON s.flow_id=r.flow_id AND s.position=r.position AND s.attempts=r.attempt JOIN flows f ON f.id=r.flow_id WHERE f.department_id=?1 GROUP BY r.flow_id").map_err(db_err)?;
+        let rows = q.query_map([department], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).map_err(db_err)?;
+        for row in rows { let (flow, done, failed) = row.map_err(db_err)?; let e = subtask_counts.entry(flow).or_default(); e.1 = done; e.2 = failed; }
+    }
     let mut paused: HashMap<String, Vec<PausedStep>> = HashMap::new();
     {
         let mut q = db.prepare("SELECT s.flow_id, s.position, s.stage, s.agent_name, substr(s.error, 1, 600) FROM flow_steps s JOIN flows f ON f.id=s.flow_id
@@ -212,6 +227,7 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
     let build = |source: &'static str, id: &str, title: String, mode: &str, direct: bool, plan: Option<(&str, &str)>, flow: Option<&FlowRow>, created_at: &str, updated_at: &str| -> Item {
         let flow_id = flow.map(|f| f.id.clone());
         let steps = flow_id.as_deref().and_then(|f| aggregates.get(f));
+        let subs = flow_id.as_deref().and_then(|f| subtask_counts.get(f));
         let waits: Vec<WaitingView> = flow_id.as_deref().map(|f| waiting.iter().filter(|w| w.flow_id == f).map(|w| WaitingView { agent_name: w.agent_name.clone(), op: w.op.clone(), path: w.path.clone() }).collect()).unwrap_or_default();
         let flow_status = flow.map(|f| f.status.as_str());
         let paused_steps = if matches!(flow_status, Some("failed" | "interrupted")) { flow_id.as_deref().and_then(|f| paused.get(f)).cloned().unwrap_or_default() } else { Vec::new() };
@@ -219,7 +235,7 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
         let is_running = flow_status == Some("running");
         Item { id: id.to_owned(), source, department_id: department.to_owned(), title, mode: mode.to_owned(), direct, attention: needs_attention(&state), detail: paused_steps.first().and_then(|p| p.error.clone()), state,
             plan_id: plan.map(|p| p.0.to_owned()), plan_status: plan.map(|p| p.1.to_owned()), flow_id: flow_id.clone(), flow_status: flow_status.map(str::to_owned),
-            steps_total: steps.map_or(0, |s| s.total), steps_done: steps.map_or(0, |s| s.done), stages: steps.map_or(0, |s| s.stages), current_stage: steps.and_then(|s| s.current_stage),
+            steps_total: steps.map_or(0, |s| s.total), steps_done: steps.map_or(0, |s| s.done), subtasks_total: subs.map_or(0, |s| s.0), subtasks_done: subs.map_or(0, |s| s.1), subtasks_failed: subs.map_or(0, |s| s.2), stages: steps.map_or(0, |s| s.stages), current_stage: steps.and_then(|s| s.current_stage),
             working: if is_running { flow_id.as_deref().and_then(|f| working.get(f)).cloned().unwrap_or_default() } else { Vec::new() },
             paused: paused_steps, waiting: waits, also_running_in: if is_running { shared.to_vec() } else { Vec::new() },
             created_at: created_at.to_owned(), updated_at: flow.map(|f| f.updated_at.clone()).unwrap_or_else(|| updated_at.to_owned()), finished_at: flow.and_then(|f| f.finished_at.clone()).filter(|_| matches!(flow_status, Some("done" | "stopped"))) }
@@ -267,13 +283,14 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
     let item = items.iter().find(|i| i.id == id).or_else(|| items.iter().find(|i| i.flow_id.as_deref() == Some(id))).cloned().ok_or_else(|| code("notFound"))?;
     let plan = match &item.plan_id { Some(p) => Some(plan_store::load_in(db, p)?), None => None };
     let flow = match &item.flow_id { Some(f) => Some(flow_store::load_in(db, f)?), None => None };
+    let reports = match &flow { Some(f) => subtasks::reports_in(db, f)?, None => HashMap::new() };
     let steps: Vec<Value> = flow.as_ref().map(|f| f.steps.iter().map(|s| {
         // The engine's view marks a working step whose agent waits for an approval.
         let waits = s.status == "running" && waiting.iter().any(|w| flow.as_ref().is_some_and(|f| w.flow_id == f.id) && w.agent_id == s.agent_id);
         json!({"position": s.position, "stage": s.stage, "agentId": s.agent_id, "agentName": s.agent_name, "provider": s.provider, "status": if waits { "waitingApproval" } else { s.status.as_str() },
             "summary": s.summary, "error": s.error, "attempts": s.attempts, "startedAt": s.started_at, "finishedAt": s.finished_at,
             "model": s.snapshot.as_ref().and_then(|x| x["model"].as_str()), "effort": s.snapshot.as_ref().and_then(|x| x["effort"].as_str()),
-            "task": s.task, "steering": s.steering, "result": s.result})
+            "task": s.task, "steering": s.steering, "result": s.result, "subtasks": subtasks::views(s, reports.get(&s.position).unwrap_or(&HashMap::new()))})
     }).collect()).unwrap_or_default();
     let request = plan.as_ref().map(|p| p.request.clone()).or_else(|| flow.as_ref().map(|f| f.request.clone())).unwrap_or_default();
     let message: Option<String> = match &item.flow_id {
@@ -321,6 +338,32 @@ mod tests {
 
     fn paused(kind: &'static str) -> PausedStep { PausedStep { position: 1, stage: 1, agent_name: "ana".into(), kind, error: None, actions: paused_actions(kind) } }
     fn waiting_view() -> Vec<WaitingView> { vec![WaitingView { agent_name: "ana".into(), op: "delete".into(), path: "x.md".into() }] }
+
+    #[test]
+    fn only_what_agents_reported_counts_as_subtask_progress_and_a_retry_starts_clean() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &stages(&[&["a"], &["b"]])).unwrap();
+        let p = Proposal { goal: "meta".into(), summary: "s".into(), tasks: vec![RawTask { subtasks: vec!["uno".into(), "dos".into(), "tres".into()], ..raw("a") }, raw("b")], ..Default::default() };
+        let plan = plan_store::propose_in(&mut db, &Draft { department: "d1", conversation: "g1", request: "haz el informe", mode: "simulated", language: "es", references: &[], proposal: &p }).unwrap();
+        let flow = run_plan(&mut db, &plan);
+        let counts = |db: &Connection| { let t = all(db); let i = item(&t, &plan.id); (i.subtasks_total, i.subtasks_done, i.subtasks_failed) };
+        let states = |db: &Connection| -> Vec<String> { let d = detail_in(db, "d1", &plan.id, &[], &[]).unwrap(); d["steps"][0]["subtasks"].as_array().unwrap().iter().map(|s| s["state"].as_str().unwrap().to_owned()).collect() };
+        assert_eq!(counts(&db), (3, 0, 0));
+        assert_eq!(states(&db), ["pending", "pending", "pending"], "nothing is reported before the agent says so");
+        flow_store::step_started_in(&db, &flow.id, 1, &json!({})).unwrap();
+        subtasks::report_in(&db, &flow.id, 1, 1, "done", "hecho").unwrap();
+        subtasks::report_in(&db, &flow.id, 1, 2, "failed", "no pude").unwrap();
+        assert_eq!((counts(&db), states(&db)), ((3, 1, 1), vec!["done".to_owned(), "failed".into(), "pending".into()]));
+        // The step ends without reporting the third item: "not reported", never done.
+        flow_store::step_done_in(&mut db, &flow.id, 1, "R", None).unwrap();
+        assert_eq!(states(&db), ["done", "failed", "notReported"]);
+        let detail = detail_in(&db, "d1", &plan.id, &[], &[]).unwrap();
+        assert_eq!(detail["steps"][0]["subtasks"][1]["note"], "no pude");
+        assert_eq!(detail["steps"][1]["subtasks"].as_array().unwrap().len(), 0, "a task without a checklist has none");
+        // A retry is a new attempt: the old reports no longer count.
+        flow_store::step_started_in(&db, &flow.id, 1, &json!({})).unwrap();
+        assert_eq!((counts(&db), states(&db)), ((3, 0, 0), vec!["pending".to_owned(), "pending".into(), "pending".into()]));
+    }
 
     #[test]
     fn every_row_of_the_status_table_has_its_reason_and_the_action_that_continues_it() {
@@ -536,11 +579,11 @@ mod tests {
         // Back to a database written by the build before this column: no finished_at, same schema version.
         db.execute_batch("ALTER TABLE flows DROP COLUMN finished_at;").unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 12, "the column never needed a schema version");
+        assert_eq!(version, 13, "the column never needed a schema version");
         super::super::chat_storage::prepare(&mut db).unwrap();
         super::super::chat_storage::prepare(&mut db).unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
         let items = all(&db);
         assert_eq!(items.len(), 2, "existing flows and plans are listed");
         let old = item(&items, &ended.id);

@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/agent-flow/ui/plan.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {messageRoute,coordinatorKey,toggleState,coordinatorCandidates,candidateCount,planRows,draftsOf,planEdits,draftProblem,canApprove,visiblePlan,hasDraft} from "./plan.ts";
+import {cleanSubtasks,moveSubtask,MAX_SUBTASKS,messageRoute,coordinatorKey,toggleState,coordinatorCandidates,candidateCount,planRows,draftsOf,planEdits,draftProblem,canApprove,visiblePlan,hasDraft} from "./plan.ts";
 
 const state=(over:object={})=>({agentId:"k",enabled:true,busy:false,error:null,turns:0,plan:null,...over}) as any;
 const task=(agentId:string,text:string,over:object={})=>({agentId,agentName:agentId,task:text,expectedOutput:"",uses:[],skip:false,skipReason:null,...over});
@@ -93,4 +93,23 @@ test("with planning on and nobody active, the inactive agents are offered in sce
   assert.equal(activationOffer(c({agentId:null}),[]),null);
   assert.equal(activationOffer(null,[]),null);
   assert.deepEqual(stagesWith([["z"],[]],["a","b"]),[["z"],["a"],["b"]]);
+});
+
+test("the editor changes the checklist as a whole and ignores blank items and untouched lists",()=>{
+  const p=plan({tasks:[task("a","Investiga",{subtasks:["uno","dos"]}),task("b","Escribe"),task("c","Revisa")]});
+  const drafts=draftsOf(p);
+  assert.deepEqual(drafts.a.subtasks,["uno","dos"]);assert.deepEqual(drafts.b.subtasks,[],"plans saved before have none");
+  assert.deepEqual(planEdits(p,drafts),[],"nothing changed");
+  assert.deepEqual(planEdits(p,{...drafts,a:{...drafts.a,subtasks:["uno","dos","  "]}}),[],"a blank new item is not a change");
+  assert.deepEqual(planEdits(p,{...drafts,a:{...drafts.a,subtasks:["dos","uno"]}}),[{agentId:"a",subtasks:["dos","uno"]}],"reordering is a change");
+  assert.deepEqual(planEdits(p,{...drafts,b:{...drafts.b,subtasks:[" nueva "]}}),[{agentId:"b",subtasks:["nueva"]}]);
+  assert.deepEqual(planEdits(p,{...drafts,a:{...drafts.a,subtasks:[]}}),[{agentId:"a",subtasks:[]}],"an empty list removes them all");
+  assert.deepEqual(planEdits(p,{...drafts,a:{...drafts.a,skip:true,skipReason:"no",subtasks:["uno","dos"]}}),[{agentId:"a",skip:true,skipReason:"no",subtasks:[]}],"a skipped agent keeps none");
+});
+
+test("subtasks move one place and stop at the ends",()=>{
+  assert.deepEqual(moveSubtask(["a","b","c"],1,-1),["b","a","c"]);
+  assert.deepEqual(moveSubtask(["a","b","c"],1,1),["a","c","b"]);
+  assert.deepEqual(moveSubtask(["a","b"],0,-1),["a","b"]);assert.deepEqual(moveSubtask(["a","b"],1,1),["a","b"]);
+  assert.deepEqual(cleanSubtasks([" a ","","  "]),["a"]);assert.equal(MAX_SUBTASKS,8);
 });

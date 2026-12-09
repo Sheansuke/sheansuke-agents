@@ -22,7 +22,9 @@ export type FlowStages=string[][];
 export type PlanStatus="draft"|"approved"|"running"|"done"|"discarded"|"superseded";
 export type PlanTask={agentId:string;agentName:string;task:string;expectedOutput:string;uses:string[];skip:boolean;skipReason?:string|null;
   /** The task creates or changes files (the flow pauses and asks the user if the step ends without writing any). */
-  producesFiles?:boolean};
+  producesFiles?:boolean;
+  /** The agent's checklist, in order (numbered from 1 when the flow starts). Only a draft can change it; plans saved before have none. */
+  subtasks?:string[]};
 /** The stages the plan was made for: agents of one stage work at the same time. */
 export type PlanLayout={agentId:string;name:string}[][];
 export type Plan={id:string;departmentId:string;conversationId:string;status:PlanStatus;revision:number;
@@ -47,4 +49,6 @@ export type CoordinatorState={
   /** The flow has no active agent (the coordinator has nobody to plan with) and the department's inactive agents (never the coordinator) that could be activated. */
   noActiveAgents?:boolean;inactiveAgents?:{agentId:string;name:string}[]};
 /** An edit of a task of a draft. */
-export type PlanTaskEdit={agentId:string;task?:string;expectedOutput?:string;skip?:boolean;skipReason?:string};
+export type PlanTaskEdit={agentId:string;task?:string;expectedOutput?:string;skip?:boolean;skipReason?:string;
+  /** The whole new checklist (replaces the old one; an empty list removes them all). */
+  subtasks?:string[]};
