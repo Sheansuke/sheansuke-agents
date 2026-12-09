@@ -1894,10 +1894,12 @@ a.button{display:inline-block;text-decoration:none}
 .notify-diagnostic details { max-width: 60ch; }
 
 /* Report a bug: round button under the explorer's, note beside it, and the Settings entries */
-.report-toggle { top: 196px; }
-@media (max-width: 680px) { .report-toggle { top: 174px; } }
-.report-toggle-note { position: absolute; z-index: 21; top: 196px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
-@media (max-width: 680px) { .report-toggle-note { top: 174px; left: 64px; } }
+/* Slot 4 (196px) is left free for the MCP indicator; the bug report is always last. */
+.report-toggle { top: 248px; color: #b42318; }
+:root[data-theme="dark"] .report-toggle { color: #f87171; }
+@media (max-width: 680px) { .report-toggle { top: 226px; } }
+.report-toggle-note { position: absolute; z-index: 21; top: 248px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
+@media (max-width: 680px) { .report-toggle-note { top: 226px; left: 64px; } }
 .bug-note { margin: 4px 0 0; overflow-wrap: anywhere; }
 .bug-note p { margin: 0 0 6px; }
 .bug-note textarea { width: 100%; font: .75rem/1.4 ui-monospace, Consolas, monospace; }
@@ -2084,3 +2086,12 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .conversation-drawer .conversation-group-toggle:not(:disabled):hover { background: var(--muted-surface); }
 .conversation-drawer .conversation-icon.conversation-delete-button:not(:disabled):hover { background: #fde8e6; color: #b42318; }
 :root[data-theme="dark"] .conversation-drawer .conversation-icon.conversation-delete-button:not(:disabled):hover { background: #3a1f1d; color: #ff9d94; }
+
+/* Dark-mode switch in Settings > General (disabled while "Follow system theme" is on). */
+.settings-row input.theme-switch { appearance: none; -webkit-appearance: none; flex: none; width: 40px; height: 22px; border-radius: 11px; background: var(--border-strong, #8ca3ab); position: relative; cursor: pointer; transition: background .15s; }
+.settings-row input.theme-switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.settings-row input.theme-switch:checked { background: var(--accent); }
+.settings-row input.theme-switch:checked::after { transform: translateX(18px); }
+.settings-row input.theme-switch:disabled { opacity: .5; cursor: not-allowed; }
+.settings-row input.theme-switch:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .settings-row input.theme-switch, .settings-row input.theme-switch::after { transition: none; } }

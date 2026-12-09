@@ -3,7 +3,6 @@
 export type ThemePref = "light" | "dark" | "system";
 export type Theme = "light" | "dark";
 export const THEME_KEY = "department-theme";
-export const themePrefs: readonly ThemePref[] = ["system", "light", "dark"];
 
 /** Anything unknown (or nothing saved) means "system". */
 export function parseThemePref(value: string | null | undefined): ThemePref {
