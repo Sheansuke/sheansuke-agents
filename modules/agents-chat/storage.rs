@@ -154,7 +154,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -174,6 +174,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_coordinator(db)?;
     migrate_subtasks(db)?;
     migrate_inbound(db)?;
+    migrate_inbound_scope(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
@@ -538,6 +539,9 @@ fn migrate_inbound(db: &mut Connection) -> io::Result<()> {
     if version >= 14 { return Ok(()); }
     super::inbound_store::migrate(db)
 }
+
+/// Version 15: inbound tokens get a scope (one department, or the opt-in "all departments"); every old token stays single-department.
+fn migrate_inbound_scope(db: &mut Connection) -> io::Result<()> { super::inbound_store::migrate_scope(db) }
 
 /// Longest instructions an agent can keep, in characters (Unicode scalar values, as the UI counts them).
 pub(super) const MAX_INSTRUCTIONS_CHARS: usize = 8000;
@@ -1300,6 +1304,8 @@ mod department_tests {
         migrate_subtasks(&mut db).unwrap();
         migrate_inbound(&mut db).unwrap();
         migrate_inbound(&mut db).unwrap();
+        migrate_inbound_scope(&mut db).unwrap();
+        migrate_inbound_scope(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         db

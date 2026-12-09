@@ -107,6 +107,38 @@ lee tu petición, propone un plan (etapas y tareas) y, cuando lo editas y aprueb
 
 *Aún no está construido:* deshacer de un clic un turno o flujo completo (planeado), integración con git, un terminal para agentes.
 
+### Dejar que otras herramientas pasen trabajo a un departamento (opcional, apagado por defecto)
+
+Ajustes → MCPs → **Dejar que otras herramientas se conecten** inicia un servidor MCP local en `127.0.0.1` (puerto 4391 por
+defecto, ruta `/mcp`) para que una herramienta del mismo equipo, como Codex o Claude Code, deje una petición al coordinador
+de un departamento. Está apagado hasta que lo enciendes y cada herramienta necesita una **llave** que creas en la app. La app
+guarda solo el hash SHA-256 de cada llave y te muestra la llave una sola vez.
+
+Cada llave tiene un alcance que eliges al crearla:
+
+- **Un departamento** (el predeterminado, y lo que son todas las llaves creadas antes de que existieran los alcances): solo
+  puede enviar a ese departamento y nunca ve los nombres de tus otros departamentos. Pedir otro departamento se rechaza.
+- **Todos los departamentos** (opcional, con etiqueta clara en la lista de llaves): puede listar tus departamentos (id y
+  nombre) y elegir a cuál va una petición. Al agente se le indica que te sugiera el departamento y envíe solo cuando tú lo
+  confirmes.
+
+Lo que expone el servidor, y nada más:
+
+| Herramienta | Tipo | Qué puede hacer | Qué no puede hacer |
+| --- | --- | --- | --- |
+| `list_departments` | Lectura | Lista los departamentos a los que la llave puede enviar (solo id y nombre). Una llave de un departamento ve solo el suyo. | Mostrar nada más de los departamentos, ni departamentos fuera del alcance de la llave. |
+| `submit_task` | **Escritura** (la única) | Deja una petición **pendiente** en la bandeja del departamento elegido. | Ejecutar nada. No empieza hasta que aceptas el elemento en la app y luego apruebas el plan del coordinador. |
+| `list_tasks` | Lectura | Lista el estado de las tareas del departamento de la llave y las peticiones que esa misma llave dejó. Una llave de todos los departamentos lista solo las suyas. | Leer chats, salidas de los agentes ni archivos. |
+| `get_task_status` | Lectura | Estado de una tarea del departamento o de una petición propia: pasos, el resumen y el error que reportaron los agentes, y las rutas de los archivos que cambiaron. | Leer el contenido de tus archivos o chats, ni reintentar o detener nada. |
+| `get_plan` | Lectura | Devuelve el plan de una tarea y su `plan.md` tal como lo escribió la app. | Editarlo ni aprobarlo (editar el archivo no tiene efecto). |
+
+Ninguna herramienta puede ejecutar un agente, aprobar un plan, detener o reintentar una tarea, leer tus archivos, chats o
+salidas de los agentes, ni editar nada. El texto que llega por la bandeja es de otra herramienta, no tuyo: lo lees y decides.
+Cada llave se limita a 10 envíos por minuto, un departamento admite como máximo 50 elementos pendientes y cada llamada queda
+en la lista de actividad de la app con el nombre de la llave (nunca su valor ni el texto de la petición). Los ejemplos de
+conexión que se muestran al crear una llave siguen la ayuda de `mcp add` de cada cliente y no se probaron de punta a punta
+con todas las versiones.
+
 ## Instalar
 
 No necesitas Node.js, npm ni Rust para usar la app. Eso es solo para [desarrolladores](#para-desarrolladores).

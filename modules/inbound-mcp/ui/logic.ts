@@ -42,6 +42,12 @@ codex mcp add ${SERVER_NAME} --url ${url} --bearer-token-env-var SHEANSUKE_MCP_T
     testUnix:`curl -s -X POST ${url} -H "Authorization: Bearer ${secret}" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
   };
 }
+/** The tools the server offers and what each can do: the one table the settings text and both READMEs repeat. `write` is true only for the Inbox submission. */
+export const MCP_TOOLS:readonly {name:string;write:boolean}[]=[
+  {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},
+];
+/** What the token list shows for a token's reach: the department's name, or null for an all-departments token (the caller labels it). */
+export const tokenReach=(token:{scope:string;departmentName:string|null}):string|null=>token.scope==="all"?null:(token.departmentName??"");
 /** A port as typed: 1024 to 65535 or null. */
 export function parsePort(text:string):number|null{
   if(!/^\d{4,5}$/.test(text.trim()))return null;

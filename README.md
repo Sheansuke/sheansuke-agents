@@ -107,6 +107,36 @@ a plan (stages and tasks) and, once you edit and approve it, turns it into a flo
 
 *Not built yet:* one-click undo of a whole turn or flow (planned), git integration, an agent terminal.
 
+### Let other tools hand work to a department (optional, off by default)
+
+Settings → MCPs → **Let other tools connect** starts a local MCP server on `127.0.0.1` (default port 4391, path `/mcp`) so a
+tool on the same computer, such as Codex or Claude Code, can leave a request for a department's coordinator. It is off until
+you switch it on, and every caller needs a **token** that you create in the app. The app stores only a SHA-256 hash of each
+token and shows the token itself once.
+
+Each token has a scope you choose when you create it:
+
+- **One department** (the default, and what every token created before scopes existed is): it can only submit to that
+  department and never sees the names of your other departments. Asking for another department is refused.
+- **All departments** (opt-in, clearly labelled in the token list): it can list your departments (id and name) and choose
+  which one a request goes to. An agent is told to suggest the department to you and submit only after you confirm.
+
+What the server exposes, and nothing more:
+
+| Tool | Type | What it can do | What it cannot do |
+| --- | --- | --- | --- |
+| `list_departments` | Read | Lists the departments the token may submit to (id and name only). A one-department token sees only its own. | Show anything else about departments, or any department outside the token's reach. |
+| `submit_task` | **Write** (the only one) | Leaves a **pending** request in the Inbox of the chosen department. | Run anything. Nothing starts until you accept the item in the app and then approve the coordinator's plan. |
+| `list_tasks` | Read | Lists the status of the token's department's tasks and the requests that same token left. An all-departments token lists only its own requests. | Read chats, agent outputs or files. |
+| `get_task_status` | Read | Status of a task of the department or of the token's own request: steps, the summary and error the agents reported, and the paths of files they changed. | Read the contents of your files or chats, or retry or stop anything. |
+| `get_plan` | Read | Returns a task's plan and its `plan.md` as the app wrote it. | Edit or approve it (editing the file has no effect). |
+
+No tool can run an agent, approve a plan, stop or retry a task, read your files, chats or agent outputs, or edit anything.
+Text that arrives through the Inbox comes from another tool, not from you: you read it and decide. Each token is limited to
+10 submissions per minute, a department holds at most 50 pending items, and every call is recorded in the app's activity
+list with the token's name (never its value or the request text). The connection examples shown when you create a token
+follow each client's own `mcp add` help and were not tested end to end with every client version.
+
 ## Install
 
 You do not need Node.js, npm or Rust to use the app. Those are only for [developers](#for-developers).
