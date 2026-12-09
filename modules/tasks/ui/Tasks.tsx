@@ -3,7 +3,7 @@ import type {Language} from "../../../web/types";
 import {flowCommand,flowErrorText,openReference} from "../../agent-flow";
 import {UndoButton,shortPath} from "../../agent-files";
 import {backgroundPollAllowed} from "../../notifications";
-import {Inbox} from "../../inbound-mcp";
+import {Inbox,Proposals} from "../../inbound-mcp";
 import {listTasks,taskDetail} from "./api";
 import {FILTERS,PAGE_SIZE,appendPage,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey,type StatusKey} from "./logic";
 import type {FileChange,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus} from "./types";
@@ -349,6 +349,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     <div className="tk-body">
       {selected?<Detail departmentId={departmentId} id={selected} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval} onShowChat={showChat} setNote={setNote}/>:<>
         <Inbox departmentId={departmentId} language={language} open={open} pending={inboxPending} coordinatorOn={coordinatorOn} coordinatorBusy={coordinatorBusy} onAccepted={onChanged}/>
+        <Proposals departmentId={departmentId} language={language} open={open} pending={inboxPending} onApplied={onChanged}/>
         <p className="tk-hint">{c.hint}</p>
         <div className="tk-filters" role="group" aria-label={c.filters}>{FILTERS.map(f=><button key={f} type="button" className={"tk-filter"+(filter===f?" is-on":"")} aria-pressed={filter===f} onClick={()=>setFilter(f)}>{c.filter[f]}</button>)}</div>
         {list.status==="loading"&&<p className="tk-note" role="status">{c.loading}</p>}

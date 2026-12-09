@@ -134,6 +134,7 @@ pub(super) fn propose_add_skill(db: &Connection, who: &Principal, args: &Value) 
         &json!({"name": skill.name, "description": skill.description, "body": skill.body, "owner": owner_label}), &Value::Null, &store::hash_text(&format!("{}:{}", owner_agent.as_ref().map(|a| a.id.as_str()).unwrap_or(&department), skill.name))).map_err(io_text)?;
     Ok((proposed(&p), department))
 }
+fn department_name(db: &Connection, id: &str) -> String { db.query_row("SELECT name FROM departments WHERE id=?1", [id], |r| r.get(0)).unwrap_or_default() }
 fn current_stages(db: &Connection, department: &str) -> Result<Value, String> {
     let order = flow_store::order_in(db, department).map_err(io_text)?;
     let mut stages: Vec<Vec<String>> = Vec::new();
@@ -155,8 +156,10 @@ pub(super) fn propose_set_flow(db: &Connection, who: &Principal, args: &Value) -
     }
     let before = current_stages(db, &department)?;
     let names: Vec<String> = stages.iter().map(|s| s.iter().map(|id| known.iter().find(|a| &a.id == id).map(|a| a.name.clone()).unwrap_or_default()).collect::<Vec<_>>().join(" + ")).collect();
+    let name_of = |id: &str| known.iter().find(|a| a.id == id).map(|a| a.name.clone()).unwrap_or_default();
+    let before_names: Vec<String> = before.as_array().map(|st| st.iter().map(|s| s.as_array().map(|ids| ids.iter().filter_map(Value::as_str).map(&name_of).collect::<Vec<_>>().join(" + ")).unwrap_or_default()).collect()).unwrap_or_default();
     let p = store::insert_proposal_in(db, who, &department, "flow", None, &format!("Set the flow order: {}", if names.is_empty() { "no active agents".into() } else { names.join(" → ") }),
-        &json!({"stages": stages, "names": names}), &before, &store::hash_text(&before.to_string())).map_err(io_text)?;
+        &json!({"stages": stages, "names": names, "beforeNames": before_names}), &before, &store::hash_text(&before.to_string())).map_err(io_text)?;
     Ok((proposed(&p), department))
 }
 pub(super) fn propose_move_agent(db: &Connection, who: &Principal, args: &Value) -> Result<(String, String), String> {
@@ -168,7 +171,7 @@ pub(super) fn propose_move_agent(db: &Connection, who: &Principal, args: &Value)
     // The Inbox that decides is the one of the department the agent is leaving (or the destination, when it comes from the lobby).
     let department = agent.department_id.clone().unwrap_or_else(|| to.clone());
     let p = store::insert_proposal_in(db, who, &department, "move", Some(&agent.id), &format!("Move {} to another department", agent.name),
-        &json!({"toDepartmentId": to, "agentName": agent.name}), &json!({"departmentId": agent.department_id}), &store::hash_text(&format!("{:?}:{}", agent.department_id, agent.name))).map_err(io_text)?;
+        &json!({"toDepartmentId": to, "toDepartmentName": department_name(db, &to), "agentName": agent.name}), &json!({"departmentId": agent.department_id, "departmentName": agent.department_id.as_deref().map(|d| department_name(db, d))}), &store::hash_text(&format!("{:?}:{}", agent.department_id, agent.name))).map_err(io_text)?;
     Ok((proposed(&p), department))
 }
 pub(super) fn get_proposal_status(db: &Connection, who: &Principal, args: &Value) -> Result<String, String> {

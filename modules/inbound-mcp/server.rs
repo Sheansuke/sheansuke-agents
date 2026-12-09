@@ -10,6 +10,8 @@
 //! - Tools: `submit_task` (writes only a PENDING Inbox item), `list_departments`, `list_tasks`, `get_task_status`, `get_plan` (read
 //!   only). A tool can never approve, start, stop or edit anything, and never writes a file: plan.md is written only by the app from
 //!   its own state.
+//! - Configuration tools (config.rs) exist only for tokens with `read`/`write` access (schema 16): read agents/flow, create EMPTY departments
+//!   and agents directly (cooldown + burst), and PROPOSE instructions/skills/flow/move that the user applies in the app.
 //! - A token is tied to ONE department (every token made before schema 15, and the default) or, only when the user chose it, to ALL
 //!   of them. A single-department token acts only on its department, never learns another department's name, and any other target
 //!   is refused. An all-departments token lists the departments and must choose the target of a submission; it reads only the work
@@ -474,7 +476,15 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             blocking(move |db| store::set_token_config_in(db, &id, config, limits)).await?;
             overview().await
         }
-        "proposals" => { let department = text(&body, "departmentId")?.to_owned(); let d2 = department.clone(); Ok(json!({"proposals": blocking(move |db| store::proposals_in(db, &department, None)).await?, "created": blocking(move |db| store::created_in(db, &d2)).await?})) }
+        "proposals" => {
+            let department = text(&body, "departmentId")?.to_owned();
+            let (d1, d2, d3) = (department.clone(), department.clone(), department.clone());
+            let proposals = blocking(move |db| store::proposals_in(db, &d1, None)).await?;
+            let created = blocking(move |db| store::created_in(db, &d2)).await?;
+            // The folders the department's agents can work in: what an instructions or skill proposal would steer.
+            let folders = tokio::task::spawn_blocking(move || chat_storage::list_department_folders(&d3).map(|f| f.into_iter().map(|f| f.path).collect::<Vec<_>>()).unwrap_or_default()).await.unwrap_or_default();
+            Ok(json!({"proposals": proposals, "created": created, "folders": folders}))
+        }
         "rejectProposal" => {
             let id = text(&body, "proposalId")?.to_owned();
             let p = blocking(move |db| { store::claim_proposal_in(db, &id)?; store::finish_proposal_in(db, &id, "rejected", None) }).await?;

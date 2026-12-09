@@ -1,12 +1,20 @@
 /** Shapes of the inbound coordinator MCP (engine: modules/inbound-mcp/store.rs and server.rs; camelCase JSON). */
 /** "department": tied to ONE department (every token made before scopes existed). "all": the opt-in all-departments token. */
 export type InboundScope="department"|"all";
-export type InboundToken={id:string;scope:InboundScope;departmentId:string|null;departmentName:string|null;name:string;createdAt:string;lastUsedAt:string|null;revokedAt:string|null};
+/** What a token may do with agents and departments: nothing ("none", tasks only), read them, or also create empty ones and propose changes. */
+export type InboundConfig="none"|"read"|"write";
+export type InboundLimits={cooldownSecs:number;burstDepartments:number;burstAgents:number};
+export type InboundToken={id:string;scope:InboundScope;departmentId:string|null;departmentName:string|null;name:string;createdAt:string;lastUsedAt:string|null;revokedAt:string|null;config:InboundConfig;cooldownSecs:number;burstDepartments:number;burstAgents:number};
 export type InboundLogRow={at:string;tokenName:string;departmentId:string;tool:string;outcome:string;detail:string};
 export type InboundPending={departmentId:string;count:number;callers:string[]};
-export type InboundOverview={enabled:boolean;running:boolean;port:number;defaultPort:number;url:string;error:string|null;tokens:InboundToken[];pending:InboundPending[];log:InboundLogRow[]};
+export type InboundOverview={enabled:boolean;running:boolean;port:number;defaultPort:number;url:string;error:string|null;tokens:InboundToken[];pending:InboundPending[];proposalsPending:InboundPending[];defaults:InboundLimits;log:InboundLogRow[]};
 export type InboundStatus="pending"|"accepted"|"rejected"|"expired";
 export type InboundItem={id:string;departmentId:string;tokenId:string;tokenName:string;title:string;text:string;references:string[];status:InboundStatus;createdAt:string;decidedAt:string|null;planId:string|null;conversationId:string|null};
 /** What creating or rotating a token returns: the token text exists only in this answer. */
 export type InboundSecret={token:InboundToken;secret:string;url:string};
 export type InboundMode="simulated"|"live";
+export type InboundProposalKind="instructions"|"skill"|"flow"|"move";
+export type InboundProposalStatus="pending"|"applying"|"applied"|"rejected"|"expired"|"stale"|"failed";
+/** A change an outside tool asked for; it waits for the user's Apply. `payload`/`before` hold plain text the tool wrote or what is there now. */
+export type InboundProposal={id:string;departmentId:string;tokenId:string;tokenName:string;kind:InboundProposalKind;targetId:string|null;summary:string;payload:Record<string,unknown>;before:Record<string,unknown>|unknown[]|null;status:InboundProposalStatus;error:string|null;createdAt:string;decidedAt:string|null};
+export type InboundCreated={tokenName:string;kind:"department"|"agent";objectId:string;name:string;createdAt:string};

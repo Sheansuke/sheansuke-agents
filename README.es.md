@@ -137,12 +137,29 @@ Lo que expone el servidor, y nada más:
 | `get_task_status` | Lectura | Estado de una tarea del departamento o de una petición propia: pasos, el resumen y el error que reportaron los agentes, y las rutas de los archivos que cambiaron. | Leer el contenido de tus archivos o chats, ni reintentar o detener nada. |
 | `get_plan` | Lectura | Devuelve el plan de una tarea y su `plan.md` tal como lo escribió la app. | Editarlo ni aprobarlo (editar el archivo no tiene efecto). |
 
-Ninguna herramienta puede ejecutar un agente, aprobar un plan, detener o reintentar una tarea, leer tus archivos, chats o
+Con el acceso por defecto (**solo tareas**), ninguna herramienta puede ejecutar un agente, aprobar un plan, detener o reintentar una tarea, leer tus archivos, chats o
 salidas de los agentes, ni editar nada. El texto que llega por la bandeja es de otra herramienta, no tuyo: lo lees y decides.
 Cada llave se limita a 10 envíos por minuto, un departamento admite como máximo 50 elementos pendientes y cada llamada queda
 en la lista de actividad de la app con el nombre de la llave (nunca su valor ni el texto de la petición). Los ejemplos de
 conexión que se muestran al crear una llave siguen la ayuda de `mcp add` de cada cliente y no se probaron de punta a punta
 con todas las versiones.
+
+#### Opcional: acceso a agentes y departamentos (apagado salvo que lo elijas por llave)
+
+Al crear una llave (o después, en sus ajustes) puedes darle acceso de **lectura** o **escritura** a agentes y departamentos.
+Herramientas añadidas solo para esas llaves: `list_agents`, `get_agent`, `get_flow`, `get_proposal_status` (lectura);
+`create_department` (solo llaves de todos los departamentos) y `create_agent` (escritura); `propose_set_instructions`,
+`propose_add_skill`, `propose_set_flow` y `propose_move_agent` (escritura).
+
+- **Crear es directo pero vacío.** Un departamento o agente nuevo no tiene instrucciones, skills ni carpetas extra, y el agente
+  queda fuera del flujo. Hay un **enfriamiento** por llave (2 minutos por defecto, o sin enfriamiento) tras un **lote**
+  (10 departamentos y 30 agentes seguidos por defecto, ajustable). Un departamento también se detiene en 100 agentes creados
+  así, salvo que quites el enfriamiento.
+- **Todo lo que guía a un agente es una propuesta.** Instrucciones, skills (solo un `SKILL.md`), orden del flujo y mover un
+  agente esperan en **Tareas → Cambios propuestos**: ves el texto completo y pulsas Aplicar o Rechazar. Si el destino cambió,
+  Aplicar lo rechaza por obsoleto. Una llave puede tener 20 propuestas pendientes.
+- **Nunca disponible:** asignar carpetas, aprobaciones o reglas de archivos, MCPs y secretos, rutas de proveedores, borrar,
+  el modelo por defecto, llaves, iniciar o detener flujos.
 
 ## Instalar
 

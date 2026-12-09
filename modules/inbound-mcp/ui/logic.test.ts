@@ -1,9 +1,9 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {MCP_TOOLS,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
+import {CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
 
-const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,log:[]}) as any;
+const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,proposalsPending:[],defaults:{cooldownSecs:120,burstDepartments:10,burstAgents:30},log:[]}) as any;
 
 test("the error code is found inside whatever the transport wraps it in",()=>{
   assert.equal(errorCode("inbound.coordinatorOff"),"inbound.coordinatorOff");
@@ -58,4 +58,17 @@ test("the examples name the server sheansuke-agents and carry the url and the to
   assert.equal(JSON.parse(e.json).mcpServers["sheansuke-agents"].headers.Authorization,"Bearer shg_abc");
   assert.ok(e.testUnix.includes("tools/list")&&e.testWindows.includes("curl.exe"));
   assert.ok(!JSON.stringify(e).includes("sheansuke-codex"));
+});
+
+test("pending items and proposals count together per department",()=>{
+  const m=mergePending([{departmentId:"a",count:1,callers:["x"]}],[{departmentId:"a",count:2,callers:["x","y"]},{departmentId:"b",count:1,callers:["z"]}]);
+  assert.deepEqual(m,[{departmentId:"a",count:3,callers:["x","y"]},{departmentId:"b",count:1,callers:["z"]}]);
+  assert.deepEqual(mergePending([],[]),[]);
+});
+
+test("configuration tools never include deleting, folders, approvals, MCP, tokens or running things",()=>{
+  for(const t of CONFIG_TOOLS)assert.ok(!/delete|folder|approv|mcp|token|start|stop|run|path/.test(t.name),t.name);
+  assert.deepEqual(CONFIG_TOOLS.filter(t=>t.level==="read").map(t=>t.name).sort(),["get_agent","get_flow","get_proposal_status","list_agents"]);
+  assert.ok(CONFIG_TOOLS.filter(t=>t.level==="read").every(t=>!t.write));
+  assert.equal(cooldownLabel(0,"en"),"Off");assert.equal(cooldownLabel(30,"en"),"30 s");assert.equal(cooldownLabel(600,"es"),"10 min");
 });

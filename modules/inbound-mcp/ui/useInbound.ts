@@ -2,7 +2,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {backgroundPollAllowed,notify} from "../../notifications";
 import {inboundOverview} from "./api";
-import {callersLabel,newPending} from "./logic";
+import {callersLabel,mergePending,newPending} from "./logic";
 import type {InboundOverview} from "./types";
 
 const CHANGED="sheansuke-inbound-changed";
@@ -14,7 +14,7 @@ export const inboundChanged=()=>window.dispatchEvent(new Event(CHANGED));
 export function useInboundOverview(pollMs=5000){
   const [overview,setOverview]=useState<InboundOverview|null>(null);
   const alive=useRef(true);
-  const refresh=useCallback(async()=>{try{const next=await inboundOverview();if(alive.current)setOverview(next)}catch{/* engine restarting: keep what is shown */}},[]);
+  const refresh=useCallback(async()=>{try{const next=await inboundOverview();if(alive.current)setOverview({...next,pending:mergePending(next.pending,next.proposalsPending??[])})}catch{/* engine restarting: keep what is shown */}},[]);
   useEffect(()=>{
     alive.current=true;void refresh();
     const timer=window.setInterval(()=>{if(backgroundPollAllowed())void refresh()},pollMs);
