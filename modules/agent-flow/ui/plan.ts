@@ -64,8 +64,18 @@ export function planRows(plan:Plan):PlanRow[]{
 }
 
 /** What the user typed in the editor of a draft. */
-export type TaskDraft={task:string;expectedOutput:string;skip:boolean;skipReason:string};
-export const draftsOf=(plan:Plan):Record<string,TaskDraft>=>Object.fromEntries(plan.tasks.map(t=>[t.agentId,{task:t.task,expectedOutput:t.expectedOutput,skip:t.skip,skipReason:t.skipReason??""}]));
+/** Same limits as the engine (plan_store.rs): at most 8 subtasks of 200 characters each. */
+export const MAX_SUBTASKS=8,MAX_SUBTASK_CHARS=200;
+export type TaskDraft={task:string;expectedOutput:string;skip:boolean;skipReason:string;subtasks:string[]};
+/** The checklist as the engine keeps it: trimmed, without blank items. */
+export const cleanSubtasks=(list:string[]|undefined)=>(list??[]).map(s=>s.trim()).filter(Boolean);
+/** Moves one item up (-1) or down (+1); out of range changes nothing. */
+export function moveSubtask(list:string[],index:number,by:-1|1):string[]{
+  const to=index+by;
+  if(index<0||index>=list.length||to<0||to>=list.length)return list;
+  const next=[...list];[next[index],next[to]]=[next[to],next[index]];return next;
+}
+export const draftsOf=(plan:Plan):Record<string,TaskDraft>=>Object.fromEntries(plan.tasks.map(t=>[t.agentId,{task:t.task,expectedOutput:t.expectedOutput,skip:t.skip,skipReason:t.skipReason??"",subtasks:[...(t.subtasks??[])]}]));
 /** Only the tasks that changed, as the engine's edit list. */
 export function planEdits(plan:Plan,drafts:Record<string,TaskDraft>):PlanTaskEdit[]{
   const edits:PlanTaskEdit[]=[];
@@ -75,6 +85,8 @@ export function planEdits(plan:Plan,drafts:Record<string,TaskDraft>):PlanTaskEdi
     if(d.task.trim()!==t.task.trim()){edit.task=d.task;changed=true}
     if(d.expectedOutput.trim()!==t.expectedOutput.trim()){edit.expectedOutput=d.expectedOutput;changed=true}
     if(d.skip!==t.skip||(d.skip&&d.skipReason.trim()!==(t.skipReason??"").trim())){edit.skip=d.skip;if(d.skip)edit.skipReason=d.skipReason;changed=true}
+    const before=cleanSubtasks(t.subtasks),after=cleanSubtasks(d.skip?[]:d.subtasks);
+    if(before.length!==after.length||before.some((s,i)=>s!==after[i])){edit.subtasks=after;changed=true}
     if(changed)edits.push(edit);
   }
   return edits;

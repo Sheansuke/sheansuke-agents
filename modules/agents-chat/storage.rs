@@ -154,7 +154,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -172,6 +172,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_flows(db)?;
     migrate_flow_stages(db)?;
     migrate_coordinator(db)?;
+    migrate_subtasks(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
@@ -507,6 +508,29 @@ fn migrate_coordinator(db: &mut Connection) -> io::Result<()> {
     tx.commit().map_err(io::Error::other)
 }
 
+/// Version 13 (plan subtasks): what the agents REPORT about the subtasks of their plan step. The subtasks themselves live in the
+/// plan's task JSON (and in `flow_steps.task` once approved); this table only holds reports, one row per attempt and subtask, so a
+/// retry starts with a clean checklist and the Tasks view never shows an old attempt's report as new progress. Only adds a table.
+fn migrate_subtasks(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(io::Error::other)?;
+    if version >= 13 { return Ok(()); }
+    let tx = db.transaction().map_err(io::Error::other)?;
+    tx.execute_batch("
+        CREATE TABLE subtask_reports (
+            flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL CHECK(position >= 1),
+            attempt INTEGER NOT NULL CHECK(attempt >= 1),
+            subtask INTEGER NOT NULL CHECK(subtask >= 1),
+            status TEXT NOT NULL CHECK(status IN ('done','failed')),
+            note TEXT,
+            reported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(flow_id, position, attempt, subtask)
+        );
+        PRAGMA user_version=13;
+    ").map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)
+}
+
 /// Longest instructions an agent can keep, in characters (Unicode scalar values, as the UI counts them).
 pub(super) const MAX_INSTRUCTIONS_CHARS: usize = 8000;
 
@@ -629,6 +653,12 @@ pub(super) struct Conversation {
     pub kind: String,
     pub agent_id: Option<String>,
     pub title: String,
+    /// UTC "YYYY-MM-DD HH:MM:SS" of the newest message (the chat's creation when it has none): drives "most recent first".
+    pub last_at: String,
+    /// UTC "YYYY-MM-DD HH:MM:SS" when the chat was created: numbers chats that share a title.
+    pub created_at: String,
+    /// Start of the newest message's text (at most 300 characters), for the menu's one-line preview; None while the chat is empty.
+    pub preview: Option<String>,
 }
 
 /// The app database for the flow store (phase D.1), with the same settings as every other caller.
@@ -688,9 +718,15 @@ pub(super) fn list_conversations_in(db:&mut Connection) -> io::Result<Vec<Conver
         ensure_default_conversations_in(&tx, &department)?;
         tx.commit().map_err(io::Error::other)?;
     }
-    let mut q = db.prepare("SELECT id, kind, agent_id, title FROM conversations WHERE department_id=?1 AND deleted_at IS NULL ORDER BY rowid DESC").map_err(io::Error::other)?;
-    let rows = q.query_map([department], |r| Ok(Conversation { id:r.get(0)?, kind:r.get(1)?, agent_id:r.get(2)?, title:r.get(3)? })).map_err(io::Error::other)?;
+    let mut q = db.prepare(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE c.department_id=?1 AND c.deleted_at IS NULL ORDER BY 5 DESC, c.rowid DESC")).map_err(io::Error::other)?;
+    let rows = q.query_map([department], conversation_row).map_err(io::Error::other)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
+}
+
+/// Columns every conversation query selects (table aliased `c`), in the order `conversation_row` reads them.
+const CONVERSATION_COLUMNS: &str = "c.id, c.kind, c.agent_id, c.title, COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id=c.id), c.created_at), (SELECT substr(m.body,1,300) FROM messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), c.created_at";
+fn conversation_row(r:&rusqlite::Row) -> rusqlite::Result<Conversation> {
+    Ok(Conversation { id:r.get(0)?, kind:r.get(1)?, agent_id:r.get(2)?, title:r.get(3)?, last_at:r.get(4)?, preview:r.get(5)?, created_at:r.get(6)? })
 }
 
 pub(super) fn create_conversation(kind: &str, agent: Option<&str>, title: &str) -> io::Result<Conversation> {
@@ -699,11 +735,11 @@ pub(super) fn create_conversation(kind: &str, agent: Option<&str>, title: &str) 
         return Err(io::Error::other("Invalid conversation"));
     }
     if let Some(id) = agent { get_agent(id, true)?; }
-    let c = Conversation { id:uuid::Uuid::new_v4().to_string(), kind:kind.to_owned(), agent_id:agent.map(str::to_owned), title:title.trim().to_owned() };
+    let id = uuid::Uuid::new_v4().to_string();
     let db = open()?;
     let department = active_department_in(&db)?;
-    db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES(?1,?5,?2,?3,?4)", rusqlite::params![c.id,c.kind,c.agent_id,c.title,department]).map_err(io::Error::other)?;
-    Ok(c)
+    db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES(?1,?5,?2,?3,?4)", rusqlite::params![id,kind,agent,title.trim(),department]).map_err(io::Error::other)?;
+    db.query_row(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE c.id=?1"), [&id], conversation_row).map_err(io::Error::other)
 }
 
 /// Longest conversation title a user can type when renaming (characters).
@@ -716,7 +752,7 @@ pub(super) fn rename_conversation_in(db: &Connection, id: &str, title: &str) -> 
     if clean.is_empty() || clean.chars().count() > MAX_CONVERSATION_TITLE || title.chars().any(char::is_control) { return Err(io::Error::other("conversation.invalidTitle")); }
     let changed = db.execute("UPDATE conversations SET title=?2 WHERE id=?1 AND deleted_at IS NULL", rusqlite::params![id, clean]).map_err(io::Error::other)?;
     if changed == 0 { return Err(io::Error::other("conversation.notFound")); }
-    db.query_row("SELECT id,kind,agent_id,title FROM conversations WHERE id=?1", [id], |r| Ok(Conversation { id: r.get(0)?, kind: r.get(1)?, agent_id: r.get(2)?, title: r.get(3)? })).map_err(io::Error::other)
+    db.query_row(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE c.id=?1"), [id], conversation_row).map_err(io::Error::other)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1252,6 +1288,8 @@ mod department_tests {
         migrate_flow_stages(&mut db).unwrap();
         migrate_coordinator(&mut db).unwrap();
         migrate_coordinator(&mut db).unwrap();
+        migrate_subtasks(&mut db).unwrap();
+        migrate_subtasks(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         db
@@ -1262,7 +1300,7 @@ mod department_tests {
         db.execute_batch("PRAGMA user_version=0;").unwrap();
         prepare(&mut db).unwrap();
         // Back to a version 10 database with a chain and a saved flow.
-        db.execute_batch("DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task;
+        db.execute_batch("DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task;
             ALTER TABLE agents DROP COLUMN flow_stage; ALTER TABLE flow_steps DROP COLUMN summary; ALTER TABLE flow_steps DROP COLUMN stage; PRAGMA user_version=10;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO conversations(id,department_id,kind,title) VALUES('g1','d1','general','General');
@@ -1282,7 +1320,7 @@ mod department_tests {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         prepare(&mut db).unwrap();
-        db.execute_batch("DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
+        db.execute_batch("DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO agents(id,department_id,name,provider,flow_position,flow_stage) VALUES('a','d1','ana','claude',1,1),('b','d1','beto','codex',NULL,NULL);").unwrap();
         prepare(&mut db).unwrap();
@@ -1752,6 +1790,22 @@ mod default_conversation_tests {
         assert_eq!(list.len(), 2);
         assert!(list.iter().any(|c| c.kind=="general"));
         assert!(list.iter().any(|c| c.kind=="private" && c.agent_id.as_deref()==Some("a")));
+    }
+    #[test]
+    fn listing_returns_the_last_message_and_orders_by_recent_activity() {
+        let mut db = database();
+        db.execute_batch("INSERT INTO conversations(id,department_id,kind,agent_id,title,created_at) VALUES('old','lab','general',NULL,'Old','2020-01-01 00:00:00'),('busy','lab','general',NULL,'Busy','2020-01-02 00:00:00');
+            INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,created_at) VALUES('m1','old','user','a','ana','first','simulated','2020-01-01 10:00:00'),('m2','old','assistant','a','ana','newest reply','simulated','2020-01-03 10:00:00'),('m3','busy','user','a','ana','hello','simulated','2020-01-02 10:00:00');").unwrap();
+        let list = list_conversations_in(&mut db).unwrap();
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        let (old, busy) = (ids.iter().position(|i| *i=="old").unwrap(), ids.iter().position(|i| *i=="busy").unwrap());
+        assert!(old < busy, "the chat with the newest message comes first");
+        let old = list.iter().find(|c| c.id=="old").unwrap();
+        assert_eq!(old.preview.as_deref(), Some("newest reply"));
+        assert_eq!(old.last_at, "2020-01-03 10:00:00");
+        let empty = list.iter().find(|c| c.kind=="private").unwrap();
+        assert_eq!(empty.preview, None, "an empty chat has no preview");
+        assert!(!empty.last_at.is_empty(), "an empty chat falls back to its creation time");
     }
     #[test]
     fn new_departments_and_agents_get_their_default_chats() {
