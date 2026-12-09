@@ -144,6 +144,7 @@ mod engine {
             let lock = fs::OpenOptions::new().write(true).create(true).open(root.join("engine.lock"))?;
             lock.try_lock().map_err(|_| io::Error::other("La aplicación ya está abierta."))?;
             chat_storage::initialize()?;
+            app_mcp_store::harden_existing_file();
             exec_path::warm();
             // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).
             tauri::async_runtime::spawn(inbound_mcp::autostart());

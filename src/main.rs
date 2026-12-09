@@ -724,6 +724,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     chat_storage::initialize()?;
+    app_mcp_store::harden_existing_file();
     // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).
     tokio::spawn(inbound_mcp::autostart());
     exec_path::warm();

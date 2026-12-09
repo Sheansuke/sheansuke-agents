@@ -1901,6 +1901,9 @@ a.button{display:inline-block;text-decoration:none}
 .bug-note { margin: 4px 0 0; overflow-wrap: anywhere; }
 .bug-note p { margin: 0 0 6px; }
 .bug-note textarea { width: 100%; font: .75rem/1.4 ui-monospace, Consolas, monospace; }
+.bug-note { min-width: 0; flex: 1; }
+.bug-note .bug-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.report-toggle-note { max-height: calc(100vh - 170px); overflow: auto; }
 .bug-report { display: grid; gap: 6px; justify-items: start; }
 .bug-hint { margin: 0; font-size: .82rem; color: var(--muted, #6b7785); max-width: 60ch; }
 .settings-nav-footer { margin-top: auto; padding-top: 12px; }
