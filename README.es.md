@@ -6,6 +6,8 @@
 
 <h1>Sheansuke Agents</h1>
 
+<p>Creado por <a href="https://github.com/Sheansuke">Jean Suero (Sheansuke)</a></p>
+
 <p><strong>Tu equipo de agentes de IA, organizado a tu manera.</strong></p>
 
 <p>
