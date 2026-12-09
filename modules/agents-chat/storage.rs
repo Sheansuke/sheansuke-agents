@@ -624,6 +624,11 @@ fn app_value_in(db:&Connection, key:&str) -> io::Result<Option<String>> {
     db.query_row("SELECT value FROM app_state WHERE key=?1",[key],|r|r.get(0))
         .map(Some).or_else(|e| if matches!(e,rusqlite::Error::QueryReturnedNoRows) {Ok(None)} else {Err(e)}).map_err(io::Error::other)
 }
+/// Saves a text app setting in app_state (no schema change: the table already exists).
+pub(super) fn set_app_value(key:&str, value:&str) -> io::Result<()> {
+    open()?.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[key,value]).map_err(io::Error::other)?;
+    Ok(())
+}
 /// A program path for Settings › Providers: empty, or an absolute path to an existing file (at most 1024 bytes).
 fn valid_executable(path:&str) -> bool {
     path.is_empty() || (path.len()<=1024 && !path.contains('\n') && Path::new(path).is_absolute() && Path::new(path).is_file())

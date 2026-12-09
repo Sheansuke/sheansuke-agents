@@ -484,7 +484,7 @@ async fn simulated_step(flow: &Flow, position: i64, attempt: i64, agent: &chat_s
 fn simulated_instructions_note(profile: Option<&AgentProfile>, language: Language) -> String {
     let Some(profile) = profile else { return String::new() };
     let chars = profile.instructions.trim().chars().count();
-    let (full, catalog_only, omitted) = profile.skills_summary(skill_catalog::SKILLS_PROMPT_BUDGET);
+    let (full, catalog_only, omitted) = profile.skills_summary();
     let skills = full + catalog_only;
     match (language, chars > 0) {
         (Language::Es, true) => format!(" [{}: instrucciones aplicadas, {} caracteres; skills: {skills}{}]", profile.name, chars, skills_detail(full, catalog_only, omitted, language)),

@@ -25,9 +25,51 @@ pub(super) const MAX_DEPARTMENT_SKILLS: usize = 30;
 /// Most skill folders read from one place (agent, department or assigned folder), by name order. A folder the
 /// user assigned may hold anything; this keeps one huge `.agents/skills` from flooding the catalog.
 pub(super) const MAX_SOURCE_SKILLS: usize = 50;
-/// Characters of skills (catalog plus contents) sent to the agent on every turn while agents have no file tools.
-/// About 4,000 tokens. Phase C replaces this with on-demand loading (the agent reads SKILL.md when it needs it).
+/// Default characters of skills (catalog plus contents) sent to the agent on every turn while agents have no file
+/// tools. About 4,000 tokens. The user can raise it or turn the limit off in Settings (`SkillsBudget`).
 pub(super) const SKILLS_PROMPT_BUDGET: usize = 16_000;
+/// Smallest and largest limit the user can set (or no limit at all).
+pub(super) const MIN_SKILLS_BUDGET: usize = 1_000;
+pub(super) const MAX_SKILLS_BUDGET: usize = 200_000;
+/// Longest `developer_instructions` setting (UTF-16 units, escaped) passed to Codex on its command line. Whatever the
+/// skills budget is, skills are cut back until the setting fits.
+pub(super) const CODEX_ARG_LIMIT: usize = 30_000; // Windows allows 32,767 UTF-16 units on a command line
+
+/// How many characters of skills travel with each turn: a limit, or none (everything active is sent whole, which
+/// costs tokens on every new chat). Kept in `app_state`; a missing or damaged value is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SkillsBudget { Chars(usize), Unlimited }
+impl Default for SkillsBudget { fn default() -> Self { Self::Chars(SKILLS_PROMPT_BUDGET) } }
+impl SkillsBudget {
+    /// The limit as the planner takes it (`usize::MAX` for no limit).
+    pub(super) fn limit(self) -> usize { match self { Self::Chars(n) => n, Self::Unlimited => usize::MAX } }
+    /// From the UI: a number of characters within range, or None for no limit. Anything else is refused.
+    pub(super) fn from_setting(chars: Option<usize>) -> Option<Self> {
+        match chars { None => Some(Self::Unlimited), Some(n) if (MIN_SKILLS_BUDGET..=MAX_SKILLS_BUDGET).contains(&n) => Some(Self::Chars(n)), Some(_) => None }
+    }
+    /// What is kept in `app_state`: "unlimited" or the number.
+    pub(super) fn stored(self) -> String { match self { Self::Chars(n) => n.to_string(), Self::Unlimited => "unlimited".into() } }
+    /// Reads what `stored` wrote; a missing or damaged value is the default.
+    pub(super) fn from_stored(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("unlimited") => Self::Unlimited,
+            Some(text) => text.parse().ok().and_then(|n| Self::from_setting(Some(n))).unwrap_or_default(),
+            None => Self::default(),
+        }
+    }
+    /// The number the UI shows: None for no limit.
+    pub(super) fn chars(self) -> Option<usize> { match self { Self::Chars(n) => Some(n), Self::Unlimited => None } }
+}
+
+/// Budgets tried, in order, when the text for Codex is too long for its command line: the configured one, then the
+/// default and its halves, then none. Each is smaller than the one before.
+pub(super) fn codex_fallback_budgets(limit: usize) -> Vec<usize> {
+    let mut out = vec![limit];
+    for step in [SKILLS_PROMPT_BUDGET, SKILLS_PROMPT_BUDGET / 2, SKILLS_PROMPT_BUDGET / 4, 0] {
+        if step < *out.last().unwrap() { out.push(step); }
+    }
+    out
+}
 
 /// Where a skill comes from. The order of the variants is the priority (most specific first).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -224,18 +266,18 @@ fn content_block(entry: &CatalogEntry) -> String {
 /// then whole contents in the same order while they fit. A content is never cut in half: a skill that does not fit
 /// goes as catalog only, and later, smaller skills may still fit. Returns the characters used.
 pub(super) fn plan_delivery(entries: &mut [CatalogEntry], budget: usize) -> usize {
-    let mut used = 0;
+    let mut used: usize = 0;
     let active: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| e.status == SkillStatus::Active).map(|(i, _)| i).collect();
     for &i in &active {
         // Measured with the longer note, so switching a skill to catalog-only later never overflows the budget.
         let cost = catalog_line(&entries[i], Delivery::CatalogOnly).chars().count();
-        if used + cost <= budget { used += cost; entries[i].delivery = Some(Delivery::CatalogOnly); } else { entries[i].delivery = Some(Delivery::Omitted); }
+        if used.saturating_add(cost) <= budget { used += cost; entries[i].delivery = Some(Delivery::CatalogOnly); } else { entries[i].delivery = Some(Delivery::Omitted); }
     }
     for &i in &active {
         if entries[i].delivery != Some(Delivery::CatalogOnly) { continue; }
         let saved_note = catalog_line(&entries[i], Delivery::CatalogOnly).chars().count() - catalog_line(&entries[i], Delivery::Full).chars().count();
         let cost = content_block(&entries[i]).chars().count();
-        if used + cost <= budget + saved_note { used = used + cost - saved_note; entries[i].delivery = Some(Delivery::Full); }
+        if used.saturating_add(cost) <= budget.saturating_add(saved_note) { used = used + cost - saved_note; entries[i].delivery = Some(Delivery::Full); }
     }
     used
 }
@@ -523,6 +565,60 @@ mod tests {
         let mut none = resolve(&[source(SkillOrigin::Agent, vec![doc("x", "d", "b")])], &HashSet::new());
         plan_delivery(&mut none, 0);
         assert!(skills_prompt(&none).is_none(), "nothing fits: no section at all");
+    }
+
+    fn plan_of(budget: usize) -> (usize, Vec<Option<Delivery>>) {
+        // Three active skills of ~2,000 characters of content each.
+        let skills = (0..3).map(|i| doc(&format!("s{i}"), "does things", &"x".repeat(2_000))).collect();
+        let mut catalog = resolve(&[source(SkillOrigin::Agent, skills)], &HashSet::new());
+        let used = plan_delivery(&mut catalog, budget);
+        (used, catalog.iter().map(|e| e.delivery).collect())
+    }
+
+    #[test]
+    fn the_plan_follows_the_budget_from_catalog_only_to_everything() {
+        let (used, plan) = plan_of(300);
+        assert!(used <= 300);
+        assert!(plan.iter().all(|d| *d == Some(Delivery::CatalogOnly)), "{plan:?}: names fit, contents do not");
+        let (used, plan) = plan_of(4_500);
+        assert!(used <= 4_500);
+        assert_eq!(plan.iter().filter(|d| **d == Some(Delivery::Full)).count(), 2, "{plan:?}: the first two contents fit, in priority order");
+        assert_eq!(plan[2], Some(Delivery::CatalogOnly));
+        let (used, plan) = plan_of(50);
+        assert!(used <= 50);
+        assert!(plan.iter().any(|d| *d == Some(Delivery::Omitted)), "{plan:?}: not even every name fits");
+        // Raising the budget never sends less.
+        let sent = |b| plan_of(b).1.iter().filter(|d| **d == Some(Delivery::Full)).count();
+        assert!(sent(4_500) <= sent(10_000) && sent(10_000) <= sent(usize::MAX));
+    }
+
+    #[test]
+    fn no_limit_sends_every_active_skill_whole_and_counts_what_it_used() {
+        let (used, plan) = plan_of(SkillsBudget::Unlimited.limit());
+        assert!(plan.iter().all(|d| *d == Some(Delivery::Full)));
+        assert!(used > 6_000, "the contents are counted: {used}");
+        let (same, _) = plan_of(used);
+        assert_eq!(same, used, "a limit equal to what no limit used gives the same plan");
+    }
+
+    #[test]
+    fn the_budget_setting_is_validated_and_survives_a_round_trip() {
+        assert_eq!(SkillsBudget::default(), SkillsBudget::Chars(16_000));
+        assert_eq!(SkillsBudget::from_setting(None), Some(SkillsBudget::Unlimited));
+        assert_eq!(SkillsBudget::from_setting(Some(24_000)), Some(SkillsBudget::Chars(24_000)));
+        for bad in [0, 999, 200_001, usize::MAX] { assert_eq!(SkillsBudget::from_setting(Some(bad)), None, "{bad}"); }
+        for budget in [SkillsBudget::Chars(1_000), SkillsBudget::Chars(200_000), SkillsBudget::Unlimited] { assert_eq!(SkillsBudget::from_stored(Some(&budget.stored())), budget); }
+        for damaged in [None, Some(""), Some("lots"), Some("-5"), Some("5"), Some("999999999")] { assert_eq!(SkillsBudget::from_stored(damaged), SkillsBudget::default(), "{damaged:?}"); }
+        assert_eq!((SkillsBudget::Unlimited.chars(), SkillsBudget::Chars(9_000).chars()), (None, Some(9_000)));
+    }
+
+    #[test]
+    fn codex_falls_back_through_smaller_budgets_whatever_the_setting() {
+        assert_eq!(codex_fallback_budgets(16_000), vec![16_000, 8_000, 4_000, 0], "the default keeps the old tiers");
+        assert_eq!(codex_fallback_budgets(60_000), vec![60_000, 16_000, 8_000, 4_000, 0]);
+        assert_eq!(codex_fallback_budgets(usize::MAX), vec![usize::MAX, 16_000, 8_000, 4_000, 0]);
+        assert_eq!(codex_fallback_budgets(5_000), vec![5_000, 4_000, 0]);
+        assert_eq!(codex_fallback_budgets(1_000), vec![1_000, 0]);
     }
 
     #[test]

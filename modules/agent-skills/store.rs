@@ -263,7 +263,10 @@ fn sources_for(root: &Path, agent: &str, context: &SkillContext) -> io::Result<V
 pub(super) struct AgentSkills {
     pub skills: Vec<CatalogEntry>,
     pub problems: Vec<SkillProblem>,
-    pub budget: usize,
+    /// Characters of skills sent per turn: null = no limit; 0 for a department (it depends on each agent).
+    pub budget: Option<usize>,
+    /// Characters the delivery plan uses (catalog lines plus whole contents). Each active skill's `delivery` says
+    /// whether it goes whole, as name and description only, or not at all.
     pub used: usize,
     pub max_body: usize,
     pub max_description: usize,
@@ -272,16 +275,45 @@ pub(super) struct AgentSkills {
     /// Most skills read from one place.
     pub max_source_skills: usize,
 }
-fn view(skills: Vec<CatalogEntry>, problems: Vec<SkillProblem>, budget: usize, used: usize, max_skills: usize) -> AgentSkills {
+fn view(skills: Vec<CatalogEntry>, problems: Vec<SkillProblem>, budget: Option<usize>, used: usize, max_skills: usize) -> AgentSkills {
     AgentSkills { skills, problems, budget, used, max_body: catalog::MAX_SKILL_BODY, max_description: catalog::MAX_SKILL_DESCRIPTION, max_skills, max_source_skills: catalog::MAX_SOURCE_SKILLS }
 }
 
-pub(super) fn agent_skills_with(root: &Path, agent: &str, context: &SkillContext) -> io::Result<AgentSkills> {
+/// The agent's catalog planned with `budget`: the same plan a turn uses, so the UI never recomputes it.
+pub(super) fn agent_skills_planned(root: &Path, agent: &str, context: &SkillContext, budget: catalog::SkillsBudget) -> io::Result<AgentSkills> {
     let sources = sources_for(root, agent, context)?;
     let state = read_state(root, agent)?;
     let mut skills = catalog::resolve(&sources, &disabled_set(&state));
-    let used = catalog::plan_delivery(&mut skills, catalog::SKILLS_PROMPT_BUDGET);
-    Ok(view(skills, sources.into_iter().flat_map(|s| s.problems).collect(), catalog::SKILLS_PROMPT_BUDGET, used, catalog::MAX_AGENT_SKILLS))
+    let used = catalog::plan_delivery(&mut skills, budget.limit());
+    Ok(view(skills, sources.into_iter().flat_map(|s| s.problems).collect(), budget.chars(), used, catalog::MAX_AGENT_SKILLS))
+}
+/// With the default budget (tests never read the real settings).
+#[cfg(test)]
+pub(super) fn agent_skills_with(root: &Path, agent: &str, context: &SkillContext) -> io::Result<AgentSkills> { agent_skills_planned(root, agent, context, catalog::SkillsBudget::default()) }
+
+/// app_state key of the skills budget.
+const BUDGET_KEY: &str = "skills_budget";
+/// The skills budget the user chose (the default when none is saved or the value is damaged).
+pub(super) fn skills_budget() -> catalog::SkillsBudget {
+    match super::chat_storage::app_value(BUDGET_KEY) {
+        Ok(value) => catalog::SkillsBudget::from_stored(value.as_deref()),
+        Err(e) => { eprintln!("[sheansuke] No se pudo leer el límite de skills: {e}"); catalog::SkillsBudget::default() }
+    }
+}
+/// Settings › Agents: the budget and its bounds, so the UI states them instead of repeating numbers.
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SkillsBudgetSetting { pub budget: Option<usize>, pub default: usize, pub min: usize, pub max: usize, pub codex_limit: usize }
+fn budget_setting(budget: catalog::SkillsBudget) -> SkillsBudgetSetting {
+    SkillsBudgetSetting { budget: budget.chars(), default: catalog::SKILLS_PROMPT_BUDGET, min: catalog::MIN_SKILLS_BUDGET, max: catalog::MAX_SKILLS_BUDGET, codex_limit: catalog::CODEX_ARG_LIMIT }
+}
+pub(super) fn skills_budget_setting() -> SkillsBudgetSetting { budget_setting(skills_budget()) }
+/// Saves the budget: a number of characters within range, or None for no limit. Out of range is refused
+/// (`skill.budgetInvalid`), never clamped.
+pub(super) fn set_skills_budget(chars: Option<usize>) -> io::Result<SkillsBudgetSetting> {
+    let budget = catalog::SkillsBudget::from_setting(chars).ok_or_else(|| err("budgetInvalid"))?;
+    super::chat_storage::set_app_value(BUDGET_KEY, &budget.stored())?;
+    Ok(budget_setting(budget))
 }
 /// An agent with only its own skills (tests and the lobby).
 #[cfg(test)]
@@ -293,7 +325,7 @@ pub(super) fn department_skills_with(root: &Path, department: &str, folders: &[A
     let mut sources = vec![read_source(&department_skills_dir(root, department)?, SkillOrigin::Department)?];
     sources.extend(folders.iter().map(folder_source));
     let skills = catalog::resolve(&sources, &HashSet::new());
-    Ok(view(skills, sources.into_iter().flat_map(|s| s.problems).collect(), 0, 0, catalog::MAX_DEPARTMENT_SKILLS))
+    Ok(view(skills, sources.into_iter().flat_map(|s| s.problems).collect(), Some(0), 0, catalog::MAX_DEPARTMENT_SKILLS))
 }
 
 /// The resolved catalog used when a turn starts (the caller decides the budget and renders it).
@@ -493,7 +525,7 @@ pub(super) fn existing_owner(owner: Owner) -> io::Result<PathBuf> {
 /// The fresh view of an owner after a change.
 pub(super) fn owner_skills_in(root: &Path, owner: Owner) -> io::Result<AgentSkills> {
     match owner {
-        Owner::Agent(agent) => agent_skills_with(root, agent, &agent_context(agent)?),
+        Owner::Agent(agent) => agent_skills_planned(root, agent, &agent_context(agent)?, skills_budget()),
         Owner::Department(department) => department_skills_with(root, department, &department_context(department)?.0),
     }
 }
@@ -894,7 +926,7 @@ mod tests {
         assert_eq!(update_in(root, lab, "review", &input("code-review", "Reviews.", "New")).unwrap(), "code-review");
         assert!(root.join("departments/lab/.agents/skills/code-review/notes.md").exists(), "resources survive a rename");
         let view = department_skills_with(root, "lab", &[]).unwrap();
-        assert_eq!((view.skills.len(), view.skills[0].origin_key.as_str(), view.skills[0].body.as_deref(), view.budget), (1, "department", Some("New"), 0));
+        assert_eq!((view.skills.len(), view.skills[0].origin_key.as_str(), view.skills[0].body.as_deref(), view.budget), (1, "department", Some("New"), Some(0)));
         let trashed = delete_in(root, lab, "code-review").unwrap();
         assert!(trashed.starts_with(root.join("trash/department-skills/lab")) && trashed.join("notes.md").exists(), "deleted to the app trash with its files");
         assert!(department_skills_with(root, "lab", &[]).unwrap().skills.is_empty());
@@ -941,5 +973,37 @@ mod tests {
         assert!(!root.join("agents/nobody").exists(), "agents without switches get no file");
         retarget_switches(root, &agents, "department", "house-style", None);
         assert_eq!(read_state(root, "ana").unwrap().disabled, vec![Switch { origin: "agent".into(), name: "style".into() }]);
+    }
+
+    #[test]
+    fn the_view_reports_the_plan_for_the_chosen_budget() {
+        let r = root();
+        let root = r.0.as_path();
+        for name in ["a", "b", "c"] { create_skill_in(root, "ana", &input(name, "Does things.", &"x".repeat(3_000))).unwrap(); }
+        let ctx = SkillContext::default();
+        let view = |budget| agent_skills_planned(root, "ana", &ctx, budget).unwrap();
+        let count = |v: &AgentSkills, d| v.skills.iter().filter(|s| s.delivery == Some(d)).count();
+
+        let default = view(catalog::SkillsBudget::default());
+        assert_eq!((default.budget, count(&default, Delivery::Full)), (Some(16_000), 3));
+        assert!(default.used > 9_000 && default.used <= 16_000, "{}", default.used);
+
+        let small = view(catalog::SkillsBudget::Chars(4_000));
+        assert_eq!((small.budget, count(&small, Delivery::Full), count(&small, Delivery::CatalogOnly)), (Some(4_000), 1, 2));
+        assert!(small.used <= 4_000);
+
+        let tiny = view(catalog::SkillsBudget::Chars(1_000));
+        assert_eq!((count(&tiny, Delivery::Full), count(&tiny, Delivery::CatalogOnly)), (0, 3), "a skill of 3,000 characters cannot fit in 1,000, but its name does");
+        let unlimited = view(catalog::SkillsBudget::Unlimited);
+        assert_eq!((unlimited.budget, count(&unlimited, Delivery::Full)), (None, 3), "null means no limit");
+        assert_eq!(unlimited.used, default.used, "what is sent does not change when everything already fits");
+        assert!(serde_json::to_string(&unlimited).unwrap().contains("\"budget\":null"));
+    }
+
+    #[test]
+    fn the_budget_setting_refuses_values_out_of_range_before_touching_anything() {
+        // Out-of-range values fail validation first, so this never reaches the app database.
+        for bad in [0, 999, 200_001] { assert_eq!(code(set_skills_budget(Some(bad))), "skill.budgetInvalid", "{bad}"); }
+        assert_eq!(budget_setting(catalog::SkillsBudget::Unlimited), SkillsBudgetSetting { budget: None, default: 16_000, min: 1_000, max: 200_000, codex_limit: 30_000 });
     }
 }

@@ -1,6 +1,6 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import type {AgentId} from "../../../web/types";
-import type {AgentSkills,ImportChoice,ImportPreview,ImportResult,SkillInput} from "./rules";
+import type {AgentSkills,ImportChoice,ImportPreview,ImportResult,SkillInput,SkillsBudgetSetting} from "./rules";
 
 /** Who keeps the skills the app edits: an agent (its own) or a department (.agents\skills of its folder, shared by
  * its agents). Skills of assigned folders are read only, so they have no owner here. */
@@ -65,4 +65,16 @@ export async function commitImport(owner:SkillOwner,token:string,choices:ImportC
 export async function cancelImport(owner:SkillOwner,token:string):Promise<void>{
   if(isTauri()){await invoke("cancel_skill_import",{token});return}
   await fetch(base(owner)+"/skill-imports/"+encodeURIComponent(token),{method:"DELETE",headers});
+}
+
+/** The global limit of skills text sent with each turn (Settings › Agents). Errors carry a "skill.*" code. */
+export async function getSkillsBudget():Promise<SkillsBudgetSetting>{
+  if(isTauri())return invoke("skills_budget");
+  const r=await fetch("/api/skills-budget");if(!r.ok)throw Error((await r.text()).trim()||"skill.disk");return r.json();
+}
+/** budget null = no limit. The engine validates the range again. */
+export async function setSkillsBudget(budget:number|null):Promise<SkillsBudgetSetting>{
+  if(isTauri())return invoke("set_skills_budget",{budget});
+  const r=await fetch("/api/skills-budget",{method:"PUT",headers,body:JSON.stringify({budget})});
+  if(!r.ok)throw Error((await r.text()).trim()||"skill.disk");return r.json();
 }
