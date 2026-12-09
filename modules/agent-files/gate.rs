@@ -903,7 +903,7 @@ mod tests {
     #[tokio::test]
     async fn approvals_are_listed_answered_and_refused_when_the_turn_ends() {
         let (gate, session) = session_for_tests().await;
-        let target = Target { given: "x".into(), path: std::env::temp_dir().join("x"), place: access::Place::Outside, exists: false, is_dir: false, via_link: false, sensitive: false, protected: false, is_root: false };
+        let target = Target { given: "x".into(), path: std::env::temp_dir().join("x"), place: access::Place::Outside, exists: false, is_dir: false, via_link: false, sensitive: false, git_data: false, protected: false, is_root: false };
         let p = Preview { kind: "text", before: None, after: Some("hola".into()), truncated: false, exists: false, is_dir: false, size: None };
         let waiting = { let (g, s, t, p) = (gate.clone(), session.clone(), target.clone(), p.clone()); tokio::spawn(async move { ask(&g, &s, Op::Write, &t, None, &[Reason::Outside], p).await }) };
         let mut listed = Vec::new();
