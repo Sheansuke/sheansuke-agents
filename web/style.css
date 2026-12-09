@@ -1886,10 +1886,10 @@ a.button{display:inline-block;text-decoration:none}
 .notify-diagnostic details { max-width: 60ch; }
 
 /* Report a bug: round button under the explorer's, note beside it, and the Settings entries */
-.report-toggle { top: 144px; }
-@media (max-width: 680px) { .report-toggle { top: 122px; } }
-.report-toggle-note { position: absolute; z-index: 21; top: 144px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
-@media (max-width: 680px) { .report-toggle-note { top: 122px; left: 64px; } }
+.report-toggle { top: 196px; }
+@media (max-width: 680px) { .report-toggle { top: 174px; } }
+.report-toggle-note { position: absolute; z-index: 21; top: 196px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
+@media (max-width: 680px) { .report-toggle-note { top: 174px; left: 64px; } }
 .bug-note { margin: 4px 0 0; overflow-wrap: anywhere; }
 .bug-note p { margin: 0 0 6px; }
 .bug-note textarea { width: 100%; font: .75rem/1.4 ui-monospace, Consolas, monospace; }
@@ -1916,9 +1916,6 @@ a.button{display:inline-block;text-decoration:none}
 .undo-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap}
 .undo-button{justify-self:start}
 
-/* Quick light/dark toggle: fifth button of the left stack (settings, explorer, report a bug, tasks, theme). */
-.theme-toggle { top: 248px; }
-@media (max-width: 680px) { .theme-toggle { top: 226px; } }
 
 /* Native controls in dark mode: the OS picker list takes its colours from <option>, so give it explicit, readable ones. */
 :root[data-theme="dark"] :is(select, optgroup) { color: var(--text); }
@@ -1936,8 +1933,8 @@ a.button{display:inline-block;text-decoration:none}
 :root .coordinator-slot-form option:disabled, :root[data-theme="dark"] .coordinator-slot-form option:disabled { color: #6b5d63; }
 
 /* Tasks: read-only history of the department's plans and flows (modules/tasks) */
-.tasks-toggle { top: 196px; }
-@media (max-width: 680px) { .tasks-toggle { top: 174px; } }
+.tasks-toggle { top: 144px; }
+@media (max-width: 680px) { .tasks-toggle { top: 122px; } }
 .tasks-toggle-dot { position: absolute; top: 7px; right: 7px; width: 10px; height: 10px; border-radius: 50%; background: #d9480f; box-shadow: 0 0 0 2px var(--surface); }
 .tk-drawer { --tk-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(460px, 100vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--tk-line); animation: fx-in .18s ease-out; }
 aside.tk-drawer { left: 0; margin: 0; padding: 0; border-radius: 0; border-left: 0; }

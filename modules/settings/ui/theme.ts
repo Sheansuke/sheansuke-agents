@@ -12,7 +12,3 @@ export function parseThemePref(value: string | null | undefined): ThemePref {
 export function resolveTheme(pref: ThemePref, systemDark: boolean): Theme {
   return pref === "system" ? (systemDark ? "dark" : "light") : pref;
 }
-/** The quick toggle always sets an explicit choice: the opposite of what is on screen now. */
-export function toggledPref(current: Theme): Theme {
-  return current === "dark" ? "light" : "dark";
-}

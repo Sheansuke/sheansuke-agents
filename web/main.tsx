@@ -9,7 +9,7 @@ import {messages as translations,departmentDisplayName} from "./i18n";
 import {AddAgentSlot,Department,DepartmentQuickSettings,DepartmentSwitcher,DepartmentTeam,useDepartmentMenu,useProviderUsage} from "../modules/virtual-department";
 import {insertReference} from "../modules/agents-chat/ui/composer";
 import {AgentsChat,useAgentChat,cleanAgentName,validAgentName,sameAgentName} from "../modules/agents-chat";
-import {AgentInstructionsEditor,DeleteAgentDialog,DepartmentFolders,Settings,ThemeToggle,useSettings,type SettingsSection} from "../modules/settings";
+import {AgentInstructionsEditor,DeleteAgentDialog,DepartmentFolders,Settings,useSettings,type SettingsSection} from "../modules/settings";
 import {AgentSkillsEditor,DepartmentSkillsEditor} from "../modules/agent-skills";
 import {ApprovalBubble,ApprovalNotices,FileActivity,useFileApprovals} from "../modules/agent-files";
 import {McpSceneSummary} from "../modules/app-mcps";
@@ -22,7 +22,7 @@ import {ChatDelivery,StatusDock,FlowHint,FlowOrder,FlowOrderFor,FlowSceneBanner,
 import {usePanelFocus,PanelFocusButton,HiddenPanelTab} from "./panelFocus";
 import "./style.css";
 function App(){
-  const {language,setLanguage,theme,themePref,setThemePref,toggleTheme,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice}=useSettings();
+  const {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice}=useSettings();
   const t=translations[language];
   const [problem,setProblem]=useState("");
   const settingsDialog=useRef<HTMLDialogElement>(null);
@@ -178,7 +178,6 @@ function App(){
   function bringToChat(ref:string){if(focus==="department")setFocus("split");const next=insertReference(chat.draft,chat.draft.length,ref);chat.setDraft(next.draft);chat.placeCaret(next.caret)}
   return <>
     <button ref={settingsToggle} className="sidebar-toggle" type="button" aria-label={t.settings} aria-haspopup="dialog" onClick={()=>openSettings()}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M10.59 4.74 10.89 2.26h2.22l.3 2.48 2.73 1.13 1.96-1.54 1.57 1.57-1.54 1.96 1.13 2.73 2.48.3v2.22l-2.48.3-1.13 2.73 1.54 1.96-1.57 1.57-1.96-1.54-2.73 1.13-.3 2.48h-2.22l-.3-2.48-2.73-1.13-1.96 1.54-1.57-1.57 1.54-1.96-1.13-2.73-2.48-.3v-2.22l2.48-.3 1.13-2.73-1.54-1.96 1.57-1.57 1.96 1.54z"/></svg></button>
-    <ThemeToggle language={language} theme={theme} onClick={toggleTheme}/>
     <ReportBugToggle language={language}/>
     <ExplorerToggle language={language} open={explorerOpen} disabled={!activeDepartment} buttonRef={explorerToggle} onClick={()=>{setTasksOpen(false);setExplorerOpen(o=>!o)}}/>
     <TasksToggle language={language} open={tasksOpen} attention={!!activeDepartment&&needsAttention(departmentsStatus.signal(activeDepartment))} disabled={!activeDepartment} buttonRef={tasksToggle} onClick={()=>{setExplorerOpen(false);setTasksOpen(o=>!o)}}/>

@@ -15,7 +15,7 @@ import type {ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
 import {McpServers} from "../../app-mcps";
 import {NotificationSettings} from "../../notifications";
-import {THEME_KEY,parseThemePref,resolveTheme,toggledPref,themePrefs,type Theme,type ThemePref} from "./theme";
+import {THEME_KEY,parseThemePref,resolveTheme,themePrefs,type Theme,type ThemePref} from "./theme";
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const providerIcons: Record<Provider,string> = {codex:openaiIcon,claude:claudeIcon,antigravity:antigravityIcon};
 export type FontChoice = "system"|"segoe"|"sans"|"serif"|"mono";
@@ -34,14 +34,13 @@ export function useSettings(){
   const theme=resolveTheme(themePref,systemDark);
   useEffect(()=>{document.documentElement.dataset.theme=theme},[theme]);
   useEffect(()=>{localStorage.setItem(THEME_KEY,themePref)},[themePref]);
-  const toggleTheme=()=>setThemePref(toggledPref(theme));
   const [showNerdMetrics,setShowNerdMetrics]=useState(()=>localStorage.getItem("department-nerd-metrics")!=="false");
   useEffect(()=>{localStorage.setItem("department-nerd-metrics",String(showNerdMetrics))},[showNerdMetrics]);
   const [uiScale,setUiScale]=useState(readScale);
   useEffect(()=>{document.documentElement.style.fontSize=`${(BASE_FONT_PX*uiScale/100).toFixed(2)}px`;localStorage.setItem("department-ui-scale",String(uiScale))},[uiScale]);
   const [fontChoice,setFontChoice]=useState<FontChoice>(readFont);
   useEffect(()=>{document.documentElement.style.fontFamily=fontStacks[fontChoice];localStorage.setItem("department-font",fontChoice)},[fontChoice]);
-  return {language,setLanguage,theme,themePref,setThemePref,toggleTheme,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice};
+  return {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice};
 }
 export type SettingsSection="general"|"agents"|"providers"|"mcps";
 export function Settings({t,language,onChange,themePref,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,...agentProps}:{t:UIStrings;language:Language;onChange:(language:Language)=>void;themePref:ThemePref;onThemeChange:(theme:ThemePref)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>}&AgentsManagerProps) {
