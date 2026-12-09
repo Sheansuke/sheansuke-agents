@@ -65,7 +65,10 @@ type Folder={status:"loading"|"ready"|"error";entries:ExplorerNode[];truncated:b
 const formatSize=(n:number|null)=>n===null?"":n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(n<10240?1:0)} KB`:`${(n/1048576).toFixed(1)} MB`;
 
 /** Sidebar with the tree of the current department's folders. Mount with key={departmentId}; it keeps its state while closed. */
-export function FileExplorer({departmentId,departmentName,language,open,onClose,returnFocus,onBringToChat}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onBringToChat:(ref:string)=>void}){
+export type ExplorerTab={label:string;render:(props:{active:boolean;onWide:(wide:boolean)=>void})=>React.ReactNode};
+export function FileExplorer({departmentId,departmentName,language,open,onClose,returnFocus,onBringToChat,changesTab}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onBringToChat:(ref:string)=>void;
+  /** An optional second tab (the Git changes of modules/git): this module does not know what it shows. */
+  changesTab?:ExplorerTab}){
   const c=copy[language];
   const [folders,setFolders]=useState<Record<string,Folder>>({});
   const [expanded,setExpanded]=useState<Set<string>>(()=>new Set());
@@ -80,6 +83,9 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
   const [deleting,setDeleting]=useState(false);
   const [confirmError,setConfirmError]=useState("");
   const [flash,setFlash]=useState<{text:string;undo?:{entryId:string}}|null>(null);
+  const [tab,setTab]=useState<"files"|"changes">("files");
+  const [wide,setWide]=useState(false);
+  const tabRef=useRef(tab);tabRef.current=tab;
   const alive=useRef(true);
   const busy=useRef(false);
   const expandedRef=useRef(expanded);expandedRef.current=expanded;
@@ -109,7 +115,7 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
     if(!open)return;
     void refresh();
     void explorerEditors().then(list=>{if(alive.current)setEditors(list)}).catch(()=>{});
-    const timer=window.setInterval(()=>{if(backgroundPollAllowed()&&document.visibilityState==="visible")void refresh()},POLL_MS);
+    const timer=window.setInterval(()=>{if(tabRef.current==="files"&&backgroundPollAllowed()&&document.visibilityState==="visible")void refresh()},POLL_MS);
     return()=>window.clearInterval(timer);
   },[open,refresh]);
 
@@ -239,12 +245,17 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
     return <><pre className="fx-code" tabIndex={0} aria-label={p.name}>{p.text||" "}</pre>{p.truncated&&<p className="fx-note">{c.cut}</p>}</>;
   },[preview,c]);
 
-  return <aside id="file-explorer" className={"fx-drawer"+(open?" is-open":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
+  return <aside id="file-explorer" className={"fx-drawer"+(open?" is-open":"")+(tab==="changes"&&wide?" is-wide":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
     <header className="fx-header">
       <div className="fx-heading"><h2>{c.title}</h2><small title={departmentName}>{departmentName}</small></div>
       <button type="button" className="fx-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>void refresh()}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
       <button type="button" className="fx-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
+    {changesTab&&<div className="fx-tabs" role="tablist" aria-label={c.title} onKeyDown={event=>{if(event.key==="ArrowRight"||event.key==="ArrowLeft"||event.key==="Home"||event.key==="End"){const next=tab==="files"?"changes":"files";setTab(next);event.preventDefault();window.setTimeout(()=>document.getElementById("fx-tab-"+next)?.focus(),0)}}}>
+      <button type="button" role="tab" id="fx-tab-files" aria-selected={tab==="files"} aria-controls="fx-files-panel" tabIndex={tab==="files"?0:-1} className={"fx-tab"+(tab==="files"?" is-on":"")} onClick={()=>setTab("files")}>{c.title}</button>
+      <button type="button" role="tab" id="fx-tab-changes" aria-selected={tab==="changes"} aria-controls="gx-panel" tabIndex={tab==="changes"?0:-1} className={"fx-tab"+(tab==="changes"?" is-on":"")} onClick={()=>setTab("changes")}>{changesTab.label}</button>
+    </div>}
+    <div id="fx-files-panel" className="fx-files" role={changesTab?"tabpanel":undefined} aria-labelledby={changesTab?"fx-tab-files":undefined} hidden={tab!=="files"}>
     <p className="fx-hint">{c.hint}</p>
     <div className="fx-actions" role="group" aria-label={c.opening(target)}>
       <span className="fx-actions-label" title={target}>{c.opening(target)}</span>
@@ -261,6 +272,8 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
         <button type="button" className="fx-icon-button" aria-label={c.closePreview} title={c.closePreview} onClick={()=>setPreview(null)}><Icon d="M6 6l12 12M18 6L6 18"/></button></div>
       <div className="fx-preview-body">{previewBody}</div>
     </section>}
+    </div>
+    {changesTab&&<div className="fx-changes" hidden={tab!=="changes"}>{changesTab.render({active:open&&tab==="changes",onWide:setWide})}</div>}
     {menu&&<RowMenu c={c} node={menu.node} x={menu.x} y={menu.y} onClose={closeMenu}
       onReveal={()=>{closeMenu();void revealNode(menu.node)}} onBring={()=>{closeMenu(false);bring(menu.node)}} onDelete={()=>{closeMenu(false);setConfirmError("");setConfirm(menu.node)}}/>}
     {confirm&&<ConfirmDelete c={c} node={confirm} busy={deleting} error={confirmError} onConfirm={()=>void confirmDeletion()}

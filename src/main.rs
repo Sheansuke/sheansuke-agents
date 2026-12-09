@@ -50,6 +50,7 @@ use uuid::Uuid;
 #[path = "../modules/agents-chat/doc_text.rs"] mod doc_text;
 #[path = "../modules/agents-chat/references.rs"] mod chat_refs;
 #[path = "../modules/file-explorer/backend.rs"] mod file_explorer;
+#[path = "../modules/git/backend.rs"] mod git_review;
 #[path = "../modules/agents-chat/deletion.rs"] mod agent_deletion;
 #[path = "../modules/agents-chat/chat_trash.rs"] mod chat_trash;
 #[path = "../modules/agents-chat/attachments.rs"] mod chat_attachments;
@@ -614,6 +615,25 @@ async fn explorer_delete_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Jso
     result.map(|entry| Json(json!({"deleted":true,"entryId":entry}))).map_err(|code| failure(match code.as_str() { "files.notFound"|"explorer.notFound"|"explorer.departmentNotFound" => StatusCode::NOT_FOUND, "files.outside"|"files.link"|"files.protected"|"files.rootLocked"|"explorer.outside" => StatusCode::FORBIDDEN, _ => StatusCode::INTERNAL_SERVER_ERROR }, code))
 }
 async fn explorer_editors_api() -> Api<Json<Vec<file_explorer::EditorInfo>>> { tokio::task::spawn_blocking(file_explorer::editors).await.map(Json).map_err(|_| disk()) }
+/// Git changes tab (phase 1, read only). A refusal is a JSON `Problem` whose `code` is `git.<code>` for the UI.
+fn git_failure(problem:git_review::Problem) -> Failure {
+    let status = match problem.code { "repoNotFound"|"departmentNotFound" => StatusCode::NOT_FOUND, "notChanged" => StatusCode::CONFLICT, "unsafeDirectory"|"outside"|"localConfig" => StatusCode::FORBIDDEN, "timeout" => StatusCode::GATEWAY_TIMEOUT, "notInstalled"|"tooOld" => StatusCode::SERVICE_UNAVAILABLE, _ => StatusCode::BAD_REQUEST };
+    failure(status, serde_json::to_string(&problem).unwrap_or_default())
+}
+fn git_roots(id:&str) -> Result<Vec<chat_refs::Root>,git_review::Problem> { chat_refs::department_roots(id).map_err(|_| git_review::Problem::department_missing()) }
+#[derive(Deserialize)]
+struct GitQuery { #[serde(default)] repo:String, #[serde(default)] side:String, #[serde(default)] path:String }
+async fn git_overview_api(UrlPath(id):UrlPath<String>) -> Api<Json<git_review::Overview>> {
+    tokio::task::spawn_blocking(move || git_roots(&id).map(|roots| git_review::overview(&roots))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
+}
+async fn git_status_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<GitQuery>) -> Api<Json<git_review::Detail>> {
+    if query.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
+    tokio::task::spawn_blocking(move || git_roots(&id).and_then(|roots| git_review::detail(&roots,&query.repo))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
+}
+async fn git_diff_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<GitQuery>) -> Api<Json<git_review::Diff>> {
+    if query.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
+    tokio::task::spawn_blocking(move || git_roots(&id).and_then(|roots| git_review::diff(&roots,&query.repo,&query.side,&query.path))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
+}
 /// Approvals the agents of a department are waiting for (file tools, phase C.1).
 async fn file_approvals_api(UrlPath(id): UrlPath<String>) -> Json<Vec<file_gate::ApprovalView>> { Json(file_gate::pending(&id)) }
 #[derive(Deserialize)]
@@ -790,6 +810,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/explorer/open", post(explorer_open_api))
         .route("/api/departments/{id}/explorer/delete", post(explorer_delete_api))
         .route("/api/explorer/editors", get(explorer_editors_api))
+        .route("/api/departments/{id}/git", get(git_overview_api))
+        .route("/api/departments/{id}/git/status", get(git_status_api))
+        .route("/api/departments/{id}/git/diff", get(git_diff_api))
         .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
         .route("/api/departments/{id}/flow", get(flow_state_api))
         .route("/api/flow/{action}", post(flow_action_api))
@@ -872,7 +895,7 @@ mod tests {
     fn the_api_needs_the_runs_token_and_only_the_documented_exceptions_do_not() {
         let token = "a".repeat(64);
         let good = headers_with(Some(&token));
-        for path in ["/api/chat", "/api/chat/history", "/api/terminals", "/api/terminals/token", "/api/departments/x/explorer", "/api/mcp/save"] {
+        for path in ["/api/chat", "/api/chat/history", "/api/terminals", "/api/terminals/token", "/api/departments/x/explorer", "/api/departments/x/git", "/api/departments/x/git/status", "/api/departments/x/git/diff", "/api/mcp/save"] {
             assert!(api_allowed(path, None, &good, &token), "{path} with the token");
             assert!(!api_allowed(path, None, &headers_with(None), &token), "{path} without it");
             assert!(!api_allowed(path, None, &headers_with(Some("v1")), &token), "{path} with the old fixed header");

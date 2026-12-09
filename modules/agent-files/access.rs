@@ -117,8 +117,8 @@ pub(super) enum Place { Root(usize), ReadOnly(usize), Outside }
 /// Why an operation needs the user's approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum Reason { Outside, Link, Sensitive, Protected, ReadOnly }
-impl Reason { pub(super) fn key(&self) -> &'static str { match self { Self::Outside => "outside", Self::Link => "link", Self::Sensitive => "sensitive", Self::Protected => "protected", Self::ReadOnly => "readOnly" } } }
+pub(super) enum Reason { Outside, Link, Sensitive, Protected, ReadOnly, GitData }
+impl Reason { pub(super) fn key(&self) -> &'static str { match self { Self::Outside => "outside", Self::Link => "link", Self::Sensitive => "sensitive", Self::Protected => "protected", Self::ReadOnly => "readOnly", Self::GitData => "gitData" } } }
 
 /// A path given by the agent, resolved.
 #[derive(Debug, Clone)]
@@ -133,6 +133,9 @@ pub(super) struct Target {
     /// The path looks inside a root but a link takes it out.
     pub via_link: bool,
     pub sensitive: bool,
+    /// Inside a Git repository's own data (`.git`, a linked worktree's `.git` file, a bare or separate git dir): its config and
+    /// hooks make Git run programs, so changing them is never free.
+    pub git_data: bool,
     pub protected: bool,
     /// The target is a root itself (cannot be moved or deleted).
     pub is_root: bool,
@@ -295,6 +298,21 @@ fn is_sensitive(relative: &Path, is_dir: bool) -> bool {
     parts.iter().enumerate().any(|(i, p)| chat_refs::sensitive_dir(p) || (i == last && !is_dir && chat_refs::sensitive_name(p)))
 }
 
+/// A path part that Git treats as its own folder: `.git` in any letter case (Windows ignores case), with the trailing dots and spaces
+/// Windows drops, or its 8.3 short name `GIT~1`.
+fn is_git_name(name: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']).to_lowercase();
+    name == ".git" || name.strip_prefix("git~").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+/// A folder that is a git directory by what it holds (covers a bare or separate git dir such as `repo.git`, which has no `.git` name).
+fn is_git_dir(dir: &Path) -> bool { dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir() }
+/// Inside Git's own data: a `.git` part below the root, or any folder from the path up to the root that is a git dir.
+/// Not covered: a git dir OUTSIDE every root (that is already "outside" and asks), and tools an agent's own provider brings with
+/// it (Antigravity's native file tools do not go through this gate).
+fn is_git_data(root: &Path, path: &Path, relative: &Path) -> bool {
+    names(relative).iter().any(|part| is_git_name(part)) || path.ancestors().take_while(|a| chat_refs::within(a, root)).any(|a| a.is_dir() && is_git_dir(a))
+}
+
 /// Resolves what the agent wrote into a target with its place and flags.
 pub(super) fn resolve(scope: &Scope, given: &str) -> Result<Target, FileError> {
     let lexical = lexical(scope, given)?;
@@ -308,9 +326,10 @@ pub(super) fn resolve(scope: &Scope, given: &str) -> Result<Target, FileError> {
         Place::Outside => path.clone(),
     };
     let sensitive = is_sensitive(&relative, is_dir);
+    let git_data = match place { Place::Root(i) => is_git_data(&scope.roots[i].path, &path, &relative), _ => false };
     let protected = chat_refs::within(&path, &scope.app_dir) && !chat_refs::within(&path, &scope.own_folder) && !matches!(place, Place::ReadOnly(_));
     let is_root = scope.roots.iter().chain(scope.read_only.iter()).any(|r| chat_refs::within(&r.path, &path));
-    Ok(Target { given: given.trim().to_owned(), path, place, exists, is_dir, via_link, sensitive, protected, is_root })
+    Ok(Target { given: given.trim().to_owned(), path, place, exists, is_dir, via_link, sensitive, git_data, protected, is_root })
 }
 
 /// Why `op` on `target` needs the user's approval (empty: allowed without asking).
@@ -320,6 +339,7 @@ pub(super) fn reasons(target: &Target, op: Op) -> Vec<Reason> {
     if target.via_link { out.push(Reason::Link); }
     if matches!(target.place, Place::ReadOnly(_)) && op.writes() { out.push(Reason::ReadOnly); }
     if target.sensitive { out.push(Reason::Sensitive); }
+    if target.git_data { out.push(Reason::GitData); }
     if target.protected { out.push(Reason::Protected); }
     out
 }
@@ -875,6 +895,31 @@ mod tests {
         assert!(reasons(&db, Op::Read).contains(&Reason::Protected));
         let other_department = resolve(&scope, &scope.app_dir.join("departments").join("d2").join("x.txt").to_string_lossy()).unwrap();
         assert!(reasons(&other_department, Op::Write).contains(&Reason::Protected));
+    }
+
+    #[test]
+    fn git_data_needs_approval_in_every_form_and_ordinary_git_files_do_not() {
+        let (_t, scope) = setup();
+        let home = scope.own_folder.clone();
+        for dir in ["proj/.git/hooks", "proj/sub/.GIT", "bare.git/hooks", "linked"] { fs::create_dir_all(home.join(dir)).unwrap(); }
+        for file in ["proj/.git/config", "proj/.git/HEAD", "bare.git/HEAD", "linked/.git"] { fs::write(home.join(file), "x").unwrap(); }
+        for dir in ["bare.git/objects", "bare.git/refs"] { fs::create_dir_all(home.join(dir)).unwrap(); }
+        for given in ["proj/.git/config", "proj/.git/hooks/pre-commit", "proj/.git/hooks/new-hook", "proj/.GIT/config", "proj/sub/.GIT/config", "linked/.git", "bare.git/config", "bare.git/hooks/post-commit", "bare.git/refs/heads/x", "proj/.git"] {
+            let target = resolve(&scope, given).unwrap();
+            for op in [Op::Read, Op::Write, Op::Edit, Op::Delete] { assert!(reasons(&target, op).contains(&Reason::GitData), "{given} {op:?}"); }
+        }
+        // A new file in a new `.git` folder, and the same through a path that moves into it.
+        assert!(reasons(&resolve(&scope, "fresh/.git/config").unwrap(), Op::Write).contains(&Reason::GitData));
+        // Ordinary Git-related files are normal project files.
+        fs::create_dir_all(home.join("proj/.github/workflows")).unwrap();
+        fs::create_dir_all(home.join("legit.git")).unwrap();
+        for given in ["proj/.gitignore", "proj/.gitattributes", "proj/.github/workflows/ci.yml", "proj/src/main.rs", "legit.git/readme.md", "outputs/gitnotes.md", "proj/digit/x.txt"] {
+            assert!(!reasons(&resolve(&scope, given).unwrap(), Op::Write).contains(&Reason::GitData), "{given}");
+        }
+        // Names Windows would alias to `.git`.
+        for name in [".git", ".GIT", ".Git.", ".git ", "GIT~1", "git~12"] { assert!(is_git_name(name), "{name}"); }
+        for name in [".github", ".gitignore", "git", "git~", "git~a", "digit", "legit.git", "x.git"] { assert!(!is_git_name(name), "{name}"); }
+        assert_eq!(Reason::GitData.key(), "gitData");
     }
 
     #[test]
