@@ -3,9 +3,12 @@
 //! One JSON file, `%USERPROFILE%\.sheansukeagents\mcp-servers.json`, written atomically (temporary file + rename).
 //! It is not in the SQLite database on purpose: no schema change, and the file can be backed up or reset alone.
 //! Environment values and HTTP header values are treated as secrets: on Windows they are sealed with DPAPI for the
-//! current Windows user (`dpapi:<hex>`), so a copy of the file is useless on another account or machine; elsewhere
-//! (tests, Linux) they are stored as `plain:<value>`. They are never returned by the list API, never logged, and only
-//! revealed on an explicit request from the app's own UI (the "Show" button while editing).
+//! current Windows user (`dpapi:<hex>`), so a copy of the file is useless on another account or machine. On macOS and Linux
+//! there is no sealing yet: they are stored as `plain:<value>`, protected only by file permissions: the file is created
+//! with mode 0600 (owner only) from its first byte, and a file left by an older version is tightened at startup. Anyone
+//! who can read the user's account files (a backup, another program run by the same user, root) can read them. They are
+//! never returned by the list API, never logged, and only revealed on an explicit request from the app's own UI (the
+//! "Show" button while editing).
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, io, path::{Path, PathBuf}, sync::Mutex};
@@ -195,11 +198,34 @@ fn load(root: &Path) -> Result<Stored, String> {
         Err(_) => Err("mcp.io".into()),
     }
 }
+/// Creates the file readable by its owner only, with that mode from the start (no moment with wider permissions).
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+/// Startup: a file written by an older version may be readable by other users; make it owner-only. Silent if it is absent.
+pub(super) fn harden_existing_file() {
+    #[cfg(unix)]
+    if let Ok(root) = default_root() { harden_in(&root); }
+}
+#[cfg(unix)]
+fn harden_in(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = file_in(root);
+    if fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+        if let Err(e) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600)) { eprintln!("[sheansuke] No se pudieron restringir los permisos de {FILE_NAME}: {e}"); }
+    }
+}
 fn save(root: &Path, stored: &Stored) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|_| "mcp.io")?;
     let bytes = serde_json::to_vec_pretty(stored).map_err(|_| "mcp.io")?;
     let tmp = root.join(format!("{FILE_NAME}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    fs::write(&tmp, bytes).map_err(|_| "mcp.io")?;
+    write_private(&tmp, &bytes).map_err(|_| { let _ = fs::remove_file(&tmp); "mcp.io" })?;
     fs::rename(&tmp, file_in(root)).map_err(|_| { let _ = fs::remove_file(&tmp); "mcp.io".to_owned() })
 }
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
@@ -482,6 +508,26 @@ mod tests {
     fn stdio(name: &str) -> ServerInput {
         ServerInput { name: name.into(), transport: Transport::Stdio, command: "npx".into(), args: vec!["-y".into(), "@modelcontextprotocol/server-everything".into()],
             env: vec![PairInput { key: "API_TOKEN".into(), value: Some("tok-SECRET-123".into()) }], ..Default::default() }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_secrets_file_is_owner_only_when_created_and_an_old_wide_one_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = temp();
+        create_in(&root, &stdio("everything")).unwrap();
+        assert_eq!(mode(&root.join(FILE_NAME)), 0o600, "new file");
+        // A later save replaces the file with a fresh private one.
+        set_allow_agents_in(&root, false).unwrap();
+        assert_eq!(mode(&root.join(FILE_NAME)), 0o600, "after a rewrite");
+        assert!(fs::read_dir(&root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no leftover temporary file");
+        // A file from an older version, readable by others, is fixed at startup.
+        fs::set_permissions(root.join(FILE_NAME), fs::Permissions::from_mode(0o644)).unwrap();
+        harden_in(&root);
+        assert_eq!(mode(&root.join(FILE_NAME)), 0o600, "tightened");
+        harden_in(&root.join("missing"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

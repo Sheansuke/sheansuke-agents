@@ -548,7 +548,7 @@ pub(super) fn view(flow: Flow) -> Value {
 }
 
 /// The approvals the department's agents wait for, as the task history sees them (live status, kept in memory by the file gate).
-fn waiting_approvals(department: &str) -> Vec<task_store::Waiting> {
+pub(super) fn waiting_approvals(department: &str) -> Vec<task_store::Waiting> {
     file_gate::pending(department).into_iter().filter_map(|a| {
         let flow_id = a.flow_id.clone()?;
         let op = serde_json::to_value(a.op).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
