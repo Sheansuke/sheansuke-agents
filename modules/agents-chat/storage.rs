@@ -1862,6 +1862,35 @@ mod default_conversation_tests {
         assert_eq!(beto, vec!["lab".to_string()], "a lobby agent gets its private chat when it joins a department");
         assert!(get_agent_in_department(&db, "b", "lab"));
     }
+    #[test]
+    fn bringing_existing_agents_into_a_department_for_the_add_agent_picker() {
+        let mut db = database();
+        ensure_all_default_conversations_in(&mut db).unwrap();
+        db.execute_batch("INSERT INTO agents(id,department_id,name,provider) VALUES('c','default','Ana','codex');
+            INSERT INTO agents(id,department_id,name,provider,flow_position) VALUES('d','default','dora','claude',1);").unwrap();
+        ensure_all_default_conversations_in(&mut db).unwrap();
+        // A lobby agent whose handle is already used in the target department cannot join it, and stays where it was.
+        add_agent_in(&db, "ANA", "codex", None).unwrap();
+        let clash = find_agent_id_by_name(&db, None, "ANA");
+        assert!(move_agent_in(&mut db, &clash, Some("lab")).is_err());
+        assert_eq!(find_agent(&db, &clash).unwrap().department_id, None);
+        // Moving an agent from another department takes it out of the flow there and keeps a single private chat.
+        let moved = move_agent_in(&mut db, "d", Some("lab")).unwrap();
+        assert_eq!((moved.department_id.as_deref(), moved.flow_position, moved.enabled), (Some("lab"), None, true));
+        let chats: i64 = db.query_row("SELECT COUNT(*) FROM conversations WHERE agent_id='d' AND department_id='lab' AND kind='private'", [], |r| r.get(0)).unwrap();
+        assert_eq!(chats, 1);
+        // Duplicating leaves the original untouched and gives the copy its own, new private chat in the target department.
+        let copy = duplicate_agent_in(&mut db, "c", Some("lab"), Some("ana_copy")).unwrap();
+        assert_ne!(copy.id, "c");
+        assert!(get_agent_in_department(&db, "c", "default"), "the original stays in its department");
+        let copy_chats: i64 = db.query_row("SELECT COUNT(*) FROM conversations WHERE agent_id=?1 AND department_id='lab' AND kind='private'", [&copy.id], |r| r.get(0)).unwrap();
+        assert_eq!(copy_chats, 1);
+        let original_chats: i64 = db.query_row("SELECT COUNT(*) FROM conversations WHERE agent_id='c' AND department_id='default'", [], |r| r.get(0)).unwrap();
+        assert_eq!(original_chats, 1);
+    }
+    fn find_agent_id_by_name(db:&Connection, department:Option<&str>, name:&str) -> String {
+        db.query_row("SELECT id FROM agents WHERE department_id IS ?1 AND name=?2", rusqlite::params![department, name], |r| r.get(0)).unwrap()
+    }
     fn get_agent_in_department(db:&Connection, id:&str, department:&str) -> bool {
         db.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1 AND department_id=?2)", [id, department], |r| r.get(0)).unwrap()
     }

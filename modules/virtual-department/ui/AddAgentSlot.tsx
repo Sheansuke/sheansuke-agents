@@ -1,5 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
-import {PROVIDERS,type Language,type Provider} from "../../../web/types";
+import {PROVIDERS,type DepartmentAgent,type Language,type Provider} from "../../../web/types";
+import {existingAgents,type Existing} from "./existing";
 import {createPortal} from "react-dom";
 import {usePopover} from "../../../web/popover";
 
@@ -9,16 +10,18 @@ import {usePopover} from "../../../web/popover";
 const providerNames:Record<Provider,string>={codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const copy={
   es:{add:"Agregar agente",hint:"Un escritorio más en este departamento",title:"Agregar un agente a este departamento",menu:"Agregar un agente",name:"Nombre",provider:"Proveedor",create:"Crear agente",cancel:"Cancelar",
-    nameHelp:"1 a 24 letras, números, espacios, _ o -.",nameTaken:"Ese nombre ya se usa en este departamento",busy:"Hay un flujo sin terminar: espera a que termine para agregar agentes."},
+    nameHelp:"1 a 24 letras, números, espacios, _ o -.",nameTaken:"Ese nombre ya se usa en este departamento",tabNew:"Nuevo",tabExisting:"Existente",fromLobby:"En el lobby",fromOthers:"En otros departamentos",moveHere:"Mover aquí",duplicateHere:"Duplicar aquí",joinHere:"Agregar aquí",nobody:"No hay agentes existentes para traer.",taken:"Ya hay un agente con ese nombre aquí",inDepartment:(n:string)=>`En ${n}`,moveLabel:(n:string)=>`Mover a ${n} a este departamento`,duplicateLabel:(n:string)=>`Duplicar a ${n} en este departamento`,joinLabel:(n:string)=>`Agregar a ${n} a este departamento`,busy:"Hay un flujo sin terminar: espera a que termine para agregar agentes."},
   en:{add:"Add agent",hint:"One more desk in this department",title:"Add an agent to this department",menu:"Add an agent",name:"Name",provider:"Provider",create:"Create agent",cancel:"Cancel",
-    nameHelp:"1 to 24 letters, numbers, spaces, _ or -.",nameTaken:"That name is already used in this department",busy:"A flow is unfinished: wait for it to end before adding agents."},
+    nameHelp:"1 to 24 letters, numbers, spaces, _ or -.",nameTaken:"That name is already used in this department",tabNew:"New",tabExisting:"Existing",fromLobby:"In the lobby",fromOthers:"In other departments",moveHere:"Move here",duplicateHere:"Duplicate here",joinHere:"Add here",nobody:"There are no existing agents to bring.",taken:"An agent with that name is already here",inDepartment:(n:string)=>`In ${n}`,moveLabel:(n:string)=>`Move ${n} to this department`,duplicateLabel:(n:string)=>`Duplicate ${n} into this department`,joinLabel:(n:string)=>`Add ${n} to this department`,busy:"A flow is unfinished: wait for it to end before adding agents."},
 };
 
-export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd}:{language:Language;disabled?:boolean;locked?:boolean;validName:(name:string)=>boolean;nameTaken:(name:string)=>boolean;onAdd:(name:string,provider:Provider)=>Promise<boolean>}){
+export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd,agents,departmentId,departmentName,onMove,onDuplicate}:{language:Language;disabled?:boolean;locked?:boolean;validName:(name:string)=>boolean;nameTaken:(name:string)=>boolean;onAdd:(name:string,provider:Provider)=>Promise<boolean>;
+  /** Every agent of the app, to offer the ones that already exist (lobby and other departments). */agents:DepartmentAgent[];departmentId:string;departmentName:(id:string)=>string;onMove:(id:string)=>Promise<boolean>;onDuplicate:(id:string)=>Promise<boolean>}){
   const c=copy[language];
   const menu=usePopover();
   const [name,setName]=useState("");
   const [provider,setProvider]=useState<Provider>("codex");
+  const [tab,setTab]=useState<"new"|"existing">("new");
   const [invalid,setInvalid]=useState(false);
   const [working,setWorking]=useState(false);
   const input=useRef<HTMLInputElement>(null);
@@ -38,7 +41,8 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
     position();window.addEventListener("resize",position);window.addEventListener("scroll",position,true);
     return()=>{window.removeEventListener("resize",position);window.removeEventListener("scroll",position,true)};
   },[menu.open]);
-  useEffect(()=>{if(!menu.open){setInvalid(false)}},[menu.open]);
+  useEffect(()=>{if(!menu.open){setInvalid(false);setTab("new")}},[menu.open]);
+  const existing=existingAgents(agents,departmentId);
   useEffect(()=>{if(locked&&menu.open)menu.close(false)},[locked]);
   async function submit(e:React.FormEvent){
     e.preventDefault();if(blocked)return;
@@ -47,6 +51,24 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
     setWorking(true);
     try{if(await onAdd(clean,provider)){setName("");setInvalid(false);menu.close(false)}}finally{setWorking(false)}
   }
+  async function bring(action:()=>Promise<boolean>){
+    if(blocked)return;setWorking(true);
+    try{if(await action())menu.close(false)}finally{setWorking(false)}
+  }
+  const row=(x:Existing<DepartmentAgent>,inLobby:boolean)=>{
+    const a=x.agent,off=blocked||x.nameTaken;
+    return <div key={a.id} className="add-agent-existing-row">
+      <span className="menu-text">{a.name}</span>
+      <small>{[providerNames[a.provider],a.departmentId?c.inDepartment(departmentName(a.departmentId)):""].filter(Boolean).join(" · ")}</small>
+      {x.nameTaken&&<small className="error">{c.taken}</small>}
+      <span className="inline-actions">
+        {inLobby
+          ?<button type="button" className="compact" disabled={off} aria-label={c.joinLabel(a.name)} onClick={()=>void bring(()=>onMove(a.id))}>{c.joinHere}</button>
+          :<><button type="button" className="compact" disabled={off} aria-label={c.moveLabel(a.name)} onClick={()=>void bring(()=>onMove(a.id))}>{c.moveHere}</button>
+            <button type="button" className="alt compact" disabled={off} aria-label={c.duplicateLabel(a.name)} onClick={()=>void bring(()=>onDuplicate(a.id))}>{c.duplicateHere}</button></>}
+      </span>
+    </div>;
+  };
   return <div className="coordinator-slot add-agent-slot">
     <button ref={menu.trigger} type="button" className="coordinator-slot-button" aria-haspopup="dialog" aria-expanded={menu.open} disabled={locked} title={locked?c.busy:c.title} onClick={()=>menu.setOpen(!menu.open)}>
       <span className="coordinator-slot-plus" aria-hidden="true">+</span>
@@ -54,13 +76,23 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
       <small>{locked?c.busy:c.hint}</small>
     </button>
     {menu.open&&createPortal(<div ref={menu.panel} className="popover-menu coordinator-slot-menu" role="dialog" style={{...place,zIndex:1000}} aria-label={c.menu} onKeyDown={menu.onPanelKeyDown}>
-      <form className="department-switcher-create coordinator-slot-form" onSubmit={e=>void submit(e)}>
+      <div className="add-agent-tabs" role="group" aria-label={c.menu}>
+        <button type="button" className={tab==="new"?"compact":"alt compact"} aria-pressed={tab==="new"} onClick={()=>setTab("new")}>{c.tabNew}</button>
+        <button type="button" className={tab==="existing"?"compact":"alt compact"} aria-pressed={tab==="existing"} onClick={()=>setTab("existing")}>{c.tabExisting}</button>
+      </div>
+      {tab==="existing"&&<div className="coordinator-slot-group add-agent-existing">
+        {existing.lobby.length>0&&<><strong>{c.fromLobby}</strong>{existing.lobby.map(x=>row(x,true))}</>}
+        {existing.elsewhere.length>0&&<><strong>{c.fromOthers}</strong>{existing.elsewhere.map(x=>row(x,false))}</>}
+        {existing.lobby.length+existing.elsewhere.length===0&&<small>{c.nobody}</small>}
+        <span className="inline-actions"><button type="button" className="alt compact" onClick={()=>menu.close()}>{c.cancel}</button></span>
+      </div>}
+      {tab==="new"&&<form className="department-switcher-create coordinator-slot-form" onSubmit={e=>void submit(e)}>
         <label htmlFor="add-agent-name">{c.name}</label>
         <input id="add-agent-name" ref={input} data-autofocus value={name} maxLength={24} aria-invalid={invalid} aria-describedby="add-agent-help" onChange={e=>{setName(e.target.value);setInvalid(false)}}/>
         <small id="add-agent-help" className={invalid?"error":undefined}>{invalid?(nameTaken(name.trim())?c.nameTaken:c.nameHelp):c.nameHelp}</small>
         <label>{c.provider}<select value={provider} onChange={e=>setProvider(e.target.value as Provider)}>{PROVIDERS.map(id=><option key={id} value={id}>{providerNames[id]}</option>)}</select></label>
         <span className="inline-actions"><button type="submit" className="compact" disabled={blocked||!name.trim()}>{c.create}</button><button type="button" className="alt compact" onClick={()=>menu.close()}>{c.cancel}</button></span>
-      </form>
+      </form>}
     </div>,document.body)}
   </div>;
 }
