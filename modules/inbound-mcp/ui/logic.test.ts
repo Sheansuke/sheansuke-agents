@@ -1,0 +1,48 @@
+// Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal} from "./logic.ts";
+
+const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,log:[]}) as any;
+
+test("the error code is found inside whatever the transport wraps it in",()=>{
+  assert.equal(errorCode("inbound.coordinatorOff"),"inbound.coordinatorOff");
+  assert.equal(errorCode(new Error("Error: inbound.portBusy: port 4391 is not available (x)")),"inbound.portBusy");
+  assert.equal(errorCode("plan.busy"),"plan.busy");
+  assert.equal(errorCode("something else"),"");
+});
+
+test("engine times are UTC and a bad one is nothing",()=>{
+  assert.equal(parseEngineTime("2026-01-02 03:04:05"),Date.UTC(2026,0,2,3,4,5));
+  assert.equal(parseEngineTime("2026-01-02T03:04:05Z"),Date.UTC(2026,0,2,3,4,5));
+  assert.equal(parseEngineTime(null),null);assert.equal(parseEngineTime("nope"),null);
+});
+
+test("pending counts per department and in total",()=>{
+  const o=overview([{departmentId:"a",count:2,callers:["x","y"]},{departmentId:"b",count:1,callers:["z"]}]);
+  assert.equal(pendingTotal(o),3);assert.equal(pendingTotal(null),0);
+  assert.equal(pendingIn(o,"a")?.count,2);assert.equal(pendingIn(o,"c"),null);assert.equal(pendingIn(null,"a"),null);
+  assert.equal(callersLabel(["a","b"]),"a, b");assert.equal(callersLabel(["a","b","c","d","e"]),"a, b, c +2");
+});
+
+test("a notification is due only when a department holds more than before",()=>{
+  const before=new Map([["a",2]]);
+  assert.deepEqual(newPending(before,[{departmentId:"a",count:2,callers:["x"]}]),[]);
+  assert.equal(newPending(before,[{departmentId:"a",count:3,callers:["x"]}]).length,1);
+  assert.equal(newPending(before,[{departmentId:"b",count:1,callers:["x"]}]).length,1,"a department seen for the first time");
+  assert.deepEqual(newPending(before,[{departmentId:"a",count:1,callers:["x"]}]),[],"fewer is not news");
+});
+
+test("ports are 1024 to 65535",()=>{
+  assert.equal(parsePort("4391"),4391);assert.equal(parsePort(" 4391 "),4391);
+  for(const bad of ["80","1023","65536","abc","","43.91","-4391"])assert.equal(parsePort(bad),null,bad);
+  assert.equal(parsePort("1024"),1024);assert.equal(parsePort("65535"),65535);
+});
+
+test("the examples carry the url and the token, and a plain name",()=>{
+  const e=clientExamples("http://127.0.0.1:4391/mcp","shg_abc","Codex Laptop!");
+  assert.match(e.claude,/^claude mcp add --transport http sheansuke-codex-laptop http:\/\/127\.0\.0\.1:4391\/mcp --header "Authorization: Bearer shg_abc"$/);
+  assert.match(e.codex,/codex mcp add sheansuke-codex-laptop --url http:\/\/127\.0\.0\.1:4391\/mcp --bearer-token-env-var SHEANSUKE_MCP_TOKEN/);
+  assert.ok(e.codex.includes('"shg_abc"'));
+  assert.equal(JSON.parse(e.json).mcpServers["sheansuke-codex-laptop"].headers.Authorization,"Bearer shg_abc");
+});

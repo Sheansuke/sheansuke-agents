@@ -439,6 +439,12 @@ pub(super) fn write_files_of_proposal(db: &Connection, plan: &Plan) {
 /// `<department folder>/plans`.
 fn plans_dir(department: &str) -> io::Result<std::path::PathBuf> { Ok(super::chat_storage::department_folder(department)?.join("plans")) }
 
+/// The plan's Markdown file as the app last wrote it: its path and text. Read only; None when it was never written or cannot be read.
+pub(super) fn read_file(plan: &Plan) -> Option<(std::path::PathBuf, String)> {
+    let path = plans_dir(&plan.department_id).ok()?.join(plan.file.as_ref()?);
+    std::fs::read_to_string(&path).ok().map(|text| (path, text))
+}
+
 /// Writes (or rewrites) the plan's file and remembers its name. A disk problem is only logged: the plan in the database is
 /// what counts, the file is its readable copy.
 pub(super) fn write_file(db: &Connection, plan: &Plan, flow: Option<&super::flow_store::Flow>) {

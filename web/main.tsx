@@ -16,6 +16,7 @@ import {McpSceneSummary} from "../modules/app-mcps";
 import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
 import {TasksDrawer,TasksToggle} from "../modules/tasks";
 import {useDesktopNotifications} from "../modules/notifications";
+import {InboundIndicator,pendingIn,useInboundNotifications,useInboundOverview} from "../modules/inbound-mcp";
 import {BottomPanel} from "../modules/terminal";
 import {OutputLog,useAgentOutput,outputLogLines} from "../modules/agent-output";
 import {ChatDelivery,StatusDock,FlowHint,FlowOrder,FlowOrderFor,FlowSceneBanner,FlowSceneDelivery,FlowSceneFailure,ReplyReferences,SceneBubbleStack,SceneTurnBadge,SceneTurnMenuItem,flowErrorText,isDeliveryMessage,scrollChatToEnd,turnNote,useDelivery,failedStepAgents,useFlow,useSceneTurns,useDepartmentsStatus,DepartmentSignalBadge,DepartmentAttentionDot,OtherDepartmentsSign,FlowModeTabs,CoordinatorBadge,CoordinatorBubble,CoordinatorMenuItem,CoordinatorSlot,PlanCard,coordinatorNote,messageRoute,needsAttention} from "../modules/agent-flow";
@@ -147,6 +148,10 @@ function App(){
   const departmentName=(id:string)=>{const found=departments.find(item=>item.id===id);return found?departmentDisplayName(found,language):""};
   // Desktop notifications while the app is not focused (reply, flow end or failure, new approvals), from every department.
   useDesktopNotifications({language,departmentName,activeDepartment,summaries:departmentsStatus.summaries,direct:chat.directEvent});
+  // The inbound coordinator MCP: the "MCP on" indicator, and a notification when another tool leaves something in a department's Inbox.
+  const inbound=useInboundOverview();
+  useInboundNotifications({language,overview:inbound.overview,departmentName,activeDepartment});
+  const inboxHere=pendingIn(inbound.overview,activeDepartment)?.count??0;
   const {chatPending,chatAgent}=chat;
   // An unfinished flow or a pending reply locks moving this department's agents, not switching department: other
   // departments keep working (each reports its state in the switcher and the scene).
@@ -181,8 +186,9 @@ function App(){
     <ThemeToggle language={language} theme={theme} onClick={toggleTheme}/>
     <ReportBugToggle language={language}/>
     <ExplorerToggle language={language} open={explorerOpen} disabled={!activeDepartment} buttonRef={explorerToggle} onClick={()=>{setTasksOpen(false);setExplorerOpen(o=>!o)}}/>
-    <TasksToggle language={language} open={tasksOpen} attention={!!activeDepartment&&needsAttention(departmentsStatus.signal(activeDepartment))} disabled={!activeDepartment} buttonRef={tasksToggle} onClick={()=>{setExplorerOpen(false);setTasksOpen(o=>!o)}}/>
-    {activeDepartment&&<TasksDrawer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={tasksOpen} onClose={()=>setTasksOpen(false)} returnFocus={tasksToggle} onChanged={()=>{void flow.refresh();void departmentsStatus.refresh()}} onOpenPlan={()=>revealInChat(".plan-card")} onOpenApproval={()=>revealInChat(".file-approval-notices, .file-approval-bubble")}/>}
+    <TasksToggle language={language} open={tasksOpen} attention={!!activeDepartment&&(needsAttention(departmentsStatus.signal(activeDepartment))||inboxHere>0)} disabled={!activeDepartment} buttonRef={tasksToggle} onClick={()=>{setExplorerOpen(false);setTasksOpen(o=>!o)}}/>
+    {activeDepartment&&<TasksDrawer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={tasksOpen} onClose={()=>setTasksOpen(false)} returnFocus={tasksToggle} onChanged={()=>{void flow.refresh();void departmentsStatus.refresh()}} onOpenPlan={()=>revealInChat(".plan-card")} onOpenApproval={()=>revealInChat(".file-approval-notices, .file-approval-bubble")} inboxPending={inboxHere} coordinatorOn={!!flow.coordinator?.enabled} coordinatorBusy={!!flow.coordinator?.busy}/>}
+    {inbound.overview?.running&&<InboundIndicator language={language} port={inbound.overview.port} onClick={()=>openSettings("mcps")}/>}
     {activeDepartment&&<FileExplorer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={explorerOpen} onClose={()=>setExplorerOpen(false)} returnFocus={explorerToggle} onBringToChat={bringToChat}/>}
     <dialog ref={settingsDialog} className="settings-dialog" aria-label={t.settings} onClose={()=>settingsToggle.current?.focus()} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close()}}>
       <button type="button" className="settings-close" aria-label={language==="es"?"Cerrar configuración":"Close settings"} onClick={()=>settingsDialog.current?.close()}>×</button>
