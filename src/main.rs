@@ -541,8 +541,12 @@ async fn restore_deleted_chat_api(UrlPath(id):UrlPath<String>, headers:HeaderMap
     ui_write(&headers)?;
     tokio::task::spawn_blocking(move || chat_trash::restore(&id)).await.map_err(|_| disk())?.map(Json).map_err(chat_trash_failure)
 }
-async fn history_api() -> Api<Json<Vec<chat_storage::StoredMessage>>> {
-    chat_storage::messages().map(Json).map_err(|_| disk())
+#[derive(Deserialize)]
+struct MessagesQuery { conversation:String, #[serde(default)] before:Option<i64>, #[serde(default)] limit:Option<usize> }
+/// One page of a chat's history (newest first window, oldest message first inside it); see `chat_storage::messages_page`.
+async fn messages_page_api(axum::extract::Query(query):axum::extract::Query<MessagesQuery>) -> Api<Json<chat_storage::MessagePage>> {
+    tokio::task::spawn_blocking(move || chat_storage::messages_page(&query.conversation,query.before,query.limit)).await.map_err(|_| disk())?.map(Json)
+        .map_err(|e| if e.to_string()=="conversation.notFound" { failure(StatusCode::NOT_FOUND,"conversation.notFound") } else { disk() })
 }
 async fn save_message_api(headers: HeaderMap, Json(message): Json<chat_storage::StoredMessage>) -> Api<StatusCode> {
     ui_write(&headers)?;
@@ -795,7 +799,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/bug-report", get(bug_report_api))
         .route("/api/departments/{id}/undo/{action}", post(undo_api))
         .route("/api/about", get(about_api))
-        .route("/api/chat/history", get(history_api).post(save_message_api))
+        .route("/api/chat/history", axum::routing::post(save_message_api))
+        .route("/api/chat/messages", get(messages_page_api))
         .route("/api/chat/conversations", get(list_conversations_api).post(create_conversation_api))
         .route("/api/chat/conversations/{id}", axum::routing::put(rename_conversation_api).delete(delete_conversation_api))
         .route("/api/deleted-chats", get(deleted_chats_api))
@@ -906,7 +911,7 @@ mod tests {
             Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false })
         }
         let body = ChatRequest { references: Vec::new(), conversation: Some("c-busy".into()), agent: "codex".into(), mode: Mode::Simulated, language: Language::En, turns: vec![ChatTurn { role: "user".into(), text: "work [sim:slow]".into() }], effort: None, model: None };
-        let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None };
+        let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None, seq: None };
         // Without the marker a simulated reply stays instant and nothing is registered.
         assert!(chat_steering::steer_chat(chat_steering::SteerRequest { conversation: "c-busy".into(), agent: "codex".into(), message: message("hola") }).await.unwrap().status == "idle");
         let (result, ()) = tokio::join!(direct_chat_with(&app, body, find), async {

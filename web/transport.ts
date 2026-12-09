@@ -66,16 +66,23 @@ export type StoredChatMessage={agent:AgentId;agentName:string;thread:string;mode
   /** A message the user sent while the agent was answering, delivered into that same turn (private chats). */
   steer?:boolean;
   /** When the engine saved it (UTC "YYYY-MM-DD HH:MM:SS"); ignored when the UI saves a message. */
-  createdAt?:string};
+  createdAt?:string;
+  /** The message's position in its chat's history (the engine's cursor); set when read, never sent. */
+  seq?:number};
+/** One page of a chat's history: oldest message first, `hasMore` when older messages exist before the first one. */
+export type MessagePage={messages:StoredChatMessage[];hasMore:boolean};
 /** Renames a chat (1-80 characters); throws "conversation.invalidTitle" / "conversation.notFound". */
 export async function renameConversation(id:string,title:string):Promise<Conversation> {
   if(isTauri())return invoke<Conversation>("rename_chat_conversation",{id,title}).catch(e=>{throw Error(String(e))});
   const r=await fetch("/api/chat/conversations/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({title})});
   if(!r.ok)throw Error((await r.text()).trim()||"conversation.renameFailed");return r.json();
 }
-export async function chatHistory():Promise<StoredChatMessage[]> {
-  if(isTauri()) return invoke("chat_history");
-  const r=await fetch("/api/chat/history");if(!r.ok)throw Error("No se pudo recuperar el historial.");return r.json();
+/** The newest messages of a chat (or the ones before the cursor `before`, a `seq` from an earlier page). Throws "conversation.notFound" for a chat that is gone. */
+export async function chatMessages(conversation:string,before?:number,limit?:number):Promise<MessagePage> {
+  if(isTauri()) return invoke<MessagePage>("chat_messages",{conversation,before:before??null,limit:limit??null}).catch(e=>{throw Error(String(e))});
+  const query=new URLSearchParams({conversation});if(before!==undefined)query.set("before",String(before));if(limit!==undefined)query.set("limit",String(limit));
+  const r=await fetch("/api/chat/messages?"+query);
+  if(!r.ok)throw Error(r.status===404?"conversation.notFound":"No se pudo recuperar el historial.");return r.json();
 }
 export async function saveChatMessage(body:StoredChatMessage):Promise<void> {
   if(isTauri()) return invoke("save_chat_message",{body});

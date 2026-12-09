@@ -173,8 +173,8 @@ function App(){
   // Chat messages that arrived while only the department is shown (badge on the "Show chat" tab).
   const seenMessages=useRef({key:"",count:0});
   const seenKey=`${focus}|${activeDepartment}|${chat.thread}`;
-  if(seenMessages.current.key!==seenKey)seenMessages.current={key:seenKey,count:chat.messages.length};
-  const unseenMessages=focus==="department"?Math.max(0,chat.messages.length-seenMessages.current.count):0;
+  if(seenMessages.current.key!==seenKey)seenMessages.current={key:seenKey,count:chat.arrivals};
+  const unseenMessages=focus==="department"?Math.max(0,chat.arrivals-seenMessages.current.count):0;
   useEffect(()=>{localStorage.setItem("department-layout-share",String(departmentShare))},[departmentShare]);
   function resizePanels(event:React.PointerEvent<HTMLDivElement>){if(!event.currentTarget.hasPointerCapture(event.pointerId))return;const bounds=grid.current?.getBoundingClientRect();if(bounds)setDepartmentShare(Math.max(30,Math.min(76,Math.round((event.clientX-bounds.left)/bounds.width*100))))}
   /** Closes the tasks and brings a card of the chat (the plan to approve, the approvals waiting) into view and focus. */

@@ -2241,3 +2241,4 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .add-agent-existing > .inline-actions { flex: none; }
 .add-agent-search { width: 100%; min-width: 0; padding: 8px; color: #382f40; background: #fff8e6; border: 2px solid #79616a; border-radius: 0; font: inherit; }
 @media (max-width: 400px) { .popover-menu.add-agent-menu .add-agent-existing-row .inline-actions { grid-column: 1 / -1; grid-row: auto; justify-content: flex-start; margin-top: 4px; } }
+.load-earlier{align-self:center;flex:none;font-size:.8rem;padding:5px 12px;border-radius:999px;background:transparent;color:#a8e5df;border:1px solid #435772;cursor:pointer}.load-earlier:hover:not(:disabled){background:#26394e}.load-earlier:focus-visible{outline:2px solid #fff;outline-offset:2px}.load-earlier:disabled{cursor:progress;opacity:.75}.load-earlier.is-error{color:#ffb4a8;border-color:#a95b50}
