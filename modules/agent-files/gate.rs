@@ -127,8 +127,10 @@ pub(super) struct Gate {
 static GATE: OnceCell<Arc<Gate>> = OnceCell::const_new();
 
 /// The running gate, started on first use.
-async fn gate() -> Result<Arc<Gate>, String> {
-    GATE.get_or_try_init(|| async {
+async fn gate() -> Result<Arc<Gate>, String> { GATE.get_or_try_init(start_gate).await.cloned() }
+/// Opens a gate with its own listener in the current runtime.
+async fn start_gate() -> Result<Arc<Gate>, String> {
+    {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("No pude abrir el canal de archivos: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let gate = Arc::new(Gate { port, sessions: Mutex::new(HashMap::new()), pending: Mutex::new(HashMap::new()), claims: Mutex::new(HashMap::new()) });
@@ -139,7 +141,7 @@ async fn gate() -> Result<Arc<Gate>, String> {
             .with_state(gate.clone());
         tokio::spawn(async move { if let Err(e) = axum::serve(listener, router).await { eprintln!("[sheansuke] El canal de archivos se detuvo: {e}"); } });
         Ok::<_, String>(gate)
-    }).await.cloned()
+    }
 }
 
 /// A session that lives as long as the turn: dropping it forgets the token and refuses its pending approvals.
@@ -837,8 +839,8 @@ mod tests {
     }
 
     /// A gate with one session whose scope is built in a temp folder, bypassing the database.
-    async fn session_for_tests() -> (Arc<Gate>, Arc<Session>) {
-        let gate = gate().await.unwrap();
+    async fn session_for_tests() -> (Arc<Gate>, Arc<Session>) { session_in(gate().await.unwrap()) }
+    fn session_in(gate: Arc<Gate>) -> (Arc<Gate>, Arc<Session>) {
         let session = Arc::new(Session { token: uuid::Uuid::new_v4().simple().to_string(), agent_id: "a1".into(), agent_name: "ana".into(), department: "d-test".into(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None, turn_id: Default::default() });
         gate.sessions.lock().unwrap().insert(session.token.clone(), session.clone());
         (gate, session)
@@ -859,7 +861,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_endpoint_speaks_mcp_and_refuses_browsers_and_unknown_tokens() {
-        let (gate, session) = session_for_tests().await;
+        // Its own gate: the shared one lives in the runtime of whichever test started it first and may be gone by now.
+        let (gate, session) = session_in(start_gate().await.unwrap());
         let (status, init) = post(gate.port, &session.token, json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}), None).await;
         assert_eq!(status, 200);
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
