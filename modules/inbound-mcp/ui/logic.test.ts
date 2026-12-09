@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal} from "./logic.ts";
+import {MCP_TOOLS,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
 
 const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,log:[]}) as any;
 
@@ -31,6 +31,13 @@ test("a notification is due only when a department holds more than before",()=>{
   assert.equal(newPending(before,[{departmentId:"a",count:3,callers:["x"]}]).length,1);
   assert.equal(newPending(before,[{departmentId:"b",count:1,callers:["x"]}]).length,1,"a department seen for the first time");
   assert.deepEqual(newPending(before,[{departmentId:"a",count:1,callers:["x"]}]),[],"fewer is not news");
+});
+
+test("only the Inbox submission writes, and an all-departments token has no department name",()=>{
+  assert.deepEqual(MCP_TOOLS.map(t=>t.name),["list_departments","submit_task","list_tasks","get_task_status","get_plan"]);
+  assert.deepEqual(MCP_TOOLS.filter(t=>t.write).map(t=>t.name),["submit_task"]);
+  assert.equal(tokenReach({scope:"all",departmentName:null}),null);
+  assert.equal(tokenReach({scope:"department",departmentName:"Ventas"}),"Ventas");
 });
 
 test("ports are 1024 to 65535",()=>{

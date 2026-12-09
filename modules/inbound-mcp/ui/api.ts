@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {InboundItem,InboundMode,InboundOverview,InboundSecret} from "./types";
+import type {InboundScope,InboundItem,InboundMode,InboundOverview,InboundSecret} from "./types";
 import type {Language} from "../../../web/types";
 
 /** Engine calls for the inbound coordinator MCP. Errors carry an "inbound.*" code (or the planning's "plan.*" code). Same actions in both transports. */
@@ -15,7 +15,7 @@ export async function inboundOverview():Promise<InboundOverview>{
 }
 export const setInboundEnabled=(enabled:boolean)=>action<InboundOverview>("setEnabled",{enabled});
 export const setInboundPort=(port:number)=>action<InboundOverview>("setPort",{port});
-export const createInboundToken=(departmentId:string,name:string)=>action<InboundSecret>("createToken",{departmentId,name});
+export const createInboundToken=(scope:InboundScope,departmentId:string,name:string)=>action<InboundSecret>("createToken",scope==="all"?{scope,name}:{scope,departmentId,name});
 export const rotateInboundToken=(tokenId:string)=>action<InboundSecret>("rotateToken",{tokenId});
 export const testInbound=()=>action<{listening:boolean;ms:number}>("test");
 export const revokeInboundToken=(tokenId:string)=>action<InboundOverview>("revokeToken",{tokenId});

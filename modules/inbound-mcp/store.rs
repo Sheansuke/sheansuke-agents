@@ -1,10 +1,12 @@
 //! The inbound "coordinator MCP", storage side (phase 1): tokens, the Inbox and the audit log.
 //!
-//! An outside tool (Codex, Claude Code, a bot) can reach ONE department's coordinator through the MCP server of server.rs. This file
+//! An outside tool (Codex, Claude Code, a bot) can reach a department's coordinator through the MCP server of server.rs. This file
 //! holds what the engine remembers about that:
 //! - `inbound_settings`: the switch (off by default) and the port.
-//! - `inbound_tokens`: one token per caller, tied to ONE department. Only the SHA-256 of the token is stored; the token itself is
-//!   shown once, when it is created. A revoked token never works again.
+//! - `inbound_tokens`: one token per caller. Its scope is `department` (tied to ONE department; the only kind that existed before
+//!   schema 15, and what every old token migrated to) or `all` (an explicit, opt-in "all departments" token that may list departments
+//!   and choose the target of a submission). Only the SHA-256 of the token is stored; the token itself is shown once, when it is
+//!   created. A revoked token never works again.
 //! - `inbound_items`: the Inbox. A submission is PENDING and never runs by itself. Accepting only sends its text to the department's
 //!   general chat as if the user had typed it, so the coordinator's plan card (the user's approval of the plan) stays a second gate.
 //! - `inbound_log`: every tool call with the token's NAME (never its value). The newest `LOG_KEEP` rows are kept.
@@ -81,6 +83,33 @@ pub(super) fn migrate(db: &mut Connection) -> io::Result<()> {
     tx.commit().map_err(db_err)
 }
 
+/// Schema 15: tokens get a scope. SQLite cannot relax `department_id NOT NULL`, so the table is rebuilt once; every existing token
+/// becomes a `department` token with the same department, name, hash and dates (so none gains reach). Nothing references this table.
+pub(super) fn migrate_scope(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
+    if version >= 15 { return Ok(()); }
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute_batch("
+        CREATE TABLE inbound_tokens_v15 (
+            id TEXT PRIMARY KEY,
+            scope TEXT NOT NULL DEFAULT 'department' CHECK(scope IN ('department','all')),
+            department_id TEXT REFERENCES departments(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_used_at TEXT,
+            revoked_at TEXT,
+            CHECK((scope='all' AND department_id IS NULL) OR (scope='department' AND department_id IS NOT NULL))
+        );
+        INSERT INTO inbound_tokens_v15(id, scope, department_id, name, token_hash, created_at, last_used_at, revoked_at)
+            SELECT id, 'department', department_id, name, token_hash, created_at, last_used_at, revoked_at FROM inbound_tokens;
+        DROP TABLE inbound_tokens;
+        ALTER TABLE inbound_tokens_v15 RENAME TO inbound_tokens;
+        PRAGMA user_version=15;
+    ").map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Settings
 
@@ -109,13 +138,20 @@ pub(super) fn set_port_in(db: &Connection, port: u16) -> io::Result<()> {
 // ---------------------------------------------------------------------------------------------------------------
 // Tokens
 
+/// What a token may reach: one department, or (opt-in, chosen when the token is created) every department.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Scope { Department(String), All }
+
 /// What the UI and the caller's checks know about a token. Never the token itself or its hash.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TokenView {
     pub id: String,
-    pub department_id: String,
-    pub department_name: String,
+    /// "department" or "all".
+    pub scope: String,
+    /// None for an all-departments token.
+    pub department_id: Option<String>,
+    pub department_name: Option<String>,
     pub name: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
@@ -123,7 +159,13 @@ pub(super) struct TokenView {
 }
 /// Who a request came from once its token was accepted.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Principal { pub token_id: String, pub name: String, pub department_id: String }
+pub(super) struct Principal { pub token_id: String, pub name: String, pub scope: Scope }
+impl Principal {
+    /// The one department of a single-department token; None for an all-departments token.
+    pub(super) fn own_department(&self) -> Option<&str> { match &self.scope { Scope::Department(d) => Some(d), Scope::All => None } }
+    /// What the audit log writes as the department: its id, or "*" for an all-departments token.
+    pub(super) fn department_label(&self) -> &str { self.own_department().unwrap_or("*") }
+}
 
 pub(super) fn hash_token(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
@@ -143,30 +185,39 @@ pub(super) fn clean_name(raw: &str) -> io::Result<String> {
     Ok(name)
 }
 
-const TOKEN_COLUMNS: &str = "t.id, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at";
+const TOKEN_COLUMNS: &str = "t.id, t.scope, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at";
+const TOKEN_FROM: &str = "inbound_tokens t LEFT JOIN departments d ON d.id=t.department_id";
 fn token_row(r: &rusqlite::Row) -> rusqlite::Result<TokenView> {
-    Ok(TokenView { id: r.get(0)?, department_id: r.get(1)?, department_name: r.get(2)?, name: r.get(3)?, created_at: r.get(4)?, last_used_at: r.get(5)?, revoked_at: r.get(6)? })
+    Ok(TokenView { id: r.get(0)?, scope: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, name: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, revoked_at: r.get(7)? })
 }
 
 /// Creates a token for one department. Returns its view and the token text, which is not stored and cannot be shown again.
 pub(super) fn create_token_in(db: &Connection, department: &str, name: &str) -> io::Result<(TokenView, String)> {
+    insert_token(db, &Scope::Department(department.to_owned()), name)
+}
+/// Creates an ALL-DEPARTMENTS token (the user's explicit choice): it may list every department and choose the target of a submission.
+pub(super) fn create_all_token_in(db: &Connection, name: &str) -> io::Result<(TokenView, String)> { insert_token(db, &Scope::All, name) }
+fn insert_token(db: &Connection, scope: &Scope, name: &str) -> io::Result<(TokenView, String)> {
     let name = clean_name(name)?;
-    let known: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [department], |r| r.get(0)).map_err(db_err)?;
-    if !known { return Err(code("departmentNotFound")); }
+    if let Scope::Department(department) = scope {
+        let known: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [department], |r| r.get(0)).map_err(db_err)?;
+        if !known { return Err(code("departmentNotFound")); }
+    }
     let active: i64 = db.query_row("SELECT COUNT(*) FROM inbound_tokens WHERE revoked_at IS NULL", [], |r| r.get(0)).map_err(db_err)?;
     if active >= MAX_ACTIVE_TOKENS { return Err(code("tooManyTokens")); }
     let taken: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM inbound_tokens WHERE revoked_at IS NULL AND lower(name)=lower(?1))", [&name], |r| r.get(0)).map_err(db_err)?;
     if taken { return Err(code("nameTaken")); }
     let (id, secret) = (uuid::Uuid::new_v4().to_string(), new_token());
-    db.execute("INSERT INTO inbound_tokens(id, department_id, name, token_hash) VALUES(?1,?2,?3,?4)", params![id, department, name, hash_token(&secret)]).map_err(db_err)?;
+    let (kind, department) = match scope { Scope::Department(d) => ("department", Some(d.as_str())), Scope::All => ("all", None) };
+    db.execute("INSERT INTO inbound_tokens(id, scope, department_id, name, token_hash) VALUES(?1,?2,?3,?4,?5)", params![id, kind, department, name, hash_token(&secret)]).map_err(db_err)?;
     Ok((token_in(db, &id)?, secret))
 }
 fn token_in(db: &Connection, id: &str) -> io::Result<TokenView> {
-    db.query_row(&format!("SELECT {TOKEN_COLUMNS} FROM inbound_tokens t JOIN departments d ON d.id=t.department_id WHERE t.id=?1"), [id], token_row).optional().map_err(db_err)?.ok_or_else(|| code("tokenNotFound"))
+    db.query_row(&format!("SELECT {TOKEN_COLUMNS} FROM {TOKEN_FROM} WHERE t.id=?1"), [id], token_row).optional().map_err(db_err)?.ok_or_else(|| code("tokenNotFound"))
 }
 /// Every token, the newest first (revoked ones too, marked).
 pub(super) fn list_tokens_in(db: &Connection) -> io::Result<Vec<TokenView>> {
-    let mut q = db.prepare(&format!("SELECT {TOKEN_COLUMNS} FROM inbound_tokens t JOIN departments d ON d.id=t.department_id ORDER BY t.created_at DESC, t.rowid DESC")).map_err(db_err)?;
+    let mut q = db.prepare(&format!("SELECT {TOKEN_COLUMNS} FROM {TOKEN_FROM} ORDER BY t.created_at DESC, t.rowid DESC")).map_err(db_err)?;
     let rows = q.query_map([], token_row).map_err(db_err)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
 }
@@ -176,13 +227,14 @@ pub(super) fn revoke_token_in(db: &Connection, id: &str) -> io::Result<TokenView
     db.execute("UPDATE inbound_tokens SET revoked_at=CURRENT_TIMESTAMP WHERE id=?1 AND revoked_at IS NULL", [id]).map_err(db_err)?;
     token_in(db, id)
 }
-/// Revokes the token and creates another one with the same name and department, in one step.
+/// Revokes the token and creates another one with the same name and scope, in one step.
 pub(super) fn rotate_token_in(db: &mut Connection, id: &str) -> io::Result<(TokenView, String)> {
     let old = token_in(db, id)?;
     if old.revoked_at.is_some() { return Err(code("tokenRevoked")); }
     let tx = db.transaction().map_err(db_err)?;
     revoke_token_in(&tx, id)?;
-    let made = create_token_in(&tx, &old.department_id, &old.name)?;
+    let scope = match old.department_id { Some(d) if old.scope == "department" => Scope::Department(d), _ => Scope::All };
+    let made = insert_token(&tx, &scope, &old.name)?;
     tx.commit().map_err(db_err)?;
     Ok(made)
 }
@@ -190,12 +242,53 @@ pub(super) fn rotate_token_in(db: &mut Connection, id: &str) -> io::Result<(Toke
 pub(super) fn authenticate_in(db: &Connection, presented: &str) -> io::Result<Option<Principal>> {
     if presented.is_empty() || presented.len() > 200 { return Ok(None); }
     let wanted = hash_token(presented);
-    let mut q = db.prepare("SELECT id, name, department_id, token_hash FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
-    let rows: Vec<(Principal, String)> = q.query_map([], |r| Ok((Principal { token_id: r.get(0)?, name: r.get(1)?, department_id: r.get(2)? }, r.get(3)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, name, scope, department_id, token_hash FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
+    let rows: Vec<(String, String, String, Option<String>, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
     let mut found = None;
-    for (principal, hash) in rows { if constant_time_eq(hash.as_bytes(), wanted.as_bytes()) { found = Some(principal); } }
+    for (token_id, name, scope, department, hash) in rows {
+        if !constant_time_eq(hash.as_bytes(), wanted.as_bytes()) { continue; }
+        // Only a row that says "all" gets every department; a damaged row is refused instead of guessed at.
+        let scope = match (scope.as_str(), department) { ("all", None) => Scope::All, ("department", Some(d)) => Scope::Department(d), _ => continue };
+        found = Some(Principal { token_id, name, scope });
+    }
     if let Some(p) = &found { db.execute("UPDATE inbound_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=?1", [&p.token_id]).map_err(db_err)?; }
     Ok(found)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Departments a token may see and target
+
+/// A department as an outside tool may see it: its id and name, nothing else.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub(super) struct DepartmentRef { pub id: String, pub name: String }
+
+fn all_departments_in(db: &Connection) -> io::Result<Vec<DepartmentRef>> {
+    let mut q = db.prepare("SELECT id, name FROM departments ORDER BY id<>'default', rowid").map_err(db_err)?;
+    let rows = q.query_map([], |r| Ok(DepartmentRef { id: r.get(0)?, name: r.get(1)? })).map_err(db_err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+/// The departments a token may know about: a single-department token only its own; an all-departments token every one.
+pub(super) fn visible_departments_in(db: &Connection, who: &Principal) -> io::Result<Vec<DepartmentRef>> {
+    let all = all_departments_in(db)?;
+    Ok(match who.own_department() { Some(own) => all.into_iter().filter(|d| d.id == own).collect(), None => all })
+}
+/// The department a submission goes to. A single-department token may omit the target or name its own department (id or exact name);
+/// anything else is refused with the SAME answer whether or not that department exists, so it cannot be used to probe for names. An
+/// all-departments token must name one (id or exact name) unless there is exactly one department.
+pub(super) fn resolve_target_in(db: &Connection, who: &Principal, target: Option<&str>) -> io::Result<String> {
+    let target = target.map(str::trim).filter(|t| !t.is_empty());
+    let visible = visible_departments_in(db, who)?;
+    match (who.own_department(), target) {
+        (Some(own), None) => Ok(own.to_owned()),
+        (Some(_), Some(t)) => visible.iter().find(|d| d.id == t || d.name == t).map(|d| d.id.clone()).ok_or_else(|| code("departmentNotAllowed")),
+        (None, Some(t)) => visible.iter().find(|d| d.id == t).or_else(|| visible.iter().find(|d| d.name == t)).map(|d| d.id.clone()).ok_or_else(|| code("unknownDepartment")),
+        (None, None) => match visible.as_slice() { [only] => Ok(only.id.clone()), [] => Err(code("unknownDepartment")), _ => Err(code("targetRequired")) },
+    }
+}
+/// The department of an Inbox item (by its id) or of the plan an item led to (by plan id) that THIS token submitted. An all-departments
+/// token can follow only its own work, so a task id it did not submit is "not found" for it.
+pub(super) fn own_work_department_in(db: &Connection, who: &Principal, id: &str) -> io::Result<Option<String>> {
+    db.query_row("SELECT department_id FROM inbound_items WHERE token_id=?1 AND (id=?2 OR plan_id=?2) LIMIT 1", params![who.token_id, id], |r| r.get(0)).optional().map_err(db_err)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -269,19 +362,19 @@ pub(super) fn require_coordinator_on(db: &Connection, department: &str) -> io::R
     if on { Ok(()) } else { Err(code("coordinatorOff")) }
 }
 
-/// A caller's submission: PENDING, nothing starts. Refused (with a code) when the coordinator is off, the text is empty or too long, the
+/// A caller's submission to `department` (already resolved with `resolve_target_in`): PENDING, nothing starts. Refused (with a code) when the coordinator is off, the text is empty or too long, the
 /// references are wrong or the department already holds `MAX_PENDING` pending items.
-pub(super) fn submit_in(db: &Connection, who: &Principal, title: Option<&str>, text: &str, references: &[String]) -> io::Result<Item> {
+pub(super) fn submit_in(db: &Connection, who: &Principal, department: &str, title: Option<&str>, text: &str, references: &[String]) -> io::Result<Item> {
     let text = clean_text(text, MAX_TEXT_CHARS, "emptyText")?;
     let title = match title.map(str::trim).filter(|t| !t.is_empty()) { Some(t) => clean_text(t, MAX_TITLE_CHARS, "emptyText")?.replace('\n', " "), None => String::new() };
     if references.len() > super::chat_refs::MAX_CHECKS || references.iter().any(|r| r.is_empty() || r.chars().count() > super::chat_refs::MAX_REF_CHARS || r.chars().any(char::is_control)) { return Err(code("invalidReferences")); }
-    require_coordinator_on(db, &who.department_id)?;
+    require_coordinator_on(db, department)?;
     expire_in(db)?;
-    let pending: i64 = db.query_row("SELECT COUNT(*) FROM inbound_items WHERE department_id=?1 AND status='pending'", [&who.department_id], |r| r.get(0)).map_err(db_err)?;
+    let pending: i64 = db.query_row("SELECT COUNT(*) FROM inbound_items WHERE department_id=?1 AND status='pending'", [department], |r| r.get(0)).map_err(db_err)?;
     if pending >= MAX_PENDING { return Err(code("inboxFull")); }
     let id = uuid::Uuid::new_v4().to_string();
     db.execute("INSERT INTO inbound_items(id, department_id, token_id, token_name, title, text, references_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![id, who.department_id, who.token_id, who.name, title, text, serde_json::to_string(references).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
+        params![id, department, who.token_id, who.name, title, text, serde_json::to_string(references).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
     item_in(db, &id)
 }
 pub(super) fn item_in(db: &Connection, id: &str) -> io::Result<Item> {
@@ -293,6 +386,15 @@ pub(super) fn items_in(db: &Connection, department: &str, token: Option<&str>) -
     expire_in(db)?;
     let mut q = db.prepare(&format!("SELECT {ITEM_COLUMNS} FROM inbound_items WHERE department_id=?1 AND (?2 IS NULL OR token_id=?2) ORDER BY (status='pending') DESC, created_at DESC, rowid DESC LIMIT {MAX_LISTED}")).map_err(db_err)?;
     let rows = q.query_map(params![department, token], item_row).map_err(db_err)?;
+    let mut items: Vec<Item> = rows.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    for item in &mut items { link_plan_in(db, item)?; }
+    Ok(items)
+}
+/// Every item one token submitted (any department), newest first; only an all-departments token needs this.
+pub(super) fn items_of_token_in(db: &Connection, token: &str) -> io::Result<Vec<Item>> {
+    expire_in(db)?;
+    let mut q = db.prepare(&format!("SELECT {ITEM_COLUMNS} FROM inbound_items WHERE token_id=?1 ORDER BY (status='pending') DESC, created_at DESC, rowid DESC LIMIT {MAX_LISTED}")).map_err(db_err)?;
+    let rows = q.query_map([token], item_row).map_err(db_err)?;
     let mut items: Vec<Item> = rows.collect::<rusqlite::Result<_>>().map_err(db_err)?;
     for item in &mut items { link_plan_in(db, item)?; }
     Ok(items)
@@ -370,7 +472,7 @@ pub(super) struct LogRow { pub at: String, pub token_name: String, pub departmen
 /// One line per tool call (and per refused one): who (the token's name), where, what and how it ended. Never a token or message text.
 pub(super) fn log_in(db: &Connection, who: &Principal, tool: &str, outcome: &str, detail: &str) {
     let detail: String = detail.chars().filter(|c| !c.is_control()).take(200).collect();
-    let _ = db.execute("INSERT INTO inbound_log(token_id, token_name, department_id, tool, outcome, detail) VALUES(?1,?2,?3,?4,?5,?6)", params![who.token_id, who.name, who.department_id, tool, outcome, detail]);
+    let _ = db.execute("INSERT INTO inbound_log(token_id, token_name, department_id, tool, outcome, detail) VALUES(?1,?2,?3,?4,?5,?6)", params![who.token_id, who.name, who.department_label(), tool, outcome, detail]);
     let _ = db.execute("DELETE FROM inbound_log WHERE id <= (SELECT MAX(id) FROM inbound_log) - ?1", [LOG_KEEP]);
 }
 pub(super) fn log_list_in(db: &Connection, limit: i64) -> io::Result<Vec<LogRow>> {
@@ -395,9 +497,12 @@ mod tests {
             UPDATE departments SET coordinator_enabled=1 WHERE id='d1';").unwrap();
         db
     }
+    fn principal_of(view: &TokenView) -> Principal {
+        Principal { token_id: view.id.clone(), name: view.name.clone(), scope: match &view.department_id { Some(d) => Scope::Department(d.clone()), None => Scope::All } }
+    }
     fn who(db: &Connection, department: &str, name: &str) -> (Principal, String) {
         let (view, secret) = create_token_in(db, department, name).unwrap();
-        (Principal { token_id: view.id, name: view.name, department_id: view.department_id }, secret)
+        (principal_of(&view), secret)
     }
     fn err(r: io::Result<impl std::fmt::Debug>) -> String { r.unwrap_err().to_string() }
 
@@ -422,7 +527,7 @@ mod tests {
         assert_eq!(stored, hash_token(&secret));
         assert!(!stored.contains(&secret) && stored.len() == 64, "only the SHA-256 is stored");
         assert!(!serde_json::to_string(&list_tokens_in(&db).unwrap()).unwrap().contains(&secret), "listing never carries the token");
-        assert_eq!(authenticate_in(&db, &secret).unwrap().unwrap().department_id, "d1");
+        assert_eq!(authenticate_in(&db, &secret).unwrap().unwrap().own_department(), Some("d1"));
         assert!(authenticate_in(&db, "shg_wrong").unwrap().is_none());
         assert!(authenticate_in(&db, "").unwrap().is_none());
         assert!(list_tokens_in(&db).unwrap()[0].last_used_at.is_some(), "last use is recorded");
@@ -459,35 +564,35 @@ mod tests {
     fn a_submission_is_pending_and_needs_the_coordinator_on() {
         let db = database();
         let (ana, _) = who(&db, "d1", "ana-bot");
-        let item = submit_in(&db, &ana, Some(" Informe "), "haz el informe\r\ncon cifras", &["resources/a.md".into()]).unwrap();
+        let item = submit_in(&db, &ana, "d1", Some(" Informe "), "haz el informe\r\ncon cifras", &["resources/a.md".into()]).unwrap();
         assert_eq!((item.status.as_str(), item.title.as_str(), item.text.as_str(), item.token_name.as_str()), ("pending", "Informe", "haz el informe\ncon cifras", "ana-bot"));
         assert_eq!(item.references, ["resources/a.md"]);
         // Nothing started: no plan, no flow, no chat message.
         assert_eq!(db.query_row::<i64, _, _>("SELECT (SELECT COUNT(*) FROM plans)+(SELECT COUNT(*) FROM flows)+(SELECT COUNT(*) FROM messages)", [], |r| r.get(0)).unwrap(), 0);
         // d2 has no coordinator: refused.
         let (zoe, _) = who(&db, "d2", "zoe-bot");
-        assert_eq!(err(submit_in(&db, &zoe, None, "hola", &[])), "inbound.coordinatorOff");
+        assert_eq!(err(submit_in(&db, &zoe, "d2", None, "hola", &[])), "inbound.coordinatorOff");
         // A coordinator that is switched off refuses too.
         db.execute("UPDATE departments SET coordinator_enabled=0 WHERE id='d1'", []).unwrap();
-        assert_eq!(err(submit_in(&db, &ana, None, "hola", &[])), "inbound.coordinatorOff");
+        assert_eq!(err(submit_in(&db, &ana, "d1", None, "hola", &[])), "inbound.coordinatorOff");
     }
 
     #[test]
     fn submissions_are_limited_in_size_content_and_number() {
         let db = database();
         let (ana, _) = who(&db, "d1", "ana-bot");
-        assert_eq!(err(submit_in(&db, &ana, None, "   ", &[])), "inbound.emptyText");
-        assert_eq!(err(submit_in(&db, &ana, None, &"x".repeat(MAX_TEXT_CHARS + 1), &[])), "inbound.tooLong");
-        submit_in(&db, &ana, None, &"x".repeat(MAX_TEXT_CHARS), &[]).unwrap();
-        assert_eq!(err(submit_in(&db, &ana, None, "a\u{0}b", &[])), "inbound.invalidText");
-        assert_eq!(err(submit_in(&db, &ana, None, "ok", &["".into()])), "inbound.invalidReferences");
-        assert_eq!(err(submit_in(&db, &ana, None, "ok", &vec!["a".to_owned(); super::super::chat_refs::MAX_CHECKS + 1])), "inbound.invalidReferences");
-        for i in 1..MAX_PENDING { submit_in(&db, &ana, None, &format!("tarea {i}"), &[]).unwrap(); }
-        assert_eq!(err(submit_in(&db, &ana, None, "una más", &[])), "inbound.inboxFull", "50 pending at most");
+        assert_eq!(err(submit_in(&db, &ana, "d1", None, "   ", &[])), "inbound.emptyText");
+        assert_eq!(err(submit_in(&db, &ana, "d1", None, &"x".repeat(MAX_TEXT_CHARS + 1), &[])), "inbound.tooLong");
+        submit_in(&db, &ana, "d1", None, &"x".repeat(MAX_TEXT_CHARS), &[]).unwrap();
+        assert_eq!(err(submit_in(&db, &ana, "d1", None, "a\u{0}b", &[])), "inbound.invalidText");
+        assert_eq!(err(submit_in(&db, &ana, "d1", None, "ok", &["".into()])), "inbound.invalidReferences");
+        assert_eq!(err(submit_in(&db, &ana, "d1", None, "ok", &vec!["a".to_owned(); super::super::chat_refs::MAX_CHECKS + 1])), "inbound.invalidReferences");
+        for i in 1..MAX_PENDING { submit_in(&db, &ana, "d1", None, &format!("tarea {i}"), &[]).unwrap(); }
+        assert_eq!(err(submit_in(&db, &ana, "d1", None, "una más", &[])), "inbound.inboxFull", "50 pending at most");
         // Decided items do not count.
         let first = items_in(&db, "d1", None).unwrap().remove(0);
         reject_in(&db, &first.id).unwrap();
-        submit_in(&db, &ana, None, "ahora sí", &[]).unwrap();
+        submit_in(&db, &ana, "d1", None, "ahora sí", &[]).unwrap();
     }
 
     #[test]
@@ -504,8 +609,8 @@ mod tests {
     fn pending_items_expire_after_seven_days() {
         let db = database();
         let (ana, _) = who(&db, "d1", "ana-bot");
-        let old = submit_in(&db, &ana, None, "vieja", &[]).unwrap();
-        let fresh = submit_in(&db, &ana, None, "nueva", &[]).unwrap();
+        let old = submit_in(&db, &ana, "d1", None, "vieja", &[]).unwrap();
+        let fresh = submit_in(&db, &ana, "d1", None, "nueva", &[]).unwrap();
         db.execute("UPDATE inbound_items SET created_at=datetime('now','-8 days') WHERE id=?1", [&old.id]).unwrap();
         assert_eq!(expire_in(&db).unwrap(), 1);
         assert_eq!(item_in(&db, &old.id).unwrap().status, "expired");
@@ -517,7 +622,7 @@ mod tests {
     fn accepting_claims_the_item_once_and_labels_the_text_with_the_caller() {
         let db = database();
         let (ana, _) = who(&db, "d1", "codex-laptop");
-        let item = submit_in(&db, &ana, Some("Informe"), "haz el informe", &[]).unwrap();
+        let item = submit_in(&db, &ana, "d1", Some("Informe"), "haz el informe", &[]).unwrap();
         let accepted = claim_in(&db, &item.id).unwrap();
         assert_eq!(accepted.conversation, "g1");
         assert_eq!(accepted.text, "[via codex-laptop] Informe\n\nhaz el informe", "the caller's name travels with the text");
@@ -538,7 +643,7 @@ mod tests {
     fn an_accepted_item_finds_the_plan_made_for_its_text() {
         let mut db = database();
         let (ana, _) = who(&db, "d1", "codex-laptop");
-        let item = submit_in(&db, &ana, None, "haz el informe", &[]).unwrap();
+        let item = submit_in(&db, &ana, "d1", None, "haz el informe", &[]).unwrap();
         let accepted = claim_in(&db, &item.id).unwrap();
         assert!(items_in(&db, "d1", None).unwrap()[0].plan_id.is_none(), "no plan yet");
         let proposal = super::super::plan_store::Proposal { goal: "Informe".into(), summary: "x".into(), tasks: vec![super::super::plan_store::RawTask { agent: "ana".into(), task: "t".into(), expected_output: "o".into(), produces_files: Some(false), ..Default::default() }], ..Default::default() };
@@ -555,9 +660,9 @@ mod tests {
         let (a, _) = who(&db, "d1", "one");
         let (b, _) = who(&db, "d1", "two");
         let (c, _) = who(&db, "d2", "three");
-        let x = submit_in(&db, &a, None, "de uno", &[]).unwrap();
-        submit_in(&db, &b, None, "de dos", &[]).unwrap();
-        submit_in(&db, &c, None, "de tres", &[]).unwrap();
+        let x = submit_in(&db, &a, "d1", None, "de uno", &[]).unwrap();
+        submit_in(&db, &b, "d1", None, "de dos", &[]).unwrap();
+        submit_in(&db, &c, "d2", None, "de tres", &[]).unwrap();
         assert_eq!(items_in(&db, "d1", None).unwrap().len(), 2);
         assert_eq!(items_in(&db, "d1", Some(&a.token_id)).unwrap().iter().map(|i| i.id.clone()).collect::<Vec<_>>(), [x.id]);
         assert_eq!(items_in(&db, "d2", Some(&a.token_id)).unwrap().len(), 0);
@@ -575,5 +680,84 @@ mod tests {
         assert_eq!(rows.len() as i64, LOG_KEEP);
         assert_eq!((rows[0].token_name.as_str(), rows[0].tool.as_str(), rows[0].detail.as_str()), ("codex-laptop", "submit_task", &format!("n{}", LOG_KEEP + 19)[..]));
         assert!(!serde_json::to_string(&rows).unwrap().contains(&secret), "never a token value");
+    }
+
+    #[test]
+    fn old_tokens_migrate_as_single_department_tokens() {
+        // A database as schema 14 left it: the tokens table without a scope.
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE departments(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+            INSERT INTO departments VALUES('d1','Uno'),('d2','Dos');
+            CREATE TABLE inbound_tokens (id TEXT PRIMARY KEY, department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_used_at TEXT, revoked_at TEXT);
+            INSERT INTO inbound_tokens(id, department_id, name, token_hash, last_used_at) VALUES('t1','d2','old-bot','HASH-PLACEHOLDER','2026-01-01 00:00:00');
+            PRAGMA user_version=14;").unwrap();
+        let hash = hash_token("shg_fake_placeholder_for_tests");
+        db.execute("UPDATE inbound_tokens SET token_hash=?1", [&hash]).unwrap();
+        migrate_scope(&mut db).unwrap();
+        migrate_scope(&mut db).unwrap();
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, 15);
+        let views = list_tokens_in(&db).unwrap();
+        assert_eq!((views[0].scope.as_str(), views[0].department_id.as_deref(), views[0].department_name.as_deref(), views[0].last_used_at.as_deref()), ("department", Some("d2"), Some("Dos"), Some("2026-01-01 00:00:00")));
+        let who = authenticate_in(&db, "shg_fake_placeholder_for_tests").unwrap().unwrap();
+        assert_eq!(who.scope, Scope::Department("d2".into()), "an old token keeps its one department and gains no reach");
+        // Deleting the department still removes its token, as before.
+        db.execute("DELETE FROM departments WHERE id='d2'", []).unwrap();
+        assert!(list_tokens_in(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_all_departments_token_is_its_own_scope_and_rotation_keeps_it() {
+        let mut db = database();
+        let (view, secret) = create_all_token_in(&db, "everywhere").unwrap();
+        assert_eq!((view.scope.as_str(), view.department_id.clone(), view.department_name.clone()), ("all", None, None));
+        assert_eq!(authenticate_in(&db, &secret).unwrap().unwrap().scope, Scope::All);
+        let (rotated, new_secret) = rotate_token_in(&mut db, &view.id).unwrap();
+        assert_eq!(rotated.scope, "all", "rotating never narrows or widens a token");
+        assert_eq!(authenticate_in(&db, &new_secret).unwrap().unwrap().scope, Scope::All);
+        let (single, single_secret) = create_token_in(&db, "d1", "just-one").unwrap();
+        let (rotated, _) = rotate_token_in(&mut db, &single.id).unwrap();
+        assert_eq!((rotated.scope.as_str(), rotated.department_id.as_deref()), ("department", Some("d1")));
+        assert!(authenticate_in(&db, &single_secret).unwrap().is_none());
+        // The database refuses a token that is both.
+        assert!(db.execute("INSERT INTO inbound_tokens(id, scope, department_id, name, token_hash) VALUES('x','all','d1','n','h')", []).is_err());
+        assert!(db.execute("INSERT INTO inbound_tokens(id, scope, department_id, name, token_hash) VALUES('y','department',NULL,'n','h2')", []).is_err());
+    }
+
+    #[test]
+    fn a_single_department_token_sees_and_targets_only_its_own_department() {
+        let db = database();
+        let (ana, _) = who(&db, "d1", "ana-bot");
+        assert_eq!(visible_departments_in(&db, &ana).unwrap(), [DepartmentRef { id: "d1".into(), name: "Uno".into() }], "its own department and no other name");
+        assert_eq!(resolve_target_in(&db, &ana, None).unwrap(), "d1");
+        assert_eq!(resolve_target_in(&db, &ana, Some("")).unwrap(), "d1", "an empty target counts as none");
+        assert_eq!(resolve_target_in(&db, &ana, Some("d1")).unwrap(), "d1");
+        assert_eq!(resolve_target_in(&db, &ana, Some("Uno")).unwrap(), "d1");
+        // Another department, by id or by name, and one that does not exist: the very same refusal, so names cannot be probed.
+        for other in ["d2", "Dos", "nope", "uno"] { assert_eq!(err(resolve_target_in(&db, &ana, Some(other))), "inbound.departmentNotAllowed", "{other}"); }
+    }
+
+    #[test]
+    fn an_all_departments_token_lists_every_department_and_must_choose_one() {
+        let db = database();
+        let (view, _) = create_all_token_in(&db, "everywhere").unwrap();
+        let all = Principal { token_id: view.id, name: view.name, scope: Scope::All };
+        assert_eq!(visible_departments_in(&db, &all).unwrap().iter().map(|d| (d.id.as_str(), d.name.as_str())).collect::<Vec<_>>(), [("default", "Default department"), ("d1", "Uno"), ("d2", "Dos")]);
+        assert_eq!(resolve_target_in(&db, &all, Some("d2")).unwrap(), "d2");
+        assert_eq!(resolve_target_in(&db, &all, Some("Dos")).unwrap(), "d2");
+        assert_eq!(err(resolve_target_in(&db, &all, None)), "inbound.targetRequired", "with several departments the target is required");
+        assert_eq!(err(resolve_target_in(&db, &all, Some("Tres"))), "inbound.unknownDepartment");
+        assert_eq!(err(resolve_target_in(&db, &all, Some("dos"))), "inbound.unknownDepartment", "names must match exactly");
+        // It submits where it chooses; the item records that department.
+        db.execute_batch("UPDATE agents SET is_coordinator=1 WHERE id='z'; UPDATE departments SET coordinator_enabled=1 WHERE id='d2';").unwrap();
+        let item = submit_in(&db, &all, "d2", None, "para dos", &[]).unwrap();
+        assert_eq!(item.department_id, "d2");
+        assert_eq!(own_work_department_in(&db, &all, &item.id).unwrap().as_deref(), Some("d2"));
+        let other = Principal { token_id: "someone-else".into(), name: "x".into(), scope: Scope::All };
+        assert_eq!(own_work_department_in(&db, &other, &item.id).unwrap(), None, "another token cannot follow this item");
+        // With exactly one department there is nothing to choose.
+        db.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM departments WHERE id IN ('d2','default');").unwrap();
+        assert_eq!(resolve_target_in(&db, &all, None).unwrap(), "d1");
     }
 }

@@ -2130,6 +2130,12 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .ib-example pre { margin: 4px 0 0; }
 .ib-activity table { width: 100%; border-collapse: collapse; font-size: .76rem; margin-top: 6px; }
 .ib-activity td { padding: 4px 6px; border-bottom: 1px solid var(--muted-surface); vertical-align: top; overflow-wrap: anywhere; }
+.ib-tools summary { cursor: pointer; font-weight: 650; font-size: .85rem; }
+.ib-tools table { width: 100%; border-collapse: collapse; font-size: .76rem; margin: 6px 0; }
+.ib-tools th, .ib-tools td { padding: 4px 6px; border-bottom: 1px solid var(--muted-surface); vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+.ib-scope { border: 0; padding: 0; margin: 4px 0; display: grid; gap: 4px; }
+.ib-scope legend { font-size: .8rem; font-weight: 650; padding: 0; }
+.ib-scope label { display: flex; gap: 6px; align-items: center; }
 .ib-inbox { border-bottom: 1px solid var(--tk-line, var(--muted-surface)); padding: 0 0 10px; }
 .ib-inbox h3 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 4px 16px 6px; font-size: .95rem; }
 .ib-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: #d9480f; color: #fff; font-size: .72rem; font-weight: 700; }

@@ -1,5 +1,7 @@
 /** Shapes of the inbound coordinator MCP (engine: modules/inbound-mcp/store.rs and server.rs; camelCase JSON). */
-export type InboundToken={id:string;departmentId:string;departmentName:string;name:string;createdAt:string;lastUsedAt:string|null;revokedAt:string|null};
+/** "department": tied to ONE department (every token made before scopes existed). "all": the opt-in all-departments token. */
+export type InboundScope="department"|"all";
+export type InboundToken={id:string;scope:InboundScope;departmentId:string|null;departmentName:string|null;name:string;createdAt:string;lastUsedAt:string|null;revokedAt:string|null};
 export type InboundLogRow={at:string;tokenName:string;departmentId:string;tool:string;outcome:string;detail:string};
 export type InboundPending={departmentId:string;count:number;callers:string[]};
 export type InboundOverview={enabled:boolean;running:boolean;port:number;defaultPort:number;url:string;error:string|null;tokens:InboundToken[];pending:InboundPending[];log:InboundLogRow[]};
