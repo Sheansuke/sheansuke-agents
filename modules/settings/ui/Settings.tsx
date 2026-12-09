@@ -14,6 +14,7 @@ import {ComingSoonProviders} from "./ComingSoonProviders";
 import type {ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
 import {McpServers} from "../../app-mcps";
+import {InboundSettings} from "../../inbound-mcp";
 import {NotificationSettings} from "../../notifications";
 import {THEME_KEY,parseThemePref,resolveTheme,toggledPref,themePrefs,type Theme,type ThemePref} from "./theme";
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
@@ -85,7 +86,7 @@ export function Settings({t,language,onChange,themePref,onThemeChange,showNerdMe
           <label className="provider-switch"><input type="checkbox" role="switch" checked={p.enabled} aria-label={`${language==="es"?"Permitir uso de":"Allow use of"} ${providerNames[p.id]}`} onChange={e=>void onSaveProvider({...p,enabled:e.target.checked})}/><span aria-hidden="true"/></label>
         </div>)}</div>
         <ComingSoonProviders language={language}/>
-      </div>:section==="mcps"?<McpServers language={language}/>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} {...agentProps}/>}
+      </div>:section==="mcps"?<><McpServers language={language}/><div className="settings-section ib-wrap"><InboundSettings language={language} departments={agentProps.departments}/></div></>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} {...agentProps}/>}
     </div>
   </div>;
 }

@@ -3,6 +3,7 @@ import type {Language} from "../../../web/types";
 import {flowCommand,flowErrorText,openReference} from "../../agent-flow";
 import {UndoButton,shortPath} from "../../agent-files";
 import {backgroundPollAllowed} from "../../notifications";
+import {Inbox} from "../../inbound-mcp";
 import {listTasks,taskDetail} from "./api";
 import {FILTERS,PAGE_SIZE,appendPage,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey,type StatusKey} from "./logic";
 import type {FileChange,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus} from "./types";
@@ -296,7 +297,9 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
 
 /** Sidebar with the department's task history. Mount with key={departmentId}; it keeps its state while closed.
  *  `onChanged` runs after an action so the flow state and the status of all departments refresh at once. */
-export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void}){
+export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,inboxPending,coordinatorOn,coordinatorBusy}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
+  /** Items waiting in this department's Inbox (from other tools), and the coordinator's state: accepting needs it on and idle. */
+  inboxPending:number;coordinatorOn:boolean;coordinatorBusy:boolean}){
   const c=copy[language];
   const [filter,setFilter]=useState<TaskFilter>("all");
   const [selected,setSelected]=useState<string|null>(null);
@@ -345,6 +348,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
       {selected?<Detail departmentId={departmentId} id={selected} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval} onShowChat={showChat} setNote={setNote}/>:<>
+        <Inbox departmentId={departmentId} language={language} open={open} pending={inboxPending} coordinatorOn={coordinatorOn} coordinatorBusy={coordinatorBusy} onAccepted={onChanged}/>
         <p className="tk-hint">{c.hint}</p>
         <div className="tk-filters" role="group" aria-label={c.filters}>{FILTERS.map(f=><button key={f} type="button" className={"tk-filter"+(filter===f?" is-on":"")} aria-pressed={filter===f} onClick={()=>setFilter(f)}>{c.filter[f]}</button>)}</div>
         {list.status==="loading"&&<p className="tk-note" role="status">{c.loading}</p>}

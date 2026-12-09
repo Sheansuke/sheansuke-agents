@@ -21,7 +21,7 @@ On your computer, in your user folder:
 - In the web mode, a `.sheansuke` folder next to where you start it holds run files and temporary chat folders.
 - Preferences such as language, theme and notifications live in the browser or app storage.
 
-MCP server secrets are sealed with Windows' DPAPI for your Windows user; on macOS and Linux they are currently kept without that protection (a known gap).
+MCP server secrets are sealed with Windows' DPAPI for your Windows user. On macOS and Linux they are **not encrypted**: they are kept as text in `~/.sheansukeagents/mcp-servers.json`, readable only by your user (file mode 0600) but not protected from anything that runs as you or reads your backups (a known gap). See [SECURITY.md](../SECURITY.md).
 
 ## Does it send data anywhere?
 
@@ -44,7 +44,7 @@ A one-click undo for a whole turn or flow is **planned but not built yet**. Toda
 
 ## How do I report a bug?
 
-Click the round bug button, or **Report a bug** in Settings. It copies a diagnostics block and opens the form in your browser; paste the block into the Description. The block has no chat content, keys, user name or folders.
+Click the round bug button, or **Report a bug** in Settings. It prepares a diagnostics block and shows you all of it; press **Copy report**, then **Open form**, and paste the block into the Description. Nothing is sent automatically. The block never includes chat content, and we try to remove keys, user name and folder paths, but that is a best effort: review it before sending. For a security vulnerability, do not use the form: see [SECURITY.md](../SECURITY.md).
 
 ## Can I donate?
 

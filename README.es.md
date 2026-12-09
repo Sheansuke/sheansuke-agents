@@ -186,10 +186,13 @@ viven en `%USERPROFILE%\.sheansukeagents` (ver las [preguntas frecuentes](docs/F
 
 ## Informar de un error
 
-Usa el botón redondo del insecto en la app, o **Ajustes › General › Ayuda**. Copia un bloque de diagnóstico (versión,
-sistema, versiones de los programas, últimos errores; sin chats, claves, nombre de usuario ni carpetas) y abre el
-[formulario público](https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6) en tu navegador; pega el bloque en la
-Descripción. Al proyecto solo llega lo que envías.
+Usa el botón redondo del insecto en la app, o **Ajustes › General › Ayuda**. Prepara un bloque de diagnóstico (versión,
+sistema, versiones de los programas, últimos errores) y te lo muestra completo. Intentamos quitar claves, tokens, correos, tu
+nombre y rutas de carpetas, pero es un esfuerzo razonable: léelo antes de enviarlo. Nada se envía solo: pulsas **Copiar
+informe** y luego **Abrir formulario** para ir al [formulario público](https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6)
+y pegas el bloque en la Descripción. Al proyecto solo llega lo que envías.
+
+Para informar de una **vulnerabilidad** no uses ese formulario: consulta [SECURITY.es.md](SECURITY.es.md) (aviso privado).
 
 ## Documentación
 

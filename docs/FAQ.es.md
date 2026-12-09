@@ -21,7 +21,7 @@ En tu computadora, en tu carpeta de usuario:
 - En el modo web, una carpeta `.sheansuke` junto a donde lo inicias guarda archivos de ejecuciones y carpetas temporales de chat.
 - Preferencias como idioma, tema y notificaciones viven en el almacenamiento del navegador o de la app.
 
-Los secretos de los servidores MCP se protegen con DPAPI de Windows para tu usuario; en macOS y Linux hoy se guardan sin esa protección (una limitación conocida).
+Los secretos de los servidores MCP se protegen con DPAPI de Windows para tu usuario. En macOS y Linux **no están cifrados**: se guardan como texto en `~/.sheansukeagents/mcp-servers.json`, legible solo por tu usuario (modo 0600) pero sin protección frente a lo que se ejecute como tú o lea tus copias de seguridad (una limitación conocida). Consulta [SECURITY.es.md](../SECURITY.es.md).
 
 ## ¿Envía datos a algún lado?
 
@@ -44,7 +44,7 @@ Un deshacer de un clic para un turno o flujo completo está **planeado pero aún
 
 ## ¿Cómo informo de un error?
 
-Pulsa el botón redondo del insecto, o **Informar de un error** en Ajustes. Copia un bloque de diagnóstico y abre el formulario en tu navegador; pega el bloque en la Descripción. El bloque no lleva contenido de chats, claves, tu nombre de usuario ni carpetas.
+Pulsa el botón redondo del insecto, o **Informar de un error** en Ajustes. Prepara un bloque de diagnóstico y te lo muestra completo; pulsa **Copiar informe**, luego **Abrir formulario**, y pega el bloque en la Descripción. Nada se envía solo. El bloque nunca incluye contenido de chats, e intentamos quitar claves, tu nombre de usuario y rutas de carpetas, pero es un esfuerzo razonable: revísalo antes de enviarlo. Para una vulnerabilidad de seguridad no uses el formulario: consulta [SECURITY.es.md](../SECURITY.es.md).
 
 ## ¿Puedo donar?
 
