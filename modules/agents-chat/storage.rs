@@ -572,8 +572,9 @@ pub(super) struct ProviderSettings {
     pub id: String,
     pub enabled: bool,
     pub selected_models: Option<Vec<String>>,
-    /// Codex only: app agents use the user's personal Codex home (global AGENTS.md, personal skills) instead of the
-    /// app's isolated one (see orchestration/codex_home.rs). Kept in app_state; false for other providers.
+    /// Codex: app agents use the user's personal Codex home (global AGENTS.md, personal skills) instead of the app's
+    /// isolated one (see orchestration/codex_home.rs). Antigravity: the same for the user's ~/.gemini (see
+    /// orchestration/agy_home.rs). Kept in app_state; false for other providers.
     #[serde(default)]
     pub personal_config: bool,
     /// Codex only, with personal_config off: the app's Codex home keeps its own login instead of sharing the user's
@@ -598,6 +599,8 @@ pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
     let personal = app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY)?;
     let own = app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY)?;
     for p in all.iter_mut().filter(|p| p.id == "codex") { p.personal_config = personal; p.own_login = own; }
+    let agy_personal = app_flag_in(&db, super::agy_home::PERSONAL_CONFIG_KEY)?;
+    for p in all.iter_mut().filter(|p| p.id == "antigravity") { p.personal_config = agy_personal; }
     for p in all.iter_mut().filter(|p| matches!(p.id.as_str(), "codex" | "claude" | "antigravity")) {
         p.executable = Some(app_value_in(&db, &super::exec_path::override_key(&p.id))?.unwrap_or_default());
     }
@@ -661,6 +664,7 @@ pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
         set_app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY, settings.personal_config)?;
         set_app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY, settings.own_login)?;
     }
+    if settings.id == "antigravity" { set_app_flag_in(&open()?, super::agy_home::PERSONAL_CONFIG_KEY, settings.personal_config)?; }
     if let Some(path) = executable.filter(|_| matches!(settings.id.as_str(),"codex"|"claude"|"antigravity")) {
         open()?.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[super::exec_path::override_key(&settings.id).as_str(),path]).map_err(io::Error::other)?;
     }

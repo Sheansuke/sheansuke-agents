@@ -304,14 +304,15 @@ async fn antigravity_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + 
     if !servers.is_empty() { notes.push(app_mcp::mcp_note(&servers)); }
     let setup = notes.join("\n\n");
     let references = t.has_references.then(|| if files.is_some() { chat_refs::REFERENCES_NOTE_WITH_FILES.to_owned() } else { chat_refs::REFERENCES_NOTE.to_owned() });
-    let fingerprint = agy_acp::fingerprint(&setup, t.model.as_deref());
+    let personal = agy_home::personal_config();
+    let fingerprint = agy_acp::fingerprint(&setup, t.model.as_deref(), personal);
     // A saved session of this chat continues with only the messages since its last turn; otherwise the whole task is sent.
     let resume = t.agy.as_ref().and_then(|s| agy_acp::resumable(&s.key, fingerprint).zip(s.delta.as_deref())).map(|(id, delta)| (id, references.iter().cloned().chain([delta_prompt(delta, files.is_some())]).collect::<Vec<_>>().join("\n\n")));
     notes.extend(references);
     notes.push(prompt(files.is_some()));
     let mcp_servers = files.as_ref().map(|f| std::iter::once((file_gate::SERVER_NAME.to_owned(), f.url.clone())).chain(servers.iter().map(|n| (n.clone(), format!("{}/s/{n}", f.url)))).collect()).unwrap_or_default();
     let watch = Some(agent_activity::Watch { department: t.agent.department_id.clone().unwrap_or_default(), agent_id: t.agent.id.clone(), agent_name: t.agent.name.clone() });
-    let result = agy_acp::turn(agy_acp::AcpTurn { cwd, add_dirs: extra, prompt: notes.join("\n\n"), resume, images: agy_acp::images_of(t.attachments), model: t.model.as_deref(), servers: mcp_servers, guard: files.as_ref(), watch }).await;
+    let result = agy_acp::turn(agy_acp::AcpTurn { cwd, add_dirs: extra, prompt: notes.join("\n\n"), resume, images: agy_acp::images_of(t.attachments), model: t.model.as_deref(), servers: mcp_servers, guard: files.as_ref(), watch, personal }).await;
     drop(files);
     match (&result, &t.agy) {
         (Ok(reply), Some(session)) => agy_acp::remember(session, reply.session_id.clone(), fingerprint, reply.usage.as_ref()),

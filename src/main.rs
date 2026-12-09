@@ -40,6 +40,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
 #[path = "../modules/orchestration/exec_path.rs"] mod exec_path;
 #[path = "../modules/orchestration/agy_login.rs"] mod agy_login;
+#[path = "../modules/orchestration/agy_home.rs"] mod agy_home;
 #[path = "../modules/agents-chat/codex_sessions.rs"] mod codex_sessions;
 #[path = "../modules/agents-chat/backend.rs"] mod agents_chat;
 #[path = "../modules/agents-chat/steering.rs"] mod chat_steering;

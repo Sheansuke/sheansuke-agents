@@ -198,7 +198,7 @@ export async function updateDepartmentAgent(agent:DepartmentAgent):Promise<Depar
 }
 
 export type ProviderSettings={id:Provider;enabled:boolean;selectedModels:string[]|null;
-  /** Codex only: app agents use the user's personal Codex config (global AGENTS.md, personal skills). Default false. */
+  /** Codex and Antigravity: app agents use the user's personal config (Codex: global AGENTS.md, personal skills; Antigravity: ~/.gemini). Default false. */
   personalConfig?:boolean;
   /** Codex only, with personalConfig off: the app's Codex folder keeps its own sign-in instead of sharing yours. */
   ownLogin?:boolean;
