@@ -7,7 +7,7 @@ import type {FlowState} from "./Flow";
 import {flowErrorText} from "./Flow";
 import {openReference} from "./api";
 import type {Plan,PlanStatus} from "./types";
-import {COORDINATOR_PROVIDERS,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
+import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
  * in the chat. The engine decides everything (plan_store.rs, coordinator.rs); this shows it and sends the user's choices. */
@@ -35,6 +35,8 @@ const copy={
     problems:{nobodyWorks:"Alguien tiene que trabajar: no saltes a todos.",missingTask:"Cada agente que participa necesita su tarea.",missingReason:"Cada agente que no participa necesita un motivo."},
     runningNote:"El flujo del plan está en curso; al terminar se añade el resultado al archivo del plan.",doneNote:"Terminado: el resultado se añadió al archivo del plan.",close:"Cerrar",
     request:"Petición",
+    subtasks:"Subtareas",subtasksCount:(n:number)=>`Subtareas (${n})`,subtasksHelp:"Una lista corta para este agente. Puedes cambiarla ahora; después de aprobar queda fija y el agente informa cada una a medida que avanza.",
+    subtaskItem:(n:number)=>`Subtarea ${n}`,subtaskAdd:"Agregar subtarea",subtaskUp:(n:number)=>`Subir la subtarea ${n}`,subtaskDown:(n:number)=>`Bajar la subtarea ${n}`,subtaskRemove:(n:number)=>`Quitar la subtarea ${n}`,subtaskLimit:(max:number)=>`Máximo ${max} por agente.`,
     noAgents:"El coordinador está activo, pero no hay agentes activos en el flujo: no tendrá con quién planificar.",noneToActivate:"Tampoco hay otros agentes en el departamento: agrega alguno.",activate:"Activar agentes",chip:"0 agentes",chipTitle:"El coordinador está activo pero no hay agentes en el flujo",
     activateTitle:"Se activarán estos agentes, en este orden (uno detrás de otro):",activateYes:(n:number)=>`Activar ${n}`,
   },
@@ -60,6 +62,8 @@ const copy={
     problems:{nobodyWorks:"Somebody has to work: do not skip everyone.",missingTask:"Every agent that takes part needs its task.",missingReason:"Every agent that does not take part needs a reason."},
     runningNote:"The plan's flow is running; when it ends the result is added to the plan file.",doneNote:"Done: the result was added to the plan file.",close:"Close",
     request:"Request",
+    subtasks:"Subtasks",subtasksCount:(n:number)=>`Subtasks (${n})`,subtasksHelp:"A short list for this agent. You can change it now; after you approve it is fixed and the agent reports each one as it goes.",
+    subtaskItem:(n:number)=>`Subtask ${n}`,subtaskAdd:"Add subtask",subtaskUp:(n:number)=>`Move subtask ${n} up`,subtaskDown:(n:number)=>`Move subtask ${n} down`,subtaskRemove:(n:number)=>`Remove subtask ${n}`,subtaskLimit:(max:number)=>`At most ${max} per agent.`,
     noAgents:"The coordinator is on, but no agent is active in the flow: it will have nobody to plan with.",noneToActivate:"There are no other agents in the department either: add some.",activate:"Activate agents",chip:"0 agents",chipTitle:"The coordinator is on but there are no agents in the flow",
     activateTitle:"These agents will be activated, in this order (one after another):",activateYes:(n:number)=>`Activate ${n}`,
   },
@@ -252,6 +256,23 @@ function Notes({title,items,note}:{title:string;items:string[];note?:string}){
   return <details className="plan-notes"><summary>{title} <small>({items.length})</small></summary>{note&&<small>{note}</small>}<ul>{items.map((item,i)=><li key={i}>{item}</li>)}</ul></details>;
 }
 
+/** The checklist of one agent while the draft is edited: add, edit, remove and reorder. Blank items are dropped when saving. */
+function SubtaskEditor({name,items,c,onChange}:{name:string;items:string[];c:typeof copy.en;onChange:(items:string[])=>void}){
+  const full=items.length>=MAX_SUBTASKS;
+  const set=(i:number,text:string)=>onChange(items.map((x,j)=>j===i?text:x));
+  return <div className="plan-subtask-editor" role="group" aria-label={`${c.subtasks}: ${name}`}>
+    <span className="plan-subtask-title">{c.subtasksCount(items.length)}</span>
+    <small>{c.subtasksHelp}</small>
+    {items.length>0&&<ol>{items.map((text,i)=><li key={i}>
+      <input value={text} maxLength={MAX_SUBTASK_CHARS} aria-label={`${c.subtaskItem(i+1)} · ${name}`} onChange={e=>set(i,e.target.value)}/>
+      <button type="button" className="alt compact icon-only" disabled={i===0} aria-label={c.subtaskUp(i+1)} title={c.subtaskUp(i+1)} onClick={()=>onChange(moveSubtask(items,i,-1))}><span aria-hidden="true">↑</span></button>
+      <button type="button" className="alt compact icon-only" disabled={i===items.length-1} aria-label={c.subtaskDown(i+1)} title={c.subtaskDown(i+1)} onClick={()=>onChange(moveSubtask(items,i,1))}><span aria-hidden="true">↓</span></button>
+      <button type="button" className="alt compact icon-only danger" aria-label={c.subtaskRemove(i+1)} title={c.subtaskRemove(i+1)} onClick={()=>onChange(items.filter((_,j)=>j!==i))}><span aria-hidden="true">✕</span></button>
+    </li>)}</ol>}
+    <span className="inline-actions"><button type="button" className="alt compact" disabled={full} onClick={()=>onChange([...items,""])}>+ {c.subtaskAdd}</button>{full&&<small>{c.subtaskLimit(MAX_SUBTASKS)}</small>}</span>
+  </div>;
+}
+
 /** The plan the coordinator proposed (or the one whose flow runs, or the latest that ended) above the chat composer,
  * plus the state of the planning turn. A draft can be approved, edited, discussed or discarded. */
 export function PlanCard({state,language,departmentId,view="draft",closedId,onClose}:{state:FlowState;language:Language;departmentId:string;
@@ -295,14 +316,15 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
       {!editing&&<ol className="plan-stages">{rows.map(row=><li key={row.stage} className={row.parallel?"is-parallel":undefined}>
         <small className="plan-stage-title">{c.stage(row.stage)}{row.parallel&&<> · ‖ {c.parallel}</>}</small>
         <ul>{row.agents.map(a=><li key={a.agentId} className={a.task?.skip?"is-skipped":undefined}>
-          <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task} <small className="plan-expected">{a.task?.producesFiles?c.makesFiles:c.noFiles}</small>{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}</>}
+          <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task} <small className="plan-expected">{a.task?.producesFiles?c.makesFiles:c.noFiles}</small>{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}{a.task?.subtasks&&a.task.subtasks.length>0&&<details className="plan-subtasks"><summary>{c.subtasksCount(a.task.subtasks.length)}</summary><ol>{a.task.subtasks.map((text,i)=><li key={i}>{text}</li>)}</ol></details>}</>}
         </li>)}</ul>
       </li>)}</ol>}
       {editing&&<div className="plan-editor">{rows.flatMap(row=>row.agents).map(a=>{const d=drafts[a.agentId];if(!d)return null;return <fieldset key={a.agentId} className="plan-editor-agent"><legend>{a.name}</legend>
         <label className="plan-editor-skip"><input type="checkbox" checked={d.skip} onChange={e=>patch(a.agentId,{skip:e.target.checked})}/> {c.editSkip}</label>
         {d.skip?<label>{c.editReason}<input value={d.skipReason} maxLength={300} onChange={e=>patch(a.agentId,{skipReason:e.target.value})}/></label>:<>
           <label>{c.editTask(a.name)}<textarea value={d.task} rows={3} maxLength={3000} onChange={e=>patch(a.agentId,{task:e.target.value})}/></label>
-          <label>{c.editOutput(a.name)}<input value={d.expectedOutput} maxLength={800} onChange={e=>patch(a.agentId,{expectedOutput:e.target.value})}/></label></>}
+          <label>{c.editOutput(a.name)}<input value={d.expectedOutput} maxLength={800} onChange={e=>patch(a.agentId,{expectedOutput:e.target.value})}/></label>
+          <SubtaskEditor name={a.name} items={d.subtasks} c={c} onChange={subtasks=>patch(a.agentId,{subtasks})}/></>}
       </fieldset>})}
         {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
       </div>}

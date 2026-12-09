@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/tasks/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey} from "./logic.ts";
+import {subtaskSummary,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey} from "./logic.ts";
 
 const task=(id:string,over:object={})=>({id,source:"flow",departmentId:"d",title:id,mode:"simulated",direct:false,status:"done",pause:null,reason:"done",actions:[],attention:false,detail:null,planId:null,planStatus:null,flowId:id,flowStatus:"done",stepsTotal:1,stepsDone:1,stages:1,currentStage:null,working:[],paused:[],waiting:[],alsoRunningIn:[],createdAt:"",updatedAt:"",finishedAt:null,...over}) as any;
 const step=(position:number,stage:number,over:object={})=>({position,stage,agentId:`a${position}`,agentName:`ag${position}`,provider:"claude",status:"done",summary:null,error:null,attempts:1,startedAt:null,finishedAt:null,model:null,effort:null,task:null,steering:"",result:null,...over}) as any;
@@ -67,4 +67,10 @@ test("a collapsed step shows its first useful line",()=>{
 test("only a task that can still change is refreshed while it is open",()=>{
   for(const status of ["pending","running","paused"] as const)assert.equal(isLive({status}),true);
   for(const status of ["done","stopped","notRun"] as const)assert.equal(isLive({status}),false);
+});
+
+test("a checklist counts only what the agent reported: pending and not reported are never done",()=>{
+  const list=["done","done","failed","notReported","pending"].map(state=>({state}));
+  assert.deepEqual(subtaskSummary(list),{total:5,done:2,failed:1,notReported:1,pending:1});
+  assert.deepEqual(subtaskSummary([]),{total:0,done:0,failed:0,notReported:0,pending:0});
 });

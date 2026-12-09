@@ -20,19 +20,25 @@ export type TaskItem={
   /** Raw error text (or engine code) of the first paused step. */
   detail:string|null;
   planId:string|null;planStatus:string|null;flowId:string|null;flowStatus:string|null;
-  stepsTotal:number;stepsDone:number;stages:number;currentStage:number|null;
+  stepsTotal:number;stepsDone:number;
+  /** What the plan gave the steps, and how many the agents REPORTED done or failed (the current attempt of each step; never inferred). */
+  subtasksTotal:number;subtasksDone:number;subtasksFailed:number;
+  stages:number;currentStage:number|null;
   working:string[];paused:PausedStep[];waiting:WaitingApproval[];
   /** Other departments running a flow now over a folder this one also uses. */
   alsoRunningIn:string[];
   createdAt:string;updatedAt:string;finishedAt:string|null};
 export type TaskList={items:TaskItem[];total:number;offset:number;limit:number;hasMore:boolean};
 export type TaskStepStatus="pending"|"running"|"waitingApproval"|"done"|"failed"|"skipped"|"stopped";
-export type TaskStep={position:number;stage:number;agentId:string;agentName:string;provider:string;status:TaskStepStatus;summary:string|null;error:string|null;
+/** pending: the step still works and has not reported it; notReported: the step ended without reporting it (never counted as done). */
+export type SubtaskState="pending"|"done"|"failed"|"notReported";
+export type Subtask={id:number;text:string;state:SubtaskState;note:string|null;reportedAt:string|null};
+export type TaskStep={subtasks:Subtask[];position:number;stage:number;agentId:string;agentName:string;provider:string;status:TaskStepStatus;summary:string|null;error:string|null;
   /** Only the last attempt's text survives a retry. */
   attempts:number;startedAt:string|null;finishedAt:string|null;model:string|null;effort:string|null;
   task:{task:string;expectedOutput?:string;uses?:string[]}|null;steering:string;result:string|null};
 export type FileChangeKind="created"|"edited"|"deleted"|"moved"|"folder";
 export type FileChange={entryId:string;step:number|null;kind:FileChangeKind;path:string;to?:string;undone:boolean};
 export type TaskPlan={id:string;goal:string;summary:string;revision:number;status:string;file:string|null;direct:boolean;
-  tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null}[];assumptions:string[];risks:string[];suggestions:string[]};
+  tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null;subtasks?:string[]}[];assumptions:string[];risks:string[];suggestions:string[]};
 export type TaskDetail={task:TaskItem;request:string;references:string[];conversationId:string|null;startMessageId:string|null;plan:TaskPlan|null;steps:TaskStep[];files:FileChange[];language:"es"|"en"|null};
