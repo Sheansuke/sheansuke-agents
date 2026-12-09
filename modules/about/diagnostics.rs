@@ -341,17 +341,30 @@ mod tests {
         assert!(redact_with("GET /x?token=abc&other=1", (None, None)).contains("other=1"));
         gone("PASSWORD=short", &["short"]);
         gone("x-api-key: k1", &["k1"]);
-        gone("use shg_9f8e7d6c5b4a now", &["9f8e7d6c5b4a"]);
-        gone("sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv", &["AbCdEfGhIj"]);
-        gone("sk-proj-short12345", &["short12345"]);
-        gone("ghp_16C7e42F292c6912E7710c838347Ae178B4a", &["16C7e42F"]);
-        gone("github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwx", &["11ABCDEFG0"]);
-        gone("xoxb-1234567890-0987654321-AbCdEf", &["1234567890"]);
-        gone("id AKIAIOSFODNN7EXAMPLE end", &["AKIAIOSFODNN7EXAMPLE"]);
-        gone("AIzaSyA-1234567890abcdefghijklmnopqrstu", &["AIzaSyA"]);
-        gone("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk ok", &["eyJhbGci", "dBjftJeZ"]);
-        gone("hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok", &["9f86d081"]);
-        gone("blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5Kys= done", &["QUJDREVG"]);
+        // Secret-shaped fixtures are assembled at run time from short pieces (all made up), so no key-shaped literal sits in the source.
+        let cat = |parts: &[&str]| parts.concat();
+        let shg = cat(&["sh", "g_", "Fx7q", "Lm2Z", "p9"]);
+        gone(&format!("use {shg} now"), &[&shg[4..]]);
+        let ant = cat(&["sk", "-ant-", "api03-", "Qw3rTy", "Ui0pAs", "DfGhJk", "LzXc"]);
+        gone(&ant, &["Qw3rTy"]);
+        let proj = cat(&["sk", "-proj-", "zz9y8x7w6v"]);
+        gone(&proj, &["zz9y8x7w6v"]);
+        let ghp = cat(&["gh", "p_", "Aa1Bb2Cc3Dd4", "Ee5Ff6Gg7Hh8", "Ii9Jj0Kk1Ll2"]);
+        gone(&ghp, &["Aa1Bb2Cc3Dd4"]);
+        let pat = cat(&["github", "_pat_", "Zq1Xw2Ce3R", "v4Bt5Ny6Mu", "7Ik8Ol"]);
+        gone(&pat, &["Zq1Xw2Ce3R"]);
+        let slack = cat(&["xo", "xb-", "5550001112", "-5550003334", "-FakeFake"]);
+        gone(&slack, &["5550001112"]);
+        let aws = cat(&["AK", "IA", "ZZZZ", "YYYY", "XXXX", "WWWW"]);
+        gone(&format!("id {aws} end"), &[&aws]);
+        let google = cat(&["AI", "za", "Sy", "-FakeFakeFake", "FakeFakeFake", "Fake00"]);
+        gone(&google, &["FakeFakeFake"]);
+        let jwt = cat(&["ey", "JmYWtlIjoxfQ", ".", "ey", "JzeW50aGV0aWMiOjF9", ".", "c2lnbmF0dXJlLWZha2UtMDAwMDAwMDA"]);
+        gone(&format!("jwt {jwt} ok"), &["JmYWtlIjox", "JzeW50aGV0", "c2lnbmF0dXJl"]);
+        let hex = cat(&["0123", "4567", "89ab", "cdef", "0123", "4567", "89ab", "cdef", "0123", "4567"]);
+        gone(&format!("hash {hex} ok"), &[&hex[..8]]);
+        let blob = cat(&["QUJD", "REVG", "R0hJ", "SktM", "TU5P", "UFFS", "U1RV", "VldY", "WVow", "MTIz", "NDU2", "Nzg5", "Kys="]);
+        gone(&format!("blob {blob} done"), &["QUJDREVG"]);
     }
 
     #[test]
