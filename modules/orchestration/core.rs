@@ -503,9 +503,9 @@ pub(super) async fn flow_steering(agent: &chat_storage::DepartmentAgent, text: &
 
 fn flow_failure(e: io::Error) -> Failure {
     let message = e.to_string();
-    if message == "flow.notFound" || message == "flow.departmentNotFound" { failure(StatusCode::NOT_FOUND, message) }
+    if matches!(message.as_str(), "flow.notFound" | "flow.departmentNotFound" | "task.notFound" | "task.departmentNotFound") { failure(StatusCode::NOT_FOUND, message) }
     else if matches!(message.as_str(), "flow.locked" | "flow.busy" | "flow.notPaused") { failure(StatusCode::CONFLICT, message) }
-    else if message.starts_with("flow.") { failure(StatusCode::BAD_REQUEST, message) }
+    else if message.starts_with("flow.") || message.starts_with("task.") { failure(StatusCode::BAD_REQUEST, message) }
     else { eprintln!("[sheansuke] Error del flujo: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "flow.disk") }
 }
 
@@ -517,6 +517,15 @@ pub(super) fn view(flow: Flow) -> Value {
         for step in steps { if step["status"] == "running" && step["agentId"].as_str().is_some_and(|id| waiting.iter().any(|w| w == id)) { step["status"] = json!("waitingApproval"); } }
     }
     value
+}
+
+/// The approvals the department's agents wait for, as the task history sees them (live status, kept in memory by the file gate).
+fn waiting_approvals(department: &str) -> Vec<task_store::Waiting> {
+    file_gate::pending(department).into_iter().filter_map(|a| {
+        let flow_id = a.flow_id.clone()?;
+        let op = serde_json::to_value(a.op).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        Some(task_store::Waiting { flow_id, agent_id: a.agent_id, agent_name: a.agent_name, op, path: a.path })
+    }).collect()
 }
 
 /// What the status of all departments needs from a flow: no request text and no full results (only an excerpt of the
@@ -566,6 +575,32 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                 json!({"departmentId": id, "flow": flow.map(brief), "approvals": approvals, "planDraft": plan_draft, "planning": planning.get(&id).cloned().unwrap_or(Value::Null)})
             }).collect();
             Ok(json!({"departments": departments}))
+        }
+        // Task history (task_store.rs, read only): "tasks" {departmentId, filter?, limit?, offset?} -> {items, total, offset, limit, hasMore};
+        // "task" {departmentId, taskId} -> the task with its steps in full, its plan and the file changes of its flow.
+        "tasks" => {
+            let department = text_field(&body, "departmentId")?.to_owned();
+            let filter = body.get("filter").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let limit = body.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+            let offset = body.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            blocking_store(move || {
+                let db = flow_store::db()?;
+                let shared = task_store::also_running_in(&db, &department)?;
+                task_store::list_in(&db, &department, &task_store::Query { filter, limit, offset }, &waiting_approvals(&department), &shared)
+            }).await
+        }
+        "task" => {
+            let department = text_field(&body, "departmentId")?.to_owned();
+            let id = text_field(&body, "taskId")?.to_owned();
+            blocking_store(move || {
+                let db = flow_store::db()?;
+                let shared = task_store::also_running_in(&db, &department)?;
+                let mut detail = task_store::detail_in(&db, &department, &id, &waiting_approvals(&department), &shared)?;
+                // What the agents changed in the files comes from the file log (the same entries Undo uses).
+                let files = detail["task"]["flowId"].as_str().and_then(|flow| file_gate::department_scope(&department).ok().map(|scope| file_undo::flow_changes_in(&scope, flow))).unwrap_or_default();
+                detail["files"] = serde_json::to_value(files).unwrap_or(json!([]));
+                Ok(detail)
+            }).await
         }
         "setOrder" => {
             let department = text_field(&body, "departmentId")?.to_owned();
@@ -786,6 +821,14 @@ mod flow_tests {
         assert!(produces_files(&f.steps[0]) && !produces_files(&f.steps[1]));
         let mut plain = f.steps[1].clone(); plain.task = None;
         assert!(!produces_files(&plain), "a flow without a plan never pauses");
+    }
+
+    #[test]
+    fn task_errors_answer_404_for_unknown_or_foreign_ids_and_400_for_a_bad_request() {
+        for code in ["task.notFound", "task.departmentNotFound"] { assert_eq!(flow_failure(io::Error::other(code)).0, StatusCode::NOT_FOUND, "{code}"); }
+        assert_eq!(flow_failure(io::Error::other("task.invalidRequest")).0, StatusCode::BAD_REQUEST);
+        assert_eq!(flow_failure(io::Error::other("flow.notPaused")).0, StatusCode::CONFLICT, "the flow codes keep their statuses");
+        assert_eq!(flow_failure(io::Error::other("disk is on fire")).0, StatusCode::INTERNAL_SERVER_ERROR, "anything else stays generic");
     }
 
     #[test]

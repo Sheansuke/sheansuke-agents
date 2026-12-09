@@ -14,10 +14,11 @@ import {AgentSkillsEditor,DepartmentSkillsEditor} from "../modules/agent-skills"
 import {ApprovalBubble,ApprovalNotices,FileActivity,useFileApprovals} from "../modules/agent-files";
 import {McpSceneSummary} from "../modules/app-mcps";
 import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
+import {TasksDrawer,TasksToggle} from "../modules/tasks";
 import {useDesktopNotifications} from "../modules/notifications";
 import {BottomPanel} from "../modules/terminal";
 import {OutputLog,useAgentOutput,outputLogLines} from "../modules/agent-output";
-import {ChatDelivery,StatusDock,FlowHint,FlowOrder,FlowOrderFor,FlowSceneBanner,FlowSceneDelivery,FlowSceneFailure,ReplyReferences,SceneBubbleStack,SceneTurnBadge,SceneTurnMenuItem,flowErrorText,isDeliveryMessage,scrollChatToEnd,turnNote,useDelivery,failedStepAgents,useFlow,useSceneTurns,useDepartmentsStatus,DepartmentSignalBadge,DepartmentAttentionDot,OtherDepartmentsSign,FlowModeTabs,CoordinatorBadge,CoordinatorBubble,CoordinatorMenuItem,CoordinatorSlot,PlanCard,coordinatorNote,messageRoute} from "../modules/agent-flow";
+import {ChatDelivery,StatusDock,FlowHint,FlowOrder,FlowOrderFor,FlowSceneBanner,FlowSceneDelivery,FlowSceneFailure,ReplyReferences,SceneBubbleStack,SceneTurnBadge,SceneTurnMenuItem,flowErrorText,isDeliveryMessage,scrollChatToEnd,turnNote,useDelivery,failedStepAgents,useFlow,useSceneTurns,useDepartmentsStatus,DepartmentSignalBadge,DepartmentAttentionDot,OtherDepartmentsSign,FlowModeTabs,CoordinatorBadge,CoordinatorBubble,CoordinatorMenuItem,CoordinatorSlot,PlanCard,coordinatorNote,messageRoute,needsAttention} from "../modules/agent-flow";
 import {usePanelFocus,PanelFocusButton,HiddenPanelTab} from "./panelFocus";
 import "./style.css";
 function App(){
@@ -28,6 +29,9 @@ function App(){
   const settingsToggle=useRef<HTMLButtonElement>(null);
   const explorerToggle=useRef<HTMLButtonElement>(null);
   const [explorerOpen,setExplorerOpen]=useState(false);
+  // The department's Tasks (a read-only history of its plans and flows). It shares the left edge with the explorer: one is open at a time.
+  const tasksToggle=useRef<HTMLButtonElement>(null);
+  const [tasksOpen,setTasksOpen]=useState(false);
   const [allAgents,setAllAgents]=useState<DepartmentAgent[]>([]);
   const [agentsLoading,setAgentsLoading]=useState(true);
   const [agentError,setAgentError]=useState("");
@@ -168,13 +172,17 @@ function App(){
   const unseenMessages=focus==="department"?Math.max(0,chat.messages.length-seenMessages.current.count):0;
   useEffect(()=>{localStorage.setItem("department-layout-share",String(departmentShare))},[departmentShare]);
   function resizePanels(event:React.PointerEvent<HTMLDivElement>){if(!event.currentTarget.hasPointerCapture(event.pointerId))return;const bounds=grid.current?.getBoundingClientRect();if(bounds)setDepartmentShare(Math.max(30,Math.min(76,Math.round((event.clientX-bounds.left)/bounds.width*100))))}
+  /** Closes the tasks and brings a card of the chat (the plan to approve, the approvals waiting) into view and focus. */
+  function revealInChat(selector:string){setTasksOpen(false);if(focus==="department")setFocus("split");window.setTimeout(()=>{const el=document.querySelector<HTMLElement>(selector);if(!el)return;el.scrollIntoView({block:"nearest"});el.tabIndex=-1;el.focus({preventScroll:true})},80)}
   /** Writes "#ref" at the end of the visible chat's draft (the chat panel is shown again if it was hidden). */
   function bringToChat(ref:string){if(focus==="department")setFocus("split");const next=insertReference(chat.draft,chat.draft.length,ref);chat.setDraft(next.draft);chat.placeCaret(next.caret)}
   return <>
     <button ref={settingsToggle} className="sidebar-toggle" type="button" aria-label={t.settings} aria-haspopup="dialog" onClick={()=>openSettings()}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M10.59 4.74 10.89 2.26h2.22l.3 2.48 2.73 1.13 1.96-1.54 1.57 1.57-1.54 1.96 1.13 2.73 2.48.3v2.22l-2.48.3-1.13 2.73 1.54 1.96-1.57 1.57-1.96-1.54-2.73 1.13-.3 2.48h-2.22l-.3-2.48-2.73-1.13-1.96 1.54-1.57-1.57 1.54-1.96-1.13-2.73-2.48-.3v-2.22l2.48-.3 1.13-2.73-1.54-1.96 1.57-1.57 1.96 1.54z"/></svg></button>
     <ThemeToggle language={language} theme={theme} onClick={toggleTheme}/>
     <ReportBugToggle language={language}/>
-    <ExplorerToggle language={language} open={explorerOpen} disabled={!activeDepartment} buttonRef={explorerToggle} onClick={()=>setExplorerOpen(o=>!o)}/>
+    <ExplorerToggle language={language} open={explorerOpen} disabled={!activeDepartment} buttonRef={explorerToggle} onClick={()=>{setTasksOpen(false);setExplorerOpen(o=>!o)}}/>
+    <TasksToggle language={language} open={tasksOpen} attention={!!activeDepartment&&needsAttention(departmentsStatus.signal(activeDepartment))} disabled={!activeDepartment} buttonRef={tasksToggle} onClick={()=>{setExplorerOpen(false);setTasksOpen(o=>!o)}}/>
+    {activeDepartment&&<TasksDrawer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={tasksOpen} onClose={()=>setTasksOpen(false)} returnFocus={tasksToggle} onChanged={()=>{void flow.refresh();void departmentsStatus.refresh()}} onOpenPlan={()=>revealInChat(".plan-card")} onOpenApproval={()=>revealInChat(".file-approval-notices, .file-approval-bubble")}/>}
     {activeDepartment&&<FileExplorer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={explorerOpen} onClose={()=>setExplorerOpen(false)} returnFocus={explorerToggle} onBringToChat={bringToChat}/>}
     <dialog ref={settingsDialog} className="settings-dialog" aria-label={t.settings} onClose={()=>settingsToggle.current?.focus()} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close()}}>
       <button type="button" className="settings-close" aria-label={language==="es"?"Cerrar configuración":"Close settings"} onClick={()=>settingsDialog.current?.close()}>×</button>

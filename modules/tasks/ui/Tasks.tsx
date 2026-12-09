@@ -1,0 +1,342 @@
+import React,{useCallback,useEffect,useRef,useState} from "react";
+import type {Language} from "../../../web/types";
+import {flowCommand,flowErrorText,openReference} from "../../agent-flow";
+import {UndoButton,shortPath} from "../../agent-files";
+import {backgroundPollAllowed} from "../../notifications";
+import {listTasks,taskDetail} from "./api";
+import {FILTERS,PAGE_SIZE,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey,type StatusKey} from "./logic";
+import type {FileChange,StepAction,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus} from "./types";
+
+/** The department's Tasks: a read-only history over its plans and flows (engine: modules/orchestration/task_store.rs). Every action
+ *  reuses what already exists (flow retry / pass on / continue anyway / stop, the plan card, the approval card, Undo). */
+const copy={
+  es:{
+    open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",back:"Volver a la lista",
+    hint:"Historial de lo que pidió este departamento: cada pedido con su plan, sus pasos y los archivos que cambió. Solo lectura: no se crea nada aquí.",
+    filters:"Filtrar tareas",filter:{all:"Todas",attention:"Necesitan atención",running:"En curso",done:"Hechas"} as Record<TaskFilter,string>,
+    loading:"Cargando…",failed:"No se pudieron cargar las tareas.",retryLoad:"Reintentar",refreshFailed:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
+    empty:"Todavía no hay tareas. Envía un mensaje en el chat general.",emptyFiltered:"Ninguna tarea coincide con este filtro.",
+    directNote:"Los mensajes directos a un agente (@nombre) no son tareas: no aparecen aquí.",
+    status:{pending:"Pendiente",running:"En curso",pausedApproval:"En pausa: aprobación",pausedError:"En pausa: error",pausedNoFiles:"En pausa: sin archivos",pausedInterrupted:"En pausa: interrumpida",done:"Hecha",stopped:"Detenida",notRun:"No se ejecutó"} as Record<StatusKey,string>,
+    reason:{
+      planDraft:"Esperando que apruebes el plan",starting:"El plan se aprobó, pero el flujo no llegó a empezar",
+      running:(stage:number,stages:number,who:string[])=>`${stages>1?`Etapa ${stage} de ${stages}`:"Trabajando"}${who.length?`: ${who.join(", ")}`:""}`,
+      approval:(who:string,verb:string,path:string)=>`${who} quiere ${verb} ${path}`,
+      error:(who:string,text:string)=>`${who} falló: ${text}`,noFiles:(who:string)=>`${who} terminó sin crear los archivos que el plan pedía`,interrupted:"La app se cerró mientras esto trabajaba",
+      done:(steps:number)=>steps===1?"1 paso":`${steps} pasos`,stopped:"Detenida por ti",discarded:"Plan descartado: no se ejecutó",superseded:"Reemplazado por un plan más nuevo: no se ejecutó",unknown:"Sin estado",
+    },
+    ops:{list:"ver",read:"leer",find:"buscar en",write:"escribir en",edit:"editar",createFolder:"crear la carpeta",move:"mover",delete:"borrar",restore:"restaurar",mcp:"usar la herramienta",ask:"hacer"} as Record<string,string>,
+    action:{retry:"Reintentar",retryAll:"Reintentar todos",skip:"Pasar al siguiente",accept:"Continuar igual",stop:"Detener",openPlan:"Abrir el plan",openApproval:"Revisar la aprobación"},
+    actionHint:{retry:"Vuelve a ejecutar este paso con la tarea original y los resultados anteriores. No continúa la conversación del agente.",skip:"Deja este paso sin resultado y sigue con la etapa siguiente.",accept:"Da por bueno lo que entregó, aunque no creó los archivos pedidos, y sigue.",stop:"Termina la tarea: los pasos que faltan no se ejecutan."},
+    actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"No se pudo hacer.",
+    viewResult:"Ver resultado",shared:(names:string[])=>`También trabaja en ${names.join(", ")}: comparten una carpeta asignada, así que podrían pisarse los archivos.`,
+    when:{created:"Pedida",finished:"Terminó",updated:"Última actividad"},live:"Se actualiza sola.",mode:{live:"real",simulated:"simulado"},
+    request:"Pedido original",plan:"Plan",planTasks:"Lo que el plan asignaba",skipped:(reason:string)=>`no participa${reason?`: ${reason}`:""}`,
+    steps:"Pasos",stage:(n:number,parallel:boolean)=>`Etapa ${n}${parallel?" (a la vez)":""}`,noSteps:"Esta tarea no llegó a empezar: no hay pasos todavía.",
+    stepStatus:{pending:"Sin empezar",running:"Trabajando",waitingApproval:"Espera aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} as Record<TaskStepStatus,string>,
+    details:"Detalle",instruction:"Tarea que recibió",expected:"Resultado esperado",result:"Resultado",steering:"Indicaciones tuyas",error:"Error",
+    attempts:(n:number)=>`${n} intentos: solo se muestra el último`,noResult:"Sin resultado.",
+    files:"Archivos cambiados",noFiles:"Los agentes no cambiaron archivos en esta tarea.",
+    fileSummary:(c:{total:number;created:number;edited:number;deleted:number;moved:number;folder:number})=>`${c.total} ${c.total===1?"archivo":"archivos"}${c.total?` (${[c.created&&`${c.created} ${c.created===1?"creado":"creados"}`,c.edited&&`${c.edited} ${c.edited===1?"editado":"editados"}`,c.deleted&&`${c.deleted} ${c.deleted===1?"borrado":"borrados"}`,c.moved&&`${c.moved} ${c.moved===1?"movido":"movidos"}`,c.folder&&`${c.folder} ${c.folder===1?"carpeta":"carpetas"}`].filter(Boolean).join(", ")})`:""}`,
+    kind:{created:"creado",edited:"editado",deleted:"borrado",moved:"movido",folder:"carpeta"} as Record<string,string>,undone:"deshecho",stepLabel:(n:number|null)=>n===null?"sin paso":`paso ${n}`,
+    filesLimit:"Solo se registran los archivos que los agentes cambiaron con las herramientas de la app: no los comandos de shell ni las herramientas MCP.",
+    undoNote:"Deshacer revierte archivos, no la tarea: sigue como «Hecha». Si otra tarea editó después el mismo archivo, Deshacer te lo pregunta.",
+    plansFile:"Archivo del plan",showFile:"Mostrar el archivo del plan",showChat:"Ver en el chat",chatMissing:"Ese mensaje no está en el chat que se ve ahora (abre el chat general del departamento).",
+    gone:"Esta tarea ya no existe.",
+  },
+  en:{
+    open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",back:"Back to the list",
+    hint:"History of what this department was asked: each request with its plan, its steps and the files it changed. Read only: nothing is created here.",
+    filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
+    loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",
+    empty:"No tasks yet. Send a message in the general chat.",emptyFiltered:"No task matches this filter.",
+    directNote:"Direct messages to one agent (@name) are not tasks: they do not appear here.",
+    status:{pending:"Pending",running:"Running",pausedApproval:"Paused: approval",pausedError:"Paused: error",pausedNoFiles:"Paused: no files",pausedInterrupted:"Paused: interrupted",done:"Done",stopped:"Stopped",notRun:"Not run"} as Record<StatusKey,string>,
+    reason:{
+      planDraft:"Waiting for your approval of the plan",starting:"The plan was approved, but its flow never started",
+      running:(stage:number,stages:number,who:string[])=>`${stages>1?`Stage ${stage} of ${stages}`:"Working"}${who.length?`: ${who.join(", ")}`:""}`,
+      approval:(who:string,verb:string,path:string)=>`${who} wants to ${verb} ${path}`,
+      error:(who:string,text:string)=>`${who} failed: ${text}`,noFiles:(who:string)=>`${who} finished without creating the files the plan asked for`,interrupted:"The app was closed while this ran",
+      done:(steps:number)=>steps===1?"1 step":`${steps} steps`,stopped:"Stopped by you",discarded:"Plan discarded: it did not run",superseded:"Replaced by a newer plan: it did not run",unknown:"No status",
+    },
+    ops:{list:"list",read:"read",find:"search in",write:"write to",edit:"edit",createFolder:"create the folder",move:"move",delete:"delete",restore:"restore",mcp:"use the tool",ask:"do"} as Record<string,string>,
+    action:{retry:"Retry",retryAll:"Retry all",skip:"Pass to next",accept:"Continue anyway",stop:"Stop",openPlan:"Open the plan",openApproval:"Review the approval"},
+    actionHint:{retry:"Runs this step again with the original task and the earlier results. It does not continue the agent's conversation.",skip:"Leaves this step without a result and goes on with the next stage.",accept:"Accepts what it delivered, even without the files it was asked to create, and goes on.",stop:"Ends the task: the steps that are left do not run."},
+    actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"It could not be done.",
+    viewResult:"View result",shared:(names:string[])=>`Also working in ${names.join(", ")}: they share an assigned folder, so their files could overwrite each other.`,
+    when:{created:"Asked",finished:"Finished",updated:"Last activity"},live:"It updates by itself.",mode:{live:"live",simulated:"simulated"},
+    request:"Original request",plan:"Plan",planTasks:"What the plan assigned",skipped:(reason:string)=>`not taking part${reason?`: ${reason}`:""}`,
+    steps:"Steps",stage:(n:number,parallel:boolean)=>`Stage ${n}${parallel?" (at the same time)":""}`,noSteps:"This task never started: there are no steps yet.",
+    stepStatus:{pending:"Not started",running:"Working",waitingApproval:"Waiting for approval",done:"Done",failed:"Failed",skipped:"Passed over",stopped:"Stopped"} as Record<TaskStepStatus,string>,
+    details:"Details",instruction:"Task it was given",expected:"Expected output",result:"Result",steering:"Your indications",error:"Error",
+    attempts:(n:number)=>`${n} attempts: only the last one is shown`,noResult:"No result.",
+    files:"Files changed",noFiles:"The agents did not change any file in this task.",
+    fileSummary:(c:{total:number;created:number;edited:number;deleted:number;moved:number;folder:number})=>`${c.total} ${c.total===1?"file":"files"}${c.total?` (${[c.created&&`${c.created} created`,c.edited&&`${c.edited} edited`,c.deleted&&`${c.deleted} deleted`,c.moved&&`${c.moved} moved`,c.folder&&`${c.folder} ${c.folder===1?"folder":"folders"}`].filter(Boolean).join(", ")})`:""}`,
+    kind:{created:"created",edited:"edited",deleted:"deleted",moved:"moved",folder:"folder"} as Record<string,string>,undone:"undone",stepLabel:(n:number|null)=>n===null?"no step":`step ${n}`,
+    filesLimit:"Only the files the agents changed with the app's own tools are recorded: not shell commands or MCP tools.",
+    undoNote:"Undo reverts files, not the task: it stays “Done”. If another task edited the same file afterwards, Undo asks you first.",
+    plansFile:"Plan file",showFile:"Show the plan file",showChat:"Show in chat",chatMissing:"That message is not in the chat on screen (open the department's general chat).",
+    gone:"This task no longer exists.",
+  },
+};
+type Copy=typeof copy.es;
+const POLL_MS=3000;
+const ICONS:Record<StatusKey,string>={pending:"○",running:"◐",pausedApproval:"⏸",pausedError:"⏸",pausedNoFiles:"⏸",pausedInterrupted:"⏸",done:"✓",stopped:"■",notRun:"–"};
+const errorOf=(error:unknown)=>String(error instanceof Error?error.message:error).replace(/^Error:\s*/,"").trim();
+
+/** Label for the sidebar button. */
+export const tasksLabel=(language:Language)=>copy[language].open;
+const Icon=({d}:{d:string})=><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={d}/></svg>;
+/** The button under the explorer's and the bug report's: a checklist. `attention` puts a dot on it (a plan to approve, a pause). */
+export function TasksToggle({language,open,attention,disabled,onClick,buttonRef}:{language:Language;open:boolean;attention:boolean;disabled:boolean;onClick:()=>void;buttonRef:React.RefObject<HTMLButtonElement|null>}){
+  const c=copy[language];
+  return <button ref={buttonRef} className="sidebar-toggle tasks-toggle" type="button" aria-label={c.open} title={c.open} aria-expanded={open} aria-controls="tasks-drawer" disabled={disabled} onClick={onClick}>
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.2 1.2L6.8 5M3.5 12l1.2 1.2L6.8 11M3.5 18l1.2 1.2L6.8 17"/></svg>
+    {attention&&<span className="tasks-toggle-dot" role="img" aria-label={language==="es"?"Hay tareas que te necesitan":"Some tasks need you"}/>}
+  </button>;
+}
+
+function reasonText(task:TaskItem,c:Copy,language:Language):string{
+  const first=task.paused[0];
+  switch(task.reason){
+    case "running":return c.reason.running(task.currentStage??1,task.stages,task.working);
+    case "approval":{const w=task.waiting[0];return w?c.reason.approval(w.agentName,c.ops[w.op]??w.op,shortPath(w.path)):c.status.pausedApproval}
+    case "error":return c.reason.error(first?.agentName??"",errorText(first?.error??task.detail??"",language));
+    case "noFiles":return c.reason.noFiles(first?.agentName??"");
+    case "interrupted":return c.reason.interrupted;
+    case "done":return c.reason.done(task.stepsTotal);
+    default:{const text=(c.reason as Record<string,unknown>)[task.reason];return typeof text==="string"?text:c.reason.unknown}
+  }
+}
+const errorText=(error:string,language:Language)=>error?flowErrorText(error,language):"";
+
+function StatusChip({task,c}:{task:Pick<TaskItem,"status"|"pause">;c:Copy}){
+  const key=statusKey(task);
+  return <span className={`tk-chip is-${key}`}><span aria-hidden="true">{ICONS[key]}</span> {c.status[key]}</span>;
+}
+
+type Run=(command:"stop"|StepAction,flowId:string,position?:number)=>void;
+/** The actions that continue a task, from what the engine says it accepts. */
+function TaskActions({task,c,busy,onRun,onOpenPlan,onOpenApproval}:{task:TaskItem;c:Copy;busy:boolean;onRun:Run;onOpenPlan:()=>void;onOpenApproval:()=>void}){
+  const flowId=task.flowId;
+  const many=task.paused.length>1;
+  const stepButtons=task.paused.map(step=>step.actions.filter(a=>task.actions.includes(a)).map(action=>
+    <button key={`${step.position}-${action}`} type="button" className="alt compact" disabled={busy||!flowId} title={c.actionHint[action]} aria-label={c.actionFor(c.action[action],step.agentName)} onClick={()=>flowId&&onRun(action,flowId,step.position)}>{c.action[action]}{many?` · ${step.agentName}`:""}</button>));
+  const buttons=[
+    task.actions.includes("openPlan")&&<button key="plan" type="button" className="compact" onClick={onOpenPlan}>{c.action.openPlan}</button>,
+    task.actions.includes("openApproval")&&<button key="approval" type="button" className="compact" onClick={onOpenApproval}>{c.action.openApproval}</button>,
+    many&&flowId&&<button key="retry-all" type="button" className="alt compact" disabled={busy} title={c.actionHint.retry} onClick={()=>onRun("retry",flowId)}>{c.action.retryAll}</button>,
+    ...stepButtons.flat(),
+    task.actions.includes("stop")&&flowId&&<button key="stop" type="button" className="alt compact tk-stop" disabled={busy} title={c.actionHint.stop} onClick={()=>onRun("stop",flowId)}>{c.action.stop}</button>,
+  ].filter(Boolean);
+  return buttons.length?<div className="tk-actions" role="group" aria-label={task.title}>{buttons}</div>:null;
+}
+
+/** Tasks of the department, one page at a time (newest first), refreshed while the drawer is open. */
+function useTaskList(departmentId:string,open:boolean,filter:TaskFilter){
+  const [state,setState]=useState<{items:TaskItem[];total:number;hasMore:boolean;status:"loading"|"ready"|"error";error:string;stale:boolean}>({items:[],total:0,hasMore:false,status:"loading",error:"",stale:false});
+  const generation=useRef(0);
+  const items=useRef<TaskItem[]>([]);items.current=state.items;
+  // A new filter or department starts over; an answer for an older one is dropped.
+  const reset=useCallback(()=>{
+    const mine=++generation.current;
+    setState({items:[],total:0,hasMore:false,status:"loading",error:"",stale:false});
+    listTasks(departmentId,filter,0,PAGE_SIZE).then(page=>{if(mine===generation.current)setState({items:page.items,total:page.total,hasMore:page.hasMore,status:"ready",error:"",stale:false})})
+      .catch(error=>{if(mine===generation.current)setState(s=>({...s,status:"error",error:errorOf(error)}))});
+  },[departmentId,filter]);
+  const refresh=useCallback(()=>{
+    const mine=generation.current;
+    listTasks(departmentId,filter,0,PAGE_SIZE).then(page=>{if(mine===generation.current)setState(s=>({items:mergeFirstPage(s.items,page.items),total:page.total,hasMore:s.items.length>page.items.length?s.hasMore:page.hasMore,status:"ready",error:"",stale:false}))})
+      .catch(()=>{if(mine===generation.current)setState(s=>s.status==="ready"?{...s,stale:true}:s)});
+  },[departmentId,filter]);
+  const more=useCallback(()=>{
+    const mine=generation.current;
+    listTasks(departmentId,filter,items.current.length,PAGE_SIZE).then(page=>{if(mine===generation.current)setState(s=>({...s,items:appendPage(s.items,page.items),total:page.total,hasMore:page.hasMore,stale:false}))})
+      .catch(()=>{if(mine===generation.current)setState(s=>({...s,stale:true}))});
+  },[departmentId,filter]);
+  useEffect(()=>{if(open)reset()},[open,reset]);
+  useEffect(()=>{
+    if(!open)return;
+    const timer=window.setInterval(()=>{if(backgroundPollAllowed()&&document.visibilityState==="visible")refresh()},POLL_MS);
+    return()=>window.clearInterval(timer);
+  },[open,refresh]);
+  return {...state,refresh,more,reset};
+}
+
+/** One task with its steps in full; refreshed while it can still change. */
+function useTaskDetail(departmentId:string,id:string,open:boolean){
+  const [state,setState]=useState<{detail:TaskDetail|null;status:"loading"|"ready"|"gone"|"error";error:string}>({detail:null,status:"loading",error:""});
+  const generation=useRef(0);
+  const live=useRef(true);
+  const load=useCallback((first:boolean)=>{
+    const mine=first?++generation.current:generation.current;
+    if(first)setState({detail:null,status:"loading",error:""});
+    taskDetail(departmentId,id).then(detail=>{if(mine!==generation.current)return;live.current=isLive(detail.task);setState({detail,status:"ready",error:""})})
+      .catch(error=>{if(mine!==generation.current)return;const text=errorOf(error);setState(s=>text==="task.notFound"?{detail:null,status:"gone",error:text}:s.detail?{...s,error:text}:{detail:null,status:"error",error:text})});
+  },[departmentId,id]);
+  useEffect(()=>{live.current=true;if(open)load(true)},[open,load]);
+  useEffect(()=>{
+    if(!open)return;
+    const timer=window.setInterval(()=>{if(live.current&&backgroundPollAllowed()&&document.visibilityState==="visible")load(false)},POLL_MS);
+    return()=>window.clearInterval(timer);
+  },[open,load]);
+  return {...state,refresh:()=>load(false),reload:()=>load(true)};
+}
+
+const timeOf=(task:TaskItem)=>parseEngineTime(task.finishedAt)??parseEngineTime(task.updatedAt)??parseEngineTime(task.createdAt);
+
+function Row({task,c,language,now,busy,onOpen,onRun,onOpenPlan,onOpenApproval}:{task:TaskItem;c:Copy;language:Language;now:number;busy:boolean;onOpen:()=>void;onRun:Run;onOpenPlan:()=>void;onOpenApproval:()=>void}){
+  const key=statusKey(task);
+  const progress=task.stepsTotal>0&&task.status!=="notRun"?(language==="es"?`${task.stepsDone} de ${task.stepsTotal} pasos`:`${task.stepsDone} of ${task.stepsTotal} steps`):"";
+  const reason=reasonText(task,c,language);
+  return <li className={`tk-row is-${key}`}>
+    <button type="button" className="tk-row-main" onClick={onOpen} aria-label={`${task.title}. ${c.status[key]}. ${reason}`}>
+      <span className="tk-row-top"><StatusChip task={task} c={c}/><span className="tk-time">{relativeTime(timeOf(task),now,language)}</span></span>
+      <span className="tk-title">{task.title}</span>
+      <span className="tk-reason">{reason}{progress&&task.status!=="done"?` · ${progress}`:""}</span>
+    </button>
+    {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
+    {task.status!=="done"&&<TaskActions task={task} c={c} busy={busy} onRun={onRun} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>}
+  </li>;
+}
+
+function StepCard({step,c,language,now}:{step:TaskStep;c:Copy;language:Language;now:number}){
+  const took=durationMs(step.startedAt,step.finishedAt);
+  const running=step.status==="running"||step.status==="waitingApproval";
+  const startedAt=parseEngineTime(step.startedAt);
+  const summary=step.summary||firstLine(step.result);
+  return <li className={`tk-step is-${step.status}`}>
+    <div className="tk-step-head"><b>{step.agentName}</b><small>{step.provider}{step.model?` · ${step.model}`:""}{step.effort?` · ${step.effort}`:""}</small>
+      <span className="tk-step-state">{c.stepStatus[step.status]}{took!==null?` · ${formatDuration(took)}`:running&&startedAt!==null?` · ${formatDuration(Math.max(0,now-startedAt))}`:""}</span></div>
+    {step.error&&step.status==="failed"&&<p className="tk-error" role="note">{errorText(step.error,language)}</p>}
+    {summary&&<p className="tk-step-summary">{summary}</p>}
+    <details className="tk-step-more"><summary>{c.details}</summary>
+      {step.task&&<><h4>{c.instruction}</h4><p className="tk-text">{step.task.task}</p>{step.task.expectedOutput&&<><h4>{c.expected}</h4><p className="tk-text">{step.task.expectedOutput}</p></>}</>}
+      {step.steering&&<><h4>{c.steering}</h4><p className="tk-text">{step.steering}</p></>}
+      <h4>{c.result}</h4>{step.result?<pre className="tk-result" tabIndex={0}>{step.result}</pre>:<p className="tk-text">{c.noResult}</p>}
+      {step.error&&step.status!=="failed"&&<p className="tk-error">{c.error}: {errorText(step.error,language)}</p>}
+      {step.attempts>1&&<p className="tk-note">{c.attempts(step.attempts)}</p>}
+    </details>
+  </li>;
+}
+
+function FilesChanged({files,steps,c,departmentId,flowId,language}:{files:FileChange[];steps:TaskStep[];c:Copy;departmentId:string;flowId:string|null;language:Language}){
+  const total=fileCounts(files);
+  const names=new Map(steps.map(s=>[s.position,s.agentName]));
+  const order=[...new Set(files.map(f=>f.step))].sort((a,b)=>(a??1e9)-(b??1e9));
+  return <section className="tk-section" aria-labelledby="tk-files">
+    <h3 id="tk-files">{c.files}</h3>
+    {files.length===0?<p className="tk-note">{c.noFiles}</p>:<>
+      <p className="tk-text"><b>{c.fileSummary(total)}</b></p>
+      {order.map(step=>{const mine=files.filter(f=>f.step===step);return <div key={String(step)} className="tk-file-group">
+        <h4>{step!==null&&names.get(step)?`${names.get(step)} · `:""}{c.stepLabel(step)} · {c.fileSummary(fileCounts(files,step??undefined))}</h4>
+        <ul className="tk-files">{mine.map(f=><li key={f.entryId} className={f.undone?"is-undone":""}><span className="tk-kind">{c.kind[f.kind]}</span> <code title={f.to?`${f.path} → ${f.to}`:f.path}>{shortPath(f.to??f.path)}</code>{f.undone&&<small> · {c.undone}</small>}</li>)}</ul>
+      </div>})}
+    </>}
+    {flowId&&files.length>0&&<div className="tk-undo"><UndoButton departmentId={departmentId} scope={{kind:"flow",flowId}} language={language}/><p className="tk-note">{c.undoNote}</p></div>}
+    <p className="tk-note">{c.filesLimit}</p>
+  </section>;
+}
+
+function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPlan,onOpenApproval,onShowChat,setNote}:{departmentId:string;id:string;open:boolean;c:Copy;language:Language;now:number;busy:boolean;onRun:Run;onBack:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;onShowChat:(flowId:string)=>void;setNote:(text:string)=>void}){
+  const {detail,status,error,refresh}=useTaskDetail(departmentId,id,open);
+  const head=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{head.current?.focus()},[status==="ready"]);
+  const run:Run=(command,flowId,position)=>{onRun(command,flowId,position);window.setTimeout(refresh,600)};
+  if(status==="loading")return <p className="tk-note" role="status">{c.loading}</p>;
+  if(status==="gone")return <div className="tk-state"><p role="alert">{c.gone}</p><button type="button" className="alt compact" onClick={onBack}>{c.back}</button></div>;
+  if(status==="error"||!detail)return <div className="tk-state"><p role="alert" className="tk-error">{c.failed}</p><button type="button" className="alt compact" onClick={refresh}>{c.retryLoad}</button></div>;
+  const task=detail.task;
+  const stages=groupStages(detail.steps);
+  const planFile=detail.plan?.file;
+  return <div className="tk-detail">
+    <h3 ref={head} tabIndex={-1} className="tk-detail-title">{task.title}</h3>
+    <div className="tk-detail-meta"><StatusChip task={task} c={c}/><span>{reasonText(task,c,language)}</span></div>
+    <p className="tk-note">{c.when.created}: {relativeTime(parseEngineTime(task.createdAt),now,language)}{task.finishedAt?` · ${c.when.finished}: ${relativeTime(parseEngineTime(task.finishedAt),now,language)}`:` · ${c.when.updated}: ${relativeTime(parseEngineTime(task.updatedAt),now,language)}`} · {c.mode[task.mode]}{isLive(task)?` · ${c.live}`:""}</p>
+    {error&&<p className="tk-note tk-error" role="alert">{c.refreshFailed}</p>}
+    {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
+    <TaskActions task={task} c={c} busy={busy} onRun={run} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>
+    <section className="tk-section" aria-labelledby="tk-request"><h3 id="tk-request">{c.request}</h3><p className="tk-text tk-quote">{detail.request}</p></section>
+    {detail.plan&&!detail.plan.direct&&<section className="tk-section" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>
+      <p className="tk-text"><b>{detail.plan.goal}</b></p>{detail.plan.summary&&<p className="tk-text">{detail.plan.summary}</p>}
+      {detail.steps.length===0&&<><h4>{c.planTasks}</h4><ul className="tk-planned">{detail.plan.tasks.map(t=><li key={t.agentId}><b>{t.agentName}</b>: {t.skip?c.skipped(t.skipReason??""):t.task}</li>)}</ul></>}
+    </section>}
+    <section className="tk-section" aria-labelledby="tk-steps"><h3 id="tk-steps">{c.steps}</h3>
+      {stages.length===0?<p className="tk-note">{c.noSteps}</p>:stages.map(group=><div key={group.stage} className="tk-stage">
+        <h4>{c.stage(group.stage,group.steps.length>1)}</h4>
+        <ul className={"tk-steps"+(group.steps.length>1?" is-parallel":"")}>{group.steps.map(step=><StepCard key={step.position} step={step} c={c} language={language} now={now}/>)}</ul>
+      </div>)}
+    </section>
+    {task.flowId&&<FilesChanged files={detail.files} steps={detail.steps} c={c} departmentId={departmentId} flowId={task.flowId} language={language}/>}
+    <footer className="tk-footer">
+      {task.flowId&&<button type="button" className="alt compact" onClick={()=>onShowChat(task.flowId!)}>{c.showChat}</button>}
+      {planFile&&<button type="button" className="alt compact" title={`plans/${planFile}`} onClick={()=>{setNote("");openReference(departmentId,`plans/${planFile}`).catch(e=>setNote(errorText(errorOf(e),language)||c.actionFailed))}}>{c.showFile}</button>}
+      <p className="tk-note">{c.directNote}</p>
+    </footer>
+  </div>;
+}
+
+/** Sidebar with the department's task history. Mount with key={departmentId}; it keeps its state while closed.
+ *  `onChanged` runs after an action so the flow state and the status of all departments refresh at once. */
+export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void}){
+  const c=copy[language];
+  const [filter,setFilter]=useState<TaskFilter>("all");
+  const [selected,setSelected]=useState<string|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [note,setNote]=useState("");
+  const [now,setNow]=useState(()=>Date.now());
+  const list=useTaskList(departmentId,open,filter);
+  const alive=useRef(true);
+  const title=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
+  useEffect(()=>{if(!open)return;setNow(Date.now());const timer=window.setInterval(()=>setNow(Date.now()),30000);return()=>window.clearInterval(timer)},[open]);
+  useEffect(()=>{if(open)title.current?.focus()},[open]);
+  useEffect(()=>{
+    if(!open)return;
+    const key=(event:KeyboardEvent)=>{
+      if(event.key!=="Escape"||event.defaultPrevented||document.querySelector("dialog[open]"))return;
+      const target=event.target as HTMLElement|null;
+      if(target&&target.closest("input,textarea,select,[contenteditable=true]"))return;
+      if(selected){setSelected(null);return}
+      onClose();returnFocus.current?.focus();
+    };
+    document.addEventListener("keydown",key);
+    return()=>document.removeEventListener("keydown",key);
+  },[open,onClose,returnFocus,selected]);
+
+  /** The existing flow commands. Their errors are the engine's own codes, worded by the flow panel's texts. */
+  const run:Run=useCallback((command,flowId,position)=>{
+    setBusy(true);setNote("");
+    flowCommand(command,flowId,position).then(()=>{onChanged()}).catch(e=>{if(alive.current)setNote(errorText(errorOf(e),language)||c.actionFailed)})
+      .finally(()=>{if(alive.current){setBusy(false);list.refresh()}});
+  },[onChanged,language,c.actionFailed,list.refresh]);
+  function showChat(flowId:string){
+    const message=document.querySelector<HTMLElement>(`.chat-message[data-flow="${CSS.escape(flowId)}"]`);
+    if(!message){setNote(c.chatMissing);return}
+    setNote("");onClose();
+    window.setTimeout(()=>{message.scrollIntoView({block:"center"});message.tabIndex=-1;message.focus({preventScroll:true})},60);
+  }
+  const back=()=>{setSelected(null);setNote("")};
+  return <aside id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
+    <header className="tk-header">
+      {selected&&<button type="button" className="tk-icon-button" aria-label={c.back} title={c.back} onClick={back}><Icon d="M15 5l-7 7 7 7"/></button>}
+      <div className="tk-heading"><h2 ref={title} tabIndex={-1}>{c.title}</h2><small title={departmentName}>{departmentName}</small></div>
+      <button type="button" className="tk-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>list.reset()}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
+      <button type="button" className="tk-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
+    </header>
+    {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
+    <div className="tk-body">
+      {selected?<Detail departmentId={departmentId} id={selected} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval} onShowChat={showChat} setNote={setNote}/>:<>
+        <p className="tk-hint">{c.hint}</p>
+        <div className="tk-filters" role="group" aria-label={c.filters}>{FILTERS.map(f=><button key={f} type="button" className={"tk-filter"+(filter===f?" is-on":"")} aria-pressed={filter===f} onClick={()=>setFilter(f)}>{c.filter[f]}</button>)}</div>
+        {list.status==="loading"&&<p className="tk-note" role="status">{c.loading}</p>}
+        {list.status==="error"&&<div className="tk-state"><p role="alert" className="tk-error">{c.failed}</p><button type="button" className="alt compact" onClick={list.reset}>{c.retryLoad}</button></div>}
+        {list.status==="ready"&&list.items.length===0&&<p className="tk-empty">{filter==="all"?c.empty:c.emptyFiltered}</p>}
+        {list.stale&&<p className="tk-note" role="status">{c.refreshFailed}</p>}
+        {list.items.length>0&&<ul className="tk-list" aria-label={c.title}>{list.items.map(task=><Row key={task.id} task={task} c={c} language={language} now={now} busy={busy} onOpen={()=>{setNote("");setSelected(task.id)}} onRun={run} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>)}</ul>}
+        {list.hasMore&&<button type="button" className="alt compact tk-more" onClick={list.more}>{c.more}</button>}
+        <p className="tk-note">{c.directNote}</p>
+      </>}
+    </div>
+  </aside>;
+}

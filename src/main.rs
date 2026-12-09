@@ -34,6 +34,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/data.rs"] mod agent_clients;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
 #[path = "../modules/orchestration/plan_store.rs"] mod plan_store;
+#[path = "../modules/orchestration/task_store.rs"] mod task_store;
 #[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
 #[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
 #[path = "../modules/orchestration/exec_path.rs"] mod exec_path;
@@ -674,9 +675,16 @@ async fn mcp_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Js
 /// for setOrder, start, stop, retry, skip and openReference (see orchestration::flow_action).
 async fn flow_state_api(UrlPath(id): UrlPath<String>) -> Api<Json<Value>> { flow_action("state", json!({"departmentId": id})).await.map(Json) }
 async fn flow_summary_api() -> Api<Json<Value>> { flow_action("summary", json!({})).await.map(Json) }
+/// Task history (read only, see task_store): the department's tasks newest first, and one task with its steps.
+#[derive(Deserialize)]
+struct TasksQuery { #[serde(default)] filter: Option<String>, #[serde(default)] limit: Option<usize>, #[serde(default)] offset: Option<usize> }
+async fn tasks_api(UrlPath(id): UrlPath<String>, axum::extract::Query(query): axum::extract::Query<TasksQuery>) -> Api<Json<Value>> {
+    flow_action("tasks", json!({"departmentId": id, "filter": query.filter, "limit": query.limit, "offset": query.offset})).await.map(Json)
+}
+async fn task_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("task", json!({"departmentId": id, "taskId": task})).await.map(Json) }
 async fn flow_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
-    if action == "state" || action == "summary" { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
+    if matches!(action.as_str(), "state" | "summary" | "tasks" | "task") { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
     flow_action(&action, body).await.map(Json)
 }
 /// Sends a message to the private-chat turn that is running (see chat_steering): steered into it, or told to queue.
@@ -761,6 +769,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/flow", get(flow_state_api))
         .route("/api/flow/{action}", post(flow_action_api))
         .route("/api/flows/summary", get(flow_summary_api))
+        .route("/api/departments/{id}/tasks", get(tasks_api))
+        .route("/api/departments/{id}/tasks/{task}", get(task_api))
         .route("/api/file-approvals/{id}", post(decide_file_approval_api))
         .route("/api/departments/{id}/file-activity", get(file_activity_api))
         .route("/api/departments/{id}/file-activity/{entry}/restore", post(restore_file_api))

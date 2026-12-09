@@ -175,6 +175,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
+    ensure_finished_column(db)?;
     Ok(())
 }
 
@@ -452,6 +453,15 @@ fn ensure_deleted_column(db: &mut Connection) -> io::Result<()> {
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name='deleted_at')", [], |r| r.get(0)).map_err(io::Error::other)?;
     if has { return Ok(()); }
     db.execute_batch("ALTER TABLE conversations ADD COLUMN deleted_at INTEGER; CREATE INDEX IF NOT EXISTS conversations_deleted ON conversations(deleted_at) WHERE deleted_at IS NOT NULL;").map_err(io::Error::other)
+}
+
+/// Task history: `flows.finished_at` is when a flow ended (done or stopped). `updated_at` is bumped by every touch (also by
+/// steering), so it cannot tell when a flow finished. Like `steer`, a plain added column guarded by its own existence, NOT a
+/// schema version. Flows that had already ended get their `updated_at`, the closest time known.
+fn ensure_finished_column(db: &mut Connection) -> io::Result<()> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('flows') WHERE name='finished_at')", [], |r| r.get(0)).map_err(io::Error::other)?;
+    if has { return Ok(()); }
+    db.execute_batch("ALTER TABLE flows ADD COLUMN finished_at TEXT; UPDATE flows SET finished_at=updated_at WHERE status IN ('done','stopped');").map_err(io::Error::other)
 }
 
 /// Version 12 (planning coordinator): one agent per department may be the coordinator (`agents.is_coordinator`, never
