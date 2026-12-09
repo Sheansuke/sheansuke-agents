@@ -168,17 +168,49 @@ fn report(plan: &plan_store::Plan, kind: &str, level: &'static str) {
 // ---------------------------------------------------------------------------------------------------------------
 // The planning conversation
 
-/// The language rule of a planning turn. The instructions are in English, which pulls a model towards English, so it is
-/// stated outright: the language of the user's newest message wins, and the interface language is only the fallback.
-fn language_rule(language: Language) -> String {
-    let ui = match language { Language::Es => "Spanish", Language::En => "English" };
-    format!("LANGUAGE: reply in the language of the user's LATEST message (a Spanish message gets a Spanish reply, an English one an English reply), even though these instructions are in English; this includes questions, explanations and what you say about folders or approvals. Write the plan's tasks and expected outputs in that same language. If the latest message gives no clue (only a path, a code or an emoji), use {ui}, the language of the app's interface. Switch only if the user asks you to.")
+/// Words that tell Spanish from English (articles, prepositions, pronouns and the commonest request verbs).
+const ES_WORDS: &[&str] = &["el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "que", "y", "en", "para", "por", "con", "sin", "es", "son", "esto", "esta", "este", "eso", "como", "cómo", "qué", "quiero", "necesito", "hacer", "haz", "hazme", "crear", "crea", "creame", "créame", "quisiera", "puedes", "favor", "hola", "gracias", "vale", "sobre", "pero", "más", "muy", "también", "tambien", "nuevo", "nueva", "mi", "mis", "tu", "tus", "se", "lo", "al", "su", "sus", "ya", "todo", "todos", "juego", "sencillo", "página", "pagina", "informe", "agrega", "agregar", "añade", "añadir", "cambia", "arregla"];
+const EN_WORDS: &[&str] = &["the", "a", "an", "and", "of", "to", "in", "for", "with", "without", "is", "are", "was", "be", "this", "that", "these", "it", "its", "i", "me", "my", "we", "you", "your", "want", "need", "make", "create", "build", "add", "change", "fix", "please", "can", "could", "would", "should", "how", "what", "about", "new", "also", "but", "more", "very", "hello", "hi", "thanks", "thank", "just", "like", "game", "page", "report", "from", "on", "at", "as", "by", "or", "if", "do", "does", "not", "all", "some"];
+
+/// The language of a user message, `None` when it gives no clue (only a path, a code, an emoji, or as many clues for one
+/// language as for the other). Test markers, @mentions, #references, paths and URLs are not words. This decides the language of
+/// the coordinator's reply, of the plan and of the agents' tasks: the app does not ask a model to guess it.
+pub(super) fn detect_language(text: &str) -> Option<Language> {
+    let (mut es, mut en) = (0i32, 0i32);
+    for raw in text.split_whitespace() {
+        if raw.starts_with(['@', '#', '[']) || raw.contains(['/', '\\', '_', ':', '@']) { continue; }
+        let word: String = raw.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+        if word.is_empty() { continue; }
+        if raw.contains(['¿', '¡']) || word.contains('ñ') { es += 2; }
+        else if word.contains(['á', 'é', 'í', 'ó', 'ú']) { es += 1; }
+        // A word of both lists counts for neither.
+        match (ES_WORDS.contains(&word.as_str()), EN_WORDS.contains(&word.as_str())) { (true, false) => es += 1, (false, true) => en += 1, _ => {} }
+    }
+    match es.cmp(&en) { std::cmp::Ordering::Greater => Some(Language::Es), std::cmp::Ordering::Less => Some(Language::En), _ => None }
+}
+
+/// (language of the reply, whether it came from the message): the message's own language, else the interface's.
+fn resolve_language(request: &str, ui: Language) -> (Language, bool) { match detect_language(request) { Some(l) => (l, true), None => (ui, false) } }
+
+fn language_name(language: Language) -> &'static str { match language { Language::Es => "Spanish", Language::En => "English" } }
+
+/// The language rule of a planning turn. The instructions are in English, the team's instructions and the chat history may
+/// be in another language, and all of that pulls a model away from the user's language, so the engine decides it: when the
+/// newest message is recognisably in one language that language is named outright, and the interface language is only the
+/// fallback (`detected` is false) for a message that gives no clue.
+fn language_rule(language: Language, detected: bool) -> String {
+    let name = language_name(language);
+    if detected {
+        format!("LANGUAGE: the user's latest message is in {name}. Write EVERYTHING in {name}: your replies and questions, and every field of propose_plan (request, goal, summary, each task and expected_output, assumptions, risks, suggestions). Do it even though these instructions are in English and even if earlier messages of the chat, the agents' instructions or the file names are in another language. Switch only if the user asks you to.")
+    } else {
+        format!("LANGUAGE: reply in the language of the user's LATEST message, even though these instructions are in English; this includes questions, explanations and what you say about folders or approvals. Write the plan's tasks and expected outputs in that same language. The latest message gives no clue (only a path, a code or an emoji), so use {name}, the language of the app's interface. Switch only if the user asks you to.")
+    }
 }
 
 /// Prompt of a planning turn. `roster`: the team as the prompt shows it; `conversation`: the chat so far (JSON); `language`:
-/// the interface language, the fallback of the language rule.
-fn planning_prompt(conversation: &str, roster: &str, files: bool, language: Language) -> String {
-    let language_rule = language_rule(language);
+/// the language of the reply (`detected`: taken from the user's message; otherwise the interface language, the fallback).
+fn planning_prompt(conversation: &str, roster: &str, files: bool, language: Language, detected: bool) -> String {
+    let language_rule = language_rule(language, detected);
     let tools = if files { "Use the file tools (read-only) and team_roster, agent_info and flow_layout when they help you plan, and propose_plan to save the plan." } else { "You have no tools in this turn: talk with the user, but you cannot save a plan until the tools work." };
     format!("You are the PLANNING COORDINATOR of a department of agents in Sheansuke Agents (your own instructions, if any, apply too). The user's requests are done by the agents of the department's flow, in stages: the agents of one stage work at the same time, each stage receives the original request and the previous stage's results, and the last stage delivers. You do NOT do the work and you start nothing: you talk with the user until the plan is clear and then call propose_plan, which only saves a DRAFT that the user reviews and approves.\n\
 {language_rule}\n\
@@ -236,16 +268,19 @@ fn simulated_proposal(layout: &plan_store::Layout, request: &str, es: bool) -> P
         assumptions: vec![if es { "Es una simulación".into() } else { "This is a simulation".into() }], ..Default::default() }
 }
 
-struct Turn { department: String, conversation: String, request: String, references: Vec<String>, mode: String, language: Language, agent: chat_storage::DepartmentAgent }
+/// `language`: the language of the reply, of the plan and of the agents' work (the user's message, else the interface's);
+/// `ui`: the interface language, for the app's own fixed notices; `detected`: `language` came from the message.
+struct Turn { department: String, conversation: String, request: String, references: Vec<String>, mode: String, language: Language, ui: Language, detected: bool, agent: chat_storage::DepartmentAgent }
 
 /// One planning turn of the coordinator. Ok(reply text); the plan, if it proposed one, is already saved.
 async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     let es = t.language == Language::Es;
+    let ui_es = t.ui == Language::Es;
     let (department, conversation, mode) = (t.department.clone(), t.conversation.clone(), t.mode.clone());
     // Nothing to plan with: no model call (no quota); the app offers the user a button to activate the agents.
     let d = department.clone();
     let (none, inactive) = tokio::task::spawn_blocking(move || -> io::Result<_> { activation_in(&flow_store::db()?, &d) }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    if none { return Ok((no_active_reply(es, &t.agent.name, inactive.len()), None)); }
+    if none { return Ok((no_active_reply(ui_es, &t.agent.name, inactive.len()), None)); }
     if t.mode == "simulated" {
         tokio::time::sleep(SIMULATED_TURN).await;
         if !t.request.to_lowercase().contains(SIM_MARKER) { return Ok((simulated_reply(es, &t.agent.name, None), None)); }
@@ -267,7 +302,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
         let db = flow_store::db()?;
         Ok((conversation_turns(&db, &conversation2, &mode2)?, roster(&db, &department2, false, &catalog)?))
     }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let fitted = fit_context(turns, t.language).map_err(|e| e.message(t.language).to_owned())?;
+    let fitted = fit_context(turns, t.ui).map_err(|e| e.message(t.ui).to_owned())?;
     let refs = t.references.clone();
     let attachments = if refs.is_empty() { Vec::new() } else {
         let department = t.department.clone();
@@ -277,7 +312,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     let last = fitted.turns.len() - 1;
     let conversation_json = serde_json::to_string(&fitted.turns.iter().enumerate().map(|(i, turn)| if i == last && !attachments.is_empty() { json!({"role": turn.role, "text": turn.text, "references": attachments}) } else { json!({"role": turn.role, "text": turn.text}) }).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
     let team = serde_json::to_string(&team).unwrap_or_default();
-    let prompt = |files: bool| planning_prompt(&conversation_json, &team, files, t.language);
+    let prompt = |files: bool| planning_prompt(&conversation_json, &team, files, t.language, t.detected);
     let cwd = chat_storage::app_root().map_err(|e| e.to_string())?.join("plans-tmp").join(Uuid::new_v4().to_string());
     fs::create_dir_all(&cwd).map_err(|e| format!("plan.disk: {e}"))?;
     let profile = AgentProfile::of(&t.agent);
@@ -364,7 +399,9 @@ async fn message(body: Value) -> Api<Value> {
     let conversation = text(&body, "conversationId")?.to_owned();
     let request = text(&body, "text")?.trim().to_owned();
     let mode = text(&body, "mode")?.to_owned();
-    let language = if body.get("language").and_then(Value::as_str) == Some("en") { Language::En } else { Language::Es };
+    let ui = if body.get("language").and_then(Value::as_str) == Some("en") { Language::En } else { Language::Es };
+    // The user's newest message decides the language of the whole planning (reply, plan, tasks); the interface only as a fallback.
+    let (language, detected) = resolve_language(&request, ui);
     let references: Vec<String> = serde_json::from_value(body.get("references").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
     if request.is_empty() || request.len() > flow_store::MAX_REQUEST_BYTES || !matches!(mode.as_str(), "simulated" | "live") { return Err(failure(StatusCode::BAD_REQUEST, "flow.invalidRequest")); }
     if references.len() > chat_refs::MAX_CHECKS || references.iter().any(|r| r.chars().count() > chat_refs::MAX_REF_CHARS) { return Err(failure(StatusCode::BAD_REQUEST, "refs.tooMany")); }
@@ -390,7 +427,7 @@ async fn message(body: Value) -> Api<Value> {
         end(&department, Some(format!("flow.providerDisabled: {}", agent.provider)));
         return Ok(json!({"planning": false}));
     }
-    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, agent }));
+    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent }));
     Ok(json!({"planning": true}))
 }
 
@@ -434,23 +471,45 @@ mod tests {
 
     #[test]
     fn the_prompt_sets_the_coordinators_limits_and_carries_the_team_and_the_chat() {
-        let prompt = planning_prompt(r#"[{"role":"user","text":"hola"}]"#, r#"{"agents":[]}"#, true, Language::Es);
+        let prompt = planning_prompt(r#"[{"role":"user","text":"hola"}]"#, r#"{"agents":[]}"#, true, Language::Es, false);
         for expected in ["PLANNING COORDINATOR", "You do NOT do the work and you start nothing", "propose_plan", "DRAFT", "direct=true", "never applied", "read-only", "AT MOST ONE short question", "Never repeat a question", "\"yes\"", "noActiveAgents", "a good draft beats more questions", "never silently choose the smallest scope", "produces_files", "ONE question", "\"subtasks\""] { assert!(prompt.contains(expected), "{expected}"); }
         assert!(prompt.ends_with(r#"[{"role":"user","text":"hola"}]"#), "the conversation closes the prompt");
-        assert!(planning_prompt("[]", "{}", false, Language::En).contains("cannot save a plan"));
+        assert!(planning_prompt("[]", "{}", false, Language::En, false).contains("cannot save a plan"));
     }
 
     #[test]
-    fn the_coordinator_is_told_to_answer_in_the_language_of_the_newest_message() {
-        let es = planning_prompt("[]", "{}", true, Language::Es);
-        let en = planning_prompt("[]", "{}", true, Language::En);
-        for prompt in [&es, &en] {
-            assert!(prompt.contains("reply in the language of the user's LATEST message") && prompt.contains("a Spanish message gets a Spanish reply"), "{prompt}");
-            assert!(prompt.contains("Write the plan's tasks and expected outputs in that same language"));
+    fn the_language_of_a_message_is_detected_and_unclear_ones_fall_back() {
+        assert_eq!(detect_language("i want to create a simple vertical jump pixelart game"), Some(Language::En));
+        assert_eq!(detect_language("Quiero crear un juego sencillo de saltos verticales con arte pixelado"), Some(Language::Es));
+        assert_eq!(detect_language("[sim:plan] make a report about sales"), Some(Language::En), "the marker is not a word");
+        assert_eq!(detect_language("[sim:plan] haz un informe de ventas"), Some(Language::Es));
+        assert_eq!(detect_language("¿Puedes añadir tests?"), Some(Language::Es));
+        assert_eq!(detect_language("@desarrollador please add tests for #resources/spec_final.md"), Some(Language::En), "mentions and paths do not count");
+        for unclear in ["", "👍", "#resources/brief.md", "src/main.rs", "simple"] { assert_eq!(detect_language(unclear), None, "{unclear}"); }
+    }
+
+    #[test]
+    fn simulated_planning_follows_the_language_of_the_request_not_the_interface() {
+        let layout: plan_store::Layout = vec![vec![plan_store::LayoutAgent { agent_id: "a".into(), name: "ana".into() }]];
+        for (request, ui, expect_es) in [("[sim:plan] i want a simple jump game", Language::Es, false), ("[sim:plan] quiero un juego de saltos", Language::En, true), ("[sim:plan] 👍", Language::En, false), ("[sim:plan] 👍", Language::Es, true)] {
+            let (language, _) = resolve_language(request, ui);
+            assert_eq!(language == Language::Es, expect_es, "{request} with the {ui:?} interface");
+            let proposal = simulated_proposal(&layout, request, language == Language::Es);
+            assert_eq!(proposal.tasks[0].task.starts_with("Parte 1"), expect_es, "{}", proposal.tasks[0].task);
+            assert_eq!(simulated_reply(language == Language::Es, "coord", None).contains("Recibí"), expect_es);
         }
-        // The interface language is only the fallback when the message gives no clue.
-        assert!(es.contains("use Spanish, the language of the app's interface") && en.contains("use English, the language of the app's interface"));
-        assert!(es.find("LANGUAGE:").unwrap() < es.find("How to work").unwrap(), "stated before the working rules");
+    }
+
+    #[test]
+    fn the_coordinator_is_told_the_language_outright_and_the_interface_is_only_the_fallback() {
+        let en = planning_prompt("[]", "{}", true, Language::En, true);
+        let es = planning_prompt("[]", "{}", true, Language::Es, true);
+        assert!(en.contains("the user's latest message is in English. Write EVERYTHING in English") && en.contains("every field of propose_plan"), "{en}");
+        assert!(es.contains("the user's latest message is in Spanish. Write EVERYTHING in Spanish"));
+        assert!(en.contains("even if earlier messages of the chat, the agents' instructions"), "history and agent instructions must not pull the language");
+        let fallback = planning_prompt("[]", "{}", true, Language::Es, false);
+        assert!(fallback.contains("gives no clue") && fallback.contains("use Spanish, the language of the app's interface"));
+        assert!(en.find("LANGUAGE:").unwrap() < en.find("How to work").unwrap(), "stated before the working rules");
     }
 
     #[test]
