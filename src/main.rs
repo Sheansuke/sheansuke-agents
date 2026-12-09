@@ -716,6 +716,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     chat_storage::initialize()?;
+    app_mcp_store::harden_existing_file();
     exec_path::warm();
     let runs = load_runs(&root)?;
     let app = Arc::new(App {

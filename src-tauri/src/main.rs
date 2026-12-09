@@ -143,6 +143,7 @@ mod engine {
             let lock = fs::OpenOptions::new().write(true).create(true).open(root.join("engine.lock"))?;
             lock.try_lock().map_err(|_| io::Error::other("La aplicación ya está abierta."))?;
             chat_storage::initialize()?;
+            app_mcp_store::harden_existing_file();
             exec_path::warm();
             let loaded = load_runs(&root)?;
             Ok(Self(Arc::new(App { root, runs: Mutex::new(loaded) }), lock))

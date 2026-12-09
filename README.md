@@ -184,10 +184,13 @@ approval when needed, keep a trash and log every change. Your data lives in `%US
 
 ## Report a bug
 
-Use the round bug button in the app, or **Settings › General › Help**. It copies a diagnostics block (version, system,
-program versions, latest errors; no chats, keys, user name or folders) and opens the
-[public form](https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6) in your browser; paste the block into the
-Description. Only what you submit reaches the project.
+Use the round bug button in the app, or **Settings › General › Help**. It prepares a diagnostics block (version, system,
+program versions, latest errors) and shows you all of it. We try to remove keys, tokens, e-mail addresses, your name and
+folder paths, but that is a best effort: read it before sending. Nothing is sent automatically: you press **Copy report**,
+then **Open form** to reach the [public form](https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6), and paste the
+block into the Description. Only what you submit reaches the project.
+
+To report a **vulnerability**, do not use that form: see [SECURITY.md](SECURITY.md) (private reporting).
 
 ## Documentation
 
