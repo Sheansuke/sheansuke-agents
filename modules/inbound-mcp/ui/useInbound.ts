@@ -19,8 +19,10 @@ export function useInboundOverview(pollMs=5000){
     alive.current=true;void refresh();
     const timer=window.setInterval(()=>{if(backgroundPollAllowed())void refresh()},pollMs);
     const onChanged=()=>void refresh();
-    window.addEventListener(CHANGED,onChanged);
-    return()=>{alive.current=false;window.clearInterval(timer);window.removeEventListener(CHANGED,onChanged)};
+    // Coming back to the tab or the window shows what happened meanwhile at once (timers of hidden tabs run late).
+    const onVisible=()=>{if(document.visibilityState==='visible')void refresh()};
+    window.addEventListener(CHANGED,onChanged);window.addEventListener('focus',onChanged);document.addEventListener('visibilitychange',onVisible);
+    return()=>{alive.current=false;window.clearInterval(timer);window.removeEventListener(CHANGED,onChanged);window.removeEventListener('focus',onChanged);document.removeEventListener('visibilitychange',onVisible)};
   },[refresh,pollMs]);
   return {overview,refresh};
 }

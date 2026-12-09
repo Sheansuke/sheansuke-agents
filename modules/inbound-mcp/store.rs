@@ -609,6 +609,15 @@ pub(super) fn record_creation_in(db: &Connection, who: &Principal, kind: &str, o
 pub(super) fn config_revision_in(db: &Connection) -> io::Result<i64> {
     db.query_row("SELECT (SELECT COUNT(*) FROM inbound_created) + (SELECT COUNT(*) FROM inbound_proposals WHERE status='applied')", [], |r| r.get(0)).map_err(db_err)
 }
+/// One short text that changes whenever any agent or department changes in any way the lists show (created, renamed, moved, enabled,
+/// instructions, model, flow order, coordinator), whoever made the change: an outside tool, the user in another window, or the engine.
+/// The UI watches it with the overview it already polls and reloads its lists when it changes, so nothing needs a manual refresh.
+pub(super) fn data_fingerprint_in(db: &Connection) -> io::Result<String> {
+    let agents: Option<String> = db.query_row("SELECT group_concat(id||'|'||name||'|'||COALESCE(department_id,'')||'|'||enabled||'|'||COALESCE(flow_position,'')||'|'||COALESCE(flow_stage,'')||'|'||length(instructions)||'|'||COALESCE(default_model,'')||'|'||COALESCE(default_effort,'')||'|'||is_coordinator, ';') FROM (SELECT * FROM agents ORDER BY id)", [], |r| r.get(0)).map_err(db_err)?;
+    let departments: Option<String> = db.query_row("SELECT group_concat(id||'|'||name||'|'||coordinator_enabled, ';') FROM (SELECT * FROM departments ORDER BY id)", [], |r| r.get(0)).map_err(db_err)?;
+    let revision = config_revision_in(db)?;
+    Ok(hash_token(&format!("{}#{}#{revision}", agents.unwrap_or_default(), departments.unwrap_or_default())).chars().take(16).collect())
+}
 /// What outside tools created in a department (and departments themselves when `department` is None), newest first.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

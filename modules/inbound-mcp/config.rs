@@ -486,5 +486,24 @@ mod tests {
         assert_eq!(chat_storage::find_agent(&db, "a").unwrap().department_id.as_deref(), Some("d2"));
     }
 
+    #[test]
+    fn the_fingerprint_changes_with_any_agent_or_department_change() {
+        let mut db = database();
+        let me = who(&db, "*", Config::Write, Limits { cooldown_secs: 0, ..Limits::default() });
+        let seen = |db: &Connection| store::data_fingerprint_in(db).unwrap();
+        let start = seen(&db);
+        assert_eq!(start, seen(&db), "stable while nothing changes");
+        create_agent(&mut db, &me, &json!({"department": "d1", "name": "nuevo", "provider": "claude"}), 1).unwrap();
+        let after_agent = seen(&db);
+        assert_ne!(start, after_agent);
+        chat_storage::set_agent_instructions_in(&db, "a", "x").unwrap();
+        let after_instructions = seen(&db);
+        assert_ne!(after_agent, after_instructions, "a change made by the user or the engine counts too");
+        db.execute("UPDATE agents SET flow_position=1, flow_stage=1 WHERE id='a'", []).unwrap();
+        assert_ne!(after_instructions, seen(&db));
+        db.execute("UPDATE departments SET name='Otro' WHERE id='d2'", []).unwrap();
+        assert_ne!(after_instructions, seen(&db));
+    }
+
     fn explain_for_tests(e: &str) -> String { super::super::inbound_mcp::explain_for_tests(e) }
 }
