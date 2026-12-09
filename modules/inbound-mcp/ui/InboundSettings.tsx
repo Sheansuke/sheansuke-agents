@@ -1,10 +1,10 @@
 import React,{useEffect,useRef,useState} from "react";
 import type {DepartmentInfo,Language} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
-import {createInboundToken,inboundOverview,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
+import {createInboundToken,inboundOverview,setInboundTokenConfig,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
 import {inboundErrorText} from "./errors";
-import {MCP_TOOLS,clientExamples,errorCode,parsePort,timeLabel,tokenReach} from "./logic";
-import type {InboundOverview,InboundScope,InboundSecret,InboundToken} from "./types";
+import {CONFIG_TOOLS,COOLDOWN_CHOICES,MCP_TOOLS,clientExamples,cooldownLabel,errorCode,parsePort,timeLabel,tokenReach} from "./logic";
+import type {InboundConfig,InboundLimits,InboundOverview,InboundScope,InboundSecret,InboundToken} from "./types";
 import {inboundChanged} from "./useInbound";
 
 const copy={
@@ -35,6 +35,25 @@ const copy={
       get_plan:["El plan de una tarea y su archivo plan.md tal como lo escribió la app.","No lo puede editar (cambiarlo no tiene efecto) ni aprobarlo."],
     } as Record<string,[string,string]>,
     toolsNever:"Ninguna herramienta puede ejecutar un agente, aprobar un plan, detener o reintentar una tarea, leer tus archivos, leer tus chats ni las salidas de los agentes, ni editar nada. Nada se ejecuta hasta que aceptas la petición en la bandeja y apruebas el plan.",
+    configLabel:"Acceso a agentes y departamentos",configNone:"Solo tareas (recomendado)",configRead:"Leer agentes, instrucciones y orden del flujo",configWrite:"Leer, crear agentes/departamentos vacíos y proponer cambios",
+    configWarn:"Atención: con «escribir», la herramienta crea departamentos y agentes VACÍOS al instante (sin instrucciones, sin skills, fuera del flujo). Instrucciones, skills, orden del flujo y mover agentes solo son propuestas: nada cambia hasta que pulses Aplicar en Tareas. Nunca puede tocar carpetas, aprobaciones, MCPs, borrar ni elegir modelos.",
+    cooldown:"Enfriamiento entre creaciones",burstDepartments:"Departamentos seguidos",burstAgents:"Agentes seguidos",
+    limitsHint:"Tras gastar el lote, la herramienta espera el enfriamiento antes de crear más (los lotes se recuperan tras un enfriamiento sin crear nada). Sin enfriamiento no hay espera ni tope de 100 agentes creados así por departamento. Máximo 20 propuestas pendientes por llave.",
+    saveConfig:"Guardar acceso",configBadge:{none:"solo tareas",read:"lee configuración",write:"lee y propone"} as Record<string,string>,custom:"Otro",
+    configToolInfo:{
+      list_agents:["Lista los agentes de un departamento: id, nombre, proveedor, modelo, flujo y cuánto miden sus instrucciones.","No muestra carpetas ni archivos."],
+      get_agent:["Un agente con el texto de sus instrucciones.","No lee chats ni archivos."],
+      get_flow:["Etapas del flujo, agentes inactivos y si hay un flujo en marcha.","No lo cambia."],
+      get_coordinator:["Quién es el coordinador, si la planificación está encendida y quién podría serlo.","No lo cambia."],
+      get_proposal_status:["Estado de una propuesta de esta misma llave.","No ve las de otras llaves."],
+      create_department:["Crea un departamento VACÍO al instante (solo llaves de todos los departamentos). Limitado por enfriamiento y lote.","Sin carpetas extra, agentes, instrucciones ni skills."],
+      create_agent:["Crea un agente VACÍO al instante, fuera del flujo. Limitado por enfriamiento y lote.","Sin instrucciones ni skills; el proveedor debe estar activado."],
+      propose_set_instructions:["Propone nuevas instrucciones para un agente.","No cambia nada hasta que pulses Aplicar."],
+      propose_add_skill:["Propone una skill (solo un SKILL.md) para un agente o para el departamento.","Sin archivos ni scripts; no cambia nada hasta Aplicar."],
+      propose_set_flow:["Propone el orden y las etapas del flujo.","No cambia nada hasta Aplicar; falla si hay un flujo en marcha."],
+      propose_set_coordinator:["Propone quién es el coordinador del departamento y si planifica.","No cambia nada hasta Aplicar; falla si hay un flujo en marcha."],
+      propose_move_agent:["Propone mover un agente a otro departamento (solo llaves de todos los departamentos).","No cambia nada hasta Aplicar."],
+    } as Record<string,[string,string]>,
     scopeLabel:"Alcance de la llave",scopeOne:"Un departamento (recomendado)",scopeAll:"Todos los departamentos",
     scopeAllWarn:"Atención: esta llave puede ver los nombres de todos tus departamentos y elegir a cuál enviar una petición. Sigue sin poder ejecutar nada: cada petición espera en la bandeja de ese departamento hasta que tú la aceptes. Créala solo para herramientas en las que confíes.",
     allBadge:"Todos los departamentos",oneBadge:"Un departamento",scopeOneNote:"Solo puede enviar a este departamento y no ve los nombres de los demás.",scopeAllNote:"Puede ver todos los departamentos y elegir a cuál enviar.",
@@ -68,6 +87,25 @@ const copy={
       get_plan:["The plan of a task and its plan.md as the app wrote it.","It cannot edit it (changing it has no effect) or approve it."],
     } as Record<string,[string,string]>,
     toolsNever:"No tool can run an agent, approve a plan, stop or retry a task, read your files, read your chats or agent outputs, or edit anything. Nothing runs until you accept the request in the Inbox and approve the plan.",
+    configLabel:"Access to agents and departments",configNone:"Tasks only (recommended)",configRead:"Read agents, instructions and the flow order",configWrite:"Read, create EMPTY agents/departments and propose changes",
+    configWarn:"Heads up: with “write”, the tool creates EMPTY departments and agents at once (no instructions, no skills, out of the flow). Instructions, skills, flow order and moving agents are only proposals: nothing changes until you press Apply in Tasks. It can never touch folders, approvals, MCPs, delete things or choose models.",
+    cooldown:"Cooldown between creations",burstDepartments:"Departments in a row",burstAgents:"Agents in a row",
+    limitsHint:"After the burst is spent, the tool waits the cooldown before creating more (bursts refill after one cooldown with nothing created). With the cooldown Off there is no wait and no cap of 100 agents created this way per department. At most 20 pending proposals per token.",
+    saveConfig:"Save access",configBadge:{none:"tasks only",read:"reads configuration",write:"reads and proposes"} as Record<string,string>,custom:"Other",
+    configToolInfo:{
+      list_agents:["Lists a department's agents: id, name, provider, model, flow position and how long their instructions are.","It shows no folders or files."],
+      get_agent:["One agent with the text of its instructions.","It reads no chats or files."],
+      get_flow:["The flow's stages, inactive agents and whether a flow is running.","It does not change it."],
+      get_coordinator:["Who the coordinator is, whether planning is on and who could be.","It does not change it."],
+      get_proposal_status:["Status of a proposal made by this same token.","It cannot see other tokens' proposals."],
+      create_department:["Creates an EMPTY department at once (all-departments tokens only). Limited by cooldown and burst.","No extra folders, agents, instructions or skills."],
+      create_agent:["Creates an EMPTY agent at once, out of the flow. Limited by cooldown and burst.","No instructions or skills; the provider must be turned on."],
+      propose_set_instructions:["Proposes new instructions for an agent.","Nothing changes until you press Apply."],
+      propose_add_skill:["Proposes a skill (a SKILL.md only) for an agent or the department.","No files or scripts; nothing changes until Apply."],
+      propose_set_flow:["Proposes the flow order and stages.","Nothing changes until Apply; it fails while a flow runs."],
+      propose_set_coordinator:["Proposes who coordinates the department and whether it plans.","Nothing changes until Apply; it fails while a flow runs."],
+      propose_move_agent:["Proposes moving an agent to another department (all-departments tokens only).","Nothing changes until Apply."],
+    } as Record<string,[string,string]>,
     scopeLabel:"Token scope",scopeOne:"One department (recommended)",scopeAll:"All departments",
     scopeAllWarn:"Heads up: this token can see the names of all your departments and choose which one to send a request to. It still cannot run anything: each request waits in that department's Inbox until you accept it. Create it only for tools you trust.",
     allBadge:"All departments",oneBadge:"One department",scopeOneNote:"It can only send to this department and does not see the others' names.",scopeAllNote:"It can see all departments and choose where to send.",
@@ -101,14 +139,37 @@ function SecretCard({secret,c,onClose}:{secret:InboundSecret;c:typeof copy.es;on
   </section>;
 }
 
-function TokenRow({token,c,language,busy,onRevoke,onRotate}:{token:InboundToken;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void}){
+/** What a token may do with agents and departments, and its creation limits. Used when creating a token and to change one later. */
+function ConfigFields({c,language,idPrefix,config,limits,onConfig,onLimits}:{c:typeof copy.es;language:Language;idPrefix:string;config:InboundConfig;limits:InboundLimits;onConfig:(v:InboundConfig)=>void;onLimits:(l:InboundLimits)=>void}){
+  const choices=COOLDOWN_CHOICES.includes(limits.cooldownSecs)?COOLDOWN_CHOICES:[...COOLDOWN_CHOICES,limits.cooldownSecs];
+  const num=(v:string,keep:number)=>{const n=Math.round(Number(v));return Number.isFinite(n)?Math.min(500,Math.max(1,n)):keep};
+  return <fieldset className="ib-scope"><legend>{c.configLabel}</legend>
+    {(["none","read","write"] as const).map(v=><label key={v}><input type="radio" name={`${idPrefix}-config`} value={v} checked={config===v} onChange={()=>onConfig(v)}/> {v==="none"?c.configNone:v==="read"?c.configRead:c.configWrite}</label>)}
+    {config==="write"&&<>
+      <p className="mcp-warning" role="note">⚠ {c.configWarn}</p>
+      <label htmlFor={`${idPrefix}-cd`}>{c.cooldown}</label>
+      <select id={`${idPrefix}-cd`} value={limits.cooldownSecs} onChange={e=>onLimits({...limits,cooldownSecs:Number(e.target.value)})}>{choices.map(n=><option key={n} value={n}>{cooldownLabel(n,language)}{COOLDOWN_CHOICES.includes(n)?"":` (${c.custom})`}</option>)}</select>
+      <label htmlFor={`${idPrefix}-bd`}>{c.burstDepartments}</label>
+      <input id={`${idPrefix}-bd`} type="number" min={1} max={500} value={limits.burstDepartments} onChange={e=>onLimits({...limits,burstDepartments:num(e.target.value,limits.burstDepartments)})}/>
+      <label htmlFor={`${idPrefix}-ba`}>{c.burstAgents}</label>
+      <input id={`${idPrefix}-ba`} type="number" min={1} max={500} value={limits.burstAgents} onChange={e=>onLimits({...limits,burstAgents:num(e.target.value,limits.burstAgents)})}/>
+      <small>{c.limitsHint}</small>
+    </>}
+  </fieldset>;
+}
+
+function TokenRow({token,c,language,busy,onRevoke,onRotate,onConfig}:{token:InboundToken;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void}){
+  const [cfg,setCfg]=useState<InboundConfig>(token.config);
+  const [lim,setLim]=useState<InboundLimits>({cooldownSecs:token.cooldownSecs,burstDepartments:token.burstDepartments,burstAgents:token.burstAgents});
+  const changed=cfg!==token.config||lim.cooldownSecs!==token.cooldownSecs||lim.burstDepartments!==token.burstDepartments||lim.burstAgents!==token.burstAgents;
   const [asking,setAsking]=useState<""|"revoke"|"rotate">("");
   const cancel=useRef<HTMLButtonElement>(null);
   useEffect(()=>{if(asking)cancel.current?.focus()},[asking]);
   const revoked=token.revokedAt!==null;
   const reach=tokenReach(token);
   return <li className={"ib-token"+(revoked?" is-revoked":"")}>
-    <div className="ib-token-head"><b>{token.name}</b><span className="mcp-badge" title={reach===null?c.scopeAllNote:c.scopeOneNote}>{reach===null?`🌐 ${c.allBadge}`:`${c.oneBadge}: ${reach}`}</span>{revoked&&<span className="mcp-badge is-off">{c.revoked}</span>}</div>
+    <div className="ib-token-head"><b>{token.name}</b><span className="mcp-badge" title={reach===null?c.scopeAllNote:c.scopeOneNote}>{reach===null?`🌐 ${c.allBadge}`:`${c.oneBadge}: ${reach}`}</span><span className="mcp-badge">{c.configBadge[token.config]??token.config}</span>{revoked&&<span className="mcp-badge is-off">{c.revoked}</span>}</div>
+    {!revoked&&<details className="ib-examples"><summary>{c.configLabel}</summary><ConfigFields c={c} language={language} idPrefix={`ib-t-${token.id}`} config={cfg} limits={lim} onConfig={setCfg} onLimits={setLim}/><span className="inline-actions"><button type="button" className="compact" disabled={busy||!changed} onClick={()=>onConfig(cfg,lim)}>{c.saveConfig}</button></span></details>}
     <small>{revoked?c.created(timeLabel(token.createdAt,language)):`${c.created(timeLabel(token.createdAt,language))} · ${c.lastUsed(timeLabel(token.lastUsedAt,language))}`}</small>
     {!revoked&&(asking?<div className="folder-confirm" role="alertdialog" aria-labelledby={`ib-ask-${token.id}`}><p id={`ib-ask-${token.id}`}>{asking==="revoke"?c.revokeQuestion(token.name):c.rotateQuestion(token.name)}</p>
       <span className="inline-actions"><button type="button" className={asking==="revoke"?"danger compact":"compact"} disabled={busy} onClick={()=>{setAsking("");asking==="revoke"?onRevoke():onRotate()}}>{asking==="revoke"?c.confirmRevoke:c.confirmRotate}</button><button ref={cancel} type="button" className="alt compact" onClick={()=>setAsking("")}>{c.cancel}</button></span></div>
@@ -127,6 +188,8 @@ export function InboundSettings({language,departments}:{language:Language;depart
   const [name,setName]=useState("");
   const [department,setDepartment]=useState("");
   const [scope,setScope]=useState<InboundScope>("department");
+  const [config,setConfig]=useState<InboundConfig>("none");
+  const [limits,setLimits]=useState<InboundLimits>({cooldownSecs:120,burstDepartments:10,burstAgents:30});
   const [secret,setSecret]=useState<InboundSecret|null>(null);
   const [probe,setProbe]=useState("");
   const alive=useRef(true);
@@ -137,7 +200,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
   useEffect(()=>{if(!department&&departments.length)setDepartment(departments[0].id)},[departments,department]);
   async function run<T>(task:()=>Promise<T>,then:(r:T)=>void){setBusy(true);setError("");try{then(await task())}catch(e){if(alive.current){setError(inboundErrorText(e,language));if(errorCode(e)==="inbound.portBusy")void inboundOverview().then(apply).catch(()=>{})}}finally{if(alive.current)setBusy(false)}}
   const port=parsePort(portText);
-  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} c={c} language={language} busy={busy} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
+  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} c={c} language={language} busy={busy} onConfig={(config,limits)=>void run(()=>setInboundTokenConfig(token.id,config,limits),apply)} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
   return <section className="ib-settings" aria-labelledby="ib-title">
     <h3 id="ib-title">{c.title}</h3>
     <p className="mcp-intro">{c.intro}</p>
@@ -154,7 +217,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
       </form>
       <details className="ib-tools" open><summary>{c.toolsTitle}</summary>
         <table><thead><tr>{c.toolsCols.map(h=><th key={h} scope="col">{h}</th>)}</tr></thead>
-          <tbody>{MCP_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`}</td><td>{c.toolInfo[t.name][0]}</td><td>{c.toolInfo[t.name][1]}</td></tr>)}</tbody></table>
+          <tbody>{MCP_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`}</td><td>{c.toolInfo[t.name][0]}</td><td>{c.toolInfo[t.name][1]}</td></tr>)}{CONFIG_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`} · {t.level==="read"?c.configBadge.read:c.configBadge.write}</td><td>{c.configToolInfo[t.name][0]}</td><td>{c.configToolInfo[t.name][1]}</td></tr>)}</tbody></table>
         <small className="mcp-note">{c.toolsNever}</small>
       </details>
       <span className="inline-actions"><button type="button" className="alt compact" disabled={busy||!data.enabled} onClick={()=>void run(()=>testInbound(),r=>setProbe(r.listening?c.testOk(r.ms):c.testDown))}>{c.test}</button>{probe&&<small role="status">{probe}</small>}</span>
@@ -162,7 +225,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
       {secret&&<SecretCard secret={secret} c={c} onClose={()=>setSecret(null)}/>}
       <h4>{c.tokens}</h4>
       {data.tokens.length===0?<p className="mcp-empty">{c.noTokens}</p>:<ul className="ib-tokens">{data.tokens.map(keyed)}</ul>}
-      <form className="mcp-form ib-create" onSubmit={e=>{e.preventDefault();void run(()=>createInboundToken(scope,department,name),r=>{setSecret(r);setName("");void inboundOverview().then(apply).catch(()=>{})})}}>
+      <form className="mcp-form ib-create" onSubmit={e=>{e.preventDefault();void run(()=>createInboundToken(scope,department,name,config==="none"?undefined:{config,...limits}),r=>{setSecret(r);setName("");void inboundOverview().then(apply).catch(()=>{})})}}>
         <strong>{c.create}</strong>
         <label htmlFor="ib-name">{c.name}</label>
         <input id="ib-name" value={name} maxLength={40} spellCheck={false} autoComplete="off" aria-describedby="ib-name-hint" onChange={e=>setName(e.target.value)}/>
@@ -174,6 +237,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
         {scope==="all"&&<p className="mcp-warning" role="note">⚠ {c.scopeAllWarn}</p>}
         {scope==="department"&&<><label htmlFor="ib-department">{c.department}</label>
         <select id="ib-department" value={department} onChange={e=>setDepartment(e.target.value)}>{departments.map(d=><option key={d.id} value={d.id}>{departmentDisplayName(d,language)}</option>)}</select></>}
+        <ConfigFields c={c} language={language} idPrefix="ib-new" config={config} limits={limits} onConfig={setConfig} onLimits={setLimits}/>
         <span className="inline-actions"><button type="submit" disabled={busy||!name.trim()||(scope==="department"&&!department)}>{c.createButton}</button></span>
       </form>
       <details className="ib-activity"><summary>{c.activity}</summary>

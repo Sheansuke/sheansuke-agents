@@ -74,6 +74,10 @@ pub(super) fn refresh_folder_labels_in(db:&Connection, root:&Path) {
     if let Err(e) = result { eprintln!("[sheansuke] No se pudieron actualizar las etiquetas de carpetas: {e}"); }
 }
 /// Called after any change to names, departments or agents.
+/// After a department was created through `create_department_in`: its folder and labels (best effort, like `create_department`).
+pub(super) fn finish_department_created(db:&Connection, id:&str) { refresh_folder_labels(db); if let Ok(root)=app_root() { let _=ensure_department_folder_in(&root,id); } }
+/// After an agent was added or moved through the `_in` functions: refreshes the folder labels.
+pub(super) fn finish_agent_changed(db:&Connection) { refresh_folder_labels(db); }
 fn refresh_folder_labels(db:&Connection) { if let Ok(root) = app_root() { refresh_folder_labels_in(db, &root); } }
 
 /// Opens an agent's own folder in the system file explorer (creating it and its label first).
@@ -155,7 +159,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 17;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -176,6 +180,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_subtasks(db)?;
     migrate_inbound(db)?;
     migrate_inbound_scope(db)?;
+    super::inbound_store::migrate_config(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
@@ -558,7 +563,7 @@ pub(super) const MAX_INSTRUCTIONS_CHARS: usize = 8000;
 /// Cleans instructions typed by the user: Windows line ends become \n, surrounding blank space is dropped.
 /// Rejects text over the limit and control characters other than line breaks and tabs (they have no use here
 /// and could confuse the agent clients). The text is stored and passed on as data, never executed.
-fn clean_instructions(raw:&str) -> io::Result<String> {
+pub(super) fn clean_instructions(raw:&str) -> io::Result<String> {
     let text = raw.replace("\r\n", "\n").replace('\r', "\n");
     let text = text.trim();
     if text.chars().count() > MAX_INSTRUCTIONS_CHARS { return Err(io::Error::other("instructions.tooLong")); }
@@ -886,7 +891,7 @@ pub(super) fn create_department(name:&str) -> io::Result<Department> {
     }
     Ok(department)
 }
-fn create_department_in(db:&mut Connection, name:&str) -> io::Result<Department> {
+pub(super) fn create_department_in(db:&mut Connection, name:&str) -> io::Result<Department> {
     let name=name.trim();
     if !valid_department_name(name) {
         return Err(io::Error::other("Invalid department name"));
@@ -1107,7 +1112,7 @@ pub(super) fn agent_handle(name:&str) -> String { clean_agent_name(name).to_lowe
 /// Every agent of every department. Disabled agents were removed from their department scene but are kept,
 /// so callers must check `enabled` before presenting an agent as present in a department.
 pub(super) fn list_agents() -> io::Result<Vec<DepartmentAgent>> { list_agents_in(&open()?) }
-fn list_agents_in(db:&Connection) -> io::Result<Vec<DepartmentAgent>> {
+pub(super) fn list_agents_in(db:&Connection) -> io::Result<Vec<DepartmentAgent>> {
     let mut q=db.prepare(&format!("SELECT {AGENT_COLUMNS} FROM agents ORDER BY rowid")).map_err(io::Error::other)?;
     let rows=q.query_map([],agent_row).map_err(io::Error::other)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
@@ -1130,7 +1135,7 @@ fn valid_destination(db:&Connection, department_id:Option<&str>) -> io::Result<b
 }
 /// `department_id` None creates the agent in the lobby; an agent never falls into the default department implicitly.
 pub(super) fn add_agent(name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_in(&db, name, provider, department_id)?; refresh_folder_labels(&db); Ok(a) }
-fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
+pub(super) fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
     let name=&clean_agent_name(name);
     if !matches!(provider,"codex"|"claude"|"antigravity"|"grok"|"cursor") || !valid_agent_name(name) {
         return Err(io::Error::other("Invalid agent name or provider"));
@@ -1158,7 +1163,7 @@ pub(super) fn find_agent(db:&Connection, id:&str) -> io::Result<DepartmentAgent>
 /// Its private conversations follow it into a department; in the lobby they stay where they were until it joins a department again.
 /// Shared (general) chat history stays where it was written.
 pub(super) fn move_agent(id:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let mut db = open()?; let a = move_agent_in(&mut db, id, department_id)?; refresh_folder_labels(&db); Ok(a) }
-fn move_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
+pub(super) fn move_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
     let tx=db.transaction().map_err(io::Error::other)?;
     let agent=find_agent(&tx,id)?;
     if agent.department_id.as_deref()==department_id || !valid_destination(&tx,department_id)? { return Err(io::Error::other("Invalid destination")); }
@@ -1232,7 +1237,7 @@ fn update_agent_in(db:&Connection, id:&str, update:AgentUpdate) -> io::Result<De
 /// Saves an agent's instructions (explicit save from the UI). Works for agents in any department or the lobby.
 /// Errors: "instructions.tooLong", "instructions.invalid", or "Agent not found".
 pub(super) fn set_agent_instructions(id:&str, instructions:&str) -> io::Result<DepartmentAgent> { set_agent_instructions_in(&open()?, id, instructions) }
-fn set_agent_instructions_in(db:&Connection, id:&str, instructions:&str) -> io::Result<DepartmentAgent> {
+pub(super) fn set_agent_instructions_in(db:&Connection, id:&str, instructions:&str) -> io::Result<DepartmentAgent> {
     let text = clean_instructions(instructions)?;
     let changed=db.execute("UPDATE agents SET instructions=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2",rusqlite::params![text,id]).map_err(io::Error::other)?;
     if changed!=1 { return Err(io::Error::other("Agent not found")); }
@@ -1350,6 +1355,8 @@ mod department_tests {
         migrate_inbound(&mut db).unwrap();
         migrate_inbound_scope(&mut db).unwrap();
         migrate_inbound_scope(&mut db).unwrap();
+        super::super::inbound_store::migrate_config(&mut db).unwrap();
+        super::super::inbound_store::migrate_config(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         db

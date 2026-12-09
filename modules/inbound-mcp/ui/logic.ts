@@ -1,5 +1,18 @@
 import type {InboundOverview,InboundPending} from "./types";
 
+/** Pending Inbox items and pending proposals count together per department (badge, notification). Callers are listed once. */
+export function mergePending(items:InboundPending[],proposals:InboundPending[]):InboundPending[]{
+  const out=new Map<string,InboundPending>();
+  for(const p of [...items,...proposals]){
+    const x=out.get(p.departmentId);
+    out.set(p.departmentId,x?{departmentId:p.departmentId,count:x.count+p.count,callers:[...x.callers,...p.callers.filter(c=>!x.callers.includes(c))]}:{...p,callers:[...p.callers]});
+  }
+  return [...out.values()];
+}
+/** Cooldown choices of a token, in seconds (0 = off). A custom value that is not listed is shown as is. */
+export const COOLDOWN_CHOICES:readonly number[]=[0,30,120,600,1200];
+export const cooldownLabel=(secs:number,language:"es"|"en"):string=>secs===0?(language==="es"?"Sin enfriamiento":"Off"):secs<120?`${secs} s`:`${Math.round(secs/60)} min`;
+
 /** The error code inside an engine error ("Error: inbound.coordinatorOff" -> "inbound.coordinatorOff"); "" when there is none. */
 export function errorCode(raw:unknown):string{
   const text=String(raw instanceof Error?raw.message:raw);
@@ -16,6 +29,8 @@ export function timeLabel(text:string|null|undefined,language:"es"|"en"):string{
   return t===null?"":new Date(t).toLocaleString(language==="es"?"es":"en",{dateStyle:"short",timeStyle:"short"});
 }
 export const pendingIn=(overview:InboundOverview|null,departmentId:string):InboundPending|null=>overview?.pending.find(p=>p.departmentId===departmentId&&p.count>0)??null;
+/** Everything waiting for the user in a department's Tasks: Inbox requests plus proposed changes (the badge of the Tasks button). */
+export const waitingIn=(overview:InboundOverview|null,departmentId:string):number=>(pendingIn(overview,departmentId)?.count??0)+(overview?.proposalsPending?.find(p=>p.departmentId===departmentId)?.count??0);
 export const pendingTotal=(overview:InboundOverview|null):number=>overview?.pending.reduce((n,p)=>n+p.count,0)??0;
 /** Names of the callers that left something, for the sentence of a notification ("codex-laptop, bot"). */
 export const callersLabel=(callers:string[],max=3):string=>callers.length<=max?callers.join(", "):`${callers.slice(0,max).join(", ")} +${callers.length-max}`;
@@ -45,6 +60,12 @@ codex mcp add ${SERVER_NAME} --url ${url} --bearer-token-env-var SHEANSUKE_MCP_T
 /** The tools the server offers and what each can do: the one table the settings text and both READMEs repeat. `write` is true only for the Inbox submission. */
 export const MCP_TOOLS:readonly {name:string;write:boolean}[]=[
   {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},
+];
+/** The configuration tools, offered only to tokens with "read" or "write" access. `write` = changes something (directly for empty creation, otherwise as a proposal). */
+export const CONFIG_TOOLS:readonly {name:string;write:boolean;level:"read"|"write"}[]=[
+  {name:"list_agents",write:false,level:"read"},{name:"get_agent",write:false,level:"read"},{name:"get_flow",write:false,level:"read"},{name:"get_coordinator",write:false,level:"read"},{name:"get_proposal_status",write:false,level:"read"},
+  {name:"create_department",write:true,level:"write"},{name:"create_agent",write:true,level:"write"},
+  {name:"propose_set_instructions",write:true,level:"write"},{name:"propose_add_skill",write:true,level:"write"},{name:"propose_set_flow",write:true,level:"write"},{name:"propose_move_agent",write:true,level:"write"},{name:"propose_set_coordinator",write:true,level:"write"},
 ];
 /** What the token list shows for a token's reach: the department's name, or null for an all-departments token (the caller labels it). */
 export const tokenReach=(token:{scope:string;departmentName:string|null}):string|null=>token.scope==="all"?null:(token.departmentName??"");

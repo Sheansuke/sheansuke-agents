@@ -136,11 +136,29 @@ What the server exposes, and nothing more:
 | `get_task_status` | Read | Status of a task of the department or of the token's own request: steps, the summary and error the agents reported, and the paths of files they changed. | Read the contents of your files or chats, or retry or stop anything. |
 | `get_plan` | Read | Returns a task's plan and its `plan.md` as the app wrote it. | Edit or approve it (editing the file has no effect). |
 
-No tool can run an agent, approve a plan, stop or retry a task, read your files, chats or agent outputs, or edit anything.
+With the default access (**tasks only**), no tool can run an agent, approve a plan, stop or retry a task, read your files,
+chats or agent outputs, or edit anything.
 Text that arrives through the Inbox comes from another tool, not from you: you read it and decide. Each token is limited to
 10 submissions per minute, a department holds at most 50 pending items, and every call is recorded in the app's activity
 list with the token's name (never its value or the request text). The connection examples shown when you create a token
 follow each client's own `mcp add` help and were not tested end to end with every client version.
+
+#### Optional: access to agents and departments (off unless you choose it per token)
+
+When you create a token (or later, in its settings) you can give it **read** or **write** access to agents and departments.
+Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_coordinator`, `get_proposal_status` (read); `create_department`
+(all-departments tokens only) and `create_agent` (write); `propose_set_instructions`, `propose_add_skill`, `propose_set_flow`
+`propose_set_coordinator` (assign, replace or remove the department's coordinator, and switch planning on or off) and `propose_move_agent` (write).
+
+- **Creating is direct but empty.** A new department or agent has no instructions, no skills and no extra folders, and a new
+  agent stays out of the flow. Creation is limited by a per-token **cooldown** (default 2 minutes, or Off) after a **burst**
+  (default 10 departments and 30 agents in a row, adjustable). A department also stops at 100 agents created by tools unless
+  the cooldown is Off.
+- **Anything that steers an agent is a proposal.** Instructions, skills (a `SKILL.md` only, no files or scripts), the flow
+  order and moving an agent wait in **Tasks → Proposed changes**, where you see the full text and press Apply or Reject.
+  If the target changed since the proposal, Apply refuses it as stale. A token can hold 20 pending proposals.
+- **Never available:** folder assignment, approval or file rules, MCP servers and secrets, provider paths, deleting anything,
+  the default model, tokens, starting or stopping flows.
 
 ## Install
 

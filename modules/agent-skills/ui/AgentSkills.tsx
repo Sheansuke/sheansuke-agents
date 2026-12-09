@@ -1,3 +1,4 @@
+import {useDataChanged} from "../../../web/dataChanged";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import type {DepartmentAgent,DepartmentInfo,Language} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
@@ -244,6 +245,8 @@ function SkillsEditor({owner,agents,departments,language,disabled=false,onClose,
     catch(e){if(ticket===request.current)setLoadError(message(e,c))}
   },[owner.kind,ownerId,language]);
   useEffect(()=>{setData(null);setEditing(null);setDeleting(null);setCopying(null);setNotice("");setActionError("");setImporting(null);setImportError("");void load()},[owner.kind,ownerId,agentDepartment]);
+  // A skill added from outside (an Apply of a proposal from another tool) shows up in the open list; the form being edited is not touched.
+  useDataChanged(()=>{if(!busy)void load()});
   // A preview left open keeps a staging folder; the engine also removes old ones after an hour.
   const pendingToken=useRef<string|null>(null);
   useEffect(()=>{pendingToken.current=importing?.preview.token??null},[importing]);

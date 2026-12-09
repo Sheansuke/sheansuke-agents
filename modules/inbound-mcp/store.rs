@@ -156,11 +156,19 @@ pub(super) struct TokenView {
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// "none" (tasks only), "read" or "write" (see `Config`).
+    pub config: String,
+    pub cooldown_secs: i64,
+    pub burst_departments: i64,
+    pub burst_agents: i64,
 }
 /// Who a request came from once its token was accepted.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Principal { pub token_id: String, pub name: String, pub scope: Scope }
+pub(super) struct Principal { pub token_id: String, pub name: String, pub scope: Scope, pub config: Config, pub limits: Limits }
 impl Principal {
+    /// A token with no configuration access (what every token was before schema 16).
+    #[allow(dead_code)]
+    pub(super) fn tasks_only(token_id: String, name: String, scope: Scope) -> Self { Self { token_id, name, scope, config: Config::None, limits: Limits::default() } }
     /// The one department of a single-department token; None for an all-departments token.
     pub(super) fn own_department(&self) -> Option<&str> { match &self.scope { Scope::Department(d) => Some(d), Scope::All => None } }
     /// What the audit log writes as the department: its id, or "*" for an all-departments token.
@@ -185,10 +193,10 @@ pub(super) fn clean_name(raw: &str) -> io::Result<String> {
     Ok(name)
 }
 
-const TOKEN_COLUMNS: &str = "t.id, t.scope, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at";
+const TOKEN_COLUMNS: &str = "t.id, t.scope, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at, t.config, t.cooldown_secs, t.burst_departments, t.burst_agents";
 const TOKEN_FROM: &str = "inbound_tokens t LEFT JOIN departments d ON d.id=t.department_id";
 fn token_row(r: &rusqlite::Row) -> rusqlite::Result<TokenView> {
-    Ok(TokenView { id: r.get(0)?, scope: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, name: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, revoked_at: r.get(7)? })
+    Ok(TokenView { id: r.get(0)?, scope: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, name: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, revoked_at: r.get(7)?, config: r.get(8)?, cooldown_secs: r.get(9)?, burst_departments: r.get(10)?, burst_agents: r.get(11)? })
 }
 
 /// Creates a token for one department. Returns its view and the token text, which is not stored and cannot be shown again.
@@ -242,14 +250,14 @@ pub(super) fn rotate_token_in(db: &mut Connection, id: &str) -> io::Result<(Toke
 pub(super) fn authenticate_in(db: &Connection, presented: &str) -> io::Result<Option<Principal>> {
     if presented.is_empty() || presented.len() > 200 { return Ok(None); }
     let wanted = hash_token(presented);
-    let mut q = db.prepare("SELECT id, name, scope, department_id, token_hash FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
-    let rows: Vec<(String, String, String, Option<String>, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, name, scope, department_id, token_hash, config, cooldown_secs, burst_departments, burst_agents FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
+    let rows: Vec<(String, String, String, Option<String>, String, String, i64, i64, i64)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
     let mut found = None;
-    for (token_id, name, scope, department, hash) in rows {
+    for (token_id, name, scope, department, hash, config, cooldown_secs, burst_departments, burst_agents) in rows {
         if !constant_time_eq(hash.as_bytes(), wanted.as_bytes()) { continue; }
         // Only a row that says "all" gets every department; a damaged row is refused instead of guessed at.
         let scope = match (scope.as_str(), department) { ("all", None) => Scope::All, ("department", Some(d)) => Scope::Department(d), _ => continue };
-        found = Some(Principal { token_id, name, scope });
+        found = Some(Principal { token_id, name, scope, config: Config::parse(&config).unwrap_or(Config::None), limits: Limits { cooldown_secs, burst_departments, burst_agents } });
     }
     if let Some(p) = &found { db.execute("UPDATE inbound_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=?1", [&p.token_id]).map_err(db_err)?; }
     Ok(found)
@@ -481,6 +489,247 @@ pub(super) fn log_list_in(db: &Connection, limit: i64) -> io::Result<Vec<LogRow>
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Schema 16: configuration access (read agents and flows, create departments and agents, propose changes)
+
+pub(super) const MAX_PENDING_PROPOSALS: i64 = 20;
+/// Agents one department may hold that outside tools created (lifted only by a token whose cooldown is Off).
+pub(super) const MAX_OUTSIDE_AGENTS: i64 = 100;
+pub(super) const DEFAULT_COOLDOWN_SECS: i64 = 120;
+pub(super) const DEFAULT_BURST_DEPARTMENTS: i64 = 10;
+pub(super) const DEFAULT_BURST_AGENTS: i64 = 30;
+pub(super) const MAX_COOLDOWN_SECS: i64 = 86_400;
+pub(super) const MAX_BURST: i64 = 500;
+/// A proposal nobody decided expires like an Inbox item.
+pub(super) const PROPOSAL_KINDS: [&str; 5] = ["instructions", "skill", "flow", "move", "coordinator"];
+
+/// What a token may do with the configuration. `None` (tasks only) is what every token had before schema 16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Config { None, Read, Write }
+impl Config {
+    pub(super) fn parse(s: &str) -> Option<Self> { match s { "none" => Some(Self::None), "read" => Some(Self::Read), "write" => Some(Self::Write), _ => None } }
+    pub(super) fn as_str(self) -> &'static str { match self { Self::None => "none", Self::Read => "read", Self::Write => "write" } }
+    pub(super) fn can_read(self) -> bool { self != Self::None }
+    pub(super) fn can_write(self) -> bool { self == Self::Write }
+}
+/// Creation limits of one token: the cooldown (0 = off) and how many departments / agents may be created back to back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Limits { pub cooldown_secs: i64, pub burst_departments: i64, pub burst_agents: i64 }
+impl Default for Limits {
+    fn default() -> Self { Self { cooldown_secs: DEFAULT_COOLDOWN_SECS, burst_departments: DEFAULT_BURST_DEPARTMENTS, burst_agents: DEFAULT_BURST_AGENTS } }
+}
+
+pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
+    if version >= 17 { return Ok(()); }
+    let tx = db.transaction().map_err(db_err)?;
+    let have: Vec<String> = { let mut q = tx.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
+    for (name, definition) in [
+        ("config", format!("TEXT NOT NULL DEFAULT 'none' CHECK(config IN ('none','read','write'))")),
+        ("cooldown_secs", format!("INTEGER NOT NULL DEFAULT {DEFAULT_COOLDOWN_SECS}")),
+        ("burst_departments", format!("INTEGER NOT NULL DEFAULT {DEFAULT_BURST_DEPARTMENTS}")),
+        ("burst_agents", format!("INTEGER NOT NULL DEFAULT {DEFAULT_BURST_AGENTS}")),
+    ] {
+        if !have.iter().any(|h| h == name) { tx.execute_batch(&format!("ALTER TABLE inbound_tokens ADD COLUMN {name} {definition};")).map_err(db_err)?; }
+    }
+    tx.execute_batch(&format!("
+        CREATE TABLE IF NOT EXISTS inbound_budget (token_id TEXT NOT NULL, kind TEXT NOT NULL, used INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY(token_id, kind));
+        CREATE TABLE IF NOT EXISTS inbound_created (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token_id TEXT NOT NULL,
+            token_name TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('department','agent')),
+            object_id TEXT NOT NULL,
+            department_id TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        {PROPOSALS_DDL}
+        CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);
+        PRAGMA user_version=17;
+    ")).map_err(db_err)?;
+    // Version 16 databases were made before the 'coordinator' kind existed: rebuild the table with the wider CHECK.
+    let sql: String = tx.query_row("SELECT sql FROM sqlite_master WHERE name='inbound_proposals'", [], |r| r.get(0)).map_err(db_err)?;
+    if !sql.contains("'coordinator'") {
+        tx.execute_batch(&format!("ALTER TABLE inbound_proposals RENAME TO inbound_proposals_old; DROP INDEX IF EXISTS inbound_proposals_by_department;
+            {}
+            INSERT INTO inbound_proposals SELECT * FROM inbound_proposals_old; DROP TABLE inbound_proposals_old;
+            CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);", PROPOSALS_DDL.replace("IF NOT EXISTS ", ""))).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)
+}
+const PROPOSALS_DDL: &str = "CREATE TABLE IF NOT EXISTS inbound_proposals (
+            id TEXT PRIMARY KEY,
+            department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+            token_id TEXT NOT NULL,
+            token_name TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('instructions','skill','flow','move','coordinator')),
+            target_id TEXT,
+            summary TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL,
+            before_json TEXT NOT NULL DEFAULT 'null',
+            base_hash TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applying','applied','rejected','expired','stale','failed')),
+            error TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            decided_at TEXT
+        );";
+
+pub(super) fn validate_limits(l: &Limits) -> io::Result<()> {
+    if !(0..=MAX_COOLDOWN_SECS).contains(&l.cooldown_secs) || !(1..=MAX_BURST).contains(&l.burst_departments) || !(1..=MAX_BURST).contains(&l.burst_agents) { return Err(code("invalidLimits")); }
+    Ok(())
+}
+/// Sets what a token may do with the configuration and its creation limits (any time; takes effect on the next request).
+pub(super) fn set_token_config_in(db: &Connection, id: &str, config: Config, limits: Limits) -> io::Result<TokenView> {
+    validate_limits(&limits)?;
+    if token_in(db, id)?.revoked_at.is_some() { return Err(code("tokenRevoked")); }
+    db.execute("UPDATE inbound_tokens SET config=?2, cooldown_secs=?3, burst_departments=?4, burst_agents=?5 WHERE id=?1", params![id, config.as_str(), limits.cooldown_secs, limits.burst_departments, limits.burst_agents]).map_err(db_err)?;
+    token_in(db, id)
+}
+pub(super) fn unix_now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
+
+/// Whether the token may create one more `kind` ("department" or "agent") now. "inbound.cooldown: <seconds>" when the burst is spent
+/// and the cooldown has not passed; "inbound.agentCeiling" when the department already holds `MAX_OUTSIDE_AGENTS` outside-created
+/// agents (not applied when the cooldown is Off). Does not change anything: call `record_creation_in` after the creation worked.
+pub(super) fn check_creation_in(db: &Connection, who: &Principal, kind: &str, department: Option<&str>, now: i64) -> io::Result<()> {
+    let cooldown = who.limits.cooldown_secs;
+    if cooldown <= 0 { return Ok(()); }
+    if kind == "agent" {
+        if let Some(department) = department {
+            let n: i64 = db.query_row("SELECT COUNT(*) FROM inbound_created c JOIN agents a ON a.id=c.object_id WHERE c.kind='agent' AND a.department_id=?1", [department], |r| r.get(0)).map_err(db_err)?;
+            if n >= MAX_OUTSIDE_AGENTS { return Err(code("agentCeiling")); }
+        }
+    }
+    let burst = if kind == "department" { who.limits.burst_departments } else { who.limits.burst_agents };
+    let row: Option<(i64, i64)> = db.query_row("SELECT used, last_at FROM inbound_budget WHERE token_id=?1 AND kind=?2", params![who.token_id, kind], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
+    let (used, last) = match row { Some((used, last)) if now - last < cooldown => (used, last), _ => (0, now) };
+    if used >= burst { return Err(io::Error::other(format!("inbound.cooldown: {}", (cooldown - (now - last)).max(1)))); }
+    Ok(())
+}
+/// Remembers a creation: spends one of the burst and keeps who made it (the label "created by <token>").
+pub(super) fn record_creation_in(db: &Connection, who: &Principal, kind: &str, object_id: &str, department: Option<&str>, now: i64) -> io::Result<()> {
+    if who.limits.cooldown_secs > 0 {
+        let row: Option<(i64, i64)> = db.query_row("SELECT used, last_at FROM inbound_budget WHERE token_id=?1 AND kind=?2", params![who.token_id, kind], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
+        let used = match row { Some((used, last)) if now - last < who.limits.cooldown_secs => used, _ => 0 };
+        db.execute("INSERT INTO inbound_budget(token_id, kind, used, last_at) VALUES(?1,?2,?3,?4) ON CONFLICT(token_id, kind) DO UPDATE SET used=excluded.used, last_at=excluded.last_at", params![who.token_id, kind, used + 1, now]).map_err(db_err)?;
+    }
+    db.execute("INSERT INTO inbound_created(token_id, token_name, kind, object_id, department_id) VALUES(?1,?2,?3,?4,?5)", params![who.token_id, who.name, kind, object_id, department]).map(|_| ()).map_err(db_err)
+}
+/// Changes whenever an outside tool created something or the user applied a proposal: lets the UI reload agents and departments by itself.
+pub(super) fn config_revision_in(db: &Connection) -> io::Result<i64> {
+    db.query_row("SELECT (SELECT COUNT(*) FROM inbound_created) + (SELECT COUNT(*) FROM inbound_proposals WHERE status='applied')", [], |r| r.get(0)).map_err(db_err)
+}
+/// One short text that changes whenever any agent or department changes in any way the lists show (created, renamed, moved, enabled,
+/// instructions, model, flow order, coordinator), whoever made the change: an outside tool, the user in another window, or the engine.
+/// The UI watches it with the overview it already polls and reloads its lists when it changes, so nothing needs a manual refresh.
+pub(super) fn data_fingerprint_in(db: &Connection) -> io::Result<String> {
+    let agents: Option<String> = db.query_row("SELECT group_concat(id||'|'||name||'|'||COALESCE(department_id,'')||'|'||enabled||'|'||COALESCE(flow_position,'')||'|'||COALESCE(flow_stage,'')||'|'||length(instructions)||'|'||COALESCE(default_model,'')||'|'||COALESCE(default_effort,'')||'|'||is_coordinator, ';') FROM (SELECT * FROM agents ORDER BY id)", [], |r| r.get(0)).map_err(db_err)?;
+    let departments: Option<String> = db.query_row("SELECT group_concat(id||'|'||name||'|'||coordinator_enabled, ';') FROM (SELECT * FROM departments ORDER BY id)", [], |r| r.get(0)).map_err(db_err)?;
+    let revision = config_revision_in(db)?;
+    Ok(hash_token(&format!("{}#{}#{revision}", agents.unwrap_or_default(), departments.unwrap_or_default())).chars().take(16).collect())
+}
+/// What outside tools created in a department (and departments themselves when `department` is None), newest first.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Created { pub token_name: String, pub kind: String, pub object_id: String, pub name: String, pub created_at: String }
+pub(super) fn created_in(db: &Connection, department: &str) -> io::Result<Vec<Created>> {
+    let mut q = db.prepare("SELECT c.token_name, c.kind, c.object_id, COALESCE(a.name, d.name, ''), c.created_at FROM inbound_created c
+        LEFT JOIN agents a ON c.kind='agent' AND a.id=c.object_id LEFT JOIN departments d ON c.kind='department' AND d.id=c.object_id
+        WHERE (c.kind='agent' AND a.department_id=?1) OR (c.kind='department' AND c.object_id=?1) ORDER BY c.id DESC LIMIT 50").map_err(db_err)?;
+    let rows = q.query_map([department], |r| Ok(Created { token_name: r.get(0)?, kind: r.get(1)?, object_id: r.get(2)?, name: r.get(3)?, created_at: r.get(4)? })).map_err(db_err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Proposals: changes an outside tool asks for that wait for the user's Apply
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Proposal {
+    pub id: String,
+    pub department_id: String,
+    pub token_id: String,
+    pub token_name: String,
+    /// instructions, skill, flow or move.
+    pub kind: String,
+    pub target_id: Option<String>,
+    pub summary: String,
+    /// What would be written (untrusted text; shown as plain text).
+    pub payload: serde_json::Value,
+    /// What is there now, kept so the user can compare (and, for instructions, revert).
+    pub before: serde_json::Value,
+    #[serde(skip)]
+    pub base_hash: String,
+    /// pending, applying, applied, rejected, expired, stale or failed.
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+}
+const PROPOSAL_COLUMNS: &str = "id, department_id, token_id, token_name, kind, target_id, summary, payload_json, before_json, base_hash, status, error, created_at, decided_at";
+fn proposal_row(r: &rusqlite::Row) -> rusqlite::Result<Proposal> {
+    let (payload, before): (String, String) = (r.get(7)?, r.get(8)?);
+    Ok(Proposal { id: r.get(0)?, department_id: r.get(1)?, token_id: r.get(2)?, token_name: r.get(3)?, kind: r.get(4)?, target_id: r.get(5)?, summary: r.get(6)?,
+        payload: serde_json::from_str(&payload).unwrap_or_default(), before: serde_json::from_str(&before).unwrap_or_default(), base_hash: r.get(9)?, status: r.get(10)?, error: r.get(11)?, created_at: r.get(12)?, decided_at: r.get(13)? })
+}
+pub(super) fn hash_text(text: &str) -> String { hash_token(text) }
+
+pub(super) fn expire_proposals_in(db: &Connection) -> io::Result<usize> {
+    db.execute(&format!("UPDATE inbound_proposals SET status='expired', decided_at=CURRENT_TIMESTAMP WHERE status='pending' AND created_at < datetime('now','-{EXPIRE_DAYS} days')"), []).map_err(db_err)
+}
+/// Stores a PENDING proposal. Refused ("inbound.proposalsFull") when the token already has `MAX_PENDING_PROPOSALS` pending ones.
+pub(super) fn insert_proposal_in(db: &Connection, who: &Principal, department: &str, kind: &str, target: Option<&str>, summary: &str, payload: &serde_json::Value, before: &serde_json::Value, base_hash: &str) -> io::Result<Proposal> {
+    debug_assert!(PROPOSAL_KINDS.contains(&kind));
+    expire_proposals_in(db)?;
+    let pending: i64 = db.query_row("SELECT COUNT(*) FROM inbound_proposals WHERE token_id=?1 AND status='pending'", [&who.token_id], |r| r.get(0)).map_err(db_err)?;
+    if pending >= MAX_PENDING_PROPOSALS { return Err(code("proposalsFull")); }
+    let id = uuid::Uuid::new_v4().to_string();
+    let summary: String = summary.chars().filter(|c| !c.is_control()).take(200).collect();
+    db.execute("INSERT INTO inbound_proposals(id, department_id, token_id, token_name, kind, target_id, summary, payload_json, before_json, base_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        params![id, department, who.token_id, who.name, kind, target, summary, payload.to_string(), before.to_string(), base_hash]).map_err(db_err)?;
+    proposal_in(db, &id)
+}
+pub(super) fn proposal_in(db: &Connection, id: &str) -> io::Result<Proposal> {
+    db.query_row(&format!("SELECT {PROPOSAL_COLUMNS} FROM inbound_proposals WHERE id=?1"), [id], proposal_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))
+}
+/// The department's proposals, pending first then the newest decided ones; `token` limits them to one caller's own.
+pub(super) fn proposals_in(db: &Connection, department: &str, token: Option<&str>) -> io::Result<Vec<Proposal>> {
+    expire_proposals_in(db)?;
+    let mut q = db.prepare(&format!("SELECT {PROPOSAL_COLUMNS} FROM inbound_proposals WHERE department_id=?1 AND (?2 IS NULL OR token_id=?2) ORDER BY (status='pending') DESC, created_at DESC, rowid DESC LIMIT {MAX_LISTED}")).map_err(db_err)?;
+    let rows = q.query_map(params![department, token], proposal_row).map_err(db_err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+/// A proposal that THIS token made (so a token never reads another caller's proposals).
+pub(super) fn own_proposal_in(db: &Connection, who: &Principal, id: &str) -> io::Result<Proposal> {
+    let p = proposal_in(db, id).map_err(|_| code("notFound"))?;
+    if p.token_id != who.token_id { return Err(code("notFound")); }
+    Ok(p)
+}
+/// Pending proposals per department with the callers' names, for the badge and the notification.
+pub(super) fn pending_proposals_in(db: &Connection) -> io::Result<Vec<(String, i64, Vec<String>)>> {
+    expire_proposals_in(db)?;
+    let mut q = db.prepare("SELECT department_id, token_name FROM inbound_proposals WHERE status='pending' ORDER BY created_at, rowid").map_err(db_err)?;
+    let rows: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    let mut out: Vec<(String, i64, Vec<String>)> = Vec::new();
+    for (department, name) in rows {
+        match out.iter_mut().find(|e| e.0 == department) { Some(e) => { e.1 += 1; if !e.2.contains(&name) { e.2.push(name); } } None => out.push((department, 1, vec![name])) }
+    }
+    Ok(out)
+}
+/// First half of applying: pending -> applying, so a second Apply is refused ("inbound.alreadyDecided").
+pub(super) fn claim_proposal_in(db: &Connection, id: &str) -> io::Result<Proposal> {
+    expire_proposals_in(db)?;
+    let p = proposal_in(db, id)?;
+    let n = db.execute("UPDATE inbound_proposals SET status='applying' WHERE id=?1 AND status='pending'", [id]).map_err(db_err)?;
+    if n != 1 { return Err(code("alreadyDecided")); }
+    Ok(Proposal { status: "applying".into(), ..p })
+}
+/// Final state of a claimed or pending proposal: applied, rejected, stale or failed (with the reason).
+pub(super) fn finish_proposal_in(db: &Connection, id: &str, status: &str, error: Option<&str>) -> io::Result<Proposal> {
+    debug_assert!(matches!(status, "applied" | "rejected" | "stale" | "failed"));
+    db.execute("UPDATE inbound_proposals SET status=?2, error=?3, decided_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('pending','applying')", params![id, status, error]).map_err(db_err)?;
+    proposal_in(db, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,7 +747,7 @@ mod tests {
         db
     }
     fn principal_of(view: &TokenView) -> Principal {
-        Principal { token_id: view.id.clone(), name: view.name.clone(), scope: match &view.department_id { Some(d) => Scope::Department(d.clone()), None => Scope::All } }
+        Principal::tasks_only(view.id.clone(), view.name.clone(), match &view.department_id { Some(d) => Scope::Department(d.clone()), None => Scope::All })
     }
     fn who(db: &Connection, department: &str, name: &str) -> (Principal, String) {
         let (view, secret) = create_token_in(db, department, name).unwrap();
@@ -698,6 +947,9 @@ mod tests {
         migrate_scope(&mut db).unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(version, 15);
+        migrate_config(&mut db).unwrap();
+        migrate_config(&mut db).unwrap();
+        assert_eq!(list_tokens_in(&db).unwrap()[0].config, "none", "an old token gains no configuration access");
         let views = list_tokens_in(&db).unwrap();
         assert_eq!((views[0].scope.as_str(), views[0].department_id.as_deref(), views[0].department_name.as_deref(), views[0].last_used_at.as_deref()), ("department", Some("d2"), Some("Dos"), Some("2026-01-01 00:00:00")));
         let who = authenticate_in(&db, "shg_fake_placeholder_for_tests").unwrap().unwrap();
@@ -739,10 +991,29 @@ mod tests {
     }
 
     #[test]
+    fn a_version_16_database_gets_the_coordinator_kind_and_keeps_its_proposals() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE departments(id TEXT PRIMARY KEY, name TEXT); INSERT INTO departments VALUES('d1','Uno');
+            CREATE TABLE inbound_tokens (id TEXT PRIMARY KEY, name TEXT);
+            CREATE TABLE inbound_proposals (id TEXT PRIMARY KEY, department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE, token_id TEXT NOT NULL, token_name TEXT NOT NULL,
+              kind TEXT NOT NULL CHECK(kind IN ('instructions','skill','flow','move')), target_id TEXT, summary TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL, before_json TEXT NOT NULL DEFAULT 'null',
+              base_hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','applying','applied','rejected','expired','stale','failed')), error TEXT,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, decided_at TEXT);
+            INSERT INTO inbound_proposals(id,department_id,token_id,token_name,kind,payload_json) VALUES('p1','d1','t','bot','move','{}');
+            PRAGMA user_version=16;").unwrap();
+        db.execute_batch("ALTER TABLE inbound_tokens ADD COLUMN config TEXT NOT NULL DEFAULT 'none'; ALTER TABLE inbound_tokens ADD COLUMN cooldown_secs INTEGER NOT NULL DEFAULT 0; ALTER TABLE inbound_tokens ADD COLUMN burst_departments INTEGER NOT NULL DEFAULT 1; ALTER TABLE inbound_tokens ADD COLUMN burst_agents INTEGER NOT NULL DEFAULT 1;").unwrap();
+        migrate_config(&mut db).unwrap();
+        migrate_config(&mut db).unwrap();
+        assert_eq!(db.query_row::<i64,_,_>("SELECT COUNT(*) FROM inbound_proposals WHERE id='p1'", [], |r| r.get(0)).unwrap(), 1);
+        db.execute("INSERT INTO inbound_proposals(id,department_id,token_id,token_name,kind,payload_json) VALUES('p2','d1','t','bot','coordinator','{}')", []).unwrap();
+        assert_eq!(db.pragma_query_value::<i64,_>(None, "user_version", |r| r.get(0)).unwrap(), 17);
+    }
+
+    #[test]
     fn an_all_departments_token_lists_every_department_and_must_choose_one() {
         let db = database();
         let (view, _) = create_all_token_in(&db, "everywhere").unwrap();
-        let all = Principal { token_id: view.id, name: view.name, scope: Scope::All };
+        let all = Principal::tasks_only(view.id, view.name, Scope::All);
         assert_eq!(visible_departments_in(&db, &all).unwrap().iter().map(|d| (d.id.as_str(), d.name.as_str())).collect::<Vec<_>>(), [("default", "Default department"), ("d1", "Uno"), ("d2", "Dos")]);
         assert_eq!(resolve_target_in(&db, &all, Some("d2")).unwrap(), "d2");
         assert_eq!(resolve_target_in(&db, &all, Some("Dos")).unwrap(), "d2");
@@ -754,7 +1025,7 @@ mod tests {
         let item = submit_in(&db, &all, "d2", None, "para dos", &[]).unwrap();
         assert_eq!(item.department_id, "d2");
         assert_eq!(own_work_department_in(&db, &all, &item.id).unwrap().as_deref(), Some("d2"));
-        let other = Principal { token_id: "someone-else".into(), name: "x".into(), scope: Scope::All };
+        let other = Principal::tasks_only("someone-else".into(), "x".into(), Scope::All);
         assert_eq!(own_work_department_in(&db, &other, &item.id).unwrap(), None, "another token cannot follow this item");
         // With exactly one department there is nothing to choose.
         db.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM departments WHERE id IN ('d2','default');").unwrap();

@@ -17,7 +17,8 @@ import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
 import {GitChanges,gitTabLabel} from "../modules/git";
 import {TasksDrawer,TasksToggle} from "../modules/tasks";
 import {useDesktopNotifications} from "../modules/notifications";
-import {InboundIndicator,pendingIn,useInboundNotifications,useInboundOverview} from "../modules/inbound-mcp";
+import {announceDataChanged} from "./dataChanged";
+import {InboundIndicator,waitingIn,useInboundNotifications,useInboundOverview} from "../modules/inbound-mcp";
 import {BottomPanel} from "../modules/terminal";
 import {OutputLog,useAgentOutput,outputLogLines} from "../modules/agent-output";
 import {ChatDelivery,StatusDock,FlowHint,FlowOrder,FlowOrderFor,FlowSceneBanner,FlowSceneDelivery,FlowSceneFailure,ReplyReferences,SceneBubbleStack,SceneTurnBadge,SceneTurnMenuItem,flowErrorText,isDeliveryMessage,scrollChatToEnd,turnNote,useDelivery,failedStepAgents,useFlow,useSceneTurns,useDepartmentsStatus,DepartmentSignalBadge,DepartmentAttentionDot,OtherDepartmentsSign,FlowModeTabs,CoordinatorBadge,CoordinatorBubble,CoordinatorMenuItem,CoordinatorSlot,PlanCard,coordinatorNote,messageRoute,needsAttention} from "../modules/agent-flow";
@@ -151,8 +152,21 @@ function App(){
   useDesktopNotifications({language,departmentName,activeDepartment,summaries:departmentsStatus.summaries,direct:chat.directEvent});
   // The inbound coordinator MCP: the "MCP on" indicator, and a notification when another tool leaves something in a department's Inbox.
   const inbound=useInboundOverview();
-  useInboundNotifications({language,overview:inbound.overview,departmentName,activeDepartment});
-  const inboxHere=pendingIn(inbound.overview,activeDepartment)?.count??0;
+  useInboundNotifications({language,overview:inbound.overview,departmentName,activeDepartment,tasksOpen});
+  const inboxHere=waitingIn(inbound.overview,activeDepartment);
+  // Any change to agents or departments (an outside tool through the MCP, an Apply, another window) shows up without a manual refresh: the engine
+  // reports a fingerprint with the overview this page already polls, and the lists reload when it changes.
+  const dataFingerprint=useRef<string|null>(null);
+  useEffect(()=>{
+    const now=inbound.overview?.dataFingerprint;
+    if(now===undefined)return;
+    const before=dataFingerprint.current;dataFingerprint.current=now;
+    if(before===null||before===now)return;
+    void reloadAgents();
+    transport.listDepartments().then(setDepartments).catch(()=>{});
+    void flow.refresh();void departmentsStatus.refresh();
+    announceDataChanged();
+  },[inbound.overview?.dataFingerprint]);
   const {chatPending,chatAgent}=chat;
   // An unfinished flow or a pending reply locks moving this department's agents, not switching department: other
   // departments keep working (each reports its state in the switcher and the scene).

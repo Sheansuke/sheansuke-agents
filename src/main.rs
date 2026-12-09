@@ -64,6 +64,7 @@ use uuid::Uuid;
 #[path = "../modules/app-mcps/store.rs"] mod app_mcp_store;
 #[path = "../modules/app-mcps/proxy.rs"] mod app_mcp;
 #[path = "../modules/inbound-mcp/store.rs"] mod inbound_store;
+#[path = "../modules/inbound-mcp/config.rs"] mod inbound_config;
 #[path = "../modules/inbound-mcp/server.rs"] mod inbound_mcp;
 #[path = "../modules/terminal/backend.rs"] mod terminal;
 #[path = "../modules/terminal/web.rs"] mod terminal_web;
