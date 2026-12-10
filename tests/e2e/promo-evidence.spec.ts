@@ -11,6 +11,8 @@ const evidence=join(repo,"evidencias");
 let api:APIRequestContext;
 let coordinatorId="";
 let workerId="";
+let designerId="";
+let testerId="";
 let conversationId="";
 let inboundPort=0;
 let inboundTokenId="";
@@ -59,9 +61,11 @@ test.describe.serial("promotional feature evidence",()=>{
     api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken}});
     const coordinator=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Coordinator",provider:"codex",departmentId:department}});
     const worker=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Builder",provider:"claude",departmentId:department}});
-    coordinatorId=coordinator.id;workerId=worker.id;
+    const designer=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Designer",provider:"antigravity",departmentId:department}});
+    const tester=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Tester",provider:"codex",departmentId:department}});
+    coordinatorId=coordinator.id;workerId=worker.id;designerId=designer.id;testerId=tester.id;
     await apiJson("/api/flow/setCoordinator",{method:"POST",data:{departmentId:department,agentId:coordinatorId}});
-    await apiJson("/api/flow/setOrder",{method:"POST",data:{departmentId:department,stages:[[workerId]]}});
+    await apiJson("/api/flow/setOrder",{method:"POST",data:{departmentId:department,stages:[[designerId,workerId],[testerId]]}});
     const conversation=await apiJson<{id:string}>("/api/chat/conversations",{method:"POST",data:{kind:"general",agent:null,title:"Feature evidence"}});
     conversationId=conversation.id;
     await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:department}});
@@ -75,22 +79,40 @@ test.describe.serial("promotional feature evidence",()=>{
 
   test("coordinator turns a request into a reviewable plan",async({page})=>{
     await isolateProviders(page);
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await page.goto("/?token="+uiToken);
+    await page.screenshot({path:join(evidence,"promo-sequence-01-virtual-office.png"),fullPage:true});
+    await page.locator(".agent-label").filter({hasText:"Evidence Builder"}).click();
+    await page.locator(`[data-department-panel-for="${workerId}"]`).getByRole("button",{name:/Send direct message/}).click();
+    await expect(page.getByRole("heading",{name:"Private chat: Evidence Builder"})).toBeVisible();
+    await page.locator(".chat-info-button").click();
+    await expect(page.locator("#chat-info")).toContainText("Only this agent can see and respond in this chat");
+    await page.locator(".composer-input textarea").fill("Review this short game brief and tell me the first risk to check.");
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+    await expect(page.locator(".chat-message.from-agent")).toContainText("test response; no agent was called");
+    await page.screenshot({path:join(evidence,"promo-sequence-02-private-chat.png"),fullPage:true});
+    await page.locator(".chat-info-button").click();
+    await page.getByRole("button",{name:"General chat",exact:true}).click();
     const toggle=page.getByRole("region",{name:"General chat"}).getByRole("switch",{name:/Coordinator/});
     await expect(toggle).toHaveAttribute("aria-checked","false");
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-checked","true");
     await page.locator(".composer-input textarea").fill("[sim:plan] Create a tiny word game for the demo");
+    await page.screenshot({path:join(evidence,"promo-sequence-03-brief-in-general-chat.png"),fullPage:true});
     await page.locator(".composer-send").click();
     const plan=page.locator(".plan-card.is-draft");
     await expect(plan).toBeVisible({timeout:15_000});
     await expect(plan).toContainText("Evidence Builder");
+    await expect(plan).toContainText("Evidence Designer");
+    await expect(plan).toContainText("Evidence Tester");
     await expect(plan).toContainText("Approve and start");
     await page.screenshot({path:join(evidence,"coordinator-plan.png"),fullPage:true});
+    await page.screenshot({path:join(evidence,"promo-sequence-04-plan-with-parallel-stage.png"),fullPage:true});
   });
 
   test("Tasks shows the coordinator draft before any agents run",async({page})=>{
     await isolateProviders(page);
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
@@ -99,6 +121,20 @@ test.describe.serial("promotional feature evidence",()=>{
     await expect(drawer.locator(".tk-row").first()).toContainText("Pending");
     await expect(drawer.locator(".tk-row").first()).toContainText("Waiting for your approval of the plan");
     await drawer.screenshot({path:join(evidence,"tasks-pending-plan.png")});
+    await drawer.screenshot({path:join(evidence,"promo-sequence-05-awaiting-approval.png")});
+    await drawer.locator(".tk-row").first().getByRole("button",{name:"Open the plan"}).click();
+    const plan=page.locator(".plan-card.is-draft");
+    await expect(plan).toBeVisible();
+    await plan.getByRole("button",{name:"Approve and start"}).click();
+    await expect.poll(async()=>apiJson<{flow:{status:string;steps:{status:string}[]}|null}>(`/api/departments/${department}/flow`).then(s=>s.flow?.status)).toBe("running");
+    await expect(page.locator(".flow-scene-banner")).toContainText("Evidence Designer");
+    await expect(page.locator(".flow-scene-banner")).toContainText("Evidence Builder");
+    await page.screenshot({path:join(evidence,"promo-sequence-06-team-working.png"),fullPage:true});
+    await expect.poll(async()=>apiJson<{flow:{status:string}|null}>(`/api/departments/${department}/flow`).then(s=>s.flow?.status),{timeout:15_000}).toBe("done");
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    const completed=page.getByRole("complementary",{name:"Tasks"});
+    await expect(completed.locator(".tk-row").first()).toContainText("Done");
+    await completed.screenshot({path:join(evidence,"promo-sequence-07-task-complete.png")});
   });
 
   test("an external MCP caller leaves a request pending in the Tasks Inbox",async({page})=>{
@@ -118,6 +154,7 @@ test.describe.serial("promotional feature evidence",()=>{
     expect(submission.content[0]?.text).toContain('"status": "pending"');
 
     await isolateProviders(page);
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});

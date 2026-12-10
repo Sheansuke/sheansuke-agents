@@ -57,8 +57,17 @@ test.beforeAll(async()=>{
   git(["config","user.name","Playwright Fixture"]);
   git(["config","user.email","playwright@example.invalid"]);
   await writeFile(join(fixture,"tracked.txt"),"before\n");
+  await writeFile(join(fixture,"conflict.txt"),"base\n");
   git(["add","tracked.txt"]);
+  git(["add","conflict.txt"]);
   git(["-c","core.hooksPath="+hooks,"commit","--quiet","--no-verify","-m","fixture"]);
+  git(["checkout","--quiet","-b","fixture-topic"]);
+  await writeFile(join(fixture,"conflict.txt"),"topic change\n");
+  git(["add","conflict.txt"]);git(["commit","--quiet","-m","topic change"]);
+  git(["checkout","--quiet","main"]);
+  await writeFile(join(fixture,"conflict.txt"),"main change\n");
+  git(["add","conflict.txt"]);git(["commit","--quiet","-m","main change"]);
+  try{git(["merge","fixture-topic"])}catch{/* The non-zero exit is the expected unresolved merge conflict. */}
   await writeFile(join(fixture,"tracked.txt"),"before\nafter\n");
   await writeFile(join(fixture,"staged.txt"),"staged fixture\n");
   git(["add","staged.txt"]);
@@ -98,10 +107,22 @@ test("shows Git status and diff without exposing a sensitive untracked file",asy
   await expect(page.getByText("Staged (index vs. last commit)",{exact:true})).toBeVisible();
   await expect(page.getByText("Not staged (working folder vs. index)",{exact:true})).toBeVisible();
   await expect(page.getByText("Untracked (new files Git does not follow)",{exact:true})).toBeVisible();
+  await expect(page.locator(".gx-section").filter({hasText:/Conflicts\s*1/})).toBeVisible();
+  await page.screenshot({path:join(repo,"evidencias","git-changes-overview.png"),fullPage:true});
+  await page.locator('button[data-row="conflict:conflict.txt"]').click();
+  await expect(page.getByText("File in conflict: resolve it in your Git tool. Its diff is not shown here.",{exact:true})).toBeVisible();
+  await page.screenshot({path:join(repo,"evidencias","git-changes-conflict.png"),fullPage:true});
+  await page.getByRole("button",{name:/Back/}).click();
 
   await page.getByRole("button",{name:/staged\.txt/}).click();
   await expect(page.getByText("staged fixture",{exact:false})).toBeVisible();
   await expect(page.getByRole("region",{name:"Diff of staged.txt"}).first()).toBeVisible();
+  await page.screenshot({path:join(repo,"evidencias","git-changes-staged-diff.png"),fullPage:true});
+  await page.getByRole("button",{name:/Back/}).click();
+
+  await page.getByRole("button",{name:/tracked\.txt/}).click();
+  await expect(page.locator("#gx-panel .gx-l.is-add .gx-text")).toHaveText("after");
+  await page.screenshot({path:join(repo,"evidencias","git-changes-unstaged-diff.png"),fullPage:true});
   await page.getByRole("button",{name:/Back/}).click();
 
   await page.getByRole("button",{name:/hola\.md/}).click();
@@ -114,4 +135,5 @@ test("shows Git status and diff without exposing a sensitive untracked file",asy
   await expect(page.getByText("This file may hold credentials or keys: Git says it changed, but the app does not read or show its content.",{exact:true})).toBeVisible();
   await expect(page.getByText(new RegExp(secret))).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText(secret);
+  await page.screenshot({path:join(repo,"evidencias","git-changes-sensitive-file-hidden.png"),fullPage:true});
 });
