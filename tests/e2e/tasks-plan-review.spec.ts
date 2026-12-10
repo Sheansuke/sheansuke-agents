@@ -143,6 +143,7 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     for(const name of ["Approve and start","Edit tasks","Ask for changes","Discard"])await expect(plan.getByRole("button",{name,exact:true})).toBeVisible();
     const overflow=await drawer.evaluate(el=>el.scrollWidth-el.clientWidth);
     expect(overflow,"no horizontal scroll in the drawer").toBeLessThanOrEqual(1);
+    await expect.poll(async()=>{const bounds=await plan.boundingBox();return bounds?bounds.x+bounds.width:Infinity},{message:"the entire plan card stays visible after resizing"}).toBeLessThanOrEqual(520);
     await page.screenshot({path:join(evidence,"tasks-plan-review-narrow-dark.png")});
 
     await plan.getByRole("button",{name:"Discard",exact:true}).click();

@@ -1,0 +1,78 @@
+import {expect,test} from "@playwright/test";
+
+const token="playwright-fixture-token-not-a-secret";
+
+// The test server uses an isolated home and a test-mode UI build; never call real providers.
+test("workspace panels fit the viewport and keep their controls in light and dark themes",async({page},testInfo)=>{
+  await page.route("**/*",async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==new URL(testInfo.project.use.baseURL as string).origin)return route.abort();
+    if(url.pathname==="/api/providers"||url.pathname.startsWith("/api/models/")||url.pathname.startsWith("/api/usage/"))return route.fulfill({contentType:"application/json",body:"[]"});
+    if(url.pathname==="/api/chat"||url.pathname==="/api/chat/steer")return route.fulfill({status:503,body:"Provider calls are disabled in this test."});
+    return route.continue();
+  });
+  await page.addInitScript(()=>localStorage.setItem("department-theme","light"));
+  await page.goto("/?token="+token);
+  const office=page.locator(".department-column");
+  const chat=page.locator(".chat-panel");
+  const output=page.locator(".bottom-panel");
+  const settings=page.getByRole("button",{name:"Settings",exact:true});
+  await expect(office).toBeVisible();
+  await expect(chat).toBeVisible();
+  await expect(output).toBeVisible();
+  await page.getByRole("button",{name:/Expand chat to the whole window/}).click();
+  await expect(office).toBeHidden();
+  await expect(output).toBeHidden();
+  await page.getByRole("button",{name:/Show department and chat/}).click();
+  await expect(output).toBeVisible();
+  await page.getByRole("button",{name:"Open file explorer"}).click();
+  const explorer=page.getByRole("complementary",{name:"Files"});
+  await expect(explorer).toBeVisible();
+  await explorer.getByRole("button",{name:"Close file explorer"}).click();
+  await page.getByRole("button",{name:"Open the department's tasks"}).click();
+  const tasks=page.getByRole("complementary",{name:"Tasks"});
+  await expect(tasks.getByRole("button",{name:"Tasks",exact:true})).toBeVisible();
+  await expect(tasks.getByRole("button",{name:"Board",exact:true})).toBeVisible();
+  await tasks.getByRole("button",{name:"Close tasks"}).click();
+
+  for(const {width,height} of [{width:1440,height:1000},{width:900,height:800},{width:700,height:900},{width:390,height:844},{width:320,height:720}]){
+    await page.setViewportSize({width,height});
+    const boxes=await Promise.all([office.boundingBox(),chat.boundingBox(),output.boundingBox()]);
+    expect(boxes.every(Boolean)).toBeTruthy();
+    const [a,b,c]=boxes as [{x:number;y:number;width:number;height:number},{x:number;y:number;width:number;height:number},{x:number;y:number;width:number;height:number}];
+    expect(c.y).toBeGreaterThanOrEqual(Math.max(a.y+a.height,b.y+b.height)-1);
+    for(const box of [a,b,c]){expect(box.x).toBeGreaterThanOrEqual(-1);expect(box.x+box.width).toBeLessThanOrEqual(width+1)}
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth),"page does not overflow horizontally").toBeLessThanOrEqual(width+1);
+    if(width<=760)expect(b.y).toBeGreaterThanOrEqual(a.y+a.height-1);
+    if(width<=680){
+      const buttons=page.locator(".sidebar-toggle");
+      const nav=await buttons.evaluateAll(elements=>elements.map(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}}));
+      expect(nav).toHaveLength(5);
+      for(const box of nav){expect(box.top).toBeGreaterThanOrEqual(height-75);expect(box.bottom).toBeLessThanOrEqual(height)}
+      const sorted=nav.sort((x,y)=>x.left-y.left);
+      for(let i=1;i<sorted.length;i++)expect(sorted[i].left).toBeGreaterThanOrEqual(sorted[i-1].right);
+    }
+    if([1440,900,390].includes(width))await page.screenshot({path:testInfo.outputPath(`workspace-${width}.png`),fullPage:true});
+  }
+  const terminalTab=output.getByRole("tab",{name:/Terminal/});
+  await terminalTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(output.getByRole("tab",{name:/Output/})).toHaveAttribute("aria-selected","true");
+  await page.keyboard.press("ArrowLeft");
+  await expect(terminalTab).toHaveAttribute("aria-selected","true");
+  await settings.click();
+  const dialog=page.getByRole("dialog",{name:"Settings"});
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("switch",{name:"Dark mode"}).check();
+  await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+  await dialog.getByLabel("Interface size").fill("115");
+  await expect(dialog.getByLabel("Interface size")).toHaveValue("115");
+  await dialog.getByRole("button",{name:"Close settings"}).click();
+  await expect(settings).toBeFocused();
+  await page.setViewportSize({width:900,height:800});
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await expect(page.locator(".tk-drawer")).toHaveCSS("transition-duration","0s");
+  await expect(page.locator(".coordinator-slot-button").first()).toHaveCSS("color","rgb(56, 47, 64)");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(901);
+  await page.screenshot({path:testInfo.outputPath("workspace-dark.png"),fullPage:true});
+});
