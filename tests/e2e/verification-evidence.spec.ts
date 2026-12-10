@@ -130,7 +130,7 @@ test("agent instructions and skills stay with a reusable agent when duplicated a
   await expect(team).toContainText("Evidence Agent");
   await page.screenshot({path:join(evidence,"office-team-roster.png"),fullPage:true});
   await team.getByRole("button",{name:"Send to lobby: Evidence Agent"}).click();
-  await expect(team.getByRole("button",{name:"Bring here: Evidence Agent"})).toBeVisible();
+  await expect(team.getByRole("region",{name:"In the lobby"}).getByRole("button",{name:"Bring here: Evidence Agent"})).toBeVisible();
   await page.screenshot({path:join(evidence,"office-agent-in-lobby.png"),fullPage:true});
   await team.getByRole("region",{name:"In the lobby"}).getByRole("button",{name:"Bring here: Evidence Agent"}).click();
   await expect(team.getByRole("button",{name:"Send to lobby: Evidence Agent"})).toBeVisible();
