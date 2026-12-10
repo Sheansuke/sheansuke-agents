@@ -64,7 +64,7 @@ test.describe.serial("Autonomous modes",()=>{
     await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await noProviders(page);
     await page.goto("/?token="+uiToken);
-    const toggle=page.getByRole("switch",{name:/No approval/}).first();
+    const toggle=page.getByRole("switch",{name:/Auto-start plans/}).first();
     await expect(toggle).toBeVisible({timeout:15_000});
     expect((await flowOf(d.id)).coordinator?.autoRun).toBeFalsy();
     // Off by default: a draft waits for the click.
@@ -82,7 +82,7 @@ test.describe.serial("Autonomous modes",()=>{
     await toggle.click();
     await page.getByRole("alertdialog",{name:/Run plans without your approval/}).getByRole("button",{name:"Yes, run without approval"}).click();
     await expect.poll(async()=>(await flowOf(d.id)).coordinator?.autoRun,{timeout:10_000}).toBe(true);
-    await expect(page.getByRole("switch",{name:/Runs without approval/}).first()).toBeVisible();
+    await expect(page.getByRole("switch",{name:/Auto-start plans/}).first()).toHaveAttribute("aria-checked","true");
     await expect(page.locator(".inbound-indicator.is-auto")).toBeVisible();
     await capture(page,"02-coordinator-auto-run-enabled.png");
     // The next draft starts by itself.
@@ -95,7 +95,7 @@ test.describe.serial("Autonomous modes",()=>{
     await tasks.screenshot({path:join(evidence,"03-coordinator-plan-in-tasks.png")});
     await tasks.getByRole("button",{name:"Close tasks"}).click();
     // Turning it off is one press.
-    await page.getByRole("switch",{name:/Runs without approval/}).first().click();
+    await page.getByRole("switch",{name:/Auto-start plans/}).first().click();
     await expect.poll(async()=>(await flowOf(d.id)).coordinator?.autoRun,{timeout:10_000}).toBeFalsy();
   });
 

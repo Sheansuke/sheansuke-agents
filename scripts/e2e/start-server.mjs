@@ -1,4 +1,4 @@
-import {spawn} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
 import {cpSync,copyFileSync,mkdtempSync,mkdirSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname,join,resolve} from "node:path";
@@ -10,7 +10,9 @@ const home=join(runtime,"home");
 const app=join(runtime,"app");
 mkdirSync(home,{recursive:true});
 mkdirSync(app,{recursive:true});
-cpSync(join(repo,"dist"),join(app,"dist"),{recursive:true});
+// Use an isolated test-mode build: a production build defaults to real agents.
+const built=spawnSync(process.execPath,[join(repo,"node_modules","vite","bin","vite.js"),"build","--mode","test","--outDir",join(app,"dist"),"--emptyOutDir"],{cwd:repo,stdio:"inherit",shell:false});
+if(built.error||built.status!==0){rmSync(runtime,{recursive:true,force:true});throw built.error??new Error(`Test UI build failed (${built.status})`)}
 cpSync(join(repo,"demo"),join(app,"demo"),{recursive:true});
 copyFileSync(join(repo,"Cargo.toml"),join(app,"Cargo.toml"));
 

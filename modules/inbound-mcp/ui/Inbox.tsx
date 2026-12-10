@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
+import {simulationAvailable} from "../../../web/simulation";
 import {backgroundPollAllowed} from "../../notifications";
 import {acceptInboundItem,inboundItems,rejectInboundItem} from "./api";
 import {inboundErrorText} from "./errors";
@@ -40,8 +41,8 @@ function Card({item,c,language,mode,onMode,busy,blocked,onAccept,onReject}:{item
     <pre className="ib-text" tabIndex={0} aria-label={item.title||item.tokenName}>{item.text}</pre>
     {item.references.length>0&&<small className="ib-refs">{c.refs}: {item.references.map(r=><code key={r}>{r}</code>)}</small>}
     <div className="ib-actions">
-      <label htmlFor={`${id}-mode`}>{c.mode}</label>
-      <select id={`${id}-mode`} value={mode} disabled={busy} onChange={e=>onMode(e.target.value as InboundMode)}><option value="simulated">{c.simulated}</option><option value="live">{c.live}</option></select>
+      {simulationAvailable&&<><label htmlFor={`${id}-mode`}>{c.mode}</label>
+      <select id={`${id}-mode`} value={mode} disabled={busy} onChange={e=>onMode(e.target.value as InboundMode)}><option value="simulated">{c.simulated}</option><option value="live">{c.live}</option></select></>}
       <button type="button" disabled={busy||!!blocked} aria-describedby={blocked?`${id}-why`:undefined} onClick={onAccept}>{busy?c.working:c.accept}</button>
       <button type="button" className="alt" disabled={busy} onClick={onReject}>{c.reject}</button>
     </div>
@@ -69,7 +70,7 @@ export function Inbox({departmentId,language,open,pending,coordinatorOn,coordina
   async function decide(item:InboundItem,accept:boolean){
     setWorking(item.id);setError("");setNotice("");
     try{
-      if(accept){await acceptInboundItem(item.id,modes[item.id]??"simulated",language);setNotice(c.accepted(item.title||item.tokenName));onAccepted()}
+      if(accept){await acceptInboundItem(item.id,simulationAvailable?(modes[item.id]??"simulated"):"live",language);setNotice(c.accepted(item.title||item.tokenName));onAccepted()}
       else await rejectInboundItem(item.id);
     }catch(e){if(alive.current)setError(inboundErrorText(e,language))}
     finally{if(alive.current)setWorking(null);inboundChanged();void load()}

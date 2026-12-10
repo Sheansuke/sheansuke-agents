@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from "react";
 import type {DepartmentInfo,Language} from "../../../web/types";
+import {simulationAvailable} from "../../../web/simulation";
 import {departmentDisplayName} from "../../../web/i18n";
 import {createInboundToken,inboundOverview,setInboundTokenConfig,setInboundTokenAuto,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
 import {inboundErrorText} from "./errors";
@@ -44,7 +45,7 @@ const copy={
       get_plan:["El plan de una tarea y su archivo plan.md tal como lo escribió la app.","No lo puede editar (cambiarlo no tiene efecto) ni aprobarlo."],
     } as Record<string,[string,string]>,
     toolsNever:"Ninguna herramienta puede ejecutar un agente, aprobar un plan, detener o reintentar una tarea, leer tus archivos, leer tus chats ni las salidas de los agentes, ni editar nada. Nada se ejecuta hasta que aceptas la petición en la bandeja y apruebas el plan.",
-    configLabel:"Acceso a agentes y departamentos",configNone:"Solo tareas (recomendado)",configRead:"Leer agentes, instrucciones y orden del flujo",configWrite:"Leer, crear agentes/departamentos vacíos y proponer cambios",
+    configLabel:"Acceso a agentes y departamentos",configNone:"Solo tareas",configRead:"Leer agentes, instrucciones y orden del flujo",configWrite:"Leer, crear agentes/departamentos vacíos y proponer cambios",
     configWarn:"Atención: con «escribir», la herramienta crea departamentos y agentes VACÍOS al instante (sin instrucciones, sin skills, fuera del flujo). Instrucciones, skills, orden del flujo y mover agentes solo son propuestas: nada cambia hasta que pulses Aplicar en Tareas. Nunca puede tocar carpetas, aprobaciones, MCPs, borrar ni elegir modelos.",
     cooldown:"Enfriamiento entre creaciones",burstDepartments:"Departamentos seguidos",burstAgents:"Agentes seguidos",
     limitsHint:"Tras gastar el lote, la herramienta espera el enfriamiento antes de crear más (los lotes se recuperan tras un enfriamiento sin crear nada). Sin enfriamiento no hay espera ni tope de 100 agentes creados así por departamento. Máximo 20 propuestas pendientes por llave.",
@@ -63,7 +64,7 @@ const copy={
       propose_set_coordinator:["Propone quién es el coordinador del departamento y si planifica.","No cambia nada hasta Aplicar; falla si hay un flujo en marcha."],
       propose_move_agent:["Propone mover un agente a otro departamento (solo llaves de todos los departamentos).","No cambia nada hasta Aplicar."],
     } as Record<string,[string,string]>,
-    scopeLabel:"Alcance de la llave",scopeOne:"Un departamento (recomendado)",scopeAll:"Todos los departamentos",
+    scopeLabel:"Alcance de la llave",scopeOne:"Un departamento",scopeAll:"Todos los departamentos",
     scopeAllWarn:"Atención: esta llave puede ver los nombres de todos tus departamentos y elegir a cuál enviar una petición. Sigue sin poder ejecutar nada: cada petición espera en la bandeja de ese departamento hasta que tú la aceptes. Créala solo para herramientas en las que confíes.",
     allBadge:"Todos los departamentos",oneBadge:"Un departamento",scopeOneNote:"Solo puede enviar a este departamento y no ve los nombres de los demás.",scopeAllNote:"Puede ver todos los departamentos y elegir a cuál enviar.",
     activity:"Actividad reciente",noActivity:"Sin actividad todavía.",outcome:{ok:"hecho",refused:"rechazada"} as Record<string,string>,
@@ -104,7 +105,7 @@ const copy={
       get_plan:["The plan of a task and its plan.md as the app wrote it.","It cannot edit it (changing it has no effect) or approve it."],
     } as Record<string,[string,string]>,
     toolsNever:"No tool can run an agent, approve a plan, stop or retry a task, read your files, read your chats or agent outputs, or edit anything. Nothing runs until you accept the request in the Inbox and approve the plan.",
-    configLabel:"Access to agents and departments",configNone:"Tasks only (recommended)",configRead:"Read agents, instructions and the flow order",configWrite:"Read, create EMPTY agents/departments and propose changes",
+    configLabel:"Access to agents and departments",configNone:"Tasks only",configRead:"Read agents, instructions and the flow order",configWrite:"Read, create EMPTY agents/departments and propose changes",
     configWarn:"Heads up: with “write”, the tool creates EMPTY departments and agents at once (no instructions, no skills, out of the flow). Instructions, skills, flow order and moving agents are only proposals: nothing changes until you press Apply in Tasks. It can never touch folders, approvals, MCPs, delete things or choose models.",
     cooldown:"Cooldown between creations",burstDepartments:"Departments in a row",burstAgents:"Agents in a row",
     limitsHint:"After the burst is spent, the tool waits the cooldown before creating more (bursts refill after one cooldown with nothing created). With the cooldown Off there is no wait and no cap of 100 agents created this way per department. At most 20 pending proposals per token.",
@@ -123,7 +124,7 @@ const copy={
       propose_set_coordinator:["Proposes who coordinates the department and whether it plans.","Nothing changes until Apply; it fails while a flow runs."],
       propose_move_agent:["Proposes moving an agent to another department (all-departments tokens only).","Nothing changes until Apply."],
     } as Record<string,[string,string]>,
-    scopeLabel:"Token scope",scopeOne:"One department (recommended)",scopeAll:"All departments",
+    scopeLabel:"Token scope",scopeOne:"One department",scopeAll:"All departments",
     scopeAllWarn:"Heads up: this token can see the names of all your departments and choose which one to send a request to. It still cannot run anything: each request waits in that department's Inbox until you accept it. Create it only for tools you trust.",
     allBadge:"All departments",oneBadge:"One department",scopeOneNote:"It can only send to this department and does not see the others' names.",scopeAllNote:"It can see all departments and choose where to send.",
     activity:"Recent activity",noActivity:"No activity yet.",outcome:{ok:"done",refused:"refused"} as Record<string,string>,
@@ -184,11 +185,11 @@ function AutoAccept({token,c,busy,onSet}:{token:InboundToken;c:typeof copy.es;bu
       <strong id={`${id}-q`}>{c.autoWarnTitle(token.name)}</strong>
       <p className="mcp-warning" role="note">⚠ {c.autoWarn}</p>
       <small>{c.autoRules}</small>
-      <fieldset className="ib-scope"><legend>{c.autoModeLabel}</legend>
+      {simulationAvailable&&<fieldset className="ib-scope"><legend>{c.autoModeLabel}</legend>
         <label><input type="radio" name={`${id}-mode`} checked={mode==="simulated"} onChange={()=>setMode("simulated")}/> {c.autoSimulated}</label>
         <label><input type="radio" name={`${id}-mode`} checked={mode==="live"} onChange={()=>setMode("live")}/> {c.autoLive}</label>
-      </fieldset>
-      <span className="inline-actions"><button type="button" className="danger compact" disabled={busy} onClick={()=>{setAsking(false);onSet(true,mode)}}>{c.autoYes}</button><button ref={cancel} type="button" className="alt compact" onClick={()=>setAsking(false)}>{c.cancel}</button></span>
+      </fieldset>}
+      <span className="inline-actions"><button type="button" className="danger compact" disabled={busy} onClick={()=>{setAsking(false);onSet(true,simulationAvailable?mode:"live")}}>{c.autoYes}</button><button ref={cancel} type="button" className="alt compact" onClick={()=>setAsking(false)}>{c.cancel}</button></span>
     </div>}
   </div>;
 }
@@ -253,8 +254,9 @@ export function InboundSettings({language,departments}:{language:Language;depart
         <small id="ib-port-hint">{c.portHint}</small>
       </form>
       <details className="ib-tools" open><summary>{c.toolsTitle}</summary>
+        <div className="ib-tools-scroll" role="region" aria-label={c.toolsTitle} tabIndex={0}>
         <table><thead><tr>{c.toolsCols.map(h=><th key={h} scope="col">{h}</th>)}</tr></thead>
-          <tbody>{MCP_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`}</td><td>{c.toolInfo[t.name][0]}</td><td>{c.toolInfo[t.name][1]}</td></tr>)}{CONFIG_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`} · {t.level==="read"?c.configBadge.read:c.configBadge.write}</td><td>{c.configToolInfo[t.name][0]}</td><td>{c.configToolInfo[t.name][1]}</td></tr>)}</tbody></table>
+          <tbody>{MCP_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`}</td><td>{c.toolInfo[t.name][0]}</td><td>{c.toolInfo[t.name][1]}</td></tr>)}{CONFIG_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`} · {t.level==="read"?c.configBadge.read:c.configBadge.write}</td><td>{c.configToolInfo[t.name][0]}</td><td>{c.configToolInfo[t.name][1]}</td></tr>)}</tbody></table></div>
         <small className="mcp-note">{c.toolsNever}</small>
       </details>
       <span className="inline-actions"><button type="button" className="alt compact" disabled={busy||!data.enabled} onClick={()=>void run(()=>testInbound(),r=>setProbe(r.listening?c.testOk(r.ms):c.testDown))}>{c.test}</button>{probe&&<small role="status">{probe}</small>}</span>
