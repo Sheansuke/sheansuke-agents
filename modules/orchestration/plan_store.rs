@@ -119,7 +119,7 @@ pub(super) fn set_coordinator_in(db: &mut Connection, department: &str, agent: O
     tx.execute("UPDATE agents SET is_coordinator=0 WHERE department_id=?1", [department]).map_err(db_err)?;
     match agent {
         Some(id) => { tx.execute("UPDATE agents SET is_coordinator=1, flow_position=NULL, flow_stage=NULL WHERE id=?1", [id]).map_err(db_err)?; }
-        None => { tx.execute("UPDATE departments SET coordinator_enabled=0 WHERE id=?1", [department]).map_err(db_err)?; }
+        None => { tx.execute("UPDATE departments SET coordinator_enabled=0 WHERE id=?1", [department]).map_err(db_err)?; let _ = tx.execute("UPDATE departments SET auto_run=0 WHERE id=?1", [department]); }
     }
     tx.commit().map_err(db_err)
 }
@@ -133,9 +133,77 @@ pub(super) fn set_enabled_in(db: &Connection, department: &str, enabled: bool) -
     if super::flow_store::unfinished_in(db, department)?.is_some() { return Err(io::Error::other("flow.locked")); }
     if enabled && coordinator_in(db, department)?.is_none() { return Err(code("noCoordinator")); }
     db.execute("UPDATE departments SET coordinator_enabled=?2 WHERE id=?1", params![department, enabled as i64]).map_err(db_err)?;
+    if !enabled { let _ = db.execute("UPDATE departments SET auto_run=0 WHERE id=?1", [department]); }
     Ok(())
 }
 pub(super) fn set_enabled(department: &str, enabled: bool) -> io::Result<()> { set_enabled_in(&super::chat_storage::open_db()?, department, enabled) }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Autonomous modes (off by default): `departments.auto_run` lets the coordinator's draft start without the user's click, and the
+// audit table records every action the app took by itself (also the ones refused). Plain added column and table guarded by their own
+// existence, NOT a schema version (an older build opens the database and never reads them).
+
+/// At most this many flows may start by themselves in a department per hour; past it, drafts wait for a click.
+pub(super) const AUTO_FLOWS_PER_HOUR: i64 = 5;
+
+pub(super) fn ensure_autonomy(db: &Connection) -> io::Result<()> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('departments') WHERE name='auto_run')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { db.execute_batch("ALTER TABLE departments ADD COLUMN auto_run INTEGER NOT NULL DEFAULT 0 CHECK(auto_run IN (0,1));").map_err(db_err)?; }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS autonomous_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            department_id TEXT NOT NULL,
+            ref_id TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS autonomous_log_by_ref ON autonomous_log(ref_id, kind);
+        CREATE INDEX IF NOT EXISTS autonomous_log_by_department ON autonomous_log(department_id, kind, at);").map_err(db_err)
+}
+pub(super) fn unix_now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
+/// Records an automatic action (`plan.autoApproved`, `plan.autoRefused`, `inbound.autoAccepted`, `inbound.autoApplied`,
+/// `inbound.autoRefused`). The detail is a code or a name, never the user's text.
+pub(super) fn log_auto_in(db: &Connection, kind: &str, department: &str, reference: &str, actor: &str, detail: &str) {
+    let detail: String = detail.chars().filter(|c| !c.is_control()).take(200).collect();
+    let _ = db.execute("INSERT INTO autonomous_log(at, kind, department_id, ref_id, actor, detail) VALUES(?1,?2,?3,?4,?5,?6)", params![unix_now(), kind, department, reference, actor, detail]);
+    let _ = db.execute("DELETE FROM autonomous_log WHERE id <= (SELECT MAX(id) FROM autonomous_log) - 2000", []);
+}
+/// Ids among `ids` that the app handled by itself (for the "automatic" tag of plans, Inbox items and proposals).
+pub(super) fn auto_refs_in(db: &Connection, ids: &[String]) -> io::Result<Vec<String>> {
+    let mut out = Vec::new();
+    for id in ids {
+        let hit: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM autonomous_log WHERE ref_id=?1 AND kind IN ('plan.autoApproved','inbound.autoAccepted','inbound.autoApplied'))", [id], |r| r.get(0)).map_err(db_err)?;
+        if hit { out.push(id.clone()); }
+    }
+    Ok(out)
+}
+/// Why the last automatic attempt on this item/plan/proposal did not happen, if it did not.
+pub(super) fn auto_refusal_in(db: &Connection, reference: &str) -> Option<String> {
+    db.query_row("SELECT detail FROM autonomous_log WHERE ref_id=?1 AND kind IN ('plan.autoRefused','inbound.autoRefused') ORDER BY id DESC LIMIT 1", [reference], |r| r.get(0)).optional().ok().flatten()
+}
+pub(super) fn auto_run_in(db: &Connection, department: &str) -> bool {
+    db.query_row("SELECT auto_run FROM departments WHERE id=?1", [department], |r| r.get::<_, i64>(0)).optional().ok().flatten().unwrap_or(0) == 1
+}
+/// Turns "run the coordinator's plan without approval" on or off for the department. Needs planning on to switch it on; switching
+/// planning off (or removing the coordinator) switches it off too. Not locked by a running flow: it only affects drafts made later.
+pub(super) fn set_auto_run_in(db: &Connection, department: &str, enabled: bool) -> io::Result<()> {
+    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [department], |r| r.get(0)).map_err(db_err)?;
+    if !exists { return Err(code("departmentNotFound")); }
+    if enabled && !(coordinator_enabled_in(db, department)? && coordinator_in(db, department)?.is_some()) { return Err(code("noCoordinator")); }
+    db.execute("UPDATE departments SET auto_run=?2 WHERE id=?1", params![department, enabled as i64]).map_err(db_err)?;
+    Ok(())
+}
+/// Flows started by themselves in the last hour (the hourly cap counts approved plans, whatever happened to them afterwards).
+pub(super) fn auto_started_since_in(db: &Connection, department: &str, since: i64) -> i64 {
+    db.query_row("SELECT COUNT(*) FROM autonomous_log WHERE department_id=?1 AND kind='plan.autoApproved' AND at>=?2", params![department, since], |r| r.get(0)).unwrap_or(0)
+}
+/// Nothing is planning, drafted or running in the department's side of the database (the planning turn itself is memory-only: coordinator.rs).
+pub(super) fn db_idle_in(db: &Connection, department: &str) -> io::Result<bool> {
+    if super::flow_store::unfinished_in(db, department)?.is_some() { return Ok(false); }
+    let waiting: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM plans WHERE department_id=?1 AND status IN ('draft','approved'))", [department], |r| r.get(0)).map_err(db_err)?;
+    Ok(!waiting)
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Layout
@@ -684,5 +752,39 @@ mod tests {
 R2 final"), "{md}");
         assert_eq!(slug("Informe ñandú: ¡ya!"), "informe-nandu-ya");
         assert_eq!(slug("???"), "plan");
+    }
+
+    #[test]
+    fn auto_run_is_off_by_default_needs_planning_and_goes_off_with_it() {
+        let mut db = database();
+        assert!(!auto_run_in(&db, "d1"));
+        assert_eq!(set_auto_run_in(&db, "d1", true).unwrap_err().to_string(), "plan.noCoordinator", "planning must be on first");
+        assert_eq!(set_auto_run_in(&db, "nope", true).unwrap_err().to_string(), "plan.departmentNotFound");
+        set_coordinator_in(&mut db, "d1", Some("k")).unwrap();
+        set_enabled_in(&db, "d1", true).unwrap();
+        set_auto_run_in(&db, "d1", true).unwrap();
+        assert!(auto_run_in(&db, "d1"));
+        set_enabled_in(&db, "d1", false).unwrap();
+        assert!(!auto_run_in(&db, "d1"), "switching planning off switches the autonomous run off too");
+        set_enabled_in(&db, "d1", true).unwrap();
+        set_auto_run_in(&db, "d1", true).unwrap();
+        set_coordinator_in(&mut db, "d1", None).unwrap();
+        assert!(!auto_run_in(&db, "d1"), "removing the coordinator too");
+    }
+
+    #[test]
+    fn the_audit_log_marks_automatic_actions_counts_the_hourly_cap_and_keeps_refusals() {
+        let db = database();
+        ensure_autonomy(&db).unwrap();
+        ensure_autonomy(&db).unwrap();
+        let now = unix_now();
+        log_auto_in(&db, "plan.autoApproved", "d1", "p1", "", "");
+        log_auto_in(&db, "plan.autoRefused", "d1", "p2", "", "plan.autoCap");
+        log_auto_in(&db, "inbound.autoQueued", "d1", "i1", "bot", "");
+        assert_eq!(auto_refs_in(&db, &["p1".into(), "p2".into(), "i1".into(), "zz".into()]).unwrap(), vec!["p1".to_owned()], "only what really ran is tagged automatic");
+        assert_eq!(auto_refusal_in(&db, "p2").as_deref(), Some("plan.autoCap"));
+        assert_eq!(auto_started_since_in(&db, "d1", now - 3600), 1);
+        assert_eq!(auto_started_since_in(&db, "d1", now + 10), 0, "older than the hour does not count");
+        assert_eq!(auto_started_since_in(&db, "d2", now - 3600), 0);
     }
 }

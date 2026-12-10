@@ -4,7 +4,7 @@ import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
 import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanTaskEdit} from "./types";
-import {approvePlan,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setFlowStages,startFlow} from "./api";
+import {approvePlan,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setAutoRun,setFlowStages,startFlow} from "./api";
 import {coordinatorKey} from "./plan";
 import {activateStage,allAtOnce,chain,deactivateStage,flatten,flowStages,joinStage,moveAgent,newStageAt,sameStages,stageIndexOf,stageOfStep,stagesOf,stagesText} from "./turns";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
@@ -140,6 +140,8 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     /** Gives the coordinator role to an agent of the department (null removes it). The caller reloads the agents. */
     async designateCoordinator(agentId:string|null):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setCoordinatorRole(id,agentId);await refresh();return true}))??false},
     async setPlanning(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setCoordinatorEnabled(id,enabled);await refresh();return true}))??false},
+    /** Autonomous mode 2: the coordinator's draft starts without the user's click (per department, off by default). */
+    async setAutoRun(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setAutoRun(id,enabled);await refresh();return true}))??false},
     /** Approves the draft: the normal flow starts with one task per agent. */
     async approvePlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId);apply(r.flow);await refresh();return true}))??false},
     async editPlan(planId:string,edits:PlanTaskEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits);await refresh();return true}))??false},

@@ -69,7 +69,10 @@ pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
     let plan = plan_store::current_in(db, department)?;
     let now = status(department);
     let (none, inactive) = activation_in(db, department)?;
-    Ok(json!({"agentId": coordinator.map(|a| a.id), "enabled": enabled, "noActiveAgents": none, "inactiveAgents": inactive.into_iter().map(|(id, name)| json!({"agentId": id, "name": name})).collect::<Vec<_>>(), "busy": now.busy, "error": now.error, "turns": now.turns, "plan": plan}))
+    Ok(json!({"agentId": coordinator.map(|a| a.id), "enabled": enabled, "noActiveAgents": none, "inactiveAgents": inactive.into_iter().map(|(id, name)| json!({"agentId": id, "name": name})).collect::<Vec<_>>(), "busy": now.busy, "error": now.error, "turns": now.turns, "plan": plan,
+        "autoRun": enabled && plan_store::auto_run_in(db, department), "autoCap": plan_store::AUTO_FLOWS_PER_HOUR,
+        "autoNote": plan.as_ref().filter(|p| p.status == "draft").and_then(|p| plan_store::auto_refusal_in(db, &p.id)),
+        "planAuto": plan.as_ref().map(|p| !plan_store::auto_refs_in(db, std::slice::from_ref(&p.id)).unwrap_or_default().is_empty()).unwrap_or(false)}))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -328,6 +331,8 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
 /// Runs the turn in the background and saves the coordinator's reply in the shared chat. A failure is kept for the UI.
 async fn planning_task(t: Turn) {
     let _turn = agent_deletion::enter_turn(&t.agent.id);
+    // What the department showed before this turn: a draft is "new" only when this turn made it (autonomous mode, see `auto_approve`).
+    let before: Option<(String, i64)> = { let d = t.department.clone(); tokio::task::spawn_blocking(move || flow_store::db().ok().and_then(|db| plan_store::current_in(&db, &d).ok().flatten()).map(|p| (p.id, p.revision))).await.ok().flatten() };
     let report_chat = |kind: &str, level: &'static str, detail: &str| agent_output::push(agent_output::Event::new("chat", kind, level).department(t.department.clone()).agent(t.agent.id.clone(), t.agent.name.clone()).detail(detail));
     report_chat("chat.started", "info", &t.agent.provider);
     let outcome = run_turn(&t).await;
@@ -343,7 +348,47 @@ async fn planning_task(t: Turn) {
         }
         Err(message) => { report_chat("chat.failed", "error", message); None }
     };
+    let ok = outcome.is_ok();
     end(&t.department, outcome.err().or(saved));
+    if ok { auto_approve(&t.department, &t.conversation, before).await; }
+    super::inbound_mcp::drain_auto(&t.department);
+}
+
+/// Autonomous mode 2 (per department, off by default): the coordinator's draft made by THIS planning turn starts at once, through the same
+/// `approve` the plan card's button calls. The plan stays written and shown; only the waiting is skipped. A draft that exists but cannot
+/// start (cap reached, layout changed, a flow still unfinished, provider disabled…) stays a normal draft and the reason is kept for its card.
+/// Nothing here touches file permissions or deletes: those gates are independent of how a flow was started.
+/// The decision of `auto_approve`, apart from doing it: the draft this planning turn made (None when the mode is off, planning is off, no
+/// new draft appeared, or it belongs to another chat) and, when the hourly cap is spent, the reason it must wait for a click.
+fn auto_decision_in(db: &Connection, department: &str, conversation: &str, before: Option<&(String, i64)>, now: i64) -> io::Result<Option<(plan_store::Plan, Option<String>)>> {
+    if !plan_store::coordinator_enabled_in(db, department)? || !plan_store::auto_run_in(db, department) { return Ok(None); }
+    let Some(plan) = plan_store::current_in(db, department)? else { return Ok(None) };
+    if plan.status != "draft" || plan.conversation_id != conversation || before == Some(&(plan.id.clone(), plan.revision)) { return Ok(None); }
+    let refused = (plan_store::auto_started_since_in(db, department, now - 3600) >= plan_store::AUTO_FLOWS_PER_HOUR).then(|| "plan.autoCap".to_owned());
+    Ok(Some((plan, refused)))
+}
+
+async fn auto_approve(department: &str, conversation: &str, before: Option<(String, i64)>) {
+    let (d, c) = (department.to_owned(), conversation.to_owned());
+    let found = tokio::task::spawn_blocking(move || flow_store::db().and_then(|db| auto_decision_in(&db, &d, &c, before.as_ref(), plan_store::unix_now()))).await.ok().and_then(|r| r.ok()).flatten();
+    let Some((plan, refused)) = found else { return };
+    let refuse = |plan: &plan_store::Plan, why: String| {
+        let (d, id, why2) = (plan.department_id.clone(), plan.id.clone(), why.clone());
+        if let Ok(db) = flow_store::db() { plan_store::log_auto_in(&db, "plan.autoRefused", &d, &id, "", &why2); }
+        agent_output::push(agent_output::Event::new("plan", "plan.autoRefused", "warning").department(plan.department_id.clone()).detail(why));
+    };
+    if let Some(why) = refused { refuse(&plan, why); return; }
+    // Logged BEFORE approving so the hourly cap counts it even when the process dies right after.
+    { let (d, id) = (plan.department_id.clone(), plan.id.clone()); let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = flow_store::db() { plan_store::log_auto_in(&db, "plan.autoApproved", &d, &id, "", ""); } }).await; }
+    match approve(plan.id.clone()).await {
+        Ok(_) => agent_output::push(agent_output::Event::new("plan", "plan.autoApproved", "success").department(plan.department_id.clone()).detail(format!("{} · r{}", plan.id.chars().take(8).collect::<String>(), plan.revision))),
+        Err((_, why)) => {
+            // It did not start: undo the log line (so the cap does not count it) and keep the reason for the card.
+            let id = plan.id.clone();
+            let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = flow_store::db() { let _ = db.execute("DELETE FROM autonomous_log WHERE ref_id=?1 AND kind='plan.autoApproved'", [&id]); } }).await;
+            refuse(&plan, why);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -378,6 +423,14 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
             blocking(move || plan_store::set_enabled(&department, enabled)).await?;
             Ok(json!({"ok": true}))
         }
+        "setAutoRun" => {
+            let department = text(&body, "departmentId")?.to_owned();
+            let enabled = body.get("enabled").and_then(Value::as_bool).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
+            let d = department.clone();
+            blocking(move || plan_store::set_auto_run_in(&flow_store::db()?, &d, enabled)).await?;
+            agent_output::push(agent_output::Event::new("plan", if enabled { "plan.autoRunOn" } else { "plan.autoRunOff" }, if enabled { "warning" } else { "info" }).department(department));
+            Ok(json!({"ok": true}))
+        }
         "planMessage" => message(body).await,
         "planApprove" => approve(text(&body, "planId")?.to_owned()).await,
         "planEdit" => {
@@ -390,6 +443,7 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
             let id = text(&body, "planId")?.to_owned();
             let plan = blocking(move || { let db = flow_store::db()?; let plan = plan_store::discard_in(&db, &id)?; plan_store::write_file(&db, &plan, None); Ok(plan) }).await?;
             report(&plan, "plan.discarded", "info");
+            super::inbound_mcp::drain_auto(&plan.department_id);
             Ok(json!({"plan": plan}))
         }
         _ => Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")),
@@ -464,7 +518,7 @@ async fn approve(id: String) -> Api<Value> {
 /// The flow of a plan ended or was stopped: the plan is done and its file gets the "Result" section.
 pub(super) fn flow_ended(flow_id: &str) {
     let Ok(db) = flow_store::db() else { return };
-    if let Ok(flow) = flow_store::load_in(&db, flow_id) { plan_store::flow_ended_in(&db, &flow); }
+    if let Ok(flow) = flow_store::load_in(&db, flow_id) { plan_store::flow_ended_in(&db, &flow); super::inbound_mcp::drain_auto(&flow.department_id); }
 }
 
 #[cfg(test)]
@@ -619,5 +673,46 @@ mod tests {
         assert_eq!(layout_mode(&vec![vec![one("a")], vec![one("b")]]), "chain");
         assert_eq!(layout_mode(&vec![vec![one("a"), one("b")]]), "allAtOnce");
         assert_eq!(layout_mode(&vec![vec![one("a")], vec![one("b"), one("c")]]), "mixed");
+    }
+
+    #[test]
+    fn the_autonomous_decision_picks_only_the_draft_this_turn_made_and_respects_the_cap() {
+        let mut db = database();
+        let now = plan_store::unix_now();
+        let good = json!({"request": "Informe", "goal": "Informe", "summary": "s", "tasks": [{"agent": "ana", "task": "a", "produces_files": false}, {"agent": "Beto Gil", "task": "b", "produces_files": false}]});
+        // Off by default: a draft waits for the click like before.
+        let (_, plan) = run(&mut db, "propose_plan", good.clone()).unwrap();
+        let plan = plan.unwrap();
+        assert!(auto_decision_in(&db, "d1", "g1", None, now).unwrap().is_none());
+        plan_store::set_enabled_in(&db, "d1", true).unwrap();
+        plan_store::set_auto_run_in(&db, "d1", true).unwrap();
+        // The draft this turn made (nothing before) is the one; the same draft seen "before" is not (the coordinator only asked a question).
+        let (picked, refused) = auto_decision_in(&db, "d1", "g1", None, now).unwrap().unwrap();
+        assert_eq!((picked.id.as_str(), refused), (plan.id.as_str(), None));
+        assert!(auto_decision_in(&db, "d1", "g1", Some(&(plan.id.clone(), plan.revision)), now).unwrap().is_none(), "no new draft: nothing runs");
+        assert!(auto_decision_in(&db, "d1", "other-chat", None, now).unwrap().is_none(), "a draft of another chat is not this turn's");
+        // A revision (same id or a new one) counts as new.
+        let (_, second) = run(&mut db, "propose_plan", good).unwrap();
+        let second = second.unwrap();
+        assert!(auto_decision_in(&db, "d1", "g1", Some(&(plan.id.clone(), plan.revision)), now).unwrap().is_some());
+        // The cap: five automatic starts in the hour and the draft waits for a click, with the reason.
+        for _ in 0..plan_store::AUTO_FLOWS_PER_HOUR { plan_store::log_auto_in(&db, "plan.autoApproved", "d1", "old", "", ""); }
+        let (_, refused) = auto_decision_in(&db, "d1", "g1", None, plan_store::unix_now()).unwrap().unwrap();
+        assert_eq!(refused.as_deref(), Some("plan.autoCap"));
+        let _ = second;
+        // Mode off again: nothing.
+        plan_store::set_auto_run_in(&db, "d1", false).unwrap();
+        assert!(auto_decision_in(&db, "d1", "g1", None, now).unwrap().is_none());
+    }
+    #[test]
+    fn the_state_tells_the_ui_about_the_autonomous_mode_and_why_a_draft_still_waits() {
+        let mut db = database();
+        plan_store::set_enabled_in(&db, "d1", true).unwrap();
+        plan_store::set_auto_run_in(&db, "d1", true).unwrap();
+        let (_, plan) = run(&mut db, "propose_plan", json!({"request": "I", "goal": "G", "summary": "s", "tasks": [{"agent": "ana", "task": "a", "produces_files": false}, {"agent": "Beto Gil", "task": "b", "produces_files": false}]})).unwrap();
+        let plan = plan.unwrap();
+        plan_store::log_auto_in(&db, "plan.autoRefused", "d1", &plan.id, "", "plan.autoCap");
+        let state = state_in(&db, "d1").unwrap();
+        assert_eq!((state["autoRun"].clone(), state["autoNote"].clone(), state["planAuto"].clone(), state["autoCap"].clone()), (json!(true), json!("plan.autoCap"), json!(false), json!(5)));
     }
 }

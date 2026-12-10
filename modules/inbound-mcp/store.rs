@@ -161,14 +161,22 @@ pub(super) struct TokenView {
     pub cooldown_secs: i64,
     pub burst_departments: i64,
     pub burst_agents: i64,
+    /// Autonomous mode 1 (off by default): what this tool sends is accepted/applied on arrival. `auto_mode` ("simulated" | "live") and
+    /// `auto_language` are what an automatic accept uses where the user's Inbox card would ask.
+    pub auto_accept: bool,
+    pub auto_mode: String,
+    pub auto_language: String,
 }
 /// Who a request came from once its token was accepted.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Principal { pub token_id: String, pub name: String, pub scope: Scope, pub config: Config, pub limits: Limits }
+pub(super) struct Principal { pub token_id: String, pub name: String, pub scope: Scope, pub config: Config, pub limits: Limits, pub auto: Option<Auto> }
+/// The autonomous-accept choice of a token that has it on.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Auto { pub mode: String, pub language: String }
 impl Principal {
     /// A token with no configuration access (what every token was before schema 16).
     #[allow(dead_code)]
-    pub(super) fn tasks_only(token_id: String, name: String, scope: Scope) -> Self { Self { token_id, name, scope, config: Config::None, limits: Limits::default() } }
+    pub(super) fn tasks_only(token_id: String, name: String, scope: Scope) -> Self { Self { token_id, name, scope, config: Config::None, limits: Limits::default(), auto: None } }
     /// The one department of a single-department token; None for an all-departments token.
     pub(super) fn own_department(&self) -> Option<&str> { match &self.scope { Scope::Department(d) => Some(d), Scope::All => None } }
     /// What the audit log writes as the department: its id, or "*" for an all-departments token.
@@ -193,10 +201,10 @@ pub(super) fn clean_name(raw: &str) -> io::Result<String> {
     Ok(name)
 }
 
-const TOKEN_COLUMNS: &str = "t.id, t.scope, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at, t.config, t.cooldown_secs, t.burst_departments, t.burst_agents";
+const TOKEN_COLUMNS: &str = "t.id, t.scope, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at, t.config, t.cooldown_secs, t.burst_departments, t.burst_agents, t.auto_accept, t.auto_mode, t.auto_language";
 const TOKEN_FROM: &str = "inbound_tokens t LEFT JOIN departments d ON d.id=t.department_id";
 fn token_row(r: &rusqlite::Row) -> rusqlite::Result<TokenView> {
-    Ok(TokenView { id: r.get(0)?, scope: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, name: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, revoked_at: r.get(7)?, config: r.get(8)?, cooldown_secs: r.get(9)?, burst_departments: r.get(10)?, burst_agents: r.get(11)? })
+    Ok(TokenView { id: r.get(0)?, scope: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, name: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, revoked_at: r.get(7)?, config: r.get(8)?, cooldown_secs: r.get(9)?, burst_departments: r.get(10)?, burst_agents: r.get(11)?, auto_accept: r.get::<_, i64>(12)? == 1, auto_mode: r.get(13)?, auto_language: r.get(14)? })
 }
 
 /// Creates a token for one department. Returns its view and the token text, which is not stored and cannot be shown again.
@@ -250,14 +258,14 @@ pub(super) fn rotate_token_in(db: &mut Connection, id: &str) -> io::Result<(Toke
 pub(super) fn authenticate_in(db: &Connection, presented: &str) -> io::Result<Option<Principal>> {
     if presented.is_empty() || presented.len() > 200 { return Ok(None); }
     let wanted = hash_token(presented);
-    let mut q = db.prepare("SELECT id, name, scope, department_id, token_hash, config, cooldown_secs, burst_departments, burst_agents FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
-    let rows: Vec<(String, String, String, Option<String>, String, String, i64, i64, i64)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, name, scope, department_id, token_hash, config, cooldown_secs, burst_departments, burst_agents, auto_accept, auto_mode, auto_language FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
+    let rows: Vec<(String, String, String, Option<String>, String, String, i64, i64, i64, i64, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
     let mut found = None;
-    for (token_id, name, scope, department, hash, config, cooldown_secs, burst_departments, burst_agents) in rows {
+    for (token_id, name, scope, department, hash, config, cooldown_secs, burst_departments, burst_agents, auto_accept, auto_mode, auto_language) in rows {
         if !constant_time_eq(hash.as_bytes(), wanted.as_bytes()) { continue; }
         // Only a row that says "all" gets every department; a damaged row is refused instead of guessed at.
         let scope = match (scope.as_str(), department) { ("all", None) => Scope::All, ("department", Some(d)) => Scope::Department(d), _ => continue };
-        found = Some(Principal { token_id, name, scope, config: Config::parse(&config).unwrap_or(Config::None), limits: Limits { cooldown_secs, burst_departments, burst_agents } });
+        found = Some(Principal { token_id, name, scope, config: Config::parse(&config).unwrap_or(Config::None), limits: Limits { cooldown_secs, burst_departments, burst_agents }, auto: (auto_accept == 1).then_some(Auto { mode: auto_mode, language: auto_language }) });
     }
     if let Some(p) = &found { db.execute("UPDATE inbound_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=?1", [&p.token_id]).map_err(db_err)?; }
     Ok(found)
@@ -519,9 +527,42 @@ impl Default for Limits {
     fn default() -> Self { Self { cooldown_secs: DEFAULT_COOLDOWN_SECS, burst_departments: DEFAULT_BURST_DEPARTMENTS, burst_agents: DEFAULT_BURST_AGENTS } }
 }
 
+/// Autonomous mode 1 columns of a token: plain added columns guarded by their own existence, NOT a schema version. Off by default; a token
+/// that existed before has them off.
+pub(super) fn ensure_auto(db: &Connection) -> io::Result<()> {
+    let have: Vec<String> = { let mut q = db.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
+    for (name, definition) in [("auto_accept", "INTEGER NOT NULL DEFAULT 0 CHECK(auto_accept IN (0,1))"), ("auto_mode", "TEXT NOT NULL DEFAULT 'simulated' CHECK(auto_mode IN ('simulated','live'))"), ("auto_language", "TEXT NOT NULL DEFAULT 'es' CHECK(auto_language IN ('es','en'))")] {
+        if !have.iter().any(|h| h == name) { db.execute_batch(&format!("ALTER TABLE inbound_tokens ADD COLUMN {name} {definition};")).map_err(db_err)?; }
+    }
+    Ok(())
+}
+/// Turns autonomous accepting on or off for a token (takes effect on the next request). Anything already pending stays pending.
+pub(super) fn set_token_auto_in(db: &Connection, id: &str, enabled: bool, mode: &str, language: &str) -> io::Result<TokenView> {
+    if !matches!(mode, "simulated" | "live") || !matches!(language, "es" | "en") { return Err(code("invalidRequest")); }
+    if token_in(db, id)?.revoked_at.is_some() { return Err(code("tokenRevoked")); }
+    db.execute("UPDATE inbound_tokens SET auto_accept=?2, auto_mode=?3, auto_language=?4 WHERE id=?1", params![id, enabled as i64, mode, language]).map_err(db_err)?;
+    token_in(db, id)
+}
+/// What an automatic accept of an item of this token may use: the token must still be active and have the mode on.
+pub(super) fn token_auto_in(db: &Connection, token_id: &str) -> Option<Auto> {
+    db.query_row("SELECT auto_mode, auto_language FROM inbound_tokens WHERE id=?1 AND revoked_at IS NULL AND auto_accept=1", [token_id], |r| Ok(Auto { mode: r.get(0)?, language: r.get(1)? })).optional().ok().flatten()
+}
+
+/// The oldest pending Inbox item of the department that arrived while its token had autonomous accepting on (it left an
+/// `inbound.autoQueued` line then), whose token still has it on and active, and that no automatic attempt refused before.
+pub(super) fn next_auto_item_in(db: &Connection, department: &str) -> io::Result<Option<(String, Auto, String)>> {
+    expire_in(db)?;
+    let row: Option<(String, String, String)> = db.query_row("SELECT i.id, i.token_id, i.token_name FROM inbound_items i JOIN inbound_tokens t ON t.id=i.token_id
+        WHERE i.department_id=?1 AND i.status='pending' AND t.revoked_at IS NULL AND t.auto_accept=1
+          AND EXISTS(SELECT 1 FROM autonomous_log l WHERE l.ref_id=i.id AND l.kind='inbound.autoQueued')
+          AND NOT EXISTS(SELECT 1 FROM autonomous_log l WHERE l.ref_id=i.id AND l.kind='inbound.autoRefused')
+        ORDER BY i.created_at, i.rowid LIMIT 1", [department], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(db_err)?;
+    Ok(row.and_then(|(id, token, name)| token_auto_in(db, &token).map(|a| (id, a, name))))
+}
+
 pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
-    if version >= 17 { return Ok(()); }
+    if version >= 17 { return ensure_auto(db); }
     let tx = db.transaction().map_err(db_err)?;
     let have: Vec<String> = { let mut q = tx.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
     for (name, definition) in [
@@ -555,7 +596,8 @@ pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
             INSERT INTO inbound_proposals SELECT * FROM inbound_proposals_old; DROP TABLE inbound_proposals_old;
             CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);", PROPOSALS_DDL.replace("IF NOT EXISTS ", ""))).map_err(db_err)?;
     }
-    tx.commit().map_err(db_err)
+    tx.commit().map_err(db_err)?;
+    ensure_auto(db)
 }
 const PROPOSALS_DDL: &str = "CREATE TABLE IF NOT EXISTS inbound_proposals (
             id TEXT PRIMARY KEY,

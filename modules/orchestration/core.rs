@@ -745,7 +745,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             opened.map(|_| json!({"opened": true})).map_err(|code| failure(StatusCode::BAD_REQUEST, code))
         }
         // The planning coordinator (coordinator.rs): its role and switch, the planning chat and the user's decisions on a plan.
-        "setCoordinator" | "setCoordinatorEnabled" | "planMessage" | "planApprove" | "planEdit" | "planDiscard" => coordinator::action(action, body).await,
+        "setCoordinator" | "setCoordinatorEnabled" | "setAutoRun" | "planMessage" | "planApprove" | "planEdit" | "planDiscard" => coordinator::action(action, body).await,
         _ => Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")),
     }
 }

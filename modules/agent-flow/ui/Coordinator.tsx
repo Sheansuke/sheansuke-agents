@@ -38,6 +38,7 @@ const copy={
     subtasks:"Subtareas",subtasksCount:(n:number)=>`Subtareas (${n})`,subtasksHelp:"Una lista corta para este agente. Puedes cambiarla ahora; después de aprobar queda fija y el agente informa cada una a medida que avanza.",
     subtaskItem:(n:number)=>`Subtarea ${n}`,subtaskAdd:"Agregar subtarea",subtaskUp:(n:number)=>`Subir la subtarea ${n}`,subtaskDown:(n:number)=>`Bajar la subtarea ${n}`,subtaskRemove:(n:number)=>`Quitar la subtarea ${n}`,subtaskLimit:(max:number)=>`Máximo ${max} por agente.`,
     noAgents:"El coordinador está activo, pero no hay agentes activos en el flujo: no tendrá con quién planificar.",noneToActivate:"Tampoco hay otros agentes en el departamento: agrega alguno.",activate:"Activar agentes",chip:"0 agentes",chipTitle:"El coordinador está activo pero no hay agentes en el flujo",
+    autoStarted:"Empezó sola: tu modo «sin aprobación» estaba activo.",autoWaits:(why:string)=>`No empezó sola: ${why}. Apruébala tú cuando quieras.`,autoWhy:{"plan.autoCap":"se alcanzó el límite de flujos automáticos por hora","plan.layoutChanged":"cambiaron las etapas del flujo después del plan","flow.locked":"hay un flujo sin terminar","plan.noActiveAgents":"no hay agentes activos"} as Record<string,string>,
     activateTitle:"Se activarán estos agentes, en este orden (uno detrás de otro):",activateYes:(n:number)=>`Activar ${n}`,
   },
   en:{
@@ -65,6 +66,7 @@ const copy={
     subtasks:"Subtasks",subtasksCount:(n:number)=>`Subtasks (${n})`,subtasksHelp:"A short list for this agent. You can change it now; after you approve it is fixed and the agent reports each one as it goes.",
     subtaskItem:(n:number)=>`Subtask ${n}`,subtaskAdd:"Add subtask",subtaskUp:(n:number)=>`Move subtask ${n} up`,subtaskDown:(n:number)=>`Move subtask ${n} down`,subtaskRemove:(n:number)=>`Remove subtask ${n}`,subtaskLimit:(max:number)=>`At most ${max} per agent.`,
     noAgents:"The coordinator is on, but no agent is active in the flow: it will have nobody to plan with.",noneToActivate:"There are no other agents in the department either: add some.",activate:"Activate agents",chip:"0 agents",chipTitle:"The coordinator is on but there are no agents in the flow",
+    autoStarted:"It started by itself: your \"no approval\" mode was on.",autoWaits:(why:string)=>`It did not start by itself: ${why}. Approve it whenever you want.`,autoWhy:{"plan.autoCap":"the hourly limit of automatic flows was reached","plan.layoutChanged":"the flow stages changed after the plan was made","flow.locked":"a flow is still unfinished","plan.noActiveAgents":"no agent is active"} as Record<string,string>,
     activateTitle:"These agents will be activated, in this order (one after another):",activateYes:(n:number)=>`Activate ${n}`,
   },
 };
@@ -338,6 +340,8 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
       {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/><Notes title={c.risks} items={plan.risks}/><Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
       {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}
       </Fold>
+      {state.coordinator?.planAuto&&plan.status!=="draft"&&<small role="status" className="plan-auto-note">⚡ {c.autoStarted}</small>}
+      {plan.status==="draft"&&state.coordinator?.autoNote&&<small role="status" className="plan-auto-note is-waiting">⚡ {c.autoWaits(c.autoWhy[state.coordinator.autoNote]??state.coordinator.autoNote)}</small>}
       {plan.status==="running"&&<small role="status">{c.runningNote}</small>}
       {plan.status==="done"&&<small role="status">{c.doneNote}</small>}
       {note&&<small role="alert" className="error">{note}</small>}

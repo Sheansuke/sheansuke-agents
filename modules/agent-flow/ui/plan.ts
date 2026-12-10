@@ -14,7 +14,7 @@ export function messageRoute(c:CoordinatorState|null|undefined):"flow"|"coordina
 export function coordinatorKey(c:CoordinatorState|null|undefined):string{
   if(!c)return "";
   const p=c.plan;
-  return [c.agentId??"-",c.enabled?1:0,c.busy?1:0,c.turns,p?`${p.id}:${p.status}:${p.revision}:${p.updatedAt}`:"-",c.error??""].join("|");
+  return [c.agentId??"-",c.enabled?1:0,c.busy?1:0,c.turns,p?`${p.id}:${p.status}:${p.revision}:${p.updatedAt}`:"-",c.error??"",c.autoRun?1:0,c.autoNote??"",c.planAuto?1:0].join("|");
 }
 
 /** The switch of the chat tabs and the scene sign. `reason` says why it cannot be used (null when it can). */

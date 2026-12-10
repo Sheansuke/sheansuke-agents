@@ -3,7 +3,7 @@ import type {Language} from "../../../web/types";
 import type {FlowStages} from "./types";
 import type {FlowState} from "./Flow";
 import {allAtOnce,canRestoreCustom,chain,chainInSceneOrder,flowMode,sameStages} from "./turns";
-import {CoordinatorToggle} from "./CoordinatorToggle";
+import {CoordinatorToggle,AutoRunToggle} from "./CoordinatorToggle";
 import {NoActiveAgents} from "./Coordinator";
 
 /** Quick presets for the department's flow, as tabs above the chat composer and as a sign in the scene. They only
@@ -42,7 +42,7 @@ export function FlowModeTabs({state,language,variant,disabled,sceneOrder}:{state
   // Fewer than two agents: no modes to choose, but the coordinator's switch stays reachable.
   if(!mode){
     if(!state.coordinator?.agentId||(variant==="scene"&&state.unfinished))return null;
-    return <div className={`flow-mode flow-mode-${variant}`} role="group" aria-label={c.label}><CoordinatorToggle state={state} language={language} variant={variant} disabled={disabled}/>{variant==="chat"&&<NoActiveAgents state={state} language={language} sceneOrder={sceneOrder??[]}/>}</div>;
+    return <div className={`flow-mode flow-mode-${variant}`} role="group" aria-label={c.label}><CoordinatorToggle state={state} language={language} variant={variant} disabled={disabled}/><AutoRunToggle state={state} language={language} variant={variant}/>{variant==="chat"&&<NoActiveAgents state={state} language={language} sceneOrder={sceneOrder??[]}/>}</div>;
   }
   // In the scene the flow banner takes this corner while a flow is unfinished (it already shows the lock).
   if(variant==="scene"&&state.unfinished)return null;
@@ -66,6 +66,6 @@ export function FlowModeTabs({state,language,variant,disabled,sceneOrder}:{state
       <span aria-hidden="true" className="flow-mode-glyph">✎</span> {c.custom}
     </button>
     <span className="flow-mode-sep" aria-hidden="true"/>
-    <CoordinatorToggle state={state} language={language} variant={variant} disabled={disabled}/>{variant==="chat"&&<NoActiveAgents state={state} language={language} sceneOrder={sceneOrder??[]}/>}
+    <CoordinatorToggle state={state} language={language} variant={variant} disabled={disabled}/><AutoRunToggle state={state} language={language} variant={variant}/>{variant==="chat"&&<NoActiveAgents state={state} language={language} sceneOrder={sceneOrder??[]}/>}
   </div>;
 }

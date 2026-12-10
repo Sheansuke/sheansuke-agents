@@ -47,7 +47,15 @@ export type CoordinatorState={
   /** The draft waiting for the user, else the plan whose flow runs, else the latest finished one. */
   plan:Plan|null;
   /** The flow has no active agent (the coordinator has nobody to plan with) and the department's inactive agents (never the coordinator) that could be activated. */
-  noActiveAgents?:boolean;inactiveAgents?:{agentId:string;name:string}[]};
+  noActiveAgents?:boolean;inactiveAgents?:{agentId:string;name:string}[];
+  /** Autonomous mode 2 (off by default): the coordinator's draft starts without the user's click. Needs planning on. */
+  autoRun?:boolean;
+  /** Flows that may start by themselves per hour in this department. */
+  autoCap?:number;
+  /** Why the draft on screen was NOT started automatically (an engine code such as plan.autoCap), if it was not. */
+  autoNote?:string|null;
+  /** The plan on screen was started by itself, not by the user's click. */
+  planAuto?:boolean};
 /** An edit of a task of a draft. */
 export type PlanTaskEdit={agentId:string;task?:string;expectedOutput?:string;skip?:boolean;skipReason?:string;
   /** The whole new checklist (replaces the old one; an empty list removes them all). */
