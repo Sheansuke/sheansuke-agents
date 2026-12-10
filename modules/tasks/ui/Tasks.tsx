@@ -15,7 +15,7 @@ import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,T
 const copy={
   es:{
     open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",back:"Volver a la lista",backBoard:"Volver al tablero",
-    view:{label:"Vista de las tareas",list:"Lista",board:"Tablero"},allDepartments:"Todos los departamentos",
+    view:{label:"Vista de las tareas",list:"Tareas",board:"Tablero"},allDepartments:"Todos los departamentos",
     hint:"Historial de lo que pidió este departamento: cada pedido con su plan, sus pasos y los archivos que cambió. Solo lectura: no se crea nada aquí.",
     filters:"Filtrar tareas",filter:{all:"Todas",attention:"Necesitan atención",running:"En curso",done:"Hechas"} as Record<TaskFilter,string>,
     loading:"Cargando…",failed:"No se pudieron cargar las tareas.",retryLoad:"Reintentar",refreshFailed:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
@@ -53,7 +53,7 @@ const copy={
   },
   en:{
     open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",back:"Back to the list",backBoard:"Back to the board",
-    view:{label:"Tasks view",list:"List",board:"Board"},allDepartments:"All departments",
+    view:{label:"Tasks view",list:"Tasks",board:"Dashboard"},allDepartments:"All departments",
     hint:"History of what this department was asked: each request with its plan, its steps and the files it changed. Read only: nothing is created here.",
     filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
     loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",
@@ -399,10 +399,10 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     <header className="tk-header">
       {selected&&<button type="button" className="tk-icon-button" aria-label={board?c.backBoard:c.back} title={board?c.backBoard:c.back} onClick={back}><Icon d="M15 5l-7 7 7 7"/></button>}
       <div className="tk-heading"><h2 ref={title} tabIndex={-1}>{c.title}</h2><small title={board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}>{board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}</small></div>
-      {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board"] as const).map(v=><button key={v} type="button" className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}>{c.view[v]}</button>)}</div>}
       <button type="button" className="tk-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>{list.reset();setRefreshSignal(n=>n+1)}}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
       <button type="button" className="tk-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
+    {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board"] as const).map(v=><button key={v} type="button" className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}</button>)}</div>}
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
       {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges}/>:board?<>

@@ -94,9 +94,9 @@ export function subtaskSummary(subtasks:{state:string}[]){
 // Board (Kanban view). Pure helpers; the columns come from the engine, nothing here decides a status.
 
 export const VIEW_KEY="tasks-view";
-/** The saved choice between the list and the board (app-wide, not per department). Anything unknown is the list. */
+/** The saved choice between the list and the board (app-wide, not per department). */
 export function loadView(storage:Pick<Storage,"getItem">|null|undefined):TasksView{
-  try{return storage?.getItem(VIEW_KEY)==="board"?"board":"list"}catch{return "list"}
+  try{return storage?.getItem(VIEW_KEY)==="list"?"list":"board"}catch{return "board"}
 }
 export function saveView(storage:Pick<Storage,"setItem">|null|undefined,view:TasksView){try{storage?.setItem(VIEW_KEY,view)}catch{/* private mode: the choice lasts this session */}}
 

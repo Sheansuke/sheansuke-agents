@@ -1973,10 +1973,10 @@ a.button{display:inline-block;text-decoration:none}
 .tasks-toggle { top: 144px; }
 @media (max-width: 680px) { .tasks-toggle { top: 122px; } }
 .tasks-toggle-dot { position: absolute; top: 7px; right: 7px; width: 10px; height: 10px; border-radius: 50%; background: #d9480f; box-shadow: 0 0 0 2px var(--surface); }
-.tk-drawer { --tk-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(460px, 100vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--tk-line); animation: fx-in .18s ease-out; }
+.tk-drawer { --tk-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(460px, 100vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--tk-line); animation: fx-in .18s ease-out; transition: width .18s ease; }
 aside.tk-drawer { left: 0; margin: 0; padding: 0; border-radius: 0; border-left: 0; }
 .tk-drawer[hidden] { display: none; }
-@media (prefers-reduced-motion: reduce) { .tk-drawer { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .tk-drawer { animation: none; transition: none; } }
 @media (max-width: 680px) { .tk-drawer { width: 100vw; } }
 .tk-drawer button { font: inherit; }
 .tk-header { display: flex; align-items: center; gap: 6px; padding: 14px 12px 8px 16px; margin: 0; }
@@ -2071,10 +2071,11 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .tk-drawer .tk-footer button { width: auto; margin: 0; }
 @media (forced-colors: active) { .tk-chip, .tk-step, .tk-filter { border: 1px solid CanvasText; } }
 /* Tasks: List | Board switch and the board (Kanban view of every department). Columns are the engine's derived statuses: no drag. */
-.tk-view { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--tk-line); border-radius: 999px; background: var(--muted-surface); }
-.tk-drawer .tk-view-button { margin: 0; padding: 3px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: .76rem; font-weight: 650; box-shadow: none; cursor: pointer; width: auto; }
-.tk-drawer .tk-view-button:not(:disabled):hover { background: transparent; color: var(--text); }
-.tk-drawer .tk-view-button.is-on, .tk-drawer .tk-view-button.is-on:not(:disabled):hover { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+.tk-view { display: flex; flex: none; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--tk-line); }
+.tk-drawer .tk-view-button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; margin: 0; padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: .86rem; font-weight: 650; box-shadow: none; cursor: pointer; width: auto; }
+.tk-view-button svg { width: 15px; height: 15px; flex: none; }
+.tk-drawer .tk-view-button:not(:disabled):hover { background: var(--muted-surface); color: var(--text); }
+.tk-drawer .tk-view-button.is-on, .tk-drawer .tk-view-button.is-on:not(:disabled):hover { background: transparent; color: var(--accent); border-bottom-color: var(--accent); box-shadow: none; }
 .tk-view-button:focus-visible, .tkb-card-main:focus-visible, .tkb-tab:focus-visible, .tkb-fold:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
 .tk-drawer.is-board { width: min(1240px, 100vw); }
 .tk-drawer.is-board .tk-detail { max-width: 820px; }
@@ -2104,7 +2105,8 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .tkb-card.is-moved { animation: tkb-moved 2.2s ease-out; }
 @keyframes tkb-moved { 0%, 35% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent); } 100% { box-shadow: 0 1px 2px rgb(0 0 0 / .06); } }
 .tk-drawer .tkb-card-main { display: grid; gap: 4px; width: 100%; margin: 0; padding: 9px 10px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--text); text-align: left; box-shadow: none; cursor: pointer; font-weight: 400; }
-.tk-drawer .tkb-card-main:not(:disabled):hover { background: var(--muted-surface); color: var(--text); }
+.tkb-card:has(.tkb-card-main:not(:disabled):hover) { background: var(--muted-surface); }
+.tk-drawer .tkb-card-main:not(:disabled):hover { background: transparent; color: var(--text); }
 .tkb-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .tkb-dept { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .7rem; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .03em; }
 .tkb-card-title { font-size: .86rem; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -2155,7 +2157,6 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 :root[data-theme="dark"] .tkb-lane.is-waitingApproval .tkb-lane-dot { color: #fbbf24; }
 :root[data-theme="dark"] .tkb-lane.is-failed .tkb-lane-dot { color: #fb923c; }
 :root[data-theme="dark"] .tkb-lane.is-running .tkb-lane-dot { color: #38bdf8; }
-:root[data-theme="dark"] .tk-drawer .tk-view-button.is-on { box-shadow: 0 1px 2px rgb(0 0 0 / .5); }
 @media (prefers-reduced-motion: reduce) { .tkb-card.is-moved, .tkb-lane.is-running .tkb-lane-dot { animation: none; } .tkb-card.is-moved { outline: 2px solid var(--accent); } .tkb-progress > span { transition: none; } }
 @media (forced-colors: active) { .tkb-card, .tkb-column, .tkb-lane, .tkb-tab, .tk-view-button { border: 1px solid CanvasText; } }
 

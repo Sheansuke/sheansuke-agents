@@ -76,15 +76,16 @@ test("a checklist counts only what the agent reported: pending and not reported 
 });
 
 
-test("the List/Board choice is remembered, and anything unknown is the list",()=>{
+test("the List/Board choice is remembered, with Board as the default",()=>{
   const store=new Map<string,string>();
   const storage={getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>{store.set(k,v)}};
-  assert.equal(loadView(storage),"list");
+  assert.equal(loadView(storage),"board");
   saveView(storage,"board");assert.equal(loadView(storage),"board");
-  store.set("tasks-view","kanban");assert.equal(loadView(storage),"list");
-  assert.equal(loadView({getItem:()=>{throw Error("blocked")}}),"list");
+  saveView(storage,"list");assert.equal(loadView(storage),"list");
+  store.set("tasks-view","kanban");assert.equal(loadView(storage),"board");
+  assert.equal(loadView({getItem:()=>{throw Error("blocked")}}),"board");
   assert.doesNotThrow(()=>saveView({setItem:()=>{throw Error("quota")}},"board"));
-  assert.equal(loadView(null),"list");
+  assert.equal(loadView(null),"board");
 });
 
 test("the Inbox column only appears when an outside tool left something, and a narrow window opens where the user is needed",()=>{
