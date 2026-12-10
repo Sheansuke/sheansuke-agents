@@ -224,6 +224,8 @@ button:focus-visible, summary:focus-visible, select:focus-visible, textarea:focu
 .app-sidebar .settings-panel { position:static; min-width:0; margin-top:8px; padding:12px; background:var(--muted-surface); box-shadow:none; }
 .dashboard { width:calc(100% - 88px); max-width:1920px; margin:22px 20px 32px 68px; }
 @media (max-width:680px) { .dashboard { width:calc(100% - 24px); margin:74px auto 28px; } .sidebar-toggle { top:18px; left:12px; } }
+.sidebar-toggle.settings-toggle { top: auto; bottom: 16px; }
+@media (max-height: 300px) { .sidebar-toggle.settings-toggle { left: 68px; } }
 :root[data-theme="dark"] .sidebar-toggle { color:var(--text); }
 
 .chat-metrics{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:10px;font-size:.72rem;line-height:1.4;color:var(--muted)}
@@ -358,7 +360,7 @@ button:focus-visible, summary:focus-visible, select:focus-visible, textarea:focu
 .settings-content{overflow:auto;min-width:0}
 .settings-content-header{display:flex;align-items:center;gap:12px;min-height:64px;padding:18px 64px 18px 26px;border-bottom:1px solid var(--muted-surface);color:var(--muted);font-size:.9rem}
 .settings-content-header strong{color:var(--text)}
-.settings-section{max-width:680px;margin:0 auto;padding:30px 28px}
+.settings-section{width:100%;max-width:1000px;margin:0 auto;padding:30px 28px}
 .settings-section h2{font-size:1.1rem;margin-bottom:22px}
 .settings-row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:17px 0;border-bottom:1px solid var(--muted-surface)}
 .settings-row label,.settings-agent-form label{font-weight:600;font-size:.9rem}
@@ -382,6 +384,7 @@ button:focus-visible, summary:focus-visible, select:focus-visible, textarea:focu
 .provider-card{position:relative;border:1px solid #d9e3e4;border-radius:14px;background:var(--muted-surface);overflow:hidden}
 .provider-summary{display:flex;align-items:center;gap:12px;min-height:76px;padding:14px 76px 14px 16px;cursor:pointer;list-style:none}
 .provider-summary::-webkit-details-marker{display:none}
+.provider-card:has(> .provider-details > .provider-summary:hover) { background: color-mix(in srgb, var(--accent) 8%, var(--muted-surface)); }
 .provider-summary:focus-visible{outline:3px solid var(--focus);outline-offset:-4px}
 .provider-mark{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--surface);color:var(--text);font-weight:750}
 .provider-identity{display:grid;gap:2px;min-width:0}
@@ -1716,8 +1719,8 @@ fieldset.codex-login .provider-model{align-items:flex-start}
 }
 
 /* File explorer sidebar */
-.explorer-toggle { top: 92px; }
-@media (max-width: 680px) { .explorer-toggle { top: 70px; } }
+.explorer-toggle { top: 40px; }
+@media (max-width: 680px) { .explorer-toggle { top: 18px; } }
 .fx-drawer { --fx-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(400px, 100vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--fx-line); animation: fx-in .18s ease-out; }
 .fx-drawer[hidden] { display: none; }
 @keyframes fx-in { from { transform: translateX(-16px); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -1923,9 +1926,9 @@ a.button{display:inline-block;text-decoration:none}
 
 /* Report a bug: round button under the explorer's, note beside it, and the Settings entries */
 /* Slot 4 (196px) is left free for the MCP indicator; the bug report is always last. */
-.report-toggle { top: 248px; color: #b42318; }
+.report-toggle { top: 196px; color: #b42318; }
 :root[data-theme="dark"] .report-toggle { color: #f87171; }
-@media (max-width: 680px) { .report-toggle { top: 226px; } }
+@media (max-width: 680px) { .report-toggle { top: 174px; } }
 .report-toggle-note { position: fixed; z-index: 21; top: 248px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
 @media (max-width: 680px) { .report-toggle-note { top: 226px; left: 64px; } }
 .bug-note { margin: 4px 0 0; overflow-wrap: anywhere; }
@@ -1941,7 +1944,7 @@ a.button{display:inline-block;text-decoration:none}
 .settings-nav .settings-nav-footer .bug-report > button { color: #b42318; }
 :root[data-theme="dark"] .settings-nav .settings-nav-footer .bug-report > button { color: #f87171; }
 /* Keep the report readable and inside the viewport, including in short windows. */
-.report-toggle-note { top: min(248px, 30vh); max-height: calc(100vh - min(248px, 30vh) - 12px); padding: 16px; }
+.report-toggle-note { top: min(196px, 30vh); max-height: calc(100vh - min(196px, 30vh) - 12px); padding: 16px; }
 .bug-note { display: grid; gap: 12px; margin: 0; line-height: 1.5; }
 .bug-note p { min-width: 0; margin: 0; }
 .bug-note textarea { display: block; min-width: 0; max-height: 35vh; padding: 10px 12px; resize: vertical; line-height: 1.5; }
@@ -1949,7 +1952,7 @@ a.button{display:inline-block;text-decoration:none}
 .bug-note .bug-actions button { min-height: 34px; }
 .bug-note a { overflow-wrap: anywhere; }
 @media (max-width: 680px) {
-  .report-toggle-note { top: min(226px, 30vh); max-height: calc(100vh - min(226px, 30vh) - 12px); }
+  .report-toggle-note { top: min(174px, 30vh); max-height: calc(100vh - min(174px, 30vh) - 12px); }
 }
 .settings-help { margin-top: 18px; }
 .settings-about { margin-top: 18px; display: grid; gap: 6px; }
@@ -1987,8 +1990,8 @@ a.button{display:inline-block;text-decoration:none}
 :root .coordinator-slot-form option:disabled, :root[data-theme="dark"] .coordinator-slot-form option:disabled { color: #6b5d63; }
 
 /* Tasks: read-only history of the department's plans and flows (modules/tasks) */
-.tasks-toggle { top: 144px; }
-@media (max-width: 680px) { .tasks-toggle { top: 122px; } }
+.tasks-toggle { top: 92px; }
+@media (max-width: 680px) { .tasks-toggle { top: 70px; } }
 .tasks-toggle-dot { position: absolute; top: 7px; right: 7px; width: 10px; height: 10px; border-radius: 50%; background: #d9480f; box-shadow: 0 0 0 2px var(--surface); }
 .tk-drawer { --tk-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(460px, 100vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--tk-line); animation: fx-in .18s ease-out; transition: width .18s ease; }
 aside.tk-drawer { left: 0; margin: 0; padding: 0; border-radius: 0; border-left: 0; }
@@ -2276,9 +2279,10 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 @media (prefers-reduced-motion: reduce) { .settings-row input.theme-switch, .settings-row input.theme-switch::after { transition: none; } }
 
 /* Inbound coordinator MCP: the "MCP on" indicator, the Settings block and the Inbox in the Tasks drawer. */
-.inbound-indicator { top: 196px; width: auto; min-width: 44px; padding: 0 12px; gap: 8px; grid-auto-flow: column; font-size: .78rem; font-weight: 700; white-space: nowrap; }
-@media (max-width: 680px) { .inbound-indicator { top: 174px; } }
-.inbound-dot { width: 10px; height: 10px; border-radius: 50%; background: #1f9d55; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #1f9d5555; }
+.inbound-indicator { top: 144px; align-content: center; gap: 1px; }
+.inbound-label { font-size: .58rem; font-weight: 800; line-height: 1; }
+@media (max-width: 680px) { .inbound-indicator { top: 122px; } }
+.inbound-dot { position: absolute; right: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: #1f9d55; box-shadow: 0 0 0 2px var(--surface); }
 .inbound-indicator.is-off .inbound-dot, .inbound-indicator.is-unknown .inbound-dot { background: var(--muted); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--border); }
 .inbound-indicator.is-off, .inbound-indicator.is-unknown { color: var(--muted); }
 .ib-wrap { padding-top: 0; }
@@ -2311,6 +2315,12 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .ib-tools summary { cursor: pointer; font-weight: 650; font-size: .85rem; }
 .ib-tools table { width: 100%; border-collapse: collapse; font-size: .76rem; margin: 6px 0; }
 .ib-tools th, .ib-tools td { padding: 4px 6px; border-bottom: 1px solid var(--muted-surface); vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+.ib-settings, .ib-tools { min-width: 0; }
+.ib-tools-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; }
+.ib-tools-scroll:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.ib-tools table { min-width: 680px; table-layout: fixed; }
+.ib-tools th:first-child { width: 155px; }
+.ib-tools th:nth-child(2) { width: 110px; }
 .ib-scope { border: 0; padding: 0; margin: 4px 0; display: grid; gap: 4px; }
 .ib-scope legend { font-size: .8rem; font-weight: 650; padding: 0; }
 .ib-scope label { display: flex; gap: 6px; align-items: center; }
@@ -2520,6 +2530,15 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .autorun-toggle[aria-disabled=true] { opacity: .55; cursor: not-allowed; }
 .autorun-toggle-chat { padding: 3px 8px; font-size: .74rem; font-weight: 650; color: var(--text); background: var(--muted-surface); border: 1px solid transparent; border-radius: 999px; box-shadow: none; }
 .autorun-toggle-chat.is-on, .autorun-toggle-scene.is-on { color: #4a2d00; background: #ffd98a; border-color: #d98a00; }
-.autorun-confirm { display: grid; gap: 6px; max-width: 360px; padding: 10px 12px; margin-top: 6px; background: var(--surface); color: var(--text); border: 1px solid #d98a00; border-radius: 12px; font-size: .78rem; font-weight: 500; text-align: left; }
+.autorun-toggle-scene, .department-scene .autorun-toggle-scene { padding: 3px 7px; font-size: .7rem; font-weight: 750; line-height: 1.1; color: #382f40; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+.department-scene .autorun-toggle-scene:not([aria-disabled=true]):hover { background: #ead5af; }
+.department-scene .autorun-toggle-scene.is-on { color: #382f40; background: #ffd98a; box-shadow: inset 0 0 0 2px #514052; }
+.autorun-confirm[open] { position: fixed; inset: 0; display: grid; gap: 12px; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; margin: auto; padding: 20px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; font-size: .85rem; line-height: 1.5; text-align: left; box-shadow: var(--floating-shadow); }
+.autorun-confirm::backdrop { background: #09172399; }
+.autorun-confirm p { margin: 0; }
+.autorun-confirm small { color: var(--muted); }
+.autorun-confirm-scene[open], :root[data-theme="dark"] .autorun-confirm-scene[open] { color-scheme: light; color: #382f40; background: #fff1ce; border: 4px solid #514052; border-radius: 0; box-shadow: 5px 5px 0 #273b3d80, inset 0 0 0 2px #d9bb90; }
+.autorun-confirm-scene small { color: #594955; }
+.autorun-confirm-scene button { border-radius: 0; }
 .plan-auto-note { display: block; color: #7a4b00; }
 :root[data-theme="dark"] .plan-auto-note { color: #ffd98a; }

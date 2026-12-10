@@ -2,6 +2,7 @@ import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import type {AgentId,Provider,DepartmentAgent,ModelChoice,ChatMode,ChatTurn,Language,TokenUsage} from "../../../web/types";
 import type {UIStrings} from "../../../web/i18n";
 import {localizeMessage} from "../../../web/i18n";
+import {simulationAvailable} from "../../../web/simulation";
 import * as transport from "../../../web/transport";
 import {RunDetails,type RunRecord} from "../../run-details";
 import {AgentReply} from "./AgentReply";
@@ -57,7 +58,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   const [draft,setDraft]=useState("");
   // Caret position in the message box, so "@" suggestions work anywhere in the text.
   const [caret,setCaret]=useState(0);
-  const [chatMode,setChatMode]=useState<ChatMode>("simulated");
+  const [chatMode,setChatMode]=useState<ChatMode>(simulationAvailable?"simulated":"live");
   // Only the newest page of each shown chat is loaded; older messages come on demand (messagePages.ts). `messagesRef` is the source of
   // truth (every change goes through commitMessages), so a page that arrives never overwrites a message appended meanwhile.
   const [messages,setMessages]=useState<ChatMessage[]>([]);
@@ -488,8 +489,10 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
             <div className="chat-header-tools">
               <ConversationDrawer language={language} categories={["general",...agents]} categoryLabel={c=>c==="general"?t.generalChat:`@- ${agentNames[c]}`} conversations={conversations} isActive={(c,id)=>activeChats[c]===id&&thread===c} runningId={chat.runningConversation} disabled={chatPending||active} open={chatListOpen} setOpen={setChatListOpen} onNew={c=>void newConversation(c)} onChoose={chooseConversation} onRename={chat.renameConversation} onDelete={chat.deleteConversation}/>
               <ChatMenu label={es?"Más opciones del chat":"More chat options"} footer={<small>{t.chatDisclaimer}</small>} items={[
-                {id:"mode-simulated",group:t.mode,label:t.simulationNoUsage,checked:chatMode==="simulated",disabled:chatPending,run:()=>{setChatMode("simulated");return false}},
-                {id:"mode-live",group:t.mode,label:t.realUsage,checked:chatMode==="live",disabled:chatPending,run:()=>{setChatMode("live");return false}},
+                ...(simulationAvailable?[
+                  {id:"mode-simulated",group:t.mode,label:t.simulationNoUsage,checked:chatMode==="simulated",disabled:chatPending,run:()=>{setChatMode("simulated");return false}},
+                  {id:"mode-live",group:t.mode,label:t.realUsage,checked:chatMode==="live",disabled:chatPending,run:()=>{setChatMode("live");return false}},
+                ]:[]),
                 {id:"copy-all",label:es?"Copiar chat completo":"Copy whole chat",disabled:visibleMessages.length===0&&!pageState?.hasMore,done:es?"Chat copiado":"Chat copied",run:copyWholeChat},
                 {id:"download-all",label:es?"Descargar historial (.md)":"Download history (.md)",disabled:visibleMessages.length===0&&!pageState?.hasMore,done:es?"Historial descargado":"History downloaded",run:downloadWholeChat}]}/>
               {headerAction}
