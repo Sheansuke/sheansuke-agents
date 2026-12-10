@@ -1,4 +1,7 @@
 import {createServer} from "node:net";
+import {mkdir} from "node:fs/promises";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {expect,request as playwrightRequest,test,type APIRequestContext,type Page} from "@playwright/test";
 
 // Autonomous modes (both off by default), in simulated mode: no provider is called.
@@ -6,7 +9,10 @@ import {expect,request as playwrightRequest,test,type APIRequestContext,type Pag
 //  2. A token's "Auto-accept" switch: what the outside tool submits is accepted on arrival.
 const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const uiToken="playwright-fixture-token-not-a-secret";
+const evidence=join(fileURLToPath(new URL("../..",import.meta.url)),"evidencias","pr-29-autonomous-modes");
 let api:APIRequestContext;
+
+async function capture(page:Page,name:string){await mkdir(evidence,{recursive:true});await page.screenshot({path:join(evidence,name),fullPage:true})}
 
 async function apiJson<T>(path:string,init?:Parameters<APIRequestContext["fetch"]>[1]):Promise<T>{
   const response=await api.fetch(path,init);
@@ -37,7 +43,7 @@ async function department(name:string){
   const chat=await apiJson<{id:string}>("/api/chat/conversations",{method:"POST",data:{kind:"general",agent:null,title:"Plans"}});
   return {id:created.id,chat:chat.id};
 }
-type FlowView={coordinator?:{autoRun?:boolean;planAuto?:boolean;autoNote?:string|null;plan?:{status:string}|null}};
+type FlowView={flow?:{status:string}|null;coordinator?:{autoRun?:boolean;planAuto?:boolean;autoNote?:string|null;plan?:{status:string}|null}};
 const flowOf=(id:string)=>apiJson<FlowView>(`/api/departments/${id}/flow`);
 async function noProviders(page:Page){
   await page.route("**/*",async route=>{
@@ -55,6 +61,7 @@ test.describe.serial("Autonomous modes",()=>{
 
   test("the department switch asks first, then the coordinator's draft starts by itself and the plan says so",async({page})=>{
     const d=await department("AutoRun");
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await noProviders(page);
     await page.goto("/?token="+uiToken);
     const toggle=page.getByRole("switch",{name:/No approval/}).first();
@@ -69,6 +76,7 @@ test.describe.serial("Autonomous modes",()=>{
     const warn=page.getByRole("alertdialog",{name:/Run plans without your approval/});
     await expect(warn).toBeVisible();
     await expect(warn).toContainText("Deletes and files outside the department's folders still always ask you");
+    await capture(page,"01-coordinator-auto-run-warning.png");
     await warn.getByRole("button",{name:"Cancel"}).click();
     expect((await flowOf(d.id)).coordinator?.autoRun).toBeFalsy();
     await toggle.click();
@@ -76,10 +84,16 @@ test.describe.serial("Autonomous modes",()=>{
     await expect.poll(async()=>(await flowOf(d.id)).coordinator?.autoRun,{timeout:10_000}).toBe(true);
     await expect(page.getByRole("switch",{name:/Runs without approval/}).first()).toBeVisible();
     await expect(page.locator(".inbound-indicator.is-auto")).toBeVisible();
+    await capture(page,"02-coordinator-auto-run-enabled.png");
     // The next draft starts by itself.
     await apiJson("/api/flow/planMessage",{method:"POST",data:{departmentId:d.id,conversationId:d.chat,text:"[sim:plan] second",references:[],mode:"simulated",language:"en"}});
     await expect.poll(async()=>(await flowOf(d.id)).coordinator?.planAuto,{timeout:20_000}).toBe(true);
     expect(["approved","running","done"]).toContain((await flowOf(d.id)).coordinator?.plan?.status);
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    const tasks=page.getByRole("complementary",{name:"Tasks"});
+    await expect(tasks).toContainText("second");
+    await tasks.screenshot({path:join(evidence,"03-coordinator-plan-in-tasks.png")});
+    await tasks.getByRole("button",{name:"Close tasks"}).click();
     // Turning it off is one press.
     await page.getByRole("switch",{name:/Runs without approval/}).first().click();
     await expect.poll(async()=>(await flowOf(d.id)).coordinator?.autoRun,{timeout:10_000}).toBeFalsy();
@@ -95,27 +109,45 @@ test.describe.serial("Autonomous modes",()=>{
     expect(before.error,before.text).toBe(false);
     expect(JSON.parse(before.text).status).toBe("pending");
     await noProviders(page);
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:/Open the MCP settings/}).click();
     const toggle=page.getByRole("switch",{name:/Auto-accept what this tool sends/});
     await expect(toggle).toBeVisible({timeout:15_000});
+    // For the end-to-end story, MCP acceptance and coordinator auto-run are both enabled.
+    await apiJson("/api/flow/setAutoRun",{method:"POST",data:{departmentId:d.id,enabled:true}});
     await toggle.click();
     const warn=page.getByRole("alertdialog",{name:/Accept everything "auto-bot" sends/});
     await expect(warn).toContainText("every delete still asks");
+    await expect(warn.getByRole("radio",{name:"Simulated (does not use your quota)"})).toBeChecked();
+    await capture(page,"04-mcp-auto-accept-warning-simulated.png");
     await warn.getByRole("button",{name:"Yes, accept automatically"}).click();
     await expect(page.locator(".mcp-badge.is-auto")).toBeVisible();
     await expect(page.locator(".inbound-indicator.is-auto")).toBeVisible();
+    await capture(page,"05-mcp-auto-accept-enabled.png");
     // A task that arrives now is accepted at once (simulated, as chosen); the earlier one stays pending.
-    const after=await call(made.url,made.secret,"submit_task",{text:"automatic one"});
+    const after=await call(made.url,made.secret,"submit_task",{text:"[sim:plan] automatic one"});
     expect(after.error,after.text).toBe(false);
     expect(JSON.parse(after.text).status).toBe("accepted");
     const inbox=await apiJson<{items:{id:string;status:string;text:string}[];autoIds:string[]}>("/api/inbound/inbox",{method:"POST",data:{departmentId:d.id}});
     const byText=(t:string)=>inbox.items.find(i=>i.text===t)!;
     expect(byText("manual one").status).toBe("pending");
-    expect(byText("automatic one").status).toBe("accepted");
-    expect(inbox.autoIds).toContain(byText("automatic one").id);
+    expect(byText("[sim:plan] automatic one").status).toBe("accepted");
+    expect(inbox.autoIds).toContain(byText("[sim:plan] automatic one").id);
     expect(inbox.autoIds).not.toContain(byText("manual one").id);
+    await expect.poll(async()=>(await flowOf(d.id)).coordinator?.planAuto,{timeout:20_000}).toBe(true);
+    await expect.poll(async()=>(await flowOf(d.id)).flow?.status,{timeout:20_000}).toBe("done");
+    await page.getByRole("button",{name:"Close settings"}).click();
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    const tasks=page.getByRole("complementary",{name:"Tasks"});
+    await tasks.getByText(/Decided \(\d+\)/).click();
+    await expect(tasks.locator(".ib-auto-chip")).toBeVisible();
+    const completed=tasks.locator(".tk-row").filter({hasText:"automatic one"});
+    await expect(completed).toContainText("Done");
+    await capture(page,"06-mcp-request-auto-accepted-and-run.png");
+    await tasks.getByRole("button",{name:"Close tasks"}).click();
     // Turning it off: the next one waits again.
+    await page.getByRole("button",{name:"Settings",exact:true}).click();
     await page.getByRole("switch",{name:/Auto-accept what this tool sends/}).click();
     await expect(page.locator(".mcp-badge.is-auto")).toHaveCount(0);
     await expect.poll(async()=>(await apiJson<{tokens:{id:string;autoAccept:boolean}[]}>("/api/inbound")).tokens.find(t=>t.id===made.token.id)?.autoAccept).toBe(false);
