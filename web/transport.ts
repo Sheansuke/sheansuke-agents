@@ -1,4 +1,5 @@
 import {invoke, isTauri} from "@tauri-apps/api/core";
+import type {RunRecord} from "../modules/run-details";
 import type {Run,AgentId,Provider,DepartmentAgent,DepartmentInfo,DepartmentFolder,AddedDepartmentFolder,ChatMode,ChatTurn,ModelChoice,AgentModels,Language,ChatReply,UsageWindow} from "./types";
 import {isProvider} from "./types";
 import {webTokenQuery} from "./session";
@@ -68,7 +69,9 @@ export type StoredChatMessage={agent:AgentId;agentName:string;thread:string;mode
   /** When the engine saved it (UTC "YYYY-MM-DD HH:MM:SS"); ignored when the UI saves a message. */
   createdAt?:string;
   /** The message's position in its chat's history (the engine's cursor); set when read, never sent. */
-  seq?:number};
+  seq?:number;
+  /** Run details of an agent reply (its own or its flow step's); set by the engine when read, never sent. */
+  run?:RunRecord};
 /** One page of a chat's history: oldest message first, `hasMore` when older messages exist before the first one. */
 export type MessagePage={messages:StoredChatMessage[];hasMore:boolean};
 /** Renames a chat (1-80 characters); throws "conversation.invalidTitle" / "conversation.notFound". */

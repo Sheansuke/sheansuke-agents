@@ -157,6 +157,8 @@ pub(super) struct StreamState {
     results: Vec<Value>,
     errors: usize,
     done: bool,
+    /// The model Claude said it runs (init event), for the run details.
+    model: Option<String>,
 }
 impl StreamState {
     pub(super) fn steered(&mut self, text: &str) { self.pending.push(text.to_owned()); }
@@ -166,6 +168,7 @@ impl StreamState {
             if let Some(at) = self.pending.iter().position(|p| *p == text) { self.pending.remove(at); }
             return false;
         }
+        if let Some(model) = claude_init_model(&v) { self.model = Some(model.to_owned()); }
         if v["type"] == "result" {
             if v["is_error"] == false { self.results.push(v); } else { self.errors += 1; }
             // A message written just before the result starts a turn of its own: wait for that result too.
@@ -259,6 +262,7 @@ pub(super) async fn claude_stream(args: &[&str], cwd: &Path, prompt: &str, image
     reader.abort();
     let tail = tokio::time::timeout(Duration::from_secs(2), stderr_tail).await.ok().and_then(Result::ok).unwrap_or_default();
     outcome?;
+    if let Some(model) = &state.model { run_record::note_model(model); }
     let (text, usage) = state.reply();
     if text.is_empty() {
         return Err(format!("claude terminó con un error. Revisa el modelo solicitado, inicio de sesión, red y cupo en su cliente oficial.{}", stderr_detail(&tail)));
@@ -282,6 +286,14 @@ mod tests {
         assert!(!s.event(replay("note")));
         assert!(s.event(result("done BANANA", 8)));
         assert_eq!(s.reply().0, "done BANANA");
+    }
+    #[test]
+    fn the_model_claude_reports_at_init_is_kept() {
+        let mut s = StreamState::default();
+        assert!(!s.event(json!({"type":"system","subtype":"init","model":"claude-sonnet-x","tools":[]})));
+        assert!(!s.event(json!({"type":"system","subtype":"other","model":"no"})));
+        assert_eq!(s.model.as_deref(), Some("claude-sonnet-x"));
+        assert_eq!(claude_init_model(&json!({"type":"assistant","model":"x"})), None);
     }
     #[test]
     fn a_message_written_just_before_the_result_gets_its_own_turn() {

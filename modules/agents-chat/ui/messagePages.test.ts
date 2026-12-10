@@ -68,3 +68,10 @@ test("the whole chat is read page by page, oldest first",async()=>{
 test("a cursor that does not move is an error, not an endless loop",async()=>{
   await assert.rejects(fetchWholeChat(async()=>({messages:[m("a",5,"x")],hasMore:true})),/history.cursor/);
 });
+test("run details: the engine's stored copy wins, the one received in this session is kept until then",()=>{
+  const current:M[]=[m("a",undefined,"reply",{run:{elapsedMs:1}}),m("a",undefined,"other",{run:{elapsedMs:2}})];
+  const out=mergeNewest(current,"a",{messages:[m("a",1,"reply"),m("a",2,"other",{run:{elapsedMs:20}})],hasMore:false},false);
+  assert.deepEqual(out.messages.map(x=>x.run),[{elapsedMs:1},{elapsedMs:20}]);
+  const plain=mergeNewest([m("a",3,"x")],"a",{messages:[m("a",3,"x")],hasMore:false},false);
+  assert.equal("run" in plain.messages[0],false,"no run details: no field");
+});

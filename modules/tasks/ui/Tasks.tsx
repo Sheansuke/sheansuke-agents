@@ -4,6 +4,7 @@ import {flowCommand,flowErrorText,openReference} from "../../agent-flow";
 import {UndoButton,shortPath} from "../../agent-files";
 import {backgroundPollAllowed} from "../../notifications";
 import {Inbox,Proposals} from "../../inbound-mcp";
+import {RunDetails} from "../../run-details";
 import {listTasks,taskDetail} from "./api";
 import {Board} from "./Board";
 import {FILTERS,PAGE_SIZE,appendPage,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,loadView,mergeFirstPage,parseEngineTime,relativeTime,saveView,statusKey,type StatusKey} from "./logic";
@@ -231,6 +232,7 @@ function StepCard({step,c,language,now}:{step:TaskStep;c:Copy;language:Language;
       <span className="tk-step-state">{c.stepStatus[step.status]}{took!==null?` · ${formatDuration(took)}`:running&&startedAt!==null?` · ${formatDuration(Math.max(0,now-startedAt))}`:""}</span></div>
     {step.error&&step.status==="failed"&&<p className="tk-error" role="note">{errorText(step.error,language)}</p>}
     {summary&&<p className="tk-step-summary">{summary}</p>}
+    {step.run&&<RunDetails run={step.run} language={language}/>}
     {step.subtasks.length>0&&<SubtaskList subtasks={step.subtasks} c={c}/>}
     <details className="tk-step-more"><summary>{c.details}</summary>
       {step.task&&<><h4>{c.instruction}</h4><p className="tk-text">{step.task.task}</p>{step.task.expectedOutput&&<><h4>{c.expected}</h4><p className="tk-text">{step.task.expectedOutput}</p></>}</>}

@@ -294,7 +294,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
             Ok(plan)
         }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         report(&plan, "plan.proposed", "info");
-        return Ok((simulated_reply(es, &t.agent.name, Some(&plan)), Some(TokenUsage { input_tokens: Some(0), output_tokens: Some(0), ..Default::default() })));
+        return Ok((simulated_reply(es, &t.agent.name, Some(&plan)), None));
     }
     require_provider(&t.agent.provider).map_err(|(_, m)| m)?;
     let (department2, conversation2, mode2) = (department.clone(), conversation.clone(), mode.clone());
@@ -319,6 +319,8 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     let link = file_gate::PlanLink { conversation: t.conversation.clone(), request: t.request.clone(), mode: t.mode.clone(), language: if es { "es".into() } else { "en".into() }, references: t.references.clone() };
     let turn = AgentTurn { agent: &t.agent, profile: &profile, cwd: &cwd, model: t.agent.default_model.clone(), effort: t.agent.default_effort.clone(), language: t.language, has_references: !attachments.is_empty(), attachments: &attachments, turn_id: Uuid::new_v4().to_string(), flow: None, planning: Some(link), session: None, agy: None, steer: None };
     let result = agent_turn(&turn, &prompt).await;
+    // Planning turns show no run details (yet): drop the record so it does not wait for a reply that never takes it.
+    let _ = run_record::take(&turn.turn_id);
     let _ = fs::remove_dir_all(&cwd);
     result
 }

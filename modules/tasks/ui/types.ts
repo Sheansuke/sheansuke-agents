@@ -4,6 +4,7 @@ export type TaskStatus="pending"|"running"|"paused"|"done"|"stopped"|"notRun";
 export type TaskPause="approval"|"error"|"noFiles"|"interrupted";
 /** The existing actions that continue a task. "retry" runs a step again with the original task and the earlier results; it is never "resume". */
 export type TaskAction="openPlan"|"stop"|"openApproval"|"retry"|"skip"|"accept"|"viewResult"|"undo";
+import type {RunRecord} from "../../run-details";
 export type StepAction="retry"|"skip"|"accept";
 export type TaskFilter="all"|"attention"|"running"|"done";
 /** A step that waits for the user's decision. */
@@ -36,7 +37,9 @@ export type Subtask={id:number;text:string;state:SubtaskState;note:string|null;r
 export type TaskStep={subtasks:Subtask[];position:number;stage:number;agentId:string;agentName:string;provider:string;status:TaskStepStatus;summary:string|null;error:string|null;
   /** Only the last attempt's text survives a retry. */
   attempts:number;startedAt:string|null;finishedAt:string|null;model:string|null;effort:string|null;
-  task:{task:string;expectedOutput?:string;uses?:string[]}|null;steering:string;result:string|null};
+  task:{task:string;expectedOutput?:string;uses?:string[]}|null;steering:string;result:string|null;
+  /** Run details of the latest attempt, recorded by the engine (null: none, e.g. simulated or not run yet). */
+  run?:RunRecord|null};
 export type FileChangeKind="created"|"edited"|"deleted"|"moved"|"folder";
 export type FileChange={entryId:string;step:number|null;kind:FileChangeKind;path:string;to?:string;undone:boolean};
 export type TaskPlan={id:string;goal:string;summary:string;revision:number;status:string;file:string|null;direct:boolean;
