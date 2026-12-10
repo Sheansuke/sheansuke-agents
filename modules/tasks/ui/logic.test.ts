@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/tasks/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {BOARD_ORDER,cardKey,defaultTab,laneStages,loadView,movedCards,primaryAction,saveView,visibleTabs,subtaskSummary,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey} from "./logic.ts";
+import {BOARD_ORDER,isPlanDraft,cardKey,defaultTab,laneStages,loadView,movedCards,primaryAction,saveView,visibleTabs,subtaskSummary,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey} from "./logic.ts";
 
 const task=(id:string,over:object={})=>({id,source:"flow",departmentId:"d",title:id,mode:"simulated",direct:false,status:"done",pause:null,reason:"done",actions:[],attention:false,detail:null,planId:null,planStatus:null,flowId:id,flowStatus:"done",stepsTotal:1,stepsDone:1,stages:1,currentStage:null,working:[],paused:[],waiting:[],alsoRunningIn:[],createdAt:"",updatedAt:"",finishedAt:null,...over}) as any;
 const step=(position:number,stage:number,over:object={})=>({position,stage,agentId:`a${position}`,agentName:`ag${position}`,provider:"claude",status:"done",summary:null,error:null,attempts:1,startedAt:null,finishedAt:null,model:null,effort:null,task:null,steering:"",result:null,...over}) as any;
@@ -76,15 +76,16 @@ test("a checklist counts only what the agent reported: pending and not reported 
 });
 
 
-test("the List/Board choice is remembered, and anything unknown is the list",()=>{
+test("the List/Board choice is remembered, with Board as the default",()=>{
   const store=new Map<string,string>();
   const storage={getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>{store.set(k,v)}};
-  assert.equal(loadView(storage),"list");
+  assert.equal(loadView(storage),"board");
   saveView(storage,"board");assert.equal(loadView(storage),"board");
-  store.set("tasks-view","kanban");assert.equal(loadView(storage),"list");
-  assert.equal(loadView({getItem:()=>{throw Error("blocked")}}),"list");
+  saveView(storage,"list");assert.equal(loadView(storage),"list");
+  store.set("tasks-view","kanban");assert.equal(loadView(storage),"board");
+  assert.equal(loadView({getItem:()=>{throw Error("blocked")}}),"board");
   assert.doesNotThrow(()=>saveView({setItem:()=>{throw Error("quota")}},"board"));
-  assert.equal(loadView(null),"list");
+  assert.equal(loadView(null),"board");
 });
 
 test("the Inbox column only appears when an outside tool left something, and a narrow window opens where the user is needed",()=>{
@@ -119,4 +120,12 @@ test("lanes are grouped by stage, cards that changed column are found, and keys 
   assert.deepEqual(movedCards(before,now),["d/1"]);
   assert.equal(cardKey({departmentId:"d1",id:"x"}),"d1/x");
   assert.notEqual(cardKey({departmentId:"d1",id:"x"}),cardKey({departmentId:"d2",id:"x"}));
+});
+
+test("only a pending task with a drafted plan is reviewable in place",()=>{
+  assert.equal(isPlanDraft(task("p",{status:"pending",reason:"planDraft",planId:"p"}) as any),true);
+  // approved but its flow never started: pending too, but there is nothing left to approve
+  assert.equal(isPlanDraft(task("p",{status:"pending",reason:"starting",planId:"p"}) as any),false);
+  assert.equal(isPlanDraft(task("f",{status:"pending",reason:"planDraft",planId:null}) as any),false);
+  assert.equal(isPlanDraft(task("r",{status:"running",reason:"running",planId:"r"}) as any),false);
 });

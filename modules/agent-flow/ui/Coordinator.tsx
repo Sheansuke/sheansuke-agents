@@ -107,9 +107,11 @@ export function CoordinatorBubble({state,language}:{state:FlowState;language:Lan
     <span className="file-approval-bubble-actions"><button type="button" onClick={scrollToPlan}>{c.bubbleView}</button></span>
   </span>;
 }
+/** The plan card of the CHAT. The Tasks detail shows another card of the same draft (`is-tasks`); that one is never the one revealed. */
+export const CHAT_PLAN_CARD=".plan-card:not(.is-tasks)";
 /** Brings the plan card into view in the chat (and focuses it for keyboard users). */
 export function scrollToPlan(){
-  const card=document.querySelector<HTMLElement>(".plan-card");
+  const card=document.querySelector<HTMLElement>(CHAT_PLAN_CARD);
   if(!card)return;
   card.scrollIntoView({block:"nearest"});card.tabIndex=-1;card.focus({preventScroll:true});
 }
@@ -276,7 +278,10 @@ function SubtaskEditor({name,items,c,onChange}:{name:string;items:string[];c:typ
 
 /** The plan the coordinator proposed (or the one whose flow runs, or the latest that ended) above the chat composer,
  * plus the state of the planning turn. A draft can be approved, edited, discussed or discarded. */
-export function PlanCard({state,language,departmentId,view="draft",closedId,onClose}:{state:FlowState;language:Language;departmentId:string;
+export function PlanCard({state,language,departmentId,view="draft",closedId,onClose,surface="chat",onAskChanges,onChanged}:{state:FlowState;language:Language;departmentId:string;
+  /** "tasks": the same card inside the Tasks detail (same state, same engine calls). `onAskChanges` replaces "focus the chat composer"
+   *  (the Tasks drawer covers the chat); `onChanged` runs after approving, saving edits or discarding, so the caller reads again. */
+  surface?:"chat"|"tasks";onAskChanges?:()=>void;onChanged?:()=>void;
   /** "draft": only a plan waiting for approval, shown in full in the chat. "settled": everything else (approved, running, done,
    * the planning turn and its errors) as a short line in the status dock, with the detail one click away. */
   view?:"draft"|"settled";closedId?:string|null;onClose?:(planId:string)=>void}){
@@ -301,13 +306,14 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const rows=plan?planRows(plan):[];
   const approvable=canApprove(plan,state.unfinished);
   const busy=state.busy;
-  async function approve(){if(plan&&approvable&&!busy)await state.approvePlan(plan.id)}
+  async function approve(){if(plan&&approvable&&!busy&&await state.approvePlan(plan.id))onChanged?.()}
+  async function discard(){if(plan&&await state.discardPlan(plan.id))onChanged?.()}
   function startEditing(){if(!plan)return;setDrafts(draftsOf(plan));setEditing(true);setConfirmDiscard(false)}
-  async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts);if(edits.length===0){setEditing(false);return}if(await state.editPlan(plan.id,edits))setEditing(false)}
-  function changes(){const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
+  async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts);if(edits.length===0){setEditing(false);return}if(await state.editPlan(plan.id,edits)){setEditing(false);onChanged?.()}}
+  function changes(){if(onAskChanges){onAskChanges();return}const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
   function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
   const patch=(agentId:string,change:Partial<TaskDraft>)=>setDrafts(current=>({...current,[agentId]:{...current[agentId],...change}}));
-  return <section className={`plan-card${plan?` is-${plan.status}`:""}`} aria-label={c.plan} aria-live="polite">
+  return <section className={`plan-card${plan?` is-${plan.status}`:""}${surface==="tasks"?" is-tasks":""}`} aria-label={c.plan} aria-live="polite">
     {settled&&co?.busy&&<p className="plan-busy" role="status"><span aria-hidden="true">◐</span> {c.planning}</p>}
     {settled&&error&&!co?.busy&&<p className="plan-error" role="alert"><b>{c.planFailed}.</b> {planErrorText(error,language)} <button type="button" className="alt compact" onClick={()=>state.setPlanError("")}>{c.close}</button></p>}
     {plan&&<>
@@ -345,7 +351,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
           {state.unfinished&&<small>{c.approveBlocked}</small>}
         </>}
         {editing&&<><button type="button" className="compact" disabled={!!problem||busy} onClick={()=>void save()}>{c.save}</button><button type="button" className="alt compact" onClick={()=>setEditing(false)}>{c.cancel}</button></>}
-        {confirmDiscard&&<span role="alertdialog" aria-label={c.discardConfirm}>{c.discardConfirm} <button type="button" className="compact danger" disabled={busy} onClick={()=>void state.discardPlan(plan.id)}>{c.discardYes}</button> <button type="button" className="alt compact" onClick={()=>setConfirmDiscard(false)}>{c.cancel}</button></span>}
+        {confirmDiscard&&<span role="alertdialog" aria-label={c.discardConfirm}>{c.discardConfirm} <button type="button" className="compact danger" disabled={busy} onClick={()=>void discard()}>{c.discardYes}</button> <button type="button" className="alt compact" onClick={()=>setConfirmDiscard(false)}>{c.cancel}</button></span>}
       </div>}
       {plan.status==="done"&&<div className="plan-actions"><button type="button" className="alt compact" onClick={()=>setClosed(plan.id)}>{c.close}</button></div>}
     </>}

@@ -56,7 +56,7 @@ test.describe.serial("Tasks board",()=>{
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
-    await drawer.getByRole("button",{name:"Board",exact:true}).click();
+    await drawer.getByRole("button",{name:"Dashboard",exact:true}).click();
     await expect(drawer).toHaveClass(/is-board/);
     await expect(drawer.getByText("All departments")).toBeVisible();
     for(const name of ["To approve","Running","Needs you","Done","Closed"])await expect(drawer.getByRole("heading",{name,exact:true})).toBeVisible();
@@ -139,6 +139,7 @@ test.describe.serial("Tasks board",()=>{
     await expect(page.locator("#tasks-drawer"),"the old department's drawer is gone after the switch").toHaveCount(1);
     await expect.poll(async()=>(await apiJson<{departmentId:string}>("/api/departments/active")).departmentId).toBe(made.alpha);
     await expect(page.locator(".file-approval-bubble").first()).toBeVisible({timeout:10_000});
+    await page.locator(".file-approval-bubble").first().screenshot({path:join(evidence,"agent-file-approval.png")});
     // Allow it: the task goes on and finishes on the board.
     await page.locator(".file-approval-bubble").first().getByRole("button").first().click();
     await page.getByRole("button",{name:"Open the department's tasks"}).click();

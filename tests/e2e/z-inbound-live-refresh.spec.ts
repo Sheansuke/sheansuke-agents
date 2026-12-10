@@ -4,6 +4,7 @@ import {expect,request as playwrightRequest,test,type APIRequestContext} from "@
 const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const uiToken="playwright-fixture-token-not-a-secret";
 let api:APIRequestContext;
+let activeTokenId="";
 
 async function apiJson<T>(path:string,init?:Parameters<APIRequestContext["fetch"]>[1]):Promise<T>{
   const response=await api.fetch(path,init);
@@ -30,6 +31,7 @@ test("what an outside tool creates or what the user applies shows up without ref
   await apiJson("/api/providers",{method:"PUT",data:{id:"claude",enabled:true}}).catch(()=>{});
   await apiJson("/api/inbound/setPort",{method:"POST",data:{port:await freePort()}});
   const made=await apiJson<{token:{id:string};secret:string;url:string}>("/api/inbound/createToken",{method:"POST",data:{scope:"all",name:"live-refresh",config:"write",cooldownSecs:0}});
+  activeTokenId=made.token.id;
   await apiJson("/api/inbound/setEnabled",{method:"POST",data:{enabled:true}});
   // Desktop notifications switched on, with the browser's API replaced by a recorder.
   await page.addInitScript(()=>{
@@ -54,12 +56,25 @@ test("what an outside tool creates or what the user applies shows up without ref
   // A change waiting for the user's Apply raises a desktop notification, even though the app is in focus (the Tasks drawer is closed).
   await expect.poll(()=>page.evaluate(()=>((window as any).__sent as string[]).filter(m=>/Changes waiting for your approval/.test(m)).length),{timeout:15_000}).toBe(1);
   expect(await page.evaluate(()=>(window as any).__sent[(window as any).__sent.length-1])).toContain("live-refresh");
+  await page.getByRole("button",{name:"Open the department's tasks"}).click();
+  const tasks=page.getByRole("complementary",{name:"Tasks"});
+  await expect(tasks.getByRole("heading",{name:"Proposed changes"})).toBeVisible();
+  await expect(tasks).toContainText("Responde siempre corto.");
+  await page.waitForTimeout(400);
+  await tasks.screenshot({path:"evidencias/mcp-notification-task-status.png"});
   await apiJson("/api/inbound/applyProposal",{method:"POST",data:{proposalId:id}});
   const agents=await apiJson<{id:string;instructions:string}[]>("/api/agents");
   expect(agents.find(a=>a.id===agentId)?.instructions).toBe("Responde siempre corto.");
   // Any other change reaches the open page too: an agent made through the normal API (as another window would).
   await apiJson("/api/agents",{method:"POST",data:{name:"Agente de otra ventana",provider:"claude",departmentId:"default"}});
   await expect(page.getByText("Agente de otra ventana").first()).toBeVisible({timeout:15_000});
-  await apiJson("/api/inbound/setEnabled",{method:"POST",data:{enabled:false}}).catch(()=>{});
-  await apiJson("/api/inbound/revokeToken",{method:"POST",data:{tokenId:made.token.id}}).catch(()=>{});
+});
+
+test.afterEach(async()=>{
+  if(api){
+    await api.fetch("/api/inbound/setEnabled",{method:"POST",data:{enabled:false}}).catch(()=>{});
+    if(activeTokenId)await api.fetch("/api/inbound/revokeToken",{method:"POST",data:{tokenId:activeTokenId}}).catch(()=>{});
+    await api.dispose();
+  }
+  activeTokenId="";
 });

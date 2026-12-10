@@ -101,6 +101,7 @@ test("Tasks shows the same run details on its agent step",async({page})=>{
     if(path.endsWith("/tasks/"+item.id))return route.fulfill({contentType:"application/json",body:JSON.stringify(detail)});
     return route.continue();
   });
+  await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
   await page.addInitScript(()=>localStorage.removeItem("department-nerd-metrics"));
   await page.goto("/?token="+token);
   await page.getByRole("button",{name:"More chat options"}).click();

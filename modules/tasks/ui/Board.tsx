@@ -2,7 +2,7 @@ import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from "react
 import type {Language} from "../../../web/types";
 import {backgroundPollAllowed} from "../../notifications";
 import {taskBoard} from "./api";
-import {BOARD_DONE_STEP,BOARD_PER_COLUMN,cardKey,defaultTab,laneStages,movedCards,parseEngineTime,primaryAction,relativeTime,statusKey,visibleTabs,type BoardTab,type PrimaryAction} from "./logic";
+import {BOARD_DONE_STEP,BOARD_PER_COLUMN,cardKey,defaultTab,isPlanDraft,laneStages,movedCards,parseEngineTime,primaryAction,relativeTime,statusKey,visibleTabs,type BoardTab,type PrimaryAction} from "./logic";
 import type {Board as BoardData,BoardItem,InboxCard,Lane,TaskItem,TaskStepStatus} from "./types";
 
 /** The Tasks board (Kanban view): every department's tasks in columns that are only a grouping of the status the engine derives
@@ -16,8 +16,8 @@ const copy={
     hint:"Todas las tareas de todos los departamentos. Las tarjetas se mueven solas según lo que hacen los agentes: no se arrastran.",
     loading:"Cargando…",failed:"No se pudo cargar el tablero.",retryLoad:"Reintentar",stale:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
     show:"Mostrar",hide:"Ocultar",
-    action:{openPlan:"Abrir el plan",openApproval:"Revisar la aprobación",retry:"Reintentar",retryAll:"Reintentar todos",review:"Revisar"},
-    actionHint:{retry:"Vuelve a ejecutar el paso con la tarea original y los resultados anteriores. No continúa la conversación del agente.",other:"Cambia a ese departamento y te muestra la tarjeta en su chat."},
+    action:{openPlan:"Abrir el plan",openApproval:"Revisar la aprobación",retry:"Reintentar",retryAll:"Reintentar todos",review:"Revisar",reviewPlan:"Revisar y aprobar"},
+    actionHint:{retry:"Vuelve a ejecutar el paso con la tarea original y los resultados anteriores. No continúa la conversación del agente.",other:"Cambia a ese departamento y te muestra la tarjeta en su chat.",otherTask:"Cambia a ese departamento y abre la tarea ahí: verás el plan, sus riesgos y las acciones."},
     simulated:"simulado",via:(who:string)=>`desde ${who}`,shared:(names:string[])=>`También trabaja en ${names.join(", ")} sobre una carpeta compartida`,
     steps:(done:number,total:number)=>`${done} de ${total} ${total===1?"paso":"pasos"}`,subtasks:(done:number,total:number)=>`${done}/${total} subtareas`,more_agents:(n:number)=>`+${n}`,
     lane:{pending:"sin empezar",running:"trabajando",waitingApproval:"espera aprobación",done:"hecho",failed:"falló",skipped:"saltado",stopped:"detenido"} as Record<TaskStepStatus,string>,
@@ -31,8 +31,8 @@ const copy={
     hint:"Every task of every department. Cards move by themselves as the agents work: they are not dragged.",
     loading:"Loading…",failed:"The board could not be loaded.",retryLoad:"Retry",stale:"Could not refresh: showing what was loaded last.",more:"Load more",
     show:"Show",hide:"Hide",
-    action:{openPlan:"Open the plan",openApproval:"Review the approval",retry:"Retry",retryAll:"Retry all",review:"Review"},
-    actionHint:{retry:"Runs the step again with the original task and the earlier results. It does not continue the agent's conversation.",other:"Switches to that department and shows the card in its chat."},
+    action:{openPlan:"Open the plan",openApproval:"Review the approval",retry:"Retry",retryAll:"Retry all",review:"Review",reviewPlan:"Review and approve"},
+    actionHint:{retry:"Runs the step again with the original task and the earlier results. It does not continue the agent's conversation.",other:"Switches to that department and shows the card in its chat.",otherTask:"Switches to that department and opens the task there: you will see the plan, its risks and the actions."},
     simulated:"simulated",via:(who:string)=>`from ${who}`,shared:(names:string[])=>`Also working in ${names.join(", ")} over a shared folder`,
     steps:(done:number,total:number)=>`${done} of ${total} ${total===1?"step":"steps"}`,subtasks:(done:number,total:number)=>`${done}/${total} subtasks`,more_agents:(n:number)=>`+${n}`,
     lane:{pending:"not started",running:"working",waitingApproval:"waiting for approval",done:"done",failed:"failed",skipped:"passed over",stopped:"stopped"} as Record<TaskStepStatus,string>,
@@ -55,7 +55,9 @@ export type BoardProps={
   departmentLabel:(id:string)=>string;
   /** Wording shared with the list: the status chip and the reason line of a task. */
   chip:(task:TaskItem)=>React.ReactNode;statusLabel:(task:TaskItem)=>string;reason:(task:TaskItem)=>string;
-  onOpen:(item:BoardItem)=>void;onRun:BoardRun;onReveal:(departmentId:string,target:"plan"|"approval")=>void;onInbox:(card:InboxCard)=>void;
+  onOpen:(item:BoardItem)=>void;
+  /** "Review and approve" on a drafted plan: opens the task's detail (in its own department: switching to it first if it is another). */
+  onReview:(item:BoardItem)=>void;onRun:BoardRun;onReveal:(departmentId:string,target:"plan"|"approval")=>void;onInbox:(card:InboxCard)=>void;
   /** Changes after an action anywhere in the drawer, so the board reads again at once. */
   refreshSignal:number;
 };
@@ -140,19 +142,22 @@ function Lanes({lanes,c}:{lanes:Lane[]|undefined;c:Copy}){
 }
 
 const timeOf=(task:TaskItem)=>parseEngineTime(task.finishedAt)??parseEngineTime(task.updatedAt)??parseEngineTime(task.createdAt);
-function actionLabel(action:NonNullable<PrimaryAction>,c:Copy){return action.kind==="retry"?(action.position===undefined?c.action.retryAll:c.action.retry):c.action[action.kind]}
+function actionLabel(action:NonNullable<PrimaryAction>,c:Copy,draft:boolean){return action.kind==="retry"?(action.position===undefined?c.action.retryAll:c.action.retry):action.kind==="openPlan"&&draft?c.action.reviewPlan:c.action[action.kind]}
 
 function Card({item,c,props,moved}:{item:BoardItem;c:Copy;props:BoardProps;moved:boolean}){
-  const {language,now,busy,chip,statusLabel,reason,onOpen,onRun,onReveal,activeDepartment,departmentLabel}=props;
+  const {language,now,busy,chip,statusLabel,reason,onOpen,onRun,onReveal,onReview,activeDepartment,departmentLabel}=props;
   const key=statusKey(item);
   const department=departmentLabel(item.departmentId)||item.departmentName||"";
   const action=primaryAction(item);
   const other=item.departmentId!==activeDepartment;
   const why=reason(item);
   const progress=item.stepsTotal>0?Math.round(item.stepsDone/item.stepsTotal*100):0;
+  // A drafted plan is reviewed (and approved, edited, discussed or discarded) in the task's detail: never approved from the card itself.
+  const draft=isPlanDraft(item);
   function act(){
     if(!action)return;
     if(action.kind==="retry")onRun("retry",action.flowId,action.position);
+    else if(action.kind==="openPlan"&&draft)onReview(item);
     else onReveal(item.departmentId,action.kind==="openPlan"?"plan":"approval");
   }
   return <li className={`tkb-card is-${key}${moved?" is-moved":""}`} data-card={cardKey(item)}>
@@ -171,7 +176,7 @@ function Card({item,c,props,moved}:{item:BoardItem;c:Copy;props:BoardProps;moved
         {item.alsoRunningIn.length>0&&<small className="tkb-badge is-warn" title={c.shared(item.alsoRunningIn)}>⚠ {c.shared(item.alsoRunningIn)}</small>}
       </span>
     </button>
-    {action&&<div className="tkb-card-actions"><button type="button" className={action.kind==="retry"?"alt compact":"compact"} disabled={busy&&action.kind==="retry"} title={action.kind==="retry"?c.actionHint.retry:other?c.actionHint.other:undefined} onClick={act}>{actionLabel(action,c)}</button></div>}
+    {action&&<div className="tkb-card-actions"><button type="button" className={action.kind==="retry"?"alt compact":"compact"} disabled={busy&&action.kind==="retry"} title={action.kind==="retry"?c.actionHint.retry:other?(draft?c.actionHint.otherTask:c.actionHint.other):undefined} onClick={act}>{actionLabel(action,c,draft)}</button></div>}
   </li>;
 }
 
