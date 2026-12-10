@@ -14,7 +14,9 @@ cpSync(join(repo,"dist"),join(app,"dist"),{recursive:true});
 cpSync(join(repo,"demo"),join(app,"demo"),{recursive:true});
 copyFileSync(join(repo,"Cargo.toml"),join(app,"Cargo.toml"));
 
-const executable=join(repo,"target","debug",process.platform==="win32"?"sheansuke-agents.exe":"sheansuke-agents");
+const executable=process.env.SHEANSUKE_TEST_BINARY
+  ?resolve(process.env.SHEANSUKE_TEST_BINARY)
+  :join(repo,"target","debug",process.platform==="win32"?"sheansuke-agents.exe":"sheansuke-agents");
 const env={...process.env,
   HOME:home,USERPROFILE:home,APPDATA:join(home,"AppData","Roaming"),LOCALAPPDATA:join(home,"AppData","Local"),
   XDG_CONFIG_HOME:join(home,".config"),XDG_DATA_HOME:join(home,".local","share"),
