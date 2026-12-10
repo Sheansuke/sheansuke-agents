@@ -1,0 +1,216 @@
+/* Hybrid workspace: the office keeps its pixel art; working surfaces stay quiet and readable. */
+:root {
+  --brand-cyan: #00dce8;
+  --brand-navy: #050b22;
+  --canvas: #f0f2ef;
+  --surface: #fffefa;
+  --muted-surface: #f1f5f2;
+  --hover-surface: #e5eeea;
+  --text: #17213d;
+  --muted: #526176;
+  --accent: #006b75;
+  --accent-hover: #00545d;
+  --accent-soft: #e0f9fa;
+  --focus: #006b75;
+  --hybrid-line: #d5e2dc;
+  --hybrid-active: #006b75;
+  --hybrid-panel-shadow: 0 1px 3px #273b3420;
+}
+
+:root[data-theme="dark"] {
+  --canvas: var(--brand-navy);
+  --surface: #0e1831;
+  --muted-surface: #14223c;
+  --hover-surface: #1b3150;
+  --text: #effaff;
+  --muted: #adc3d4;
+  --accent: #007b86;
+  --accent-hover: #006772;
+  --accent-soft: #123542;
+  --focus: #23dce5;
+  --hybrid-line: #2b415d;
+  --hybrid-active: var(--brand-cyan);
+  --hybrid-panel-shadow: 0 1px 3px #0008;
+}
+
+/* Both working areas share a row; Terminal/Output remains a separate, full-width tool. */
+.dashboard-grid { row-gap: 14px; }
+.dashboard-grid > .department-column { min-width: 0; }
+.dashboard-grid > .bottom-panel { grid-column: 1 / -1; margin-top: 0; }
+.dashboard-grid.focus-chat > .bottom-panel { display: none; }
+@media (min-width: 761px) {
+  .dashboard-grid { grid-template-columns: minmax(0, 1.12fr) minmax(380px, .98fr); column-gap: clamp(18px, 1.6vw, 28px); }
+  .dashboard-grid > .department-column { min-height: 0; }
+  .dashboard-grid:not(.focus-chat) > .chat-panel:not(.messages-sized) { height: auto; min-height: 520px; align-self: stretch; }
+}
+
+.dashboard-grid > .department-column > .department,
+.dashboard-grid > .chat-panel,
+.dashboard-grid > .bottom-panel {
+  border: 1px solid var(--hybrid-line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--hybrid-panel-shadow);
+}
+.dashboard-grid > .department-column > .department,
+.dashboard-grid > .chat-panel { padding: clamp(16px, 1.4vw, 22px); }
+.department-heading { gap: 10px 16px; margin-bottom: 14px; }
+.department-heading h2, .chat-header-top h2 { font-size: 1rem; font-weight: 750; letter-spacing: -.015em; }
+.department-heading p { margin-top: 3px; }
+.department-switcher-toggle { border: 1px solid var(--hybrid-line); background: var(--muted-surface); border-radius: 9px; }
+.department-caption { margin-top: 12px; font-size: .76rem; }
+.department-team { margin: 10px 2px 0; }
+:root[data-theme="dark"] .department-scene .coordinator-slot-button { color: #382f40; }
+
+/* The coordinator gets a compact right-hand cubicle; the main floor stays available to the team. */
+.department-floor { display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 24%, 280px); align-items: stretch; gap: 0; }
+.department-floor.is-sized { display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 24%, 280px); grid-template-rows: minmax(0, 1fr); flex-direction: initial; justify-content: stretch; }
+.department-floor > .department-desks:not(.coordinator-desks) { grid-column: 1; grid-row: 1; width: 100%; align-content: start; justify-content: center; column-gap: clamp(20px, 3vw, 52px); row-gap: clamp(16px, 2vh, 28px); padding: 6px clamp(10px, 2vw, 28px) 18px; }
+.department-floor > .department-desks:not(.coordinator-desks) > .workstation { padding-top: 30px; }
+.department-floor > .department-desks:not(.coordinator-desks) .usage-control { top: 49px; }
+.department-floor > .coordinator-desks { grid-column: 2; grid-row: 1; align-content: start; align-self: stretch; justify-content: center; gap: 12px; margin: 0; padding: 18px 14px; border-left: 3px dotted rgba(255, 255, 255, .42); border-bottom: 0; }
+.department-floor > .coordinator-desks .workstation.is-coordinator { flex: 0 1 220px; width: 100%; max-width: 220px; margin-inline: auto; }
+.department-floor > .coordinator-desks .coordinator-badge { right: 2px; }
+.department-floor > .coordinator-desks .coordinator-slot { flex: 0 1 220px; width: 100%; min-width: 0; margin: auto; }
+@media (max-width: 680px) {
+  .department-floor { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
+  .department-floor.is-sized { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
+  .department-floor > .coordinator-desks { grid-column: 1; grid-row: 1; margin: 0; padding: 4px 0 12px; border-left: 0; border-bottom: 3px dotted rgba(255, 255, 255, .42); }
+  .department-floor > .department-desks:not(.coordinator-desks) { grid-column: 1; grid-row: 2; padding-inline: 8px; }
+}
+
+/* Dark surfaces keep action hierarchy without turning every state into a bright chip. */
+:root[data-theme="dark"] .flow-panel { background: #111e37; border-color: #2b415d; }
+:root[data-theme="dark"] .flow-panel.is-stopped { background: #111e37; border-color: #2b415d; }
+:root[data-theme="dark"] .flow-panel.is-failed,
+:root[data-theme="dark"] .flow-panel.is-interrupted { background: #30221f; border-color: #795044; }
+:root[data-theme="dark"] .flow-panel .flow-badge { background: #173e4b; color: #c7f5f7; }
+:root[data-theme="dark"] .flow-panel .flow-badge.is-stopped { background: #26364c; color: #d7e2ed; }
+:root[data-theme="dark"] .flow-panel .flow-badge.is-done { background: #183c36; color: #b8ead0; }
+:root[data-theme="dark"] .flow-panel .flow-badge.is-failed,
+:root[data-theme="dark"] .flow-panel .flow-badge.is-interrupted { background: #533126; color: #ffd4bf; }
+:root[data-theme="dark"] .flow-panel-details { background: #0e1831; border: 1px solid #2b415d; }
+:root[data-theme="dark"] .coordinator-toggle-chat.is-on { background: #075e68; border-color: #16828c; color: #e8fcff; }
+:root[data-theme="dark"] .autorun-toggle-chat.is-on { background: #4a3b20; border-color: #786332; color: #ffe6ad; }
+:root[data-theme="dark"] .no-active-agents { background: #3a321f; border-color: #74602d; color: #ffe6ad; }
+:root[data-theme="dark"] .no-active-agents :is(small, span) { color: inherit; }
+:root[data-theme="dark"] .team-chip { border: 1px solid var(--hybrid-line); }
+:root[data-theme="dark"] .report-toggle-note { border: 1px solid var(--hybrid-line); box-shadow: 0 8px 24px #0006; }
+
+/* Compact, consistent navigation without altering the office controls. */
+.sidebar-toggle {
+  border: 1px solid var(--hybrid-line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--hybrid-panel-shadow);
+  transition: background-color .16s ease, color .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+.sidebar-toggle > svg { width: 20px; height: 20px; stroke-width: 1.8; }
+.sidebar-toggle.inbound-indicator > svg { width: 18px; height: 18px; stroke-width: 12; }
+.sidebar-toggle:not(:disabled):hover,
+.sidebar-toggle[aria-expanded="true"] { background: var(--accent-soft); color: var(--hybrid-active); }
+.sidebar-toggle.inbound-indicator.is-auto { color: var(--text); border-color: var(--hybrid-line); background: var(--surface); }
+.sidebar-toggle.inbound-indicator.is-auto:not(:disabled):hover,
+.sidebar-toggle.inbound-indicator.is-auto[aria-expanded="true"] { background: var(--accent-soft); color: var(--hybrid-active); }
+.sidebar-toggle.inbound-indicator.is-auto .inbound-dot { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #d98a0055; }
+.sidebar-toggle:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* Chat keeps metadata, messages, and the composer visually distinct. */
+.chat-header.chat-header-compact { gap: 10px; }
+.chat-header-top { gap: 8px; }
+.chat-conversation-switch { gap: 6px; margin: 0; }
+.chat-conversation-switch button { padding: 5px 10px; font-size: .75rem; }
+.chat-messages { gap: 12px; padding: 16px 0; }
+.chat-message { max-width: min(92%, 680px); padding: 12px 14px; border: 1px solid var(--hybrid-line); border-radius: 12px; background: var(--muted-surface); }
+.chat-message.from-user { border-color: transparent; border-radius: 12px; background: var(--accent-soft); }
+.chat-message strong { line-height: 1.45; }
+.chat-message strong small { line-height: 1.4; }
+.chat-message > strong { color: var(--muted); font-size: .74rem; font-weight: 600; }
+.chat-message > strong > span { color: var(--text); font-size: .82rem; font-weight: 700; }
+.chat-message > strong small { color: var(--muted); font-size: .69rem; font-weight: 450; }
+.chat-message p { line-height: 1.55; }
+.chat-panel .composer-input textarea,
+.chat-panel .composer-input .composer-mirror { border-radius: 10px; }
+.chat-panel .composer-input .composer-mirror { border-color: var(--hybrid-line); }
+.chat-panel .composer-send { border-radius: 10px; }
+
+/* Guardrails are short checklist rows; don't let the instruction editor's flexible row stretch them. */
+.agent-instructions.is-scene.guardrails { grid-template-rows: none; align-content: start; }
+.guardrails-list { align-content: start; }
+.guardrails-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px 10px; min-width: 0; }
+.guardrails-text { min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.guardrails-actions { flex-wrap: nowrap; }
+.guardrails-edit { grid-column: 1 / -1; min-width: 0; }
+@media (max-width: 520px) {
+  .guardrails-item { grid-template-columns: 16px minmax(0, 1fr); }
+  .guardrails-actions { grid-column: 2; justify-content: flex-end; }
+}
+
+/* Output remains Output: no invented task rows or status. */
+.bottom-panel-bar { gap: 8px; padding: 9px 14px 0; border-bottom-color: var(--hybrid-line); }
+.bottom-panel .bottom-panel-tabs [role=tab] { padding-inline: 12px; color: var(--muted); text-transform: none; letter-spacing: 0; }
+.bottom-panel .bottom-panel-tabs [role=tab][aria-selected=true] { color: var(--hybrid-active); }
+.bottom-panel .bottom-panel-tabs [role=tab] { min-height: 38px; border-radius: 9px 9px 0 0; transition: color .16s ease, background-color .16s ease; }
+.bottom-panel .bottom-panel-tabs [role=tab]:not([aria-selected=true]):hover { background: var(--muted-surface); }
+.output-toolbar { border-bottom-color: var(--hybrid-line); }
+.output-entries { display: flex; flex-direction: column; padding-block: 8px; }
+.output-entry { padding-block: 4px; }
+.terminal-empty { max-width: 420px; padding: 24px; border: 1px solid var(--hybrid-line); border-radius: 14px; background: var(--surface); box-shadow: var(--hybrid-panel-shadow); }
+.terminal-empty p { line-height: 1.55; }
+.output-empty { width: fit-content; max-width: min(520px, calc(100% - 32px)); margin: auto; padding: 18px 22px; border: 1px solid var(--hybrid-line); border-radius: 12px; background: var(--surface); text-align: center; line-height: 1.55; }
+
+/* Flow controls read as one compact control group; active states keep their existing meaning. */
+.flow-mode-chat { gap: 6px; margin-block: 8px; }
+.flow-mode-chat .flow-mode-tab { min-height: 30px; padding: 5px 10px; border-color: var(--hybrid-line); font-size: .73rem; }
+.flow-mode-chat .flow-mode-tab.is-current { box-shadow: inset 0 0 0 1px #ffffff26; }
+.flow-mode-chat .flow-mode-sep { height: 20px; align-self: center; margin-inline: 2px; opacity: .45; }
+
+/* Shared drawers and settings keep the same visual language. */
+.settings-dialog, .fx-drawer, .tk-drawer { background: var(--surface); }
+.settings-nav { border-right: 1px solid var(--hybrid-line); }
+.settings-content-header { border-bottom: 1px solid var(--hybrid-line); }
+.settings-nav button[aria-current=page] { color: var(--text); background: var(--accent-soft); }
+.fx-header, .tk-header { border-bottom-color: var(--hybrid-line); }
+.fx-tabs, .tk-view { border-bottom-color: var(--hybrid-line); }
+.fx-drawer .fx-tab.is-on, .fx-drawer .fx-tab.is-on:not(:disabled):hover,
+.tk-drawer .tk-view-button.is-on, .tk-drawer .tk-view-button.is-on:not(:disabled):hover { color: var(--hybrid-active); border-bottom-color: var(--hybrid-active); }
+.tkb-card { border-color: var(--hybrid-line); }
+.tk-detail, .tk-plan-actions, .tk-plan-actions .plan-card.is-tasks { min-width: 0; }
+.tk-plan-actions .plan-card.is-tasks { grid-template-columns: minmax(0, 1fr); }
+.plan-file, .plan-file code { overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .dashboard-grid { row-gap: 14px; }
+  .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
+  .dashboard-grid > .bottom-panel { grid-column: 1; }
+  .dashboard-grid > .chat-panel { min-width: 0; }
+}
+@media (max-width: 600px) {
+  .settings-nav { border-right: 0; border-bottom: 1px solid var(--hybrid-line); }
+  .dashboard-grid > .department-column > .department,
+  .dashboard-grid > .chat-panel { padding: 14px; }
+  .bottom-panel-bar { flex-wrap: wrap; }
+}
+@media (max-width: 680px) {
+  /* Keep the same actions in reach without covering the office or composer. */
+  body::after { content: ""; position: fixed; z-index: 20; inset: auto 0 0; height: calc(64px + env(safe-area-inset-bottom, 0px)); background: var(--surface); border-top: 1px solid var(--hybrid-line); pointer-events: none; }
+  .dashboard { margin-top: 12px; padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+  .sidebar-toggle { top: auto; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .sidebar-toggle.explorer-toggle { left: calc(10% - 22px); }
+  .sidebar-toggle.tasks-toggle { left: calc(30% - 22px); }
+  .sidebar-toggle.inbound-indicator { left: calc(50% - 22px); }
+  .sidebar-toggle.report-toggle { left: calc(70% - 22px); }
+  .sidebar-toggle.settings-toggle { top: auto; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); left: calc(90% - 22px); }
+  .report-toggle-note { top: auto; left: 12px; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 90px); }
+  .composer > .composer-input { flex: 1 1 120px; }
+  .composer > button.composer-send { flex: none; width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-toggle, .bottom-panel .bottom-panel-tabs [role=tab] { transition: none; }
+}
+@media (forced-colors: active) {
+  .dashboard-grid > .department-column > .department,
+  .dashboard-grid > .chat-panel,
+  .dashboard-grid > .bottom-panel,
+  .sidebar-toggle { border: 1px solid CanvasText; }
+}
