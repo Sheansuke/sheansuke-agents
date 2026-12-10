@@ -53,7 +53,7 @@ const copy={
   },
   en:{
     open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",back:"Back to the list",backBoard:"Back to the board",
-    view:{label:"Tasks view",list:"Tasks",board:"Dashboard"},allDepartments:"All departments",
+    view:{label:"Tasks view",list:"Tasks",board:"Board"},allDepartments:"All departments",
     hint:"History of what this department was asked: each request with its plan, its steps and the files it changed. Read only: nothing is created here.",
     filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
     loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",

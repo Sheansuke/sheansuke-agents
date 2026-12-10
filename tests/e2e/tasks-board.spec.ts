@@ -56,7 +56,7 @@ test.describe.serial("Tasks board",()=>{
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
-    await drawer.getByRole("button",{name:"Dashboard",exact:true}).click();
+    await drawer.getByRole("button",{name:"Board",exact:true}).click();
     await expect(drawer).toHaveClass(/is-board/);
     await expect(drawer.getByText("All departments")).toBeVisible();
     for(const name of ["To approve","Running","Needs you","Done","Closed"])await expect(drawer.getByRole("heading",{name,exact:true})).toBeVisible();
