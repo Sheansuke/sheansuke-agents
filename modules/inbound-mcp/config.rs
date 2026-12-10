@@ -121,7 +121,7 @@ pub(super) fn create_agent(db: &mut Connection, who: &Principal, args: &Value, n
     #[cfg(not(test))]
     chat_storage::finish_agent_changed(db);
     let text = pretty(&json!({"agentId": agent.id, "name": agent.name, "provider": agent.provider, "departmentId": department,
-        "note": "Created with empty instructions, no skills and INACTIVE in the department's flow. Use propose_set_instructions, propose_add_skill and propose_set_flow; the user approves those in the app."}));
+        "note": "Created with empty instructions, no skills and INACTIVE in the department's flow. Use propose_set_instructions, propose_add_skill and propose_set_flow, or propose_set_coordinator with this agentId to make it the department's coordinator; the user approves those in the app."}));
     Ok((text, department))
 }
 
