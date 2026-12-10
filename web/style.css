@@ -2478,3 +2478,10 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .ib-tabs button.is-active { background: var(--accent, #6d5bd0); color: #fff; border-color: transparent; }
 .ib-clients pre { max-width: 100%; overflow-x: auto; }
 .ib-clients [role="tabpanel"] { min-width: 0; }
+
+/* Tasks detail: the plan's own card (the same component as the chat's) with its actions. It grows with the page instead of scrolling inside it. */
+.tk-plan-actions .plan-card.is-tasks { max-height: none; overflow: visible; margin: 0 16px; }
+.tk-drawer .plan-card.is-tasks .plan-actions { margin-top: 2px; }
+.tk-drawer .plan-card.is-tasks button { width: auto; margin: 0; }
+.tk-drawer .plan-card.is-tasks textarea, .tk-drawer .plan-card.is-tasks input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
+.tk-detail .plan-notes { margin-top: 6px; font-size: .85rem; }

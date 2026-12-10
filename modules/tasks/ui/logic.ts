@@ -137,3 +137,6 @@ export function movedCards(before:ReadonlyMap<string,string>,now:ReadonlyMap<str
 }
 /** The key a card is known by: a task id is unique inside its department only. */
 export const cardKey=(item:{departmentId:string;id:string})=>`${item.departmentId}/${item.id}`;
+
+/** A plan the coordinator drafted that still waits for the user: its detail offers the plan's own actions (approve, edit, ask, discard). */
+export const isPlanDraft=(task:Pick<TaskItem,"status"|"reason"|"planId">)=>task.status==="pending"&&task.reason==="planDraft"&&!!task.planId;
