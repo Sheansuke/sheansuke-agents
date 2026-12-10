@@ -159,6 +159,10 @@ pub(super) fn take(turn_id: &str) -> Option<RunRecord> {
     let at = q.iter().position(|(id, _, _)| id == turn_id)?;
     q.remove(at).map(|(_, _, r)| r)
 }
+/// A copy of a turn's record, left waiting for its reply to be saved.
+pub(super) fn peek(turn_id: &str) -> Option<RunRecord> {
+    pending().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(id, _, _)| id == turn_id).map(|(_, _, r)| r.clone())
+}
 /// The record of a turn only if `agent` ran it (a reply saved under another agent gets none and leaves it waiting).
 pub(super) fn take_for(turn_id: &str, agent: &str) -> Option<RunRecord> {
     let mut q = pending().lock().unwrap_or_else(|e| e.into_inner());
