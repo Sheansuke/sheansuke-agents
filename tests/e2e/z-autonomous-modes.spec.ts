@@ -51,7 +51,7 @@ async function noProviders(page:Page){
 
 test.describe.serial("Autonomous modes",()=>{
   test.beforeAll(async()=>{api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken}})});
-  test.afterAll(async()=>{await api?.fetch("/api/departments/active",{method:"PUT",data:{departmentId:"default"}}).catch(()=>{});await api?.dispose()});
+  test.afterAll(async()=>{await api?.fetch("/api/inbound/setEnabled",{method:"POST",data:{enabled:false}}).catch(()=>{});await api?.fetch("/api/departments/active",{method:"PUT",data:{departmentId:"default"}}).catch(()=>{});await api?.dispose()});
 
   test("the department switch asks first, then the coordinator's draft starts by itself and the plan says so",async({page})=>{
     const d=await department("AutoRun");
