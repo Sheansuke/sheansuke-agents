@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
+import {maskSecret,TOKEN_PLACEHOLDER,waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
 
 const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,configRevision:0,dataFingerprint:"x",proposalsPending:[],defaults:{cooldownSecs:120,burstDepartments:10,burstAgents:30},log:[]}) as any;
 
@@ -76,4 +76,17 @@ test("configuration tools never include deleting, folders, approvals, MCP, token
 test("the Tasks badge counts Inbox requests and proposed changes together",()=>{
   const o={...overview([{departmentId:"a",count:2,callers:["x"]}]),proposalsPending:[{departmentId:"a",count:3,callers:["x"]},{departmentId:"b",count:1,callers:["y"]}]};
   assert.equal(waitingIn(o,"a"),5);assert.equal(waitingIn(o,"b"),1);assert.equal(waitingIn(o,"c"),0);assert.equal(waitingIn(null,"a"),0);
+});
+
+test("Antigravity and Claude Desktop snippets are valid JSON with the url, and the screen copy never shows the token",()=>{
+  const e=clientExamples("http://127.0.0.1:4391/mcp","shg_abc");
+  const ag=JSON.parse(e.antigravity).mcpServers["sheansuke-agents"];
+  assert.equal(ag.serverUrl,"http://127.0.0.1:4391/mcp");assert.equal(ag.headers.Authorization,"Bearer shg_abc");
+  const cd=JSON.parse(e.claudeDesktop).mcpServers["sheansuke-agents"];
+  assert.equal(cd.command,"npx");assert.ok(cd.args.includes("http://127.0.0.1:4391/mcp")&&cd.args.includes("http-only")&&cd.args.includes("--header"));
+  assert.ok(!cd.args.some((a:string)=>a.includes("shg_abc")||/\s/.test(a)),"no token and no space inside args (Windows)");
+  assert.equal(cd.env.SHEANSUKE_AUTH,"Bearer shg_abc");
+  for(const text of Object.values(e))assert.ok(!maskSecret(text,"shg_abc").includes("shg_abc"));
+  assert.equal(maskSecret("x","") ,"x");
+  assert.ok(clientExamples("u",TOKEN_PLACEHOLDER).claude.includes("YOUR_TOKEN"));
 });

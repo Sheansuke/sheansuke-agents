@@ -3,9 +3,10 @@ import type {DepartmentInfo,Language} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
 import {createInboundToken,inboundOverview,setInboundTokenConfig,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
 import {inboundErrorText} from "./errors";
-import {CONFIG_TOOLS,COOLDOWN_CHOICES,MCP_TOOLS,clientExamples,cooldownLabel,errorCode,parsePort,timeLabel,tokenReach} from "./logic";
+import {CONFIG_TOOLS,COOLDOWN_CHOICES,MCP_TOOLS,cooldownLabel,errorCode,parsePort,timeLabel,tokenReach} from "./logic";
 import type {InboundConfig,InboundLimits,InboundOverview,InboundScope,InboundSecret,InboundToken} from "./types";
 import {inboundChanged} from "./useInbound";
+import {ClientConfigs} from "./ClientConfigs";
 
 const copy={
   es:{
@@ -22,7 +23,7 @@ const copy={
     create:"Crear llave",name:"Nombre de la herramienta",nameHint:"Por ejemplo codex-portatil. Aparece en la bandeja y en el chat cuando aceptas.",department:"Departamento",createButton:"Crear llave",
     secretTitle:(n:string)=>`Llave «${n}» creada`,secretWarn:"Cópiala ahora: no se vuelve a mostrar. Si la pierdes, renuévala.",secretKeep:"Una llave es un secreto: quien la tenga puede dejar peticiones en la bandeja de ese departamento. No la pegues en chats ni la subas a repositorios. Puedes revocarla cuando quieras.",
     url:"Dirección",secret:"Llave",copy:"Copiar",copied:"Copiado",done:"Ya la copié",
-    examples:"Ejemplos de conexión",examplesNote:"La sintaxis sale de la ayuda de «mcp add» de cada herramienta; no se probó de punta a punta con todas las versiones.",
+    connect:"Cómo conectar una herramienta",examples:"Ejemplos de conexión",examplesNote:"La sintaxis sale de la ayuda de «mcp add» de cada herramienta; no se probó de punta a punta con todas las versiones.",
     claude:"Claude Code",codexWindows:"Codex (Windows PowerShell)",codexUnix:"Codex (macOS / Linux)",json:"JSON genérico",testWindows:"Probar desde PowerShell",testUnix:"Probar desde macOS / Linux",
     needs:"Para que funcione: esta app debe estar abierta con el interruptor encendido. Codex lee la llave de una variable de entorno del proceso que lo lanza: guárdala (setx o tu perfil), abre una terminal nueva y reinicia Codex. Si Codex corre en un entorno aislado, puede que no llegue a 127.0.0.1.",
     test:"Probar la conexión",testing:"Probando…",testOk:(ms:number)=>`El puerto responde (${ms} ms).`,testDown:"Nadie escucha en ese puerto: enciende el interruptor y revisa el puerto.",
@@ -74,7 +75,7 @@ const copy={
     create:"Create a token",name:"Name of the tool",nameHint:"For example codex-laptop. It shows in the Inbox and in the chat when you accept.",department:"Department",createButton:"Create token",
     secretTitle:(n:string)=>`Token “${n}” created`,secretWarn:"Copy it now: it is not shown again. If you lose it, rotate it.",secretKeep:"A token is a secret: whoever holds it can leave requests in that department's Inbox. Do not paste it into chats or commit it to repositories. You can revoke it at any time.",
     url:"Address",secret:"Token",copy:"Copy",copied:"Copied",done:"I copied it",
-    examples:"Connection examples",examplesNote:"The syntax comes from each tool's own “mcp add” help; it was not tested end to end with every version.",
+    connect:"How to connect a tool",examples:"Connection examples",examplesNote:"The syntax comes from each tool's own “mcp add” help; it was not tested end to end with every version.",
     claude:"Claude Code",codexWindows:"Codex (Windows PowerShell)",codexUnix:"Codex (macOS / Linux)",json:"Generic JSON",testWindows:"Test from PowerShell",testUnix:"Test from macOS / Linux",
     needs:"For it to work: this app must be open with the switch on. Codex reads the token from an environment variable of the process that launches it: save it (setx or your profile), open a new terminal and restart Codex. If Codex runs in a sandbox, it may not reach 127.0.0.1.",
     test:"Test the connection",testing:"Testing…",testOk:(ms:number)=>`The port answers (${ms} ms).`,testDown:"Nothing is listening on that port: turn the switch on and check the port.",
@@ -120,8 +121,7 @@ function CopyButton({text,c,label}:{text:string;c:typeof copy.es;label:string}){
 }
 
 /** The token text, once. It lives only in this component's state and leaves with it. */
-function SecretCard({secret,c,onClose}:{secret:InboundSecret;c:typeof copy.es;onClose:()=>void}){
-  const ex=clientExamples(secret.url,secret.secret);
+function SecretCard({secret,c,language,onClose}:{secret:InboundSecret;c:typeof copy.es;language:Language;onClose:()=>void}){
   const heading=useRef<HTMLElement>(null);
   useEffect(()=>{heading.current?.focus()},[]);
   return <section className="ib-secret" aria-labelledby="ib-secret-title">
@@ -130,11 +130,7 @@ function SecretCard({secret,c,onClose}:{secret:InboundSecret;c:typeof copy.es;on
     <small className="mcp-note">🔒 {c.secretKeep}</small>
     <div className="ib-field"><span>{c.url}</span><code>{secret.url}</code><CopyButton text={secret.url} c={c} label={c.url}/></div>
     <div className="ib-field"><span>{c.secret}</span><code className="ib-token">{secret.secret}</code><CopyButton text={secret.secret} c={c} label={c.secret}/></div>
-    <details className="ib-examples"><summary>{c.examples}</summary>
-      <small>{c.examplesNote}</small>
-      <small>{c.needs}</small>
-      {([["claude",ex.claude],["codexWindows",ex.codexWindows],["codexUnix",ex.codexUnix],["json",ex.json],["testWindows",ex.testWindows],["testUnix",ex.testUnix]] as const).map(([key,text])=><div key={key} className="ib-example"><span className="ib-example-head"><b>{c[key]}</b><CopyButton text={text} c={c} label={c[key]}/></span><pre>{text}</pre></div>)}
-    </details>
+    <ClientConfigs language={language} url={secret.url} secret={secret.secret} config={secret.token.config}/>
     <span className="inline-actions"><button type="button" onClick={onClose}>{c.done}</button></span>
   </section>;
 }
@@ -158,7 +154,7 @@ function ConfigFields({c,language,idPrefix,config,limits,onConfig,onLimits}:{c:t
   </fieldset>;
 }
 
-function TokenRow({token,c,language,busy,onRevoke,onRotate,onConfig}:{token:InboundToken;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void}){
+function TokenRow({token,url,c,language,busy,onRevoke,onRotate,onConfig}:{token:InboundToken;url:string;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void}){
   const [cfg,setCfg]=useState<InboundConfig>(token.config);
   const [lim,setLim]=useState<InboundLimits>({cooldownSecs:token.cooldownSecs,burstDepartments:token.burstDepartments,burstAgents:token.burstAgents});
   const changed=cfg!==token.config||lim.cooldownSecs!==token.cooldownSecs||lim.burstDepartments!==token.burstDepartments||lim.burstAgents!==token.burstAgents;
@@ -170,6 +166,7 @@ function TokenRow({token,c,language,busy,onRevoke,onRotate,onConfig}:{token:Inbo
   return <li className={"ib-token"+(revoked?" is-revoked":"")}>
     <div className="ib-token-head"><b>{token.name}</b><span className="mcp-badge" title={reach===null?c.scopeAllNote:c.scopeOneNote}>{reach===null?`🌐 ${c.allBadge}`:`${c.oneBadge}: ${reach}`}</span><span className="mcp-badge">{c.configBadge[token.config]??token.config}</span>{revoked&&<span className="mcp-badge is-off">{c.revoked}</span>}</div>
     {!revoked&&<details className="ib-examples"><summary>{c.configLabel}</summary><ConfigFields c={c} language={language} idPrefix={`ib-t-${token.id}`} config={cfg} limits={lim} onConfig={setCfg} onLimits={setLim}/><span className="inline-actions"><button type="button" className="compact" disabled={busy||!changed} onClick={()=>onConfig(cfg,lim)}>{c.saveConfig}</button></span></details>}
+    {!revoked&&<details className="ib-examples"><summary>{c.connect}</summary><ClientConfigs language={language} url={url} secret={null} config={token.config}/></details>}
     <small>{revoked?c.created(timeLabel(token.createdAt,language)):`${c.created(timeLabel(token.createdAt,language))} · ${c.lastUsed(timeLabel(token.lastUsedAt,language))}`}</small>
     {!revoked&&(asking?<div className="folder-confirm" role="alertdialog" aria-labelledby={`ib-ask-${token.id}`}><p id={`ib-ask-${token.id}`}>{asking==="revoke"?c.revokeQuestion(token.name):c.rotateQuestion(token.name)}</p>
       <span className="inline-actions"><button type="button" className={asking==="revoke"?"danger compact":"compact"} disabled={busy} onClick={()=>{setAsking("");asking==="revoke"?onRevoke():onRotate()}}>{asking==="revoke"?c.confirmRevoke:c.confirmRotate}</button><button ref={cancel} type="button" className="alt compact" onClick={()=>setAsking("")}>{c.cancel}</button></span></div>
@@ -200,7 +197,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
   useEffect(()=>{if(!department&&departments.length)setDepartment(departments[0].id)},[departments,department]);
   async function run<T>(task:()=>Promise<T>,then:(r:T)=>void){setBusy(true);setError("");try{then(await task())}catch(e){if(alive.current){setError(inboundErrorText(e,language));if(errorCode(e)==="inbound.portBusy")void inboundOverview().then(apply).catch(()=>{})}}finally{if(alive.current)setBusy(false)}}
   const port=parsePort(portText);
-  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} c={c} language={language} busy={busy} onConfig={(config,limits)=>void run(()=>setInboundTokenConfig(token.id,config,limits),apply)} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
+  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} url={data?.url??""} c={c} language={language} busy={busy} onConfig={(config,limits)=>void run(()=>setInboundTokenConfig(token.id,config,limits),apply)} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
   return <section className="ib-settings" aria-labelledby="ib-title">
     <h3 id="ib-title">{c.title}</h3>
     <p className="mcp-intro">{c.intro}</p>
@@ -222,7 +219,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
       </details>
       <span className="inline-actions"><button type="button" className="alt compact" disabled={busy||!data.enabled} onClick={()=>void run(()=>testInbound(),r=>setProbe(r.listening?c.testOk(r.ms):c.testDown))}>{c.test}</button>{probe&&<small role="status">{probe}</small>}</span>
       {error&&<p className="error" role="alert">{error}</p>}
-      {secret&&<SecretCard secret={secret} c={c} onClose={()=>setSecret(null)}/>}
+      {secret&&<SecretCard secret={secret} c={c} language={language} onClose={()=>setSecret(null)}/>}
       <h4>{c.tokens}</h4>
       {data.tokens.length===0?<p className="mcp-empty">{c.noTokens}</p>:<ul className="ib-tokens">{data.tokens.map(keyed)}</ul>}
       <form className="mcp-form ib-create" onSubmit={e=>{e.preventDefault();void run(()=>createInboundToken(scope,department,name,config==="none"?undefined:{config,...limits}),r=>{setSecret(r);setName("");void inboundOverview().then(apply).catch(()=>{})})}}>
