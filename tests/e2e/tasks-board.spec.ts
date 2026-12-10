@@ -1,0 +1,147 @@
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {expect,request as playwrightRequest,test,type APIRequestContext,type Page} from "@playwright/test";
+
+// The Tasks board (Kanban view): every department's tasks grouped by their derived status, updated live, no drag.
+// Flows run in simulated mode (no provider is called); "[sim:aprobar:<agent>]" asks for an approval, "[sim:fallo:<agent>]" fails once.
+const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
+const uiToken="playwright-fixture-token-not-a-secret";
+const evidence=join(fileURLToPath(new URL("../..",import.meta.url)),"evidencias");
+let api:APIRequestContext;
+const made:{alpha:string;beta:string;alphaAgent:string;betaAgent:string;alphaChat:string;betaChat:string}={alpha:"",beta:"",alphaAgent:"",betaAgent:"",alphaChat:"",betaChat:""};
+
+async function apiJson<T>(path:string,init?:Parameters<APIRequestContext["fetch"]>[1]):Promise<T>{
+  const response=await api.fetch(path,init);
+  if(!response.ok())throw new Error(`E2E setup failed (${response.status()}): ${path} ${await response.text()}`);
+  return response.json() as Promise<T>;
+}
+async function isolateProviders(page:Page){
+  await page.route("**/*",async route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==origin)return route.abort();
+    if(url.pathname==="/api/providers")return route.fulfill({contentType:"application/json",body:"[]"});
+    if(url.pathname.startsWith("/api/models/")||url.pathname.startsWith("/api/usage/"))return route.fulfill({contentType:"application/json",body:"[]"});
+    if(url.pathname==="/api/chat"||url.pathname==="/api/chat/steer")return route.fulfill({status:503,body:"Provider calls are disabled in Playwright."});
+    return route.continue();
+  });
+}
+/** A department with one active agent and a general chat (made while it is the active department). */
+async function department(name:string,agent:string,provider:string){
+  const created=await apiJson<{id:string}>("/api/departments",{method:"POST",data:{name}});
+  await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:created.id}});
+  const worker=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:agent,provider,departmentId:created.id}});
+  await apiJson("/api/flow/setOrder",{method:"POST",data:{departmentId:created.id,stages:[[worker.id]]}});
+  const chat=await apiJson<{id:string}>("/api/chat/conversations",{method:"POST",data:{kind:"general",agent:null,title:"Board"}});
+  return {id:created.id,agent:worker.id,chat:chat.id};
+}
+const start=(departmentId:string,conversationId:string,text:string)=>apiJson<{flow:{id:string}}>("/api/flow/start",{method:"POST",data:{departmentId,conversationId,text,references:[],mode:"simulated",language:"en"}});
+const column=(page:Page,id:string)=>page.locator(`.tkb-column.is-${id}`);
+const card=(page:Page,id:string,title:string)=>column(page,id).locator(".tkb-card",{hasText:title});
+
+test.describe.serial("Tasks board",()=>{
+  test.beforeAll(async()=>{
+    api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken}});
+    const alpha=await department("Board Alpha","BoardAna","claude");
+    const beta=await department("Board Beta","BoardBeto","codex");
+    Object.assign(made,{alpha:alpha.id,beta:beta.id,alphaAgent:alpha.agent,betaAgent:beta.agent,alphaChat:alpha.chat,betaChat:beta.chat});
+    // The page opens on another department: cards of Alpha and Beta are "other departments".
+    await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:"default"}});
+  });
+  // Later specs expect the default department on screen.
+  test.afterAll(async()=>{await api?.fetch("/api/departments/active",{method:"PUT",data:{departmentId:"default"}}).catch(()=>{});await api?.dispose()});
+
+  test("shows every department's tasks in derived columns and moves cards live, without a reload",async({page})=>{
+    await isolateProviders(page);
+    let loads=0;page.on("load",()=>{loads+=1});
+    await page.goto("/?token="+uiToken);
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    const drawer=page.getByRole("complementary",{name:"Tasks"});
+    await drawer.getByRole("button",{name:"Board",exact:true}).click();
+    await expect(drawer).toHaveClass(/is-board/);
+    await expect(drawer.getByText("All departments")).toBeVisible();
+    for(const name of ["To approve","Running","Needs you","Done","Closed"])await expect(drawer.getByRole("heading",{name,exact:true})).toBeVisible();
+    // The Inbox column is there only when an outside tool left something waiting (an earlier spec may have).
+    const waiting=(await apiJson<{inbox:unknown[]}>("/api/tasks/board")).inbox.length;
+    await expect(drawer.getByRole("heading",{name:"Inbox",exact:true})).toHaveCount(waiting>0?1:0);
+    if(waiting>0)await expect(column(page,"inbox").locator(".tkb-card").first().getByRole("button",{name:"Review"})).toBeVisible();
+
+    // Alpha waits for an approval (a pause: "Needs you"); Beta runs and then finishes.
+    await start(made.alpha,made.alphaChat,"[sim:aprobar:BoardAna] Write the alpha report");
+    await start(made.beta,made.betaChat,"Draft the beta notes");
+    // A simulated step takes 2.5 s and the board reads every 3 s, so Running may be skipped: the card must end in Done.
+    const beta=page.locator(".tkb-column.is-running, .tkb-column.is-done").locator(".tkb-card",{hasText:"Draft the beta notes"});
+    await expect(beta).toBeVisible({timeout:10_000});
+    await expect(beta).toContainText("Board Beta");
+    await expect(beta.locator(".tkb-lane")).toContainText("BoardBeto");
+    await expect(beta.getByRole("button",{name:"Stop"})).toHaveCount(0);
+    const alpha=card(page,"attention","Write the alpha report");
+    await expect(alpha).toBeVisible({timeout:15_000});
+    await expect(alpha).toContainText("Board Alpha");
+    await expect(alpha.locator(".tkb-lane.is-waitingApproval")).toContainText("BoardAna");
+    await expect(alpha.getByRole("button",{name:"Review the approval"})).toBeVisible();
+    await page.screenshot({path:join(evidence,"tasks-board-light.png")});
+    await expect(card(page,"done","Draft the beta notes")).toBeVisible({timeout:15_000});
+    await expect(card(page,"running","Draft the beta notes")).toHaveCount(0);
+    await expect(card(page,"done","Draft the beta notes").locator(".tkb-lane.is-done")).toContainText("BoardBeto");
+
+    // A failure is a pause with one action on the card: Retry runs the step again and the card goes on to Done.
+    await start(made.beta,made.betaChat,"[sim:fallo:BoardBeto] Break the beta build");
+    const failed=card(page,"attention","Break the beta build");
+    await expect(failed).toBeVisible({timeout:15_000});
+    await failed.getByRole("button",{name:"Retry",exact:true}).click();
+    await expect(card(page,"done","Break the beta build")).toBeVisible({timeout:15_000});
+    expect(loads,"the page never reloaded").toBe(1);
+
+    // The choice is remembered.
+    await page.reload();
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    await expect(page.getByRole("complementary",{name:"Tasks"})).toHaveClass(/is-board/);
+    await expect(card(page,"attention","Write the alpha report")).toBeVisible();
+
+    // A card opens the task's existing detail (another department's task, read with its own department), and Back returns to the board.
+    await card(page,"attention","Write the alpha report").locator(".tkb-card-main").click();
+    await expect(drawer.locator(".tk-detail-title")).toContainText("Write the alpha report");
+    await expect(drawer.locator(".tk-detail").getByRole("button",{name:"Review the approval"})).toBeVisible();
+    await expect(drawer.locator(".tk-step")).toContainText("BoardAna");
+    await expect(drawer.getByText("Board Alpha").first()).toBeVisible();
+    await drawer.getByRole("button",{name:"Back to the board"}).click();
+    await expect(card(page,"attention","Write the alpha report")).toBeVisible();
+  });
+
+  test("dark mode and a narrow window show one column at a time",async({page})=>{
+    await isolateProviders(page);
+    await page.addInitScript(()=>{localStorage.setItem("department-theme","dark");localStorage.setItem("tasks-view","board")});
+    await page.goto("/?token="+uiToken);
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    await expect(card(page,"attention","Write the alpha report")).toBeVisible();
+    await page.waitForTimeout(400);
+    await page.screenshot({path:join(evidence,"tasks-board-dark.png")});
+    await page.setViewportSize({width:700,height:900});
+    const tabs=page.getByRole("tablist",{name:"Board columns"});
+    await expect(tabs).toBeVisible();
+    await expect(tabs.getByRole("tab",{name:/Needs you/})).toHaveAttribute("aria-selected","true");
+    await expect(page.locator(".tkb-column")).toHaveCount(1);
+    await tabs.getByRole("tab",{name:/Done/}).click();
+    await expect(card(page,"done","Draft the beta notes")).toBeVisible();
+    await page.mouse.move(690,890);await page.waitForTimeout(300);
+    await page.screenshot({path:join(evidence,"tasks-board-narrow-dark.png")});
+    const width=await page.locator("#tasks-drawer").evaluate(el=>el.getBoundingClientRect().width);
+    expect(width).toBeLessThanOrEqual(700);
+  });
+
+  test("an action on another department's card switches to it first",async({page})=>{
+    await isolateProviders(page);
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","board"));
+    await page.goto("/?token="+uiToken);
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    await card(page,"attention","Write the alpha report").getByRole("button",{name:"Review the approval"}).click();
+    await expect(page.getByRole("complementary",{name:"Tasks"})).toBeHidden();
+    await expect(page.locator("#tasks-drawer"),"the old department's drawer is gone after the switch").toHaveCount(1);
+    await expect.poll(async()=>(await apiJson<{departmentId:string}>("/api/departments/active")).departmentId).toBe(made.alpha);
+    await expect(page.locator(".file-approval-bubble").first()).toBeVisible({timeout:10_000});
+    // Allow it: the task goes on and finishes on the board.
+    await page.locator(".file-approval-bubble").first().getByRole("button").first().click();
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    await expect(card(page,"done","Write the alpha report")).toBeVisible({timeout:15_000});
+  });
+});

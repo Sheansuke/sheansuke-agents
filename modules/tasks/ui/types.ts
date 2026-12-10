@@ -45,3 +45,17 @@ export type FileChange={entryId:string;step:number|null;kind:FileChangeKind;path
 export type TaskPlan={id:string;goal:string;summary:string;revision:number;status:string;file:string|null;direct:boolean;
   tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null;subtasks?:string[]}[];assumptions:string[];risks:string[];suggestions:string[]};
 export type TaskDetail={task:TaskItem;request:string;references:string[];conversationId:string|null;startMessageId:string|null;plan:TaskPlan|null;steps:TaskStep[];files:FileChange[];language:"es"|"en"|null};
+
+/** The board (Kanban view): the same tasks of EVERY department, grouped by their derived status (engine: task_store::board_in).
+ *  A column is never stored and a card is never moved by hand: it moves when the task's own status changes. */
+export type TasksView="list"|"board";
+export type BoardColumnId="approve"|"running"|"attention"|"done"|"closed";
+/** One step as a card shows it (no instruction, result or error text). */
+export type Lane={position:number;stage:number;agentName:string;provider:string;model:string|null;status:TaskStepStatus};
+export type BoardItem=TaskItem&{lanes?:Lane[];
+  /** The outside tool (inbound MCP) that sent the request this task answers. */
+  via?:string;departmentName?:string};
+export type BoardColumn={id:BoardColumnId;total:number;items:BoardItem[];hasMore:boolean};
+/** A request an outside tool left in a department's Inbox: not a task yet (accepting it sends it to the coordinator). */
+export type InboxCard={id:string;departmentId:string;departmentName:string;title:string;excerpt:string;tokenName:string;createdAt:string};
+export type Board={columns:BoardColumn[];departments:number;inbox:InboxCard[]};

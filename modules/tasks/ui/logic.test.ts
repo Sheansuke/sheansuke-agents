@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/tasks/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {subtaskSummary,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey} from "./logic.ts";
+import {BOARD_ORDER,cardKey,defaultTab,laneStages,loadView,movedCards,primaryAction,saveView,visibleTabs,subtaskSummary,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey} from "./logic.ts";
 
 const task=(id:string,over:object={})=>({id,source:"flow",departmentId:"d",title:id,mode:"simulated",direct:false,status:"done",pause:null,reason:"done",actions:[],attention:false,detail:null,planId:null,planStatus:null,flowId:id,flowStatus:"done",stepsTotal:1,stepsDone:1,stages:1,currentStage:null,working:[],paused:[],waiting:[],alsoRunningIn:[],createdAt:"",updatedAt:"",finishedAt:null,...over}) as any;
 const step=(position:number,stage:number,over:object={})=>({position,stage,agentId:`a${position}`,agentName:`ag${position}`,provider:"claude",status:"done",summary:null,error:null,attempts:1,startedAt:null,finishedAt:null,model:null,effort:null,task:null,steering:"",result:null,...over}) as any;
@@ -73,4 +73,50 @@ test("a checklist counts only what the agent reported: pending and not reported 
   const list=["done","done","failed","notReported","pending"].map(state=>({state}));
   assert.deepEqual(subtaskSummary(list),{total:5,done:2,failed:1,notReported:1,pending:1});
   assert.deepEqual(subtaskSummary([]),{total:0,done:0,failed:0,notReported:0,pending:0});
+});
+
+
+test("the List/Board choice is remembered, and anything unknown is the list",()=>{
+  const store=new Map<string,string>();
+  const storage={getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>{store.set(k,v)}};
+  assert.equal(loadView(storage),"list");
+  saveView(storage,"board");assert.equal(loadView(storage),"board");
+  store.set("tasks-view","kanban");assert.equal(loadView(storage),"list");
+  assert.equal(loadView({getItem:()=>{throw Error("blocked")}}),"list");
+  assert.doesNotThrow(()=>saveView({setItem:()=>{throw Error("quota")}},"board"));
+  assert.equal(loadView(null),"list");
+});
+
+test("the Inbox column only appears when an outside tool left something, and a narrow window opens where the user is needed",()=>{
+  assert.deepEqual(visibleTabs([]),BOARD_ORDER.filter(t=>t!=="inbox"));
+  assert.equal(visibleTabs([{id:"i"} as any])[0],"inbox");
+  assert.equal(defaultTab({running:1,attention:1}),"attention");
+  assert.equal(defaultTab({running:1,approve:2}),"approve");
+  assert.equal(defaultTab({running:1,inbox:1}),"inbox");
+  assert.equal(defaultTab({running:2}),"running");
+  assert.equal(defaultTab({done:0}),"done");
+});
+
+test("a card offers one existing action, and never Stop",()=>{
+  assert.deepEqual(primaryAction(task("p",{status:"pending",reason:"planDraft",actions:["openPlan"],flowId:null})),{kind:"openPlan"});
+  assert.equal(primaryAction(task("s",{status:"pending",reason:"starting",actions:[],flowId:null})),null,"a plan whose flow never started has nothing to continue");
+  assert.equal(primaryAction(task("r",{status:"running",actions:["stop"]})),null,"Stop lives in the detail only");
+  assert.deepEqual(primaryAction(task("a",{status:"paused",pause:"approval",actions:["openApproval"]})),{kind:"openApproval"});
+  const one=[{position:2,stage:1,agentName:"ana",kind:"error",error:"x",actions:["retry","skip"]}];
+  assert.deepEqual(primaryAction(task("e",{status:"paused",pause:"error",actions:["retry","skip","stop"],paused:one})),{kind:"retry",flowId:"e",position:2});
+  const two=[...one,{position:3,stage:1,agentName:"beto",kind:"noFiles",error:null,actions:["retry","accept"]}];
+  assert.deepEqual(primaryAction(task("e2",{status:"paused",pause:"error",actions:["retry","skip","accept","stop"],paused:two})),{kind:"retry",flowId:"e2"},"a parallel stage retries every waiting step");
+  assert.equal(primaryAction(task("d",{status:"done",actions:["viewResult","undo"]})),null);
+  assert.equal(primaryAction(task("x",{status:"stopped",actions:[]})),null);
+});
+
+test("lanes are grouped by stage, cards that changed column are found, and keys include the department",()=>{
+  const lane=(position:number,stage:number)=>({position,stage,agentName:`a${position}`,provider:"claude",model:null,status:"done"}) as any;
+  assert.deepEqual(laneStages([lane(3,2),lane(1,1),lane(2,1)]).map(s=>s.map(l=>l.position)),[[1,2],[3]]);
+  assert.deepEqual(laneStages(undefined),[]);
+  const before=new Map([["d/1","running"],["d/2","approve"]]);
+  const now=new Map([["d/1","done"],["d/2","approve"],["d/3","running"]]);
+  assert.deepEqual(movedCards(before,now),["d/1"]);
+  assert.equal(cardKey({departmentId:"d1",id:"x"}),"d1/x");
+  assert.notEqual(cardKey({departmentId:"d1",id:"x"}),cardKey({departmentId:"d2",id:"x"}));
 });

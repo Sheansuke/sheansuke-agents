@@ -35,6 +35,8 @@ function App(){
   // The department's Tasks (a read-only history of its plans and flows). It shares the left edge with the explorer: one is open at a time.
   const tasksToggle=useRef<HTMLButtonElement>(null);
   const [tasksOpen,setTasksOpen]=useState(false);
+  // A one-off view for the Tasks drawer of the department switched to from the board (its Inbox lives in the list view).
+  const [tasksIntent,setTasksIntent]=useState<"list"|null>(null);
   const [allAgents,setAllAgents]=useState<DepartmentAgent[]>([]);
   const [agentsLoading,setAgentsLoading]=useState(true);
   const [agentError,setAgentError]=useState("");
@@ -194,6 +196,26 @@ function App(){
   function resizePanels(event:React.PointerEvent<HTMLDivElement>){if(!event.currentTarget.hasPointerCapture(event.pointerId))return;const bounds=grid.current?.getBoundingClientRect();if(bounds)setDepartmentShare(Math.max(30,Math.min(76,Math.round((event.clientX-bounds.left)/bounds.width*100))))}
   /** Closes the tasks and brings a card of the chat (the plan to approve, the approvals waiting) into view and focus. */
   function revealInChat(selector:string){setTasksOpen(false);if(focus==="department")setFocus("split");window.setTimeout(()=>{const el=document.querySelector<HTMLElement>(selector);if(!el)return;el.scrollIntoView({block:"nearest"});el.tabIndex=-1;el.focus({preventScroll:true})},80)}
+  /** From a board card of another department: switch to it first, then show its plan, its approval, its Inbox or a flow's message. */
+  async function revealFromTasks(departmentId:string,target:"plan"|"approval"|"inbox"|{flowId:string}){
+    const other=departmentId!==activeDepartment;
+    if(target==="inbox")setTasksIntent("list");
+    if(other){
+      // A save of agents may be running (the switch then waits for it): try again for a few seconds before giving up.
+      let switched=await switchDepartment(departmentId);
+      for(let tries=0;!switched&&savingRef.current&&tries<20;tries++){await new Promise(done=>window.setTimeout(done,150));switched=await switchDepartment(departmentId)}
+      if(!switched){setTasksIntent(null);return}
+    }
+    if(target==="inbox"){setTasksOpen(true);return}
+    const selector=target==="plan"?".plan-card":target==="approval"?".file-approval-notices, .file-approval-bubble":`.chat-message[data-flow="${CSS.escape(target.flowId)}"]`;
+    setTasksOpen(false);if(focus==="department")setFocus("split");
+    // The other department's chat and cards load after the switch: wait for the card a few seconds.
+    const started=Date.now();
+    const find=()=>{const el=document.querySelector<HTMLElement>(selector);if(el){el.scrollIntoView({block:"nearest"});el.tabIndex=-1;el.focus({preventScroll:true});return}if(Date.now()-started<4000)window.setTimeout(find,150)};
+    window.setTimeout(find,other?200:80);
+  }
+  // The intent is read once, when the drawer of the new department mounts.
+  useEffect(()=>{if(tasksIntent)setTasksIntent(null)},[activeDepartment]);
   /** Writes "#ref" at the end of the visible chat's draft (the chat panel is shown again if it was hidden). */
   function bringToChat(ref:string){if(focus==="department")setFocus("split");const next=insertReference(chat.draft,chat.draft.length,ref);chat.setDraft(next.draft);chat.placeCaret(next.caret)}
   return <>
@@ -201,9 +223,10 @@ function App(){
     <ReportBugToggle language={language}/>
     <ExplorerToggle language={language} open={explorerOpen} disabled={!activeDepartment} buttonRef={explorerToggle} onClick={()=>{setTasksOpen(false);setExplorerOpen(o=>!o)}}/>
     <TasksToggle language={language} open={tasksOpen} attention={!!activeDepartment&&(needsAttention(departmentsStatus.signal(activeDepartment))||inboxHere>0)} disabled={!activeDepartment} buttonRef={tasksToggle} onClick={()=>{setExplorerOpen(false);setTasksOpen(o=>!o)}}/>
-    {activeDepartment&&<TasksDrawer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={tasksOpen} onClose={()=>setTasksOpen(false)} returnFocus={tasksToggle} onChanged={()=>{void flow.refresh();void departmentsStatus.refresh()}} onOpenPlan={()=>revealInChat(".plan-card")} onOpenApproval={()=>revealInChat(".file-approval-notices, .file-approval-bubble")} inboxPending={inboxHere} coordinatorOn={!!flow.coordinator?.enabled} coordinatorBusy={!!flow.coordinator?.busy}/>}
+    {/* Sibling keys must differ: with the same key the drawers of the old department stayed on screen after a switch. */}
+    {activeDepartment&&<TasksDrawer key={"tasks-"+activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={tasksOpen} onClose={()=>setTasksOpen(false)} returnFocus={tasksToggle} onChanged={()=>{void flow.refresh();void departmentsStatus.refresh()}} onOpenPlan={()=>revealInChat(".plan-card")} onOpenApproval={()=>revealInChat(".file-approval-notices, .file-approval-bubble")} inboxPending={inboxHere} coordinatorOn={!!flow.coordinator?.enabled} coordinatorBusy={!!flow.coordinator?.busy} departmentLabel={departmentName} onReveal={(id,target)=>void revealFromTasks(id,target)} initialView={tasksIntent??undefined}/>}
     <InboundIndicator language={language} port={inbound.overview?.port??0} status={!inbound.overview?"unknown":inbound.overview.running?"on":inbound.overview.enabled?"unknown":"off"} onClick={()=>openSettings("mcps")}/>
-    {activeDepartment&&<FileExplorer key={activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={explorerOpen} onClose={()=>setExplorerOpen(false)} returnFocus={explorerToggle} onBringToChat={bringToChat} changesTab={{label:gitTabLabel(language),render:({active,onWide})=><GitChanges departmentId={activeDepartment} language={language} active={active} onWide={onWide}/>}}/>}
+    {activeDepartment&&<FileExplorer key={"explorer-"+activeDepartment} departmentId={activeDepartment} departmentName={departmentName(activeDepartment)} language={language} open={explorerOpen} onClose={()=>setExplorerOpen(false)} returnFocus={explorerToggle} onBringToChat={bringToChat} changesTab={{label:gitTabLabel(language),render:({active,onWide})=><GitChanges departmentId={activeDepartment} language={language} active={active} onWide={onWide}/>}}/>}
     <dialog ref={settingsDialog} className="settings-dialog" aria-label={t.settings} onClose={()=>settingsToggle.current?.focus()} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close()}}>
       <button type="button" className="settings-close" aria-label={language==="es"?"Cerrar configuración":"Close settings"} onClick={()=>settingsDialog.current?.close()}>×</button>
       <Settings t={t} language={language} onChange={setLanguage} theme={theme} themePref={themePref} onThemeChange={setThemePref} showNerdMetrics={showNerdMetrics} onNerdMetricsChange={setShowNerdMetrics} uiScale={uiScale} onUiScaleChange={setUiScale} fontChoice={fontChoice} onFontChoiceChange={setFontChoice} section={settingsSection} onSectionChange={setSettingsSection} agents={allAgents} departments={departments} activeDepartmentId={activeDepartment} onAddAgent={addAgent} onMoveAgent={moveAgent} onDuplicateAgent={duplicateAgent} onRestoreAgent={id=>updateAgent(id,{enabled:true})} onRenameAgent={renameAgent} onSaveInstructions={saveInstructions} onCreateDepartment={createDepartment} onRenameDepartment={renameDepartment} onActivateDepartment={switchDepartment} onAgentDeleted={agentDeleted} onAgentRestored={agentRestored} onChatRestored={chat.chatRestored} chatTrashVersion={chat.trashVersion} flowOrder={id=>id===activeDepartment?<FlowOrder state={flow} language={language} disabled={savingAgent} sceneOrder={agents.filter(agent=>!agent.isCoordinator).map(agent=>agent.id)}/>:<FlowOrderFor departmentId={id} language={language} disabled={savingAgent}/>} agentsLoading={agentsLoading||savingAgent} providers={providers} onSaveProvider={saveProvider} catalog={catalog} onRefreshModels={refreshModels} catalogLoading={catalogLoading} catalogError={catalogError}/>

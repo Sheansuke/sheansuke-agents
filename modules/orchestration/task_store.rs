@@ -135,7 +135,21 @@ pub(super) struct Item {
     pub updated_at: String,
     /// When the flow ended (done or stopped); None while it runs or is paused.
     pub finished_at: Option<String>,
+    /// Board only (empty in the list): one light entry per step, so a card can show who works on it and how far it is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<Lane>,
+    /// Board only: the outside tool (inbound MCP token name) that sent the request this task answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Board only: the department's display name (the board shows every department).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub department_name: Option<String>,
 }
+
+/// One step of a task as a board card shows it: no instruction, no result, no error text.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Lane { pub position: i64, pub stage: i64, pub agent_name: String, pub provider: String, pub model: Option<String>, pub status: String }
 
 struct PlanRow { id: String, status: String, goal: String, mode: String, direct: bool, flow_id: Option<String>, created_at: String, updated_at: String, order: i64 }
 struct FlowRow { id: String, plan_id: Option<String>, status: String, mode: String, request: String, created_at: String, updated_at: String, finished_at: Option<String>, order: i64 }
@@ -238,7 +252,7 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
             steps_total: steps.map_or(0, |s| s.total), steps_done: steps.map_or(0, |s| s.done), subtasks_total: subs.map_or(0, |s| s.0), subtasks_done: subs.map_or(0, |s| s.1), subtasks_failed: subs.map_or(0, |s| s.2), stages: steps.map_or(0, |s| s.stages), current_stage: steps.and_then(|s| s.current_stage),
             working: if is_running { flow_id.as_deref().and_then(|f| working.get(f)).cloned().unwrap_or_default() } else { Vec::new() },
             paused: paused_steps, waiting: waits, also_running_in: if is_running { shared.to_vec() } else { Vec::new() },
-            created_at: created_at.to_owned(), updated_at: flow.map(|f| f.updated_at.clone()).unwrap_or_else(|| updated_at.to_owned()), finished_at: flow.and_then(|f| f.finished_at.clone()).filter(|_| matches!(flow_status, Some("done" | "stopped"))) }
+            created_at: created_at.to_owned(), updated_at: flow.map(|f| f.updated_at.clone()).unwrap_or_else(|| updated_at.to_owned()), finished_at: flow.and_then(|f| f.finished_at.clone()).filter(|_| matches!(flow_status, Some("done" | "stopped"))), lanes: Vec::new(), via: None, department_name: None }
     };
     for plan in &plans {
         let flow = by_plan.get(plan.id.as_str()).copied().or_else(|| plan.flow_id.as_deref().and_then(|f| by_id.get(f).copied()));
@@ -273,6 +287,74 @@ pub(super) fn list_in(db: &Connection, department: &str, query: &Query, waiting:
     let total = items.len();
     let page: Vec<Item> = items.into_iter().skip(query.offset).take(limit).collect();
     Ok(json!({"items": page, "total": total, "offset": query.offset, "limit": limit, "hasMore": query.offset + page.len() < total}))
+}
+
+/// The columns of the board (Kanban view), in order. A column is only a grouping of the DERIVED status (`derive`): nothing is stored
+/// and a card can never be moved by hand. "approve" = a plan waiting for approval (pending), "attention" = any pause, "closed" =
+/// stopped or not run.
+pub(super) const BOARD_COLUMNS: [&str; 5] = ["approve", "running", "attention", "done", "closed"];
+pub(super) const BOARD_DEFAULT_PER_COLUMN: usize = 20;
+pub(super) const BOARD_MAX_PER_COLUMN: usize = 200;
+pub(super) fn column_of(state: &Status) -> &'static str {
+    match state.status { "pending" => "approve", "running" => "running", "paused" => "attention", "done" => "done", _ => "closed" }
+}
+
+/// One department as the board reads it; its live approvals (memory) and the shared-folder warning come from the caller.
+pub(super) struct BoardDepartment { pub id: String, pub name: String, pub waiting: Vec<Waiting>, pub shared: Vec<String> }
+
+/// The steps of a flow as cards show them; a working step whose agent waits for an approval is "waitingApproval".
+fn lanes_in(db: &Connection, flow: &str, waiting: &[Waiting]) -> io::Result<Vec<Lane>> {
+    let mut q = db.prepare_cached("SELECT position, stage, agent_id, agent_name, provider, snapshot, status FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
+    let rows = q.query_map([flow], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, String>(6)?))).map_err(db_err)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (position, stage, agent_id, agent_name, provider, snapshot, status) = row.map_err(db_err)?;
+        let model = snapshot.and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["model"].as_str().map(str::to_owned)).filter(|m| !m.is_empty());
+        let waits = status == "running" && waiting.iter().any(|w| w.flow_id == flow && w.agent_id == agent_id);
+        out.push(Lane { position, stage, agent_name, provider, model, status: if waits { "waitingApproval".into() } else { status } });
+    }
+    Ok(out)
+}
+
+/// The tasks of every given department grouped by column: `{columns: [{id, total, items}], departments}`. The columns that can only
+/// hold a few cards (one draft plan and one unfinished flow per department) show `per_column`; Done and Closed show the newest
+/// `done_limit` (the UI's "Load more" raises it). Cards carry the department, their steps (`lanes`) and the outside tool that sent
+/// them (`via`). Read only, like the list.
+pub(super) fn board_in(db: &Connection, departments: &[BoardDepartment], per_column: usize, done_limit: usize) -> io::Result<Value> {
+    let per_column = per_column.clamp(1, BOARD_MAX_PER_COLUMN);
+    let done_limit = done_limit.clamp(1, BOARD_MAX_PER_COLUMN);
+    let mut via: HashMap<String, String> = HashMap::new();
+    {
+        let mut q = db.prepare("SELECT plan_id, token_name FROM inbound_items WHERE plan_id IS NOT NULL").map_err(db_err)?;
+        let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db_err)?;
+        for row in rows { let (plan, name) = row.map_err(db_err)?; via.insert(plan, name); }
+    }
+    let mut columns: HashMap<&'static str, Vec<(String, String, Item)>> = HashMap::new();
+    let mut waiting_of: HashMap<&str, &[Waiting]> = HashMap::new();
+    for department in departments {
+        waiting_of.insert(department.id.as_str(), &department.waiting);
+        for mut item in items_in(db, &department.id, &department.waiting, &department.shared)? {
+            item.department_name = Some(department.name.clone());
+            item.via = item.plan_id.as_ref().and_then(|p| via.get(p).cloned());
+            let column = column_of(&item.state);
+            // Live columns: what changed last goes first. Done and Closed: what ended last.
+            let key = if matches!(column, "done" | "closed") { item.finished_at.clone().unwrap_or_else(|| item.updated_at.clone()) } else { item.updated_at.clone() };
+            columns.entry(column).or_default().push((key, item.created_at.clone(), item));
+        }
+    }
+    let mut out = Vec::new();
+    for column in BOARD_COLUMNS {
+        let mut items = columns.remove(column).unwrap_or_default();
+        items.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+        let total = items.len();
+        let limit = if matches!(column, "done" | "closed") { done_limit } else { per_column };
+        let mut page: Vec<Item> = items.into_iter().take(limit).map(|(_, _, item)| item).collect();
+        for item in &mut page {
+            if let Some(flow) = item.flow_id.clone() { item.lanes = lanes_in(db, &flow, waiting_of.get(item.department_id.as_str()).copied().unwrap_or(&[]))?; }
+        }
+        out.push(json!({"id": column, "total": total, "items": page, "hasMore": total > limit}));
+    }
+    Ok(json!({"columns": out, "departments": departments.len()}))
 }
 
 /// Run details of each step of a flow that has them (latest attempt), by position.
@@ -401,6 +483,78 @@ mod tests {
             let s = match p { Some("approval") => table(None, Some("running"), &[], &waiting_view()), Some(k) => table(None, Some("failed"), &[paused(match k { "noFiles" => "noFiles", "interrupted" => "interrupted", _ => "error" })], &[]), None => unreachable!() };
             assert!(!s.reason.is_empty() && !s.actions.is_empty() && s.actions.iter().all(|a| *a != "resume" && *a != "pause"), "{p:?}: {s:?}");
         }
+    }
+
+    fn board_department(id: &str, name: &str, waiting: Vec<Waiting>) -> BoardDepartment { BoardDepartment { id: id.into(), name: name.into(), waiting, shared: Vec::new() } }
+    fn column<'a>(board: &'a Value, id: &str) -> &'a Value { board["columns"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap_or_else(|| panic!("no column {id}")) }
+    fn ids(column: &Value) -> Vec<String> { column["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() }
+
+    #[test]
+    fn the_board_groups_every_departments_tasks_by_their_derived_status_and_stores_nothing() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &stages(&[&["a", "b"]])).unwrap();
+        flow_store::set_stages_in(&mut db, "d2", &stages(&[&["z"]])).unwrap();
+        // d1: an old flow that finished, a stopped one, then a plan waiting for approval (one draft per department).
+        let old = flow_store::create_in(&mut db, &new("d1", "g1", "viejo")).unwrap();
+        for p in [1, 2] { flow_store::step_started_in(&db, &old.id, p, &json!({"model": "m-old"})).unwrap(); flow_store::step_done_in(&mut db, &old.id, p, "R", None).unwrap(); }
+        flow_store::finish_in(&db, &old.id).unwrap();
+        let stopped = flow_store::create_in(&mut db, &new("d1", "g1", "parado")).unwrap();
+        flow_store::stop_in(&db, &stopped.id).unwrap();
+        let plan = draft_plan(&mut db, "Plan por aprobar", &["a", "b"]);
+        // An outside tool sent the request the plan answers.
+        db.execute("INSERT INTO inbound_items(id,department_id,token_id,token_name,text,status,plan_id) VALUES('in1','d1','t1','codex-laptop','hola','accepted',?1)", [&plan.id]).unwrap();
+        // d2: a running flow whose agent waits for an approval.
+        let running = flow_store::create_in(&mut db, &new("d2", "g2", "en marcha")).unwrap();
+        flow_store::step_started_in(&db, &running.id, 1, &json!({"model": "gpt-x", "effort": "high"})).unwrap();
+        let waits = vec![Waiting { flow_id: running.id.clone(), agent_id: "z".into(), agent_name: "zoe".into(), op: "delete".into(), path: "x.md".into() }];
+        let before: i64 = db.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+
+        let board = board_in(&db, &[board_department("d1", "Uno", Vec::new()), board_department("d2", "Dos", waits.clone())], 20, 20).unwrap();
+        let order: Vec<&str> = board["columns"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(order, BOARD_COLUMNS);
+        assert_eq!(ids(column(&board, "approve")), vec![plan.id.clone()]);
+        assert_eq!(ids(column(&board, "attention")), vec![running.id.clone()], "an approval wait is a pause: it needs the user");
+        assert!(ids(column(&board, "running")).is_empty());
+        assert_eq!(ids(column(&board, "done")), vec![old.id.clone()]);
+        assert_eq!(ids(column(&board, "closed")), vec![stopped.id.clone()]);
+        let card = &column(&board, "attention")["items"][0];
+        assert_eq!((card["departmentId"].as_str(), card["departmentName"].as_str()), (Some("d2"), Some("Dos")));
+        assert_eq!(card["lanes"], json!([{"position": 1, "stage": 1, "agentName": "zoe", "provider": "codex", "model": "gpt-x", "status": "waitingApproval"}]));
+        assert_eq!(column(&board, "approve")["items"][0]["via"].as_str(), Some("codex-laptop"));
+        assert!(column(&board, "approve")["items"][0].get("lanes").is_none(), "a plan without a flow has no steps yet");
+        assert_eq!(column(&board, "done")["items"][0]["lanes"].as_array().unwrap().len(), 2);
+        assert!(card.get("result").is_none() && card["lanes"][0].get("result").is_none(), "no step results on the board");
+        // The same approval wait, once answered, puts the card back in Running.
+        let board = board_in(&db, &[board_department("d1", "Uno", Vec::new()), board_department("d2", "Dos", Vec::new())], 20, 20).unwrap();
+        assert_eq!(ids(column(&board, "running")), vec![running.id.clone()]);
+        assert_eq!(column(&board, "running")["items"][0]["lanes"][0]["status"], "running");
+        // Reading the board never writes.
+        let after: i64 = db.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
+        assert_eq!(before, after);
+        // The list endpoint keeps its old shape: no board-only fields.
+        let list = list_in(&db, "d1", &Query::default(), &[], &[]).unwrap();
+        assert!(list["items"].as_array().unwrap().iter().all(|i| i.get("lanes").is_none() && i.get("via").is_none() && i.get("departmentName").is_none()));
+    }
+
+    #[test]
+    fn the_board_shows_the_newest_finished_tasks_first_and_says_when_there_are_more() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &stages(&[&["a"]])).unwrap();
+        let mut finished = Vec::new();
+        for n in 0..3 {
+            let flow = flow_store::create_in(&mut db, &new("d1", "g1", &format!("tarea {n}"))).unwrap();
+            flow_store::step_started_in(&db, &flow.id, 1, &json!({})).unwrap();
+            flow_store::step_done_in(&mut db, &flow.id, 1, "R", None).unwrap();
+            flow_store::finish_in(&db, &flow.id).unwrap();
+            // Distinct finish times (SQLite times have one-second resolution).
+            db.execute("UPDATE flows SET finished_at=?2 WHERE id=?1", rusqlite::params![flow.id, format!("2026-12-0{} 10:00:00", n + 1)]).unwrap();
+            finished.push(flow.id);
+        }
+        let board = board_in(&db, &[board_department("d1", "Uno", Vec::new())], 20, 2).unwrap();
+        let done = column(&board, "done");
+        assert_eq!(ids(done), vec![finished[2].clone(), finished[1].clone()]);
+        assert_eq!((done["total"].as_u64(), done["hasMore"].as_bool()), (Some(3), Some(true)));
+        assert_eq!(column(&board, "running")["hasMore"].as_bool(), Some(false));
     }
 
     #[test]

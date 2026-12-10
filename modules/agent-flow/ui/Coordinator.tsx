@@ -127,7 +127,7 @@ type SlotActions={
 export function CoordinatorSlot({state,language,agents,departmentId,departments,disabled,validName,nameTaken,...actions}:{state:FlowState;language:Language;agents:DepartmentAgent[];departmentId:string;departments:DepartmentInfo[];disabled?:boolean;
   validName:(name:string)=>boolean;nameTaken:(name:string)=>boolean}&SlotActions){
   const c=copy[language];
-  const menu=usePopover();
+  const menu=usePopover({preventScroll:true});
   const [view,setView]=useState<"menu"|"create"|"confirm">("menu");
   const [confirming,setConfirming]=useState<Candidate<DepartmentAgent>|null>(null);
   const [name,setName]=useState("");
@@ -135,17 +135,18 @@ export function CoordinatorSlot({state,language,agents,departmentId,departments,
   const [invalid,setInvalid]=useState(false);
   const [working,setWorking]=useState(false);
   const nameInput=useRef<HTMLInputElement>(null);
-  // The scene clips what overflows it, so the menu is fixed to the window next to the slot (below it, or above when there is more room).
+  // The scene clips overflow, so keep the menu fixed above the slot when space permits.
   const [place,setPlace]=useState<React.CSSProperties>({});
   useLayoutEffect(()=>{
     if(!menu.open)return;
     function position(){
       const box=menu.trigger.current?.getBoundingClientRect();if(!box)return;
-      const below=window.innerHeight-box.bottom-12,above=box.top-12;
-      const up=below<260&&above>below;
       const left=Math.max(8,Math.min(box.left,window.innerWidth-330));
-      const maxHeight=Math.max(180,Math.min(440,up?above:below));
-      setPlace(up?{position:"fixed",left,top:"auto",bottom:window.innerHeight-box.top+4,maxHeight}:{position:"fixed",left,top:box.bottom+4,bottom:"auto",maxHeight});
+      const bottom=Math.max(8,window.innerHeight-box.top+4);
+      const maxHeight=Math.max(0,Math.min(440,window.innerHeight-bottom-8));
+      setPlace(maxHeight<120
+        ?{position:"fixed",left,top:8,bottom:"auto",maxHeight:Math.max(0,Math.min(440,window.innerHeight-16))}
+        :{position:"fixed",left,top:"auto",bottom,maxHeight});
     }
     position();window.addEventListener("resize",position);window.addEventListener("scroll",position,true);
     return()=>{window.removeEventListener("resize",position);window.removeEventListener("scroll",position,true)};
@@ -178,7 +179,7 @@ export function CoordinatorSlot({state,language,agents,departmentId,departments,
     {menu.open&&createPortal(<div ref={menu.panel} className="popover-menu coordinator-slot-menu" role="menu" style={{...place,zIndex:1000}} aria-label={c.menu} onKeyDown={e=>{menu.onPanelKeyDown(e);if(view==="menu")moveMenuFocus(e)}}>
       {locked&&<p className="popover-note" role="note">{c.lockedNote}</p>}
       {view==="menu"&&<>
-        <button type="button" role="menuitem" disabled={blocked} onClick={()=>{setView("create");requestAnimationFrame(()=>nameInput.current?.focus())}}><span className="menu-check" aria-hidden="true">+</span><span className="menu-text">{c.createNew}</span></button>
+        <button type="button" role="menuitem" disabled={blocked} onClick={()=>{setView("create");requestAnimationFrame(()=>nameInput.current?.focus({preventScroll:true}))}}><span className="menu-check" aria-hidden="true">+</span><span className="menu-text">{c.createNew}</span></button>
         <hr role="separator"/>
         <div className="coordinator-slot-group" role="group" aria-label={c.pickHere}><strong>{c.pickHere}</strong>{candidates.here.map(x=>row(x,false))}{candidates.here.length===0&&<small>{c.nobody}</small>}</div>
         {(candidates.lobby.length>0||candidates.elsewhere.length>0)&&<>
