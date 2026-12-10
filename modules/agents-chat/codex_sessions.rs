@@ -84,6 +84,7 @@ pub(super) fn resumable(key: &(String, String), fingerprint: u64) -> Option<(Str
 pub(super) fn minus(a: Option<u64>, b: Option<u64>) -> Option<u64> { a.map(|a| a.saturating_sub(b.unwrap_or(0))) }
 /// Codex reports a resumed session's usage as the total of the whole session: this turn is the difference.
 pub(super) fn turn_usage(total: &TokenUsage, before: &TokenUsage) -> TokenUsage {
+    run_record::note_derived();
     TokenUsage { input_tokens: minus(total.input_tokens, before.input_tokens), output_tokens: minus(total.output_tokens, before.output_tokens),
         cached_input_tokens: minus(total.cached_input_tokens, before.cached_input_tokens), cache_creation_input_tokens: minus(total.cache_creation_input_tokens, before.cache_creation_input_tokens) }
 }

@@ -275,6 +275,15 @@ pub(super) fn list_in(db: &Connection, department: &str, query: &Query, waiting:
     Ok(json!({"items": page, "total": total, "offset": query.offset, "limit": limit, "hasMore": query.offset + page.len() < total}))
 }
 
+/// Run details of each step of a flow that has them (latest attempt), by position.
+fn step_runs_in(db: &Connection, flow: &str) -> io::Result<HashMap<i64, super::run_record::RunRecord>> {
+    let mut q = db.prepare("SELECT position, run FROM flow_steps WHERE flow_id=?1 AND run IS NOT NULL").map_err(db_err)?;
+    let rows = q.query_map([flow], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(db_err)?;
+    let mut out = HashMap::new();
+    for row in rows { let (position, run) = row.map_err(db_err)?; if let Some(run) = super::run_record::from_json(Some(&run)) { out.insert(position, run); } }
+    Ok(out)
+}
+
 /// One task with its steps in full (results, instructions, attempts) and, for a plan, the plan. Looked up inside the department only:
 /// another department's id is "task.notFound", the same as an unknown one. A flow of a plan resolves to the plan's task.
 pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[Waiting], shared: &[String]) -> io::Result<Value> {
@@ -284,13 +293,14 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
     let plan = match &item.plan_id { Some(p) => Some(plan_store::load_in(db, p)?), None => None };
     let flow = match &item.flow_id { Some(f) => Some(flow_store::load_in(db, f)?), None => None };
     let reports = match &flow { Some(f) => subtasks::reports_in(db, f)?, None => HashMap::new() };
+    let runs = match &flow { Some(f) => step_runs_in(db, &f.id)?, None => HashMap::new() };
     let steps: Vec<Value> = flow.as_ref().map(|f| f.steps.iter().map(|s| {
         // The engine's view marks a working step whose agent waits for an approval.
         let waits = s.status == "running" && waiting.iter().any(|w| flow.as_ref().is_some_and(|f| w.flow_id == f.id) && w.agent_id == s.agent_id);
         json!({"position": s.position, "stage": s.stage, "agentId": s.agent_id, "agentName": s.agent_name, "provider": s.provider, "status": if waits { "waitingApproval" } else { s.status.as_str() },
             "summary": s.summary, "error": s.error, "attempts": s.attempts, "startedAt": s.started_at, "finishedAt": s.finished_at,
             "model": s.snapshot.as_ref().and_then(|x| x["model"].as_str()), "effort": s.snapshot.as_ref().and_then(|x| x["effort"].as_str()),
-            "task": s.task, "steering": s.steering, "result": s.result, "subtasks": subtasks::views(s, reports.get(&s.position).unwrap_or(&HashMap::new()))})
+            "task": s.task, "steering": s.steering, "result": s.result, "run": runs.get(&s.position), "subtasks": subtasks::views(s, reports.get(&s.position).unwrap_or(&HashMap::new()))})
     }).collect()).unwrap_or_default();
     let request = plan.as_ref().map(|p| p.request.clone()).or_else(|| flow.as_ref().map(|f| f.request.clone())).unwrap_or_default();
     let message: Option<String> = match &item.flow_id {
@@ -540,8 +550,10 @@ mod tests {
         let plan = draft_plan(&mut db, "Hacer el informe", &["a", "b"]);
         let flow = run_plan(&mut db, &plan);
         flow_store::step_started_in(&db, &flow.id, 1, &json!({"model": "m1", "effort": "high"})).unwrap();
+        flow_store::step_run_in(&db, &flow.id, 1, r#"{"provider":"claude","elapsedMs":900,"reportedModel":"claude-x"}"#).unwrap();
         flow_store::step_done_in(&mut db, &flow.id, 1, "resultado completo", Some("hizo uno")).unwrap();
         flow_store::step_started_in(&db, &flow.id, 2, &json!({})).unwrap();
+        flow_store::step_run_in(&db, &flow.id, 2, r#"{"provider":"codex","elapsedMs":5}"#).unwrap();
         flow_store::step_failed_in(&db, &flow.id, 2, "boom").unwrap();
         flow_store::resume_in(&db, &flow.id, None, false).unwrap();
         flow_store::step_started_in(&db, &flow.id, 2, &json!({})).unwrap();
@@ -552,6 +564,8 @@ mod tests {
         assert_eq!(detail["request"], "haz el informe");
         assert_eq!(detail["plan"]["goal"], "Hacer el informe");
         let steps = detail["steps"].as_array().unwrap();
+        assert_eq!((steps[0]["run"]["elapsedMs"].as_u64(), steps[0]["run"]["reportedModel"].as_str()), (Some(900), Some("claude-x")), "the step's run details");
+        assert!(steps[1]["run"].is_null(), "a new attempt starts without the previous attempt's details");
         assert_eq!((steps[0]["result"].as_str(), steps[0]["model"].as_str(), steps[0]["effort"].as_str(), steps[0]["summary"].as_str()), (Some("resultado completo"), Some("m1"), Some("high"), Some("hizo uno")));
         assert_eq!((steps[1]["status"].as_str(), steps[1]["attempts"].as_i64(), steps[1]["task"]["task"].as_str()), (Some("waitingApproval"), Some(2), Some("tarea de b")), "the retried step says how many attempts and what it was asked");
         assert!(detail["startMessageId"].is_string() && detail["conversationId"] == "g1");

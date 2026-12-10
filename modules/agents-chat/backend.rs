@@ -47,7 +47,7 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
         let slow = if body.conversation.is_some() && is_slow_simulation(&body.turns[body.turns.len() - 1].text) { Some(simulated_wait(&handle, body.language, SIMULATED_SLOW).await) } else { None };
         let slow = match slow { Some(Ok(notes)) => notes, Some(Err(stopped)) => { report("chat.stopped", "info", provider); return Err(stopped); } None => String::new() };
         let folders = match agent.department_id.clone() { Some(d) => tokio::task::spawn_blocking(move || chat_refs::department_roots(&d).map(|r| r.len()).unwrap_or(0)).await.unwrap_or(0), None => 0 };
-        return Ok(ChatReply { text: format!("{}{}{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language), fitted.summary(body.language), slow), usage: Some(TokenUsage { input_tokens: Some(0), output_tokens: Some(0), ..Default::default() }), turn_id: None });
+        return Ok(ChatReply { text: format!("{}{}{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language), fitted.summary(body.language), slow), usage: None, turn_id: None });
     }
     require_provider(provider)?;
     if let Some(effort) = body.effort.as_deref() {
@@ -197,7 +197,14 @@ pub(super) struct AgentTurn<'a> {
     /// Private chat of a provider that takes messages into the running turn (Claude): where they arrive (see chat_steering).
     pub(super) steer: Option<chat_steering::SteerInbox>,
 }
+/// One turn of an agent, with its run details kept (see run_record): measured time, the skills as they were sent, the usage
+/// and model the provider reported. The record waits under `t.turn_id` until the reply is saved or the step is recorded.
 pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + Sync)) -> Result<(String, Option<TokenUsage>), String> {
+    let (result, record) = run_record::record(&t.agent.provider, t.model.as_deref(), t.effort.as_deref(), t.profile, agent_turn_body(t, prompt)).await;
+    run_record::finish(&t.turn_id, &t.agent.id, record);
+    result
+}
+async fn agent_turn_body(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + Sync)) -> Result<(String, Option<TokenUsage>), String> {
     let provider = t.agent.provider.as_str();
     if matches!(provider, "grok" | "cursor") {
         return Err("Live chat for this provider is unavailable until tool isolation is verified.".into());
@@ -220,6 +227,7 @@ pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> Stri
     let turn = |files: Option<&file_gate::SessionGuard>| {
         let mut profile = t.profile.clone();
         if let Some(files) = files { profile.skill_paths = Some(files.skill_paths(&profile.skills)); }
+        run_record::note_skills(&profile);
         let servers = files.map(|f| f.session.mcp.names()).unwrap_or_default();
         // Setup notes go once per Codex session (a change of them starts a new one); the references note goes with
         // each task that has references.
@@ -293,6 +301,7 @@ async fn antigravity_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + 
     let (cwd, extra) = match roots.split_first() { Some((first, rest)) => (first.as_path(), rest), None => (t.cwd, &[][..]) };
     let mut profile = t.profile.clone();
     if let Some(files) = &files { profile.skill_paths = Some(files.skill_paths(&profile.skills)); }
+    run_record::note_skills(&profile);
     let mut notes = Vec::new();
     if let Some(text) = instructions_text(Some(&profile)) { notes.push(format!("Instructions for this agent (follow them):\n{text}")); }
     match &files {
@@ -346,7 +355,9 @@ async fn live_turn(provider: &str, cwd: &Path, prompt: &str, model: Option<&str>
     let data = child_with("claude", &args, cwd, Some(prompt), &options).await;
     discard_instructions_file(cwd);
     let data = data?;
-    let result = data.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|v| v["type"] == "result" && v["is_error"] == false);
+    let events: Vec<Value> = data.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect();
+    if let Some(model) = events.iter().find_map(claude_init_model) { run_record::note_model(model); }
+    let result = events.into_iter().find(|v| v["type"] == "result" && v["is_error"] == false);
     let text = result.as_ref().and_then(|v| v["result"].as_str()).unwrap_or_default();
     let usage = result.as_ref().and_then(|v| token_usage(v, "claude"));
     output_text(text).map(|text| (text, usage))
