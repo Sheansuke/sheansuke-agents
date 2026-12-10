@@ -17,7 +17,8 @@ export const setInboundEnabled=(enabled:boolean)=>action<InboundOverview>("setEn
 export const setInboundPort=(port:number)=>action<InboundOverview>("setPort",{port});
 export const createInboundToken=(scope:InboundScope,departmentId:string,name:string,access?:{config:InboundConfig}&Partial<InboundLimits>)=>action<InboundSecret>("createToken",{...(scope==="all"?{scope,name}:{scope,departmentId,name}),...(access??{})});
 export const setInboundTokenConfig=(tokenId:string,config:InboundConfig,limits:InboundLimits)=>action<InboundOverview>("setTokenConfig",{tokenId,config,...limits});
-export const inboundProposals=(departmentId:string)=>action<{proposals:InboundProposal[];created:InboundCreated[];folders:string[]}>("proposals",{departmentId});
+export const setInboundTokenAuto=(tokenId:string,enabled:boolean,mode:InboundMode,language:Language)=>action<InboundOverview>("setTokenAuto",{tokenId,enabled,mode,language});
+export const inboundProposals=(departmentId:string)=>action<{proposals:InboundProposal[];created:InboundCreated[];folders:string[];autoIds?:string[]}>("proposals",{departmentId});
 export const applyInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("applyProposal",{proposalId});
 export const rejectInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("rejectProposal",{proposalId});
 export const rotateInboundToken=(tokenId:string)=>action<InboundSecret>("rotateToken",{tokenId});
@@ -25,6 +26,6 @@ export type InboundCheck={result:"ok"|"unauthorized"|"stopped"|"refused"|"badAns
 /** Without a token: does anything listen on the port. With the token just created or rotated: also initialize + tools/list, like a client. The token is not stored or logged. */
 export const testInbound=(token?:string)=>action<{listening:boolean;ms:number;port:number;check?:InboundCheck}>("test",token?{token}:{});
 export const revokeInboundToken=(tokenId:string)=>action<InboundOverview>("revokeToken",{tokenId});
-export const inboundItems=(departmentId:string)=>action<{items:InboundItem[]}>("inbox",{departmentId}).then(r=>r.items);
+export const inboundItems=(departmentId:string)=>action<{items:InboundItem[];autoIds?:string[]}>("inbox",{departmentId});
 export const acceptInboundItem=(itemId:string,mode:InboundMode,language:Language)=>action<{item:InboundItem}>("accept",{itemId,mode,language});
 export const rejectInboundItem=(itemId:string)=>action<{item:InboundItem}>("reject",{itemId});

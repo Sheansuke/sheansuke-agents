@@ -31,6 +31,7 @@ export const planMessage=(body:{departmentId:string;conversationId:string;text:s
 /** agentId null removes the role (and switches planning off). The agent leaves the flow's turns. */
 export const setCoordinator=(departmentId:string,agentId:string|null)=>action<{ok:boolean}>("setCoordinator",{departmentId,agentId});
 export const setCoordinatorEnabled=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setCoordinatorEnabled",{departmentId,enabled});
+export const setAutoRun=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setAutoRun",{departmentId,enabled});
 export const approvePlan=(planId:string)=>action<{plan:Plan;flow:Flow}>("planApprove",{planId});
 export const editPlan=(planId:string,edits:PlanTaskEdit[])=>action<{plan:Plan}>("planEdit",{planId,edits});
 export const discardPlan=(planId:string)=>action<{plan:Plan}>("planDiscard",{planId});

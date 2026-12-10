@@ -4,7 +4,9 @@ export type InboundScope="department"|"all";
 /** What a token may do with agents and departments: nothing ("none", tasks only), read them, or also create empty ones and propose changes. */
 export type InboundConfig="none"|"read"|"write";
 export type InboundLimits={cooldownSecs:number;burstDepartments:number;burstAgents:number};
-export type InboundToken={id:string;scope:InboundScope;departmentId:string|null;departmentName:string|null;name:string;createdAt:string;lastUsedAt:string|null;revokedAt:string|null;config:InboundConfig;cooldownSecs:number;burstDepartments:number;burstAgents:number};
+export type InboundToken={id:string;scope:InboundScope;departmentId:string|null;departmentName:string|null;name:string;createdAt:string;lastUsedAt:string|null;revokedAt:string|null;config:InboundConfig;cooldownSecs:number;burstDepartments:number;burstAgents:number;
+  /** Autonomous mode 1 (off by default): what this tool sends is accepted/applied on arrival. `autoMode` is what automatic accepts use (simulated = no quota). */
+  autoAccept:boolean;autoMode:InboundMode;autoLanguage:"es"|"en"};
 export type InboundLogRow={at:string;tokenName:string;departmentId:string;tool:string;outcome:string;detail:string};
 export type InboundPending={departmentId:string;count:number;callers:string[]};
 export type InboundOverview={enabled:boolean;running:boolean;port:number;defaultPort:number;url:string;error:string|null;tokens:InboundToken[];pending:InboundPending[];configRevision:number;dataFingerprint:string;proposalsPending:InboundPending[];defaults:InboundLimits;log:InboundLogRow[]};

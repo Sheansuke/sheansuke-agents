@@ -2486,3 +2486,23 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .tk-drawer .plan-card.is-tasks button { width: auto; margin: 0; }
 .tk-drawer .plan-card.is-tasks textarea, .tk-drawer .plan-card.is-tasks input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
 .tk-detail .plan-notes { margin-top: 6px; font-size: .85rem; }
+
+/* Autonomous modes: the amber "Auto" state of the MCP indicator, the department's "no approval" switch and the token's auto-accept block. */
+.inbound-indicator.is-auto { color: var(--text); border-color: #d98a00; background: #fff4d6; }
+:root[data-theme="dark"] .inbound-indicator.is-auto { background: #3a2d0b; color: #ffd98a; }
+.inbound-indicator.is-auto .inbound-dot { background: #d98a00; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #d98a0055; }
+.mcp-badge.is-auto { background: #fff4d6; color: #7a4b00; border-color: #d98a00; }
+:root[data-theme="dark"] .mcp-badge.is-auto { background: #3a2d0b; color: #ffd98a; }
+.ib-auto { display: grid; gap: 8px; }
+.ib-auto-confirm { display: grid; gap: 8px; }
+.ib-auto-chip { background: #fff4d6; color: #7a4b00; }
+:root[data-theme="dark"] .ib-auto-chip { background: #3a2d0b; color: #ffd98a; }
+.autorun-toggle { display: inline-flex; align-items: center; gap: 5px; font: inherit; cursor: pointer; }
+.autorun-toggle small { font-size: .62rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; padding: 0; background: none; border: 0; color: inherit; }
+.autorun-toggle:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.autorun-toggle[aria-disabled=true] { opacity: .55; cursor: not-allowed; }
+.autorun-toggle-chat { padding: 3px 8px; font-size: .74rem; font-weight: 650; color: var(--text); background: var(--muted-surface); border: 1px solid transparent; border-radius: 999px; box-shadow: none; }
+.autorun-toggle-chat.is-on, .autorun-toggle-scene.is-on { color: #4a2d00; background: #ffd98a; border-color: #d98a00; }
+.autorun-confirm { display: grid; gap: 6px; max-width: 360px; padding: 10px 12px; margin-top: 6px; background: var(--surface); color: var(--text); border: 1px solid #d98a00; border-radius: 12px; font-size: .78rem; font-weight: 500; text-align: left; }
+.plan-auto-note { display: block; color: #7a4b00; }
+:root[data-theme="dark"] .plan-auto-note { color: #ffd98a; }

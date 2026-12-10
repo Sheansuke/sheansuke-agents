@@ -113,3 +113,11 @@ test("subtasks move one place and stop at the ends",()=>{
   assert.deepEqual(moveSubtask(["a","b"],0,-1),["a","b"]);assert.deepEqual(moveSubtask(["a","b"],1,1),["a","b"]);
   assert.deepEqual(cleanSubtasks([" a ","","  "]),["a"]);assert.equal(MAX_SUBTASKS,8);
 });
+
+test("the autonomous run switch, a refusal reason and 'started by itself' change the key, so the screen reloads",()=>{
+  const base=coordinatorKey(state());
+  assert.notEqual(coordinatorKey(state({autoRun:true})),base);
+  assert.notEqual(coordinatorKey(state({autoNote:"plan.autoCap"})),base);
+  assert.notEqual(coordinatorKey(state({planAuto:true})),base);
+  assert.equal(coordinatorKey(state({autoRun:false,autoNote:null,planAuto:false})),base,"off is the same as absent (older engine)");
+});

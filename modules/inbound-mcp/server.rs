@@ -135,7 +135,12 @@ async fn mcp(State(ctx): State<Arc<Ctx>>, headers: HeaderMap, body: axum::body::
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let ctx = ctx.clone();
+            let who2 = who.clone();
+            let ctx2 = ctx.clone();
+            let name2 = name.clone();
             let result = tokio::task::spawn_blocking(move || run_tool(&ctx, &who, &name, &args)).await.unwrap_or_else(|_| Err("inbound.internal: the tool failed".into()));
+            // Autonomous mode 1 (per token, off by default): what the tool just sent is handled now instead of waiting for the user.
+            let result = match result { Ok(text) if who2.auto.is_some() => Ok(auto_after(&ctx2.open, chat_storage::app_root().unwrap_or_default(), &who2, &name2, text, start_planning).await), other => other };
             let (text, error) = match result { Ok(text) => (text, false), Err(text) => (explain(&text), true) };
             rpc_result(id, json!({"content": [{"type": "text", "text": text}], "isError": error}))
         }
@@ -327,6 +332,113 @@ fn run_tool(ctx: &Ctx, who: &Principal, name: &str, args: &Value) -> Result<Stri
         }
     }
     result
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Autonomous mode 1: accept/apply what a token sends the moment it arrives. It calls exactly what the buttons call (`apply_proposal`,
+// `accept_via`), so stale checks, cooldowns, limits, the coordinator's own approval rules and the file/delete gates all stay as they are.
+
+/// One automatic accept at a time (so two arrivals cannot both see the department idle).
+fn auto_lock() -> &'static tokio::sync::Mutex<()> { static L: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new(); L.get_or_init(Default::default) }
+
+fn auto_event(code: &str, level: &'static str, department: &str, actor: &str, detail: &str) {
+    agent_output::push(agent_output::Event::new("inbound", code, level).department(department.to_owned()).detail(format!("{actor} · {detail}")));
+}
+async fn log_auto(open: &OpenDb, kind: &'static str, department: String, reference: String, actor: String, detail: String) {
+    let open = open.clone();
+    let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = open() { plan_store::log_auto_in(&db, kind, &department, &reference, &actor, &detail); } }).await;
+}
+/// The real start of planning (what the Accept button does): the coordinator's `planMessage`.
+async fn start_planning(request: Value) -> Result<Value, String> { coordinator::action("planMessage", request).await.map_err(|(_, m)| m) }
+
+/// The result of trying to accept one Inbox item by itself.
+#[derive(Debug, PartialEq)]
+enum AutoItem { Accepted, Queued, Refused(String) }
+
+/// Accepts the item only when the department is idle (no planning turn, no unfinished flow, no plan waiting): one automatic task at a time.
+async fn auto_accept_item<F, Fut>(open: &OpenDb, item: &str, department: &str, auto: &store::Auto, actor: &str, start: F) -> AutoItem
+where F: FnOnce(Value) -> Fut, Fut: std::future::Future<Output = Result<Value, String>> {
+    let _guard = auto_lock().lock().await;
+    let (d, o) = (department.to_owned(), open.clone());
+    let idle = !coordinator::planning_busy(department) && tokio::task::spawn_blocking(move || o().and_then(|db| plan_store::db_idle_in(&db, &d))).await.ok().and_then(|r| r.ok()).unwrap_or(false);
+    if !idle { return AutoItem::Queued; }
+    match accept_via(open, item, &auto.mode, &auto.language, start).await {
+        Ok(_) => {
+            log_auto(open, "inbound.autoAccepted", department.into(), item.into(), actor.into(), auto.mode.clone()).await;
+            auto_event("inbound.autoAccepted", "info", department, actor, &auto.mode);
+            AutoItem::Accepted
+        }
+        Err(e) => {
+            let why = e.split(':').next().unwrap_or_default().to_owned();
+            log_auto(open, "inbound.autoRefused", department.into(), item.into(), actor.into(), why.clone()).await;
+            auto_event("inbound.autoRefused", "warning", department, actor, &why);
+            AutoItem::Refused(why)
+        }
+    }
+}
+
+/// Called after a tool succeeded for a token with autonomous accepting on: applies a new proposal or accepts a new Inbox item, and tells the
+/// caller what happened (the answer is the tool's own JSON with the status and the note updated).
+async fn auto_after<F, Fut>(open: &OpenDb, root: std::path::PathBuf, who: &Principal, name: &str, text: String, start: F) -> String
+where F: FnOnce(Value) -> Fut, Fut: std::future::Future<Output = Result<Value, String>> {
+    let Some(auto) = who.auto.clone() else { return text };
+    let Ok(mut answer) = serde_json::from_str::<Value>(&text) else { return text };
+    let department = answer.get("departmentId").and_then(Value::as_str).unwrap_or_default().to_owned();
+    if department.is_empty() { return text; }
+    match name {
+        "propose_set_instructions" | "propose_add_skill" | "propose_set_flow" | "propose_move_agent" | "propose_set_coordinator" => {
+            let Some(id) = answer.get("proposalId").and_then(Value::as_str).map(str::to_owned) else { return text };
+            let (id2, o) = (id.clone(), open.clone());
+            let applied = tokio::task::spawn_blocking(move || { let mut db = o().map_err(io_text)?; super::inbound_config::apply_proposal(&mut db, &root, &id2) }).await.unwrap_or_else(|_| Err("inbound.internal".into()));
+            match applied {
+                Ok(p) if p.status == "applied" => {
+                    log_auto(open, "inbound.autoApplied", department.clone(), id, who.name.clone(), p.kind.clone()).await;
+                    auto_event("inbound.autoApplied", "info", &department, &who.name, &p.kind);
+                    answer["status"] = json!("applied");
+                    answer["note"] = json!("Applied automatically (the user turned on automatic accepting for this tool). File permissions and deletes still ask the user.");
+                }
+                Ok(p) => {
+                    let why = p.error.clone().unwrap_or_else(|| p.status.clone());
+                    let why = why.split(':').next().unwrap_or_default().to_owned();
+                    log_auto(open, "inbound.autoRefused", department.clone(), id, who.name.clone(), why.clone()).await;
+                    auto_event("inbound.autoRefused", "warning", &department, &who.name, &why);
+                    answer["status"] = json!(p.status);
+                    answer["note"] = json!(format!("Could not be applied automatically ({why}). It stays visible in the user's Inbox with the reason."));
+                }
+                Err(e) => {
+                    let why = e.split(':').next().unwrap_or_default().to_owned();
+                    log_auto(open, "inbound.autoRefused", department.clone(), id, who.name.clone(), why.clone()).await;
+                    answer["note"] = json!(format!("Could not be applied automatically ({why}). It stays pending for the user."));
+                }
+            }
+        }
+        "submit_task" => {
+            let Some(id) = answer.get("inboxId").and_then(Value::as_str).map(str::to_owned) else { return text };
+            // Marks the item as one that arrived under automatic accepting: only these are ever taken later by the drain.
+            log_auto(open, "inbound.autoQueued", department.clone(), id.clone(), who.name.clone(), String::new()).await;
+            match auto_accept_item(open, &id, &department, &auto, &who.name, start).await {
+                AutoItem::Accepted => { answer["status"] = json!("accepted"); answer["note"] = json!("Accepted automatically: the coordinator is planning it now. Use get_task_status with the inboxId to follow it."); }
+                AutoItem::Queued => { answer["note"] = json!("The department is busy: this task waits in the Inbox and is accepted automatically, in order, when the department is idle."); }
+                AutoItem::Refused(why) => { answer["note"] = json!(format!("Could not be accepted automatically ({why}). It stays pending in the user's Inbox.")); }
+            }
+        }
+        _ => return text,
+    }
+    pretty(&answer)
+}
+
+/// Called when a department may have become idle (a planning turn or flow ended, a plan was discarded): takes the next waiting automatic
+/// Inbox item, if any. Never retries one that was refused.
+pub(super) fn drain_auto(department: &str) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+    let department = department.to_owned();
+    handle.spawn(async move { drain_with(&app_db(), &department, start_planning).await; });
+}
+async fn drain_with<F, Fut>(open: &OpenDb, department: &str, start: F) -> Option<AutoItem>
+where F: FnOnce(Value) -> Fut, Fut: std::future::Future<Output = Result<Value, String>> {
+    let (d, o) = (department.to_owned(), open.clone());
+    let (id, auto, actor) = tokio::task::spawn_blocking(move || o().and_then(|db| store::next_auto_item_in(&db, &d))).await.ok().and_then(|r| r.ok()).flatten()?;
+    Some(auto_accept_item(open, &id, department, &auto, &actor, start).await)
 }
 
 fn notify_config(who: &Principal, code: &str, department: &str) {
@@ -522,6 +634,16 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             blocking(move |db| store::set_token_config_in(db, &id, config, limits)).await?;
             overview().await
         }
+        "setTokenAuto" => {
+            let id = text(&body, "tokenId")?.to_owned();
+            let enabled = body.get("enabled").and_then(Value::as_bool).ok_or("inbound.invalidRequest")?;
+            let mode = body.get("mode").and_then(Value::as_str).unwrap_or("simulated").to_owned();
+            let language = if body.get("language").and_then(Value::as_str) == Some("en") { "en" } else { "es" }.to_owned();
+            let view = blocking(move |db| store::set_token_auto_in(db, &id, enabled, &mode, &language)).await?;
+            let department = view.department_id.clone().unwrap_or_else(|| "*".into());
+            agent_output::push(agent_output::Event::new("inbound", if enabled { "inbound.autoOn" } else { "inbound.autoOff" }, if enabled { "warning" } else { "info" }).detail(format!("{} · {}", view.name, department)));
+            overview().await
+        }
         "proposals" => {
             let department = text(&body, "departmentId")?.to_owned();
             let (d1, d2, d3) = (department.clone(), department.clone(), department.clone());
@@ -529,7 +651,9 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             let created = blocking(move |db| store::created_in(db, &d2)).await?;
             // The folders the department's agents can work in: what an instructions or skill proposal would steer.
             let folders = tokio::task::spawn_blocking(move || chat_storage::list_department_folders(&d3).map(|f| f.into_iter().map(|f| f.path).collect::<Vec<_>>()).unwrap_or_default()).await.unwrap_or_default();
-            Ok(json!({"proposals": proposals, "created": created, "folders": folders}))
+            let ids: Vec<String> = proposals.iter().map(|p| p.id.clone()).collect();
+            let auto_ids = blocking(move |db| plan_store::auto_refs_in(db, &ids)).await?;
+            Ok(json!({"proposals": proposals, "created": created, "folders": folders, "autoIds": auto_ids}))
         }
         "rejectProposal" => {
             let id = text(&body, "proposalId")?.to_owned();
@@ -567,7 +691,13 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             Ok(reply)
         }
         "revokeToken" => { let id = text(&body, "tokenId")?.to_owned(); blocking(move |db| store::revoke_token_in(db, &id)).await?; overview().await }
-        "inbox" => { let department = text(&body, "departmentId")?.to_owned(); Ok(json!({"items": blocking(move |db| store::items_in(db, &department, None)).await?})) }
+        "inbox" => {
+            let department = text(&body, "departmentId")?.to_owned();
+            let items = blocking(move |db| store::items_in(db, &department, None)).await?;
+            let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+            let auto_ids = blocking(move |db| plan_store::auto_refs_in(db, &ids)).await?;
+            Ok(json!({"items": items, "autoIds": auto_ids}))
+        }
         "reject" => {
             let id = text(&body, "itemId")?.to_owned();
             let item = blocking(move |db| store::reject_in(db, &id)).await?;
@@ -970,5 +1100,132 @@ mod tests {
         let again = accept_via(&open, &item.id, "simulated", "es", { let n = started.clone(); move |_| async move { n.fetch_add(1, Ordering::SeqCst); Ok(json!({})) } }).await;
         assert_eq!(again.unwrap_err(), "inbound.alreadyDecided");
         assert_eq!(started.load(Ordering::SeqCst), 2, "one failed start and one that worked; the double accept never started");
+    }
+
+    // ----- Autonomous mode 1 (per token, off by default) -----
+
+    fn auto_of(open: &OpenDb, view: &store::TokenView, enabled: bool) -> Principal {
+        let view = store::set_token_auto_in(&open().unwrap(), &view.id, enabled, "simulated", "en").unwrap();
+        let mut who = Principal::tasks_only(view.id.clone(), view.name.clone(), store::Scope::Department(view.department_id.clone().unwrap()));
+        who.auto = store::token_auto_in(&open().unwrap(), &view.id);
+        who
+    }
+    fn plan_ok(counter: Arc<AtomicUsize>) -> impl FnOnce(Value) -> std::future::Ready<Result<Value, String>> {
+        move |_| { counter.fetch_add(1, Ordering::SeqCst); std::future::ready(Ok(json!({"planning": true}))) }
+    }
+
+    #[test]
+    fn a_token_starts_with_automatic_accepting_off_and_only_the_user_turns_it_on() {
+        let open = open_for_tests();
+        let (view, secret) = token(&open, "d1", "codex-laptop");
+        assert!(!view.auto_accept);
+        assert!(store::authenticate_in(&open().unwrap(), &secret).unwrap().unwrap().auto.is_none());
+        assert_eq!(store::set_token_auto_in(&open().unwrap(), &view.id, true, "turbo", "es").unwrap_err().to_string(), "inbound.invalidRequest");
+        store::set_token_auto_in(&open().unwrap(), &view.id, true, "live", "es").unwrap();
+        assert_eq!(store::authenticate_in(&open().unwrap(), &secret).unwrap().unwrap().auto, Some(store::Auto { mode: "live".into(), language: "es".into() }));
+        // A revoked token has no automatic power left, and cannot be switched.
+        store::revoke_token_in(&open().unwrap(), &view.id).unwrap();
+        assert!(store::token_auto_in(&open().unwrap(), &view.id).is_none());
+        assert_eq!(store::set_token_auto_in(&open().unwrap(), &view.id, true, "live", "es").unwrap_err().to_string(), "inbound.tokenRevoked");
+    }
+
+    #[tokio::test]
+    async fn an_arriving_task_is_accepted_at_once_only_when_the_department_is_idle_and_the_rest_wait_in_order() {
+        let open = open_for_tests();
+        turn_on_d2(&open);
+        let (view, _) = token(&open, "d2", "notion-bot");
+        let who = auto_of(&open, &view, true);
+        let starts = Arc::new(AtomicUsize::new(0));
+        let submit_one = |title: &str| {
+            let db = open();
+            let item = store::submit_in(&db.unwrap(), &who, "d2", Some(title), "haz algo", &[]).unwrap();
+            json!({"inboxId": item.id, "departmentId": "d2", "status": "pending", "note": "x"}).to_string()
+        };
+        // Idle: accepted at once, in the mode the user chose for this token, and logged as automatic.
+        let first = submit_one("uno");
+        let seen = Arc::new(Mutex::new(Value::Null));
+        let answer = auto_after(&open, std::env::temp_dir(), &who, "submit_task", first, { let (n, seen) = (starts.clone(), seen.clone()); move |r| { n.fetch_add(1, Ordering::SeqCst); *seen.lock().unwrap() = r; std::future::ready(Ok(json!({"planning": true}))) } }).await;
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["status"], "accepted");
+        assert_eq!(seen.lock().unwrap()["mode"], "simulated");
+        let id1 = answer["inboxId"].as_str().unwrap().to_owned();
+        assert_eq!(store::item_in(&open().unwrap(), &id1).unwrap().status, "accepted");
+        assert_eq!(plan_store::auto_refs_in(&open().unwrap(), &[id1.clone()]).unwrap(), vec![id1.clone()], "the item is marked automatic");
+        // A plan waiting for the user's approval makes the department busy: the next task waits, pending, with its reason.
+        open().unwrap().execute_batch("INSERT INTO plans(id, department_id, conversation_id, status, revision, request, goal, summary, layout, tasks, mode, language) VALUES('p1','d2','g2','draft',1,'r','g','s','[]','[]','simulated','en');").unwrap();
+        let busy = db_busy(&open);
+        let second = submit_one("dos");
+        let answer = auto_after(&open, std::env::temp_dir(), &who, "submit_task", second, plan_ok(starts.clone())).await;
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let id2 = answer["inboxId"].as_str().unwrap().to_owned();
+        assert!(busy, "a draft plan makes the department busy");
+        assert_eq!(store::item_in(&open().unwrap(), &id2).unwrap().status, "pending");
+        assert!(answer["note"].as_str().unwrap().contains("waits in the Inbox"));
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "only the first one started");
+        // Turning the mode off does not touch what already waits: the drain skips it.
+        store::set_token_auto_in(&open().unwrap(), &view.id, false, "simulated", "en").unwrap();
+        open().unwrap().execute("UPDATE plans SET status='discarded'", []).unwrap();
+        assert!(drain_with(&open, "d2", plan_ok(starts.clone())).await.is_none());
+        assert_eq!(store::item_in(&open().unwrap(), &id2).unwrap().status, "pending", "pending stays pending after turning it off");
+        // Turned on again, the item that arrived under the mode is still not taken (it arrived while ... on) unless it was queued then.
+        store::set_token_auto_in(&open().unwrap(), &view.id, true, "simulated", "en").unwrap();
+        assert!(matches!(drain_with(&open, "d2", plan_ok(starts.clone())).await, Some(AutoItem::Accepted)), "it was queued under the mode, the department is idle now");
+        assert_eq!(store::item_in(&open().unwrap(), &id2).unwrap().status, "accepted");
+    }
+    fn db_busy(open: &OpenDb) -> bool { !plan_store::db_idle_in(&open().unwrap(), "d2").unwrap() }
+
+    #[tokio::test]
+    async fn an_item_that_was_never_queued_by_the_mode_or_was_refused_is_not_taken_by_the_drain() {
+        let open = open_for_tests();
+        turn_on_d2(&open);
+        let (view, _) = token(&open, "d2", "bot");
+        // Arrived BEFORE the mode was on: never auto-accepted, even after turning it on.
+        let who_off = Principal::tasks_only(view.id.clone(), view.name.clone(), store::Scope::Department("d2".into()));
+        let old = store::submit_in(&open().unwrap(), &who_off, "d2", None, "anterior", &[]).unwrap();
+        let who = auto_of(&open, &view, true);
+        assert!(drain_with(&open, "d2", plan_ok(Arc::new(AtomicUsize::new(0)))).await.is_none());
+        assert_eq!(store::item_in(&open().unwrap(), &old.id).unwrap().status, "pending");
+        // A refused automatic attempt is never retried silently.
+        let item = store::submit_in(&open().unwrap(), &who, "d2", None, "nuevo", &[]).unwrap();
+        let failing = |_: Value| std::future::ready(Err::<Value, String>("plan.providerDisabled: codex".into()));
+        let text = json!({"inboxId": item.id, "departmentId": "d2"}).to_string();
+        let answer: Value = serde_json::from_str(&auto_after(&open, std::env::temp_dir(), &who, "submit_task", text, failing).await).unwrap();
+        assert!(answer["note"].as_str().unwrap().contains("plan.providerDisabled"), "{answer}");
+        assert_eq!(store::item_in(&open().unwrap(), &item.id).unwrap().status, "pending");
+        assert_eq!(plan_store::auto_refusal_in(&open().unwrap(), &item.id).as_deref(), Some("plan.providerDisabled"));
+        assert!(drain_with(&open, "d2", plan_ok(Arc::new(AtomicUsize::new(0)))).await.is_none(), "no silent retry");
+    }
+
+    #[tokio::test]
+    async fn a_proposal_is_applied_on_arrival_for_a_token_with_the_mode_and_stale_ones_stay_visible() {
+        let open = open_for_tests();
+        let (view, _) = token(&open, "d1", "notion-bot");
+        store::set_token_config_in(&open().unwrap(), &view.id, store::Config::Write, store::Limits::default()).unwrap();
+        let who = { let mut w = auto_of(&open, &view, true); w.config = store::Config::Write; w };
+        let (text, department) = config::propose_set_instructions(&open().unwrap(), &who, &json!({"agentId": "a", "instructions": "Sé breve."})).unwrap();
+        assert_eq!(department, "d1");
+        let answer: Value = serde_json::from_str(&auto_after(&open, std::env::temp_dir(), &who, "propose_set_instructions", text, plan_ok(Arc::new(AtomicUsize::new(0)))).await).unwrap();
+        assert_eq!(answer["status"], "applied");
+        assert_eq!(chat_storage::find_agent(&open().unwrap(), "a").unwrap().instructions, "Sé breve.");
+        let id = answer["proposalId"].as_str().unwrap().to_owned();
+        assert_eq!(plan_store::auto_refs_in(&open().unwrap(), &[id]).unwrap().len(), 1);
+        // A proposal that went stale between arrival and apply is not forced: it stays visible with its reason.
+        let (text, _) = config::propose_set_instructions(&open().unwrap(), &who, &json!({"agentId": "a", "instructions": "Otra."})).unwrap();
+        let pid: Value = serde_json::from_str(&text).unwrap();
+        chat_storage::set_agent_instructions_in(&open().unwrap(), "a", "Cambiada por el usuario").unwrap();
+        let answer: Value = serde_json::from_str(&auto_after(&open, std::env::temp_dir(), &who, "propose_set_instructions", text, plan_ok(Arc::new(AtomicUsize::new(0)))).await).unwrap();
+        assert_eq!(answer["status"], "stale");
+        assert_eq!(chat_storage::find_agent(&open().unwrap(), "a").unwrap().instructions, "Cambiada por el usuario");
+        assert!(plan_store::auto_refusal_in(&open().unwrap(), pid["proposalId"].as_str().unwrap()).is_some());
+    }
+    #[tokio::test]
+    async fn a_token_without_the_mode_is_left_exactly_as_before() {
+        let open = open_for_tests();
+        let (view, _) = token(&open, "d1", "plain");
+        let who = Principal::tasks_only(view.id.clone(), view.name.clone(), store::Scope::Department("d1".into()));
+        let item = store::submit_in(&open().unwrap(), &who, "d1", None, "x", &[]).unwrap();
+        let text = json!({"inboxId": item.id, "departmentId": "d1"}).to_string();
+        assert_eq!(auto_after(&open, std::env::temp_dir(), &who, "submit_task", text.clone(), plan_ok(Arc::new(AtomicUsize::new(0)))).await, text);
+        assert_eq!(store::item_in(&open().unwrap(), &item.id).unwrap().status, "pending");
     }
 }

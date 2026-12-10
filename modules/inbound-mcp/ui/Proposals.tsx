@@ -9,6 +9,7 @@ import {inboundChanged} from "./useInbound";
 
 const copy={
   es:{
+    auto:"automático",autoTitle:"La aplicó la propia app porque activaste el modo automático para esta herramienta",
     title:"Cambios propuestos",hint:"Otras herramientas piden cambiar agentes o departamentos. Nada cambia hasta que pulses Aplicar; ves el texto completo antes.",
     empty:"No hay cambios esperando.",loadFailed:"No se pudieron leer los cambios propuestos.",from:"De",provenance:"Este texto viene de otra herramienta, no de ti.",
     steer:(folders:string[])=>folders.length?`Si lo aplicas, este texto guiará a agentes que pueden editar archivos en: ${folders.join(", ")}.`:"Si lo aplicas, este texto guiará a los agentes de este departamento (que pueden editar archivos en su carpeta).",
@@ -19,6 +20,7 @@ const copy={
     created:"Creado por otras herramientas",createdKind:{department:"departamento",agent:"agente"} as Record<string,string>,createdNote:"Se crearon vacíos (sin instrucciones ni skills) y los agentes quedan fuera del flujo. Puedes eliminarlos como cualquier agente.",
   },
   en:{
+    auto:"automatic",autoTitle:"The app applied it by itself because you turned on automatic mode for this tool",
     title:"Proposed changes",hint:"Other tools ask to change agents or departments. Nothing changes until you press Apply; you see the full text first.",
     empty:"No changes are waiting.",loadFailed:"The proposed changes could not be read.",from:"From",provenance:"This text came from another tool, not from you.",
     steer:(folders:string[])=>folders.length?`If you apply it, this text will guide agents that can edit files in: ${folders.join(", ")}.`:"If you apply it, this text will guide this department's agents (which can edit files in its folder).",
@@ -78,7 +80,7 @@ function Card({p,c,language,folders,busy,onApply,onReject}:{p:InboundProposal;c:
 /** The department's proposed changes (Tasks drawer, under the Inbox): what outside tools asked to change, waiting for Apply or Reject. */
 export function Proposals({departmentId,language,open,pending,onApplied}:{departmentId:string;language:Language;open:boolean;pending:number;onApplied:()=>void}){
   const c=copy[language];
-  const [data,setData]=useState<{proposals:InboundProposal[];created:InboundCreated[];folders:string[]}|null>(null);
+  const [data,setData]=useState<{proposals:InboundProposal[];created:InboundCreated[];folders:string[];autoIds?:string[]}|null>(null);
   const [failed,setFailed]=useState(false);
   const [working,setWorking]=useState<string|null>(null);
   const [error,setError]=useState("");
@@ -112,7 +114,7 @@ export function Proposals({departmentId,language,open,pending,onApplied}:{depart
     {data!==null&&waiting.length===0&&!failed&&<p className="tk-empty">{c.empty}</p>}
     {waiting.length>0&&<ul className="ib-list">{waiting.map(p=><Card key={p.id} p={p} c={c} language={language} folders={data?.folders??[]} busy={working===p.id} onApply={()=>void decide(p,true)} onReject={()=>void decide(p,false)}/>)}</ul>}
     {decided.length>0&&<details className="ib-decided"><summary>{c.decided} ({decided.length})</summary>
-      <ul>{decided.map(p=><li key={p.id}><span className="tk-chip">{c.status[p.status]??p.status}</span> {p.tokenName} · {p.summary}<small> · {timeLabel(p.decidedAt??p.createdAt,language)}</small>{p.error&&<small> · {inboundErrorText(p.error,language)}</small>}</li>)}</ul>
+      <ul>{decided.map(p=><li key={p.id}><span className="tk-chip">{c.status[p.status]??p.status}</span> {p.tokenName}{(data?.autoIds??[]).includes(p.id)&&<span className="tk-chip ib-auto-chip" title={c.autoTitle}>⚡ {c.auto}</span>} · {p.summary}<small> · {timeLabel(p.decidedAt??p.createdAt,language)}</small>{p.error&&<small> · {inboundErrorText(p.error,language)}</small>}</li>)}</ul>
     </details>}
     {created.length>0&&<details className="ib-decided"><summary>{c.created} ({created.length})</summary>
       <small>{c.createdNote}</small>

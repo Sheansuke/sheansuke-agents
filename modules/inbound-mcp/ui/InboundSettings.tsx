@@ -1,15 +1,23 @@
 import React,{useEffect,useRef,useState} from "react";
 import type {DepartmentInfo,Language} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
-import {createInboundToken,inboundOverview,setInboundTokenConfig,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
+import {createInboundToken,inboundOverview,setInboundTokenConfig,setInboundTokenAuto,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
 import {inboundErrorText} from "./errors";
 import {CONFIG_TOOLS,COOLDOWN_CHOICES,MCP_TOOLS,cooldownLabel,errorCode,parsePort,timeLabel,tokenReach} from "./logic";
-import type {InboundConfig,InboundLimits,InboundOverview,InboundScope,InboundSecret,InboundToken} from "./types";
+import type {InboundConfig,InboundLimits,InboundMode,InboundOverview,InboundScope,InboundSecret,InboundToken} from "./types";
 import {inboundChanged} from "./useInbound";
 import {ClientConfigs} from "./ClientConfigs";
 
 const copy={
   es:{
+    autoLabel:"Aceptar automáticamente lo que envíe esta herramienta",autoOn:"activado",autoOff:"apagado",
+    autoHint:"Apagado por defecto. Con esto, sus tareas y cambios propuestos se aceptan al llegar, sin que pulses Aceptar o Aplicar.",
+    autoBadge:"⚡ Auto",autoBadgeTitle:(mode:string)=>`Esta herramienta se acepta sola (${mode})`,
+    autoWarnTitle:(name:string)=>`¿Aceptar solo lo que envíe «${name}»?`,
+    autoWarn:"Esta herramienta podrá cambiar las instrucciones, habilidades y el flujo de tus agentes, y empezar a planificar, sin preguntarte. Tus reglas de archivos siguen valiendo: todo lo que esté fuera de las carpetas del departamento y todo borrado seguirá pidiéndote confirmación. Quien tenga este token puede hacerlo, así que mantenlo privado.",
+    autoRules:"Una tarea automática a la vez por departamento (las demás esperan en la bandeja, en orden). Lo que falle se queda visible con su motivo y no se reintenta solo. Apagar el modo no toca lo que ya esperaba.",
+    autoModeLabel:"Cuando acepte una tarea, usar",autoSimulated:"Simulado (sin gastar tu cuota)",autoLive:"Real (usa tu cuota de Claude/Codex)",
+    autoYes:"Sí, aceptar automáticamente",autoTurnOff:"Apagar",
     title:"Dejar que otras herramientas se conecten",
     intro:"Un servidor MCP local para que Codex, Claude Code u otro programa de este equipo hable con el coordinador de un departamento: puede leer el estado y el plan, y dejar peticiones en la bandeja de Tareas. Nada empieza hasta que tú aceptas la petición, y el plan del coordinador sigue necesitando tu aprobación.",
     switchLabel:"Permitir que otras herramientas se conecten",
@@ -62,6 +70,14 @@ const copy={
     loading:"Cargando…",loadFailed:"No se pudo leer el estado.",retry:"Reintentar",
   },
   en:{
+    autoLabel:"Auto-accept what this tool sends",autoOn:"on",autoOff:"off",
+    autoHint:"Off by default. With it, its tasks and proposed changes are accepted on arrival, without you pressing Accept or Apply.",
+    autoBadge:"⚡ Auto",autoBadgeTitle:(mode:string)=>`This tool is accepted automatically (${mode})`,
+    autoWarnTitle:(name:string)=>`Accept everything "${name}" sends by itself?`,
+    autoWarn:"This tool will be able to change your agents' instructions, skills and flow, and start planning, without asking you. Your file rules still apply: anything outside the department's folders and every delete still asks. Anyone who holds this token can do this, so keep it private.",
+    autoRules:"One automatic task at a time per department (the rest wait in the Inbox, in order). Anything that fails stays visible with its reason and is not retried by itself. Turning the mode off does not touch what was already waiting.",
+    autoModeLabel:"When it accepts a task, use",autoSimulated:"Simulated (does not use your quota)",autoLive:"Live (uses your Claude/Codex quota)",
+    autoYes:"Yes, accept automatically",autoTurnOff:"Turn off",
     title:"Let other tools connect",
     intro:"A local MCP server so Codex, Claude Code or another program on this computer can talk to a department's coordinator: it can read status and the plan, and leave requests in the Tasks Inbox. Nothing starts until you accept a request, and the coordinator's plan still needs your approval.",
     switchLabel:"Allow other tools to connect",
@@ -154,7 +170,30 @@ function ConfigFields({c,language,idPrefix,config,limits,onConfig,onLimits}:{c:t
   </fieldset>;
 }
 
-function TokenRow({token,url,c,language,busy,onRevoke,onRotate,onConfig}:{token:InboundToken;url:string;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void}){
+/** Autonomous mode 1 for one token: off by default; turning it ON asks first, with the warning and the mode (simulated or live) it will use. */
+function AutoAccept({token,c,busy,onSet}:{token:InboundToken;c:typeof copy.es;busy:boolean;onSet:(enabled:boolean,mode:InboundMode)=>void}){
+  const [asking,setAsking]=useState(false);
+  const [mode,setMode]=useState<InboundMode>(token.autoMode);
+  const cancel=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{if(asking)cancel.current?.focus()},[asking]);
+  const id=`ib-auto-${token.id}`;
+  return <div className="ib-auto">
+    <div className="settings-row"><label htmlFor={id}>{c.autoLabel}<small className="mcp-row-hint">{token.autoAccept?`${c.autoOn} · ${token.autoMode==="live"?c.autoLive:c.autoSimulated}`:c.autoHint}</small></label>
+      <input id={id} className="theme-switch" type="checkbox" role="switch" checked={token.autoAccept} disabled={busy} onChange={e=>{if(e.target.checked)setAsking(true);else onSet(false,token.autoMode)}}/></div>
+    {asking&&<div className="folder-confirm ib-auto-confirm" role="alertdialog" aria-labelledby={`${id}-q`}>
+      <strong id={`${id}-q`}>{c.autoWarnTitle(token.name)}</strong>
+      <p className="mcp-warning" role="note">⚠ {c.autoWarn}</p>
+      <small>{c.autoRules}</small>
+      <fieldset className="ib-scope"><legend>{c.autoModeLabel}</legend>
+        <label><input type="radio" name={`${id}-mode`} checked={mode==="simulated"} onChange={()=>setMode("simulated")}/> {c.autoSimulated}</label>
+        <label><input type="radio" name={`${id}-mode`} checked={mode==="live"} onChange={()=>setMode("live")}/> {c.autoLive}</label>
+      </fieldset>
+      <span className="inline-actions"><button type="button" className="danger compact" disabled={busy} onClick={()=>{setAsking(false);onSet(true,mode)}}>{c.autoYes}</button><button ref={cancel} type="button" className="alt compact" onClick={()=>setAsking(false)}>{c.cancel}</button></span>
+    </div>}
+  </div>;
+}
+
+function TokenRow({token,url,c,language,busy,onRevoke,onRotate,onConfig,onAuto}:{token:InboundToken;url:string;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void;onAuto:(enabled:boolean,mode:InboundMode)=>void}){
   const [cfg,setCfg]=useState<InboundConfig>(token.config);
   const [lim,setLim]=useState<InboundLimits>({cooldownSecs:token.cooldownSecs,burstDepartments:token.burstDepartments,burstAgents:token.burstAgents});
   const changed=cfg!==token.config||lim.cooldownSecs!==token.cooldownSecs||lim.burstDepartments!==token.burstDepartments||lim.burstAgents!==token.burstAgents;
@@ -164,7 +203,8 @@ function TokenRow({token,url,c,language,busy,onRevoke,onRotate,onConfig}:{token:
   const revoked=token.revokedAt!==null;
   const reach=tokenReach(token);
   return <li className={"ib-token"+(revoked?" is-revoked":"")}>
-    <div className="ib-token-head"><b>{token.name}</b><span className="mcp-badge" title={reach===null?c.scopeAllNote:c.scopeOneNote}>{reach===null?`🌐 ${c.allBadge}`:`${c.oneBadge}: ${reach}`}</span><span className="mcp-badge">{c.configBadge[token.config]??token.config}</span>{revoked&&<span className="mcp-badge is-off">{c.revoked}</span>}</div>
+    <div className="ib-token-head"><b>{token.name}</b><span className="mcp-badge" title={reach===null?c.scopeAllNote:c.scopeOneNote}>{reach===null?`🌐 ${c.allBadge}`:`${c.oneBadge}: ${reach}`}</span><span className="mcp-badge">{c.configBadge[token.config]??token.config}</span>{token.autoAccept&&!revoked&&<span className="mcp-badge is-auto" title={c.autoBadgeTitle(token.autoMode)}>{c.autoBadge}</span>}{revoked&&<span className="mcp-badge is-off">{c.revoked}</span>}</div>
+    {!revoked&&<AutoAccept token={token} c={c} busy={busy} onSet={onAuto}/>}
     {!revoked&&<details className="ib-examples"><summary>{c.configLabel}</summary><ConfigFields c={c} language={language} idPrefix={`ib-t-${token.id}`} config={cfg} limits={lim} onConfig={setCfg} onLimits={setLim}/><span className="inline-actions"><button type="button" className="compact" disabled={busy||!changed} onClick={()=>onConfig(cfg,lim)}>{c.saveConfig}</button></span></details>}
     {!revoked&&<details className="ib-examples"><summary>{c.connect}</summary><ClientConfigs language={language} url={url} secret={null} config={token.config}/></details>}
     <small>{revoked?c.created(timeLabel(token.createdAt,language)):`${c.created(timeLabel(token.createdAt,language))} · ${c.lastUsed(timeLabel(token.lastUsedAt,language))}`}</small>
@@ -197,7 +237,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
   useEffect(()=>{if(!department&&departments.length)setDepartment(departments[0].id)},[departments,department]);
   async function run<T>(task:()=>Promise<T>,then:(r:T)=>void){setBusy(true);setError("");try{then(await task())}catch(e){if(alive.current){setError(inboundErrorText(e,language));if(errorCode(e)==="inbound.portBusy")void inboundOverview().then(apply).catch(()=>{})}}finally{if(alive.current)setBusy(false)}}
   const port=parsePort(portText);
-  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} url={data?.url??""} c={c} language={language} busy={busy} onConfig={(config,limits)=>void run(()=>setInboundTokenConfig(token.id,config,limits),apply)} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
+  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} url={data?.url??""} c={c} language={language} busy={busy} onConfig={(config,limits)=>void run(()=>setInboundTokenConfig(token.id,config,limits),apply)} onAuto={(enabled,mode)=>void run(()=>setInboundTokenAuto(token.id,enabled,mode,language),apply)} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
   return <section className="ib-settings" aria-labelledby="ib-title">
     <h3 id="ib-title">{c.title}</h3>
     <p className="mcp-intro">{c.intro}</p>

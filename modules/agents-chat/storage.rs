@@ -186,6 +186,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_turn_column(db)?;
     ensure_finished_column(db)?;
     ensure_run_columns(db)?;
+    super::plan_store::ensure_autonomy(db)?;
     ensure_message_order_index(db)?;
     Ok(())
 }

@@ -318,7 +318,7 @@ mod tests {
     fn who(db: &Connection, scope: &str, config: Config, limits: Limits) -> Principal {
         let (view, _) = if scope == "*" { store::create_all_token_in(db, &unique_name()).unwrap() } else { store::create_token_in(db, scope, &unique_name()).unwrap() };
         let view = store::set_token_config_in(db, &view.id, config, limits).unwrap();
-        Principal { token_id: view.id, name: view.name, scope: if scope == "*" { Scope::All } else { Scope::Department(scope.into()) }, config, limits }
+        Principal { token_id: view.id, name: view.name, scope: if scope == "*" { Scope::All } else { Scope::Department(scope.into()) }, config, limits, auto: None }
     }
     fn err(r: Result<impl std::fmt::Debug, String>) -> String { r.unwrap_err() }
     fn instructions_of(db: &Connection, id: &str) -> String { chat_storage::find_agent(db, id).unwrap().instructions }
