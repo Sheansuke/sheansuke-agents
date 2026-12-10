@@ -53,10 +53,17 @@ codex mcp add ${SERVER_NAME} --url ${url} --bearer-token-env-var SHEANSUKE_MCP_T
 export SHEANSUKE_MCP_TOKEN="${secret}"
 codex mcp add ${SERVER_NAME} --url ${url} --bearer-token-env-var SHEANSUKE_MCP_TOKEN`,
     json:JSON.stringify({mcpServers:{[SERVER_NAME]:{type:"http",url,headers:{Authorization:`Bearer ${secret}`}}}},null,2),
+    antigravity:JSON.stringify({mcpServers:{[SERVER_NAME]:{serverUrl:url,headers:{Authorization:`Bearer ${secret}`}}}},null,2),
+    // mcp-remote README: one --header per header; on Windows a space inside args gets mangled, so the "Bearer " part lives in env.
+    claudeDesktop:JSON.stringify({mcpServers:{[SERVER_NAME]:{command:"npx",args:["-y","mcp-remote",url,"--transport","http-only","--allow-http","--header","Authorization:${SHEANSUKE_AUTH}"],env:{SHEANSUKE_AUTH:`Bearer ${secret}`}}}},null,2),
     testWindows:`curl.exe -s -X POST ${url} -H "Authorization: Bearer ${secret}" -H "Content-Type: application/json" -d '{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"tools/list\\"}'`,
     testUnix:`curl -s -X POST ${url} -H "Authorization: Bearer ${secret}" -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
   };
 }
+/** Stands in for the token when a token that already exists is shown: the app keeps only its fingerprint. */
+export const TOKEN_PLACEHOLDER="YOUR_TOKEN";
+/** A snippet as shown on screen: the real token (if any) is replaced by a mask, so a screenshot or a screen share never carries it. Copying uses the real text. */
+export const maskSecret=(text:string,secret:string):string=>secret?text.split(secret).join("shg_••••••••"):text;
 /** The tools the server offers and what each can do: the one table the settings text and both READMEs repeat. `write` is true only for the Inbox submission. */
 export const MCP_TOOLS:readonly {name:string;write:boolean}[]=[
   {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},

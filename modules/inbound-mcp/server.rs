@@ -143,6 +143,27 @@ async fn mcp(State(ctx): State<Arc<Ctx>>, headers: HeaderMap, body: axum::body::
     }
 }
 
+/// The two calls a client makes, against our own server. Returns `{"result": "ok"|"unauthorized"|"stopped"|"refused"|"badAnswer"|"unreachable", "tools": n}`.
+/// Nothing from the server's answer except the tool count is passed on, and the token never leaves this function.
+async fn probe_mcp(port: u16, token: &str) -> Value {
+    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).no_proxy().build() { Ok(c) => c, Err(_) => return json!({"result": "unreachable"}) };
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let call = |body: Value| { let (client, url) = (client.clone(), url.clone()); let auth = format!("Bearer {token}"); async move {
+        client.post(&url).header("authorization", auth).header("accept", "application/json, text/event-stream").header("content-type", "application/json").body(body.to_string()).send().await
+    }};
+    let first = match call(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"sheansuke-connection-test","version":"1"}}})).await { Ok(r) => r, Err(_) => return json!({"result": "unreachable"}) };
+    match first.status().as_u16() {
+        200 => {}
+        401 => return json!({"result": "unauthorized"}),
+        503 => return json!({"result": "stopped"}),
+        403 => return json!({"result": "refused"}),
+        _ => return json!({"result": "badAnswer"}),
+    }
+    if !first.text().await.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["result"]["serverInfo"].is_object()) { return json!({"result": "badAnswer"}); }
+    let tools = match call(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await { Ok(r) if r.status().as_u16() == 200 => r.text().await.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["result"]["tools"].as_array().map(|t| t.len())), _ => None };
+    match tools { Some(n) => json!({"result": "ok", "tools": n}), None => json!({"result": "badAnswer"}) }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Tools
 
@@ -532,12 +553,18 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             let port = blocking(|db| store::settings_in(db).map(|s| s.port)).await?;
             Ok(secret_reply(view, secret, running_port().unwrap_or(port)))
         }
-        // Whether something answers on the configured port of this computer (what an outside tool would reach first).
+        // Whether something answers on the configured port of this computer (what an outside tool would reach first). With a `token`
+        // (the one just created or rotated, which only the UI holds) it also makes the same two calls a client makes: initialize and
+        // tools/list. The token is used for those calls only: never logged, stored or returned, and the answer holds codes, not details.
         "test" => {
             let port = running_port().unwrap_or(blocking(|db| store::settings_in(db).map(|s| s.port)).await?);
             let started = Instant::now();
             let listening = tokio::time::timeout(std::time::Duration::from_secs(2), tokio::net::TcpStream::connect(("127.0.0.1", port))).await.is_ok_and(|r| r.is_ok());
-            Ok(json!({"listening": listening, "ms": started.elapsed().as_millis() as u64, "port": port}))
+            let mut reply = json!({"listening": listening, "ms": started.elapsed().as_millis() as u64, "port": port});
+            if let Some(token) = body.get("token").and_then(Value::as_str).filter(|t| !t.is_empty() && t.len() <= 200) {
+                if listening { reply["check"] = probe_mcp(port, token).await; }
+            }
+            Ok(reply)
         }
         "revokeToken" => { let id = text(&body, "tokenId")?.to_owned(); blocking(move |db| store::revoke_token_in(db, &id)).await?; overview().await }
         "inbox" => { let department = text(&body, "departmentId")?.to_owned(); Ok(json!({"items": blocking(move |db| store::items_in(db, &department, None)).await?})) }
@@ -655,6 +682,21 @@ mod tests {
         assert!(error && text.as_str().unwrap().starts_with("inbound.unknownTool"), "{text}");
         let (error, text) = call(server.port, &cfg_secret, "create_agent", json!({"name": "otro", "provider": "claude", "department": "d2"})).await;
         assert!(error && text.as_str().unwrap().starts_with("inbound.departmentNotAllowed"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_connection_probe_reports_ok_or_the_exact_kind_of_failure_and_never_echoes_the_token() {
+        let open = open_for_tests();
+        let (view, secret) = token(&open, "d1", "probe");
+        let server = spawn_server(0, open.clone()).await.unwrap();
+        let ok = probe_mcp(server.port, &secret).await;
+        assert_eq!(ok["result"], "ok");
+        assert!(ok["tools"].as_u64().unwrap() >= 5, "{ok}");
+        assert!(!ok.to_string().contains(&secret));
+        assert_eq!(probe_mcp(server.port, "shg_wrong").await["result"], "unauthorized");
+        store::revoke_token_in(&open().unwrap(), &view.id).unwrap();
+        assert_eq!(probe_mcp(server.port, &secret).await["result"], "unauthorized", "a revoked token");
+        assert_eq!(probe_mcp(1, &secret).await["result"], "unreachable");
     }
 
     #[tokio::test]

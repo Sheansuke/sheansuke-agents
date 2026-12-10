@@ -21,7 +21,9 @@ export const inboundProposals=(departmentId:string)=>action<{proposals:InboundPr
 export const applyInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("applyProposal",{proposalId});
 export const rejectInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("rejectProposal",{proposalId});
 export const rotateInboundToken=(tokenId:string)=>action<InboundSecret>("rotateToken",{tokenId});
-export const testInbound=()=>action<{listening:boolean;ms:number}>("test");
+export type InboundCheck={result:"ok"|"unauthorized"|"stopped"|"refused"|"badAnswer"|"unreachable";tools?:number};
+/** Without a token: does anything listen on the port. With the token just created or rotated: also initialize + tools/list, like a client. The token is not stored or logged. */
+export const testInbound=(token?:string)=>action<{listening:boolean;ms:number;port:number;check?:InboundCheck}>("test",token?{token}:{});
 export const revokeInboundToken=(tokenId:string)=>action<InboundOverview>("revokeToken",{tokenId});
 export const inboundItems=(departmentId:string)=>action<{items:InboundItem[]}>("inbox",{departmentId}).then(r=>r.items);
 export const acceptInboundItem=(itemId:string,mode:InboundMode,language:Language)=>action<{item:InboundItem}>("accept",{itemId,mode,language});
