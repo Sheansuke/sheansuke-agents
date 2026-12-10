@@ -14,6 +14,13 @@ mod engine {
         serde_json::to_value(chat_storage::update_agent(&id,update).map_err(|e|e.to_string())?).map_err(|e|e.to_string())
     }
     pub fn set_agent_instructions(id:String,instructions:String) -> Result<serde_json::Value,String> { serde_json::to_value(chat_storage::set_agent_instructions(&id,&instructions).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
+    fn guardrails_json(r:io::Result<guardrail_store::Guardrails>) -> Result<serde_json::Value,String> { serde_json::to_value(r.map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
+    fn guardrail_scope<'a>(department:bool,id:&'a str) -> guardrail_store::Scope<'a> { if department { guardrail_store::Scope::Department(id) } else { guardrail_store::Scope::Agent(id) } }
+    pub fn guardrails(department:bool,id:String) -> Result<serde_json::Value,String> { guardrails_json(guardrail_store::view(guardrail_scope(department,&id))) }
+    pub fn set_guardrails(department:bool,id:String,body:serde_json::Value) -> Result<serde_json::Value,String> {
+        let input:guardrail_store::RulesInput=serde_json::from_value(body).map_err(|_|"guardrail.invalid".to_owned())?;
+        guardrails_json(guardrail_store::save(guardrail_scope(department,&id),&input.rules))
+    }
     fn skills_json(r:io::Result<skill_store::AgentSkills>) -> Result<serde_json::Value,String> { serde_json::to_value(r.map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
     fn skill_input(name:String,description:String,body:String) -> skill_store::SkillInput { skill_store::SkillInput{name,description,body} }
     pub fn skills_budget() -> Result<serde_json::Value,String> { serde_json::to_value(skill_store::skills_budget_setting()).map_err(|e|e.to_string()) }
@@ -193,6 +200,10 @@ fn provider_settings() -> Result<serde_json::Value,String> { engine::providers()
 fn update_provider_settings(body:serde_json::Value) -> Result<(),String> { engine::update_provider(body) }
 #[tauri::command]
 fn set_agent_instructions(id:String,instructions:String) -> Result<serde_json::Value,String> { engine::set_agent_instructions(id,instructions) }
+#[tauri::command]
+fn guardrails(department:bool,id:String) -> Result<serde_json::Value,String> { engine::guardrails(department,id) }
+#[tauri::command]
+fn set_guardrails(department:bool,id:String,rules:serde_json::Value) -> Result<serde_json::Value,String> { engine::set_guardrails(department,id,serde_json::json!({"rules":rules})) }
 #[tauri::command]
 fn skills_budget() -> Result<serde_json::Value,String> { engine::skills_budget() }
 #[tauri::command]
@@ -427,7 +438,7 @@ fn main() {
             app.manage(engine::Desktop::new(root)?);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![git_overview, git_status, git_diff, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
+        .invoke_handler(tauri::generate_handler![git_overview, git_status, git_diff, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, guardrails, set_guardrails, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
         .run(|_, event| { if let tauri::RunEvent::Exit = event { engine::terminal_close_all(); } });

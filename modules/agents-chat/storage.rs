@@ -159,7 +159,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -181,6 +181,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_inbound(db)?;
     migrate_inbound_scope(db)?;
     super::inbound_store::migrate_config(db)?;
+    super::guardrail_store::migrate(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
@@ -1215,6 +1216,8 @@ fn duplicate_agent_with_skills_in(db:&mut Connection, skills_root:Option<&Path>,
     let copy_id=uuid::Uuid::new_v4().to_string();
     let copy=DepartmentAgent{folder:agent_folder(&copy_id),id:copy_id,department_id:department_id.map(str::to_owned),enabled:true,name,flow_position:None,is_coordinator:false,..source};
     tx.execute("INSERT INTO agents(id,department_id,name,provider,enabled,default_model,default_effort,instructions) VALUES(?1,?2,?3,?4,1,?5,?6,?7)",rusqlite::params![copy.id,copy.department_id,copy.name,copy.provider,copy.default_model,copy.default_effort,copy.instructions]).map_err(io::Error::other)?;
+    // Guardrails (v18) are the agent's own rules: the copy keeps them as independent rows.
+    super::guardrail_store::copy_agent_in(&tx,&source_id,&copy.id)?;
     // The copy gets its own, empty private chat; the source's chats and messages are not copied.
     if let Some(department)=department_id { ensure_default_conversations_in(&tx,department)?; }
     // Skills are copied before the commit: if the copy fails, the new agent is not created either.
@@ -1376,6 +1379,7 @@ mod department_tests {
         migrate_inbound_scope(&mut db).unwrap();
         super::super::inbound_store::migrate_config(&mut db).unwrap();
         super::super::inbound_store::migrate_config(&mut db).unwrap();
+        super::super::guardrail_store::migrate(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         db
@@ -1805,6 +1809,16 @@ mod agent_instructions_tests {
         assert_eq!(find_agent(&db, &copy.id).unwrap().instructions, "Eres Ana 2, redactora.", "and the other way round");
         let lobby = duplicate_agent_in(&mut db, "a", None, None).unwrap();
         assert_eq!(lobby.instructions, "Cambiada");
+    }
+    #[test]
+    fn a_duplicate_keeps_the_guardrails_of_the_agent() {
+        use super::super::guardrail_store::{set_in, list_in, RuleInput, Scope};
+        let mut db = version_8();
+        prepare(&mut db).unwrap();
+        set_in(&mut db, Scope::Agent("a"), &[RuleInput{text:"always use pixel art".into(),enabled:true},RuleInput{text:"off".into(),enabled:false}]).unwrap();
+        let copy = duplicate_agent_in(&mut db, "a", Some("lab"), Some("ana_2")).unwrap();
+        assert_eq!(list_in(&db, Scope::Agent(&copy.id)).unwrap().iter().map(|r| (r.text.as_str(), r.enabled)).collect::<Vec<_>>(), [("always use pixel art", true), ("off", false)]);
+        assert_eq!(list_in(&db, Scope::Agent("a")).unwrap().len(), 2);
     }
     #[test]
     fn moving_an_agent_takes_it_out_of_the_flow_and_copies_start_inactive() {

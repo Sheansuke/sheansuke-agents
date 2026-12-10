@@ -650,6 +650,23 @@ button.danger:not(:disabled):hover{background:#912018}
 
 /* Agent instructions editor (phase B.1): shared by Settings > Agents and the scene's agent panel. */
 .agent-instructions{display:grid;gap:8px;min-width:0}
+.guardrails-list{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.guardrails-item{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:6px 8px;border:1px solid #8ca3ab;border-radius:8px}
+.guardrails-item input[type=checkbox]{flex:none;min-height:0;width:16px;height:16px;padding:0;accent-color:#466f68}
+.guardrails-item.is-off .guardrails-text{opacity:.65;text-decoration:line-through}
+.guardrails-off{text-decoration:none}
+.guardrails-text{flex:1 1 12ch;min-width:0;overflow-wrap:anywhere;font-size:.84rem}
+.guardrails-actions,.guardrails-edit{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.guardrails-edit{flex:1 1 100%}.guardrails-edit input{flex:1 1 14ch;min-width:0}
+.guardrails-add{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.guardrails-add input{flex:1 1 16ch;min-width:0}
+.guardrails-count{font-variant-numeric:tabular-nums}
+.guardrails-counter{display:grid;gap:2px;font-size:.78rem}
+.guardrails-approx,.guardrails-limit{opacity:.8}
+.guardrails-department{display:grid;gap:4px;padding:6px 8px;border:1px dashed #8ca3ab;border-radius:8px;opacity:.75;font-size:.8rem}
+.guardrails-department ul{margin:0;padding-left:18px}
+.agent-instructions.is-scene .guardrails-item{background:#fff9e7;border:2px solid #79616a;border-radius:0;color:#382f40}
+.agent-instructions.is-scene .guardrails-department{border:2px dashed #79616a;border-radius:0;color:#382f40}
 .agent-instructions-header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .agent-instructions-header strong{font-size:.9rem;overflow-wrap:anywhere}
 .agent-instructions-hint{margin:0;font-size:.78rem;line-height:1.45}

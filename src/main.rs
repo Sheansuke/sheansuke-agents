@@ -59,6 +59,7 @@ use uuid::Uuid;
 #[path = "../modules/agent-skills/catalog.rs"] mod skill_catalog;
 #[path = "../modules/agent-skills/store.rs"] mod skill_store;
 #[path = "../modules/agent-skills/import.rs"] mod skill_import;
+#[path = "../modules/guardrails/store.rs"] mod guardrail_store;
 #[path = "../modules/agent-files/access.rs"] mod file_access;
 #[path = "../modules/agent-files/gate.rs"] mod file_gate;
 #[path = "../modules/agent-files/undo.rs"] mod file_undo;
@@ -308,6 +309,22 @@ fn instructions_failure(e:io::Error) -> Failure {
 async fn agent_instructions_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<AgentInstructions>) -> Api<Json<chat_storage::DepartmentAgent>> {
     ui_write(&headers)?;
     chat_storage::set_agent_instructions(&id,&body.instructions).map(Json).map_err(instructions_failure)
+}
+/// Guardrail errors carry a stable `guardrail.*` code the UI translates; anything else is a disk problem.
+fn guardrail_failure(e:io::Error) -> Failure {
+    let message = e.to_string();
+    if message=="guardrail.ownerNotFound" { failure(StatusCode::NOT_FOUND, message) }
+    else if message.starts_with("guardrail.") { failure(StatusCode::BAD_REQUEST, message) }
+    else { disk() }
+}
+type GuardrailsReply = Api<Json<guardrail_store::Guardrails>>;
+async fn agent_guardrails_api(UrlPath(id):UrlPath<String>) -> GuardrailsReply { guardrail_store::view(guardrail_store::Scope::Agent(&id)).map(Json).map_err(guardrail_failure) }
+async fn set_agent_guardrails_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<guardrail_store::RulesInput>) -> GuardrailsReply {
+    ui_write(&headers)?; guardrail_store::save(guardrail_store::Scope::Agent(&id),&body.rules).map(Json).map_err(guardrail_failure)
+}
+async fn department_guardrails_api(UrlPath(id):UrlPath<String>) -> GuardrailsReply { guardrail_store::view(guardrail_store::Scope::Department(&id)).map(Json).map_err(guardrail_failure) }
+async fn set_department_guardrails_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<guardrail_store::RulesInput>) -> GuardrailsReply {
+    ui_write(&headers)?; guardrail_store::save(guardrail_store::Scope::Department(&id),&body.rules).map(Json).map_err(guardrail_failure)
 }
 /// Skill errors carry a stable `skill.*` code the UI translates; anything else is a disk problem.
 fn skill_failure(e:io::Error) -> Failure {
@@ -801,6 +818,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/agents/{id}/move", post(move_agent_api))
         .route("/api/agents/{id}/duplicate", post(duplicate_agent_api))
         .route("/api/agents/{id}/instructions", axum::routing::put(agent_instructions_api))
+        .route("/api/agents/{id}/guardrails", get(agent_guardrails_api).put(set_agent_guardrails_api))
+        .route("/api/departments/{id}/guardrails", get(department_guardrails_api).put(set_department_guardrails_api))
         .route("/api/skills-budget", get(skills_budget_api).put(set_skills_budget_api))
         .route("/api/agents/{id}/skills", get(agent_skills_api).post(create_skill_api))
         .route("/api/agents/{id}/skill-switches", axum::routing::put(skill_switch_api))

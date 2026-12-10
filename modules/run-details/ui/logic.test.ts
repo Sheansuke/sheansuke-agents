@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {elapsed,modelShown,skillCounts,tokens,usageSource} from "./logic.ts";
 import type {RunRecord} from "./types.ts";
 
-const run=(over:Partial<RunRecord>={}):RunRecord=>({provider:"claude",requestedModel:null,requestedEffort:null,reportedModel:null,elapsedMs:0,ok:true,usage:null,instructionsChars:0,skillsBudget:16000,skills:[],...over});
+const run=(over:Partial<RunRecord>={}):RunRecord=>({provider:"claude",requestedModel:null,requestedEffort:null,reportedModel:null,elapsedMs:0,ok:true,usage:null,instructionsChars:0,skillsBudget:16000,skills:[],guardrailsDepartment:0,guardrailsAgent:0,guardrailsChars:0,...over});
 
 test("missing token counts stay missing, never zero",()=>{
   assert.equal(tokens(null),null);

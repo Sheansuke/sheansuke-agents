@@ -25,7 +25,7 @@ const copy={
 };
 
 /** Sign inside the scene (render it as a direct child of .department-scene) that opens, over the whole scene, the active department's own settings: name, folders and skills (the folder list and the skills editor are passed in by the app). */
-export function DepartmentQuickSettings({language,department,departments,disabled,onRename,onManage,onOpen,folders,skills,activity,mcps,flow}:{language:Language;department:DepartmentInfo|undefined;departments:DepartmentInfo[];disabled:boolean;onRename:(id:string,name:string)=>Promise<boolean>;onManage:()=>void;onOpen?:()=>void;folders:React.ReactNode;skills?:React.ReactNode;
+export function DepartmentQuickSettings({language,department,departments,disabled,onRename,onManage,onOpen,folders,skills,guardrails,activity,mcps,flow}:{language:Language;department:DepartmentInfo|undefined;departments:DepartmentInfo[];disabled:boolean;onRename:(id:string,name:string)=>Promise<boolean>;onManage:()=>void;onOpen?:()=>void;folders:React.ReactNode;skills?:React.ReactNode;guardrails?:React.ReactNode;
   /** File activity log of the department (agents' file tools). */
   activity?:React.ReactNode;
   /** Summary of the app's MCP servers agents can use (phase C.3). */
@@ -73,6 +73,7 @@ export function DepartmentQuickSettings({language,department,departments,disable
       {flow&&<section className="scene-config-flow">{flow}</section>}
       {folders}
       {skills&&<section className="scene-config-skills">{skills}</section>}
+      {guardrails&&<section className="scene-config-skills scene-config-guardrails">{guardrails}</section>}
       {mcps}
       {activity&&<section className="scene-config-activity">{activity}</section>}
       <button type="button" className="scene-config-more" onClick={()=>{panel.close(false);onManage()}}>{c.more} →</button>
