@@ -47,6 +47,7 @@ use uuid::Uuid;
 #[path = "../modules/agents-chat/agy_acp.rs"] mod agy_acp;
 #[path = "../modules/agents-chat/codex_server.rs"] mod codex_server;
 #[path = "../modules/agents-chat/storage.rs"] mod chat_storage;
+#[path = "../modules/agents-chat/run_record.rs"] mod run_record;
 #[path = "../modules/agents-chat/doc_text.rs"] mod doc_text;
 #[path = "../modules/agents-chat/references.rs"] mod chat_refs;
 #[path = "../modules/file-explorer/backend.rs"] mod file_explorer;
@@ -956,7 +957,7 @@ mod tests {
             Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false })
         }
         let body = ChatRequest { references: Vec::new(), conversation: Some("c-busy".into()), agent: "codex".into(), mode: Mode::Simulated, language: Language::En, turns: vec![ChatTurn { role: "user".into(), text: "work [sim:slow]".into() }], effort: None, model: None };
-        let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None, seq: None };
+        let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None, seq: None, run: None };
         // Without the marker a simulated reply stays instant and nothing is registered.
         assert!(chat_steering::steer_chat(chat_steering::SteerRequest { conversation: "c-busy".into(), agent: "codex".into(), message: message("hola") }).await.unwrap().status == "idle");
         let (result, ()) = tokio::join!(direct_chat_with(&app, body, find), async {
@@ -987,7 +988,7 @@ mod tests {
         async fn direct_chat(app: &App, body: ChatRequest) -> Api<ChatReply> { direct_chat_with(app, body, find).await }
         let reply = direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"codex".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.unwrap();
         assert!(reply.text.contains("Simulación"));
-        assert_eq!(reply.usage.unwrap().input_tokens, Some(0));
+        assert!(reply.usage.is_none(), "a simulation reports no usage: it never calls a provider");
         let english = direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"claude".into(), mode:Mode::Simulated, language:Language::En, turns:vec![turn()], effort:None, model:None }).await.unwrap();
         assert!(english.text.contains("Simulation"));
         assert!(direct_chat(&app, ChatRequest { references:Vec::new(), conversation:None, agent:"otro".into(), mode:Mode::Simulated, language:Language::Es, turns:vec![turn()], effort:None, model:None }).await.is_err());

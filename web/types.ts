@@ -1,3 +1,4 @@
+import type {RunRecord} from "../modules/run-details";
 export type Phase="codex"|"claude"|"approval"|"saved"|"failed"|"interrupted";
 export type Run={id:string; mode:"simulated"|"live"; phase:Phase; revision:number; analysis:string|null; proposal:string|null; detail:string};
 
@@ -36,6 +37,7 @@ export type Language="en"|"es";
 
 export type TokenUsage={input_tokens:number|null;output_tokens:number|null;cached_input_tokens:number|null;cache_creation_input_tokens:number|null};
 /** turnId: the agent turn that wrote the reply; its file changes are logged under it (see modules/agent-files/ui/undo.ts). */
-export type ChatReply={text:string;usage:TokenUsage|null;turnId?:string};
+/** run: the engine's run details of the turn (modules/run-details), also stored with the reply when it is saved. */
+export type ChatReply={text:string;usage:TokenUsage|null;turnId?:string;run?:RunRecord};
 
 export type UsageWindow={kind:string;used_percent:number;window_minutes:number|null;resets_at:string|null};

@@ -198,6 +198,12 @@ pub(super) struct TokenUsage {
     pub(super) cache_creation_input_tokens: Option<u64>,
 }
 
+/// The model a Claude stream says it runs (its `system`/`init` event), if this event is that one.
+pub(super) fn claude_init_model(value: &Value) -> Option<&str> {
+    if value["type"] != "system" || value["subtype"] != "init" { return None; }
+    value["model"].as_str()
+}
+
 pub(super) fn token_usage(value: &Value, agent: &str) -> Option<TokenUsage> {
     let usage = value.get("usage")?.as_object()?;
     let input = usage.get("input_tokens").and_then(Value::as_u64);

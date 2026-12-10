@@ -389,6 +389,7 @@ async fn flow_run(t: &AgentTurn<'_>, client: &Arc<Client>, host: file_gate::Tool
     report_tools(&watch_of(t.agent), &tools);
     let started = match client.request("thread/start", thread_params(t.cwd, direct_instructions(instructions), t.model.as_deref(), tools, true), START_TIMEOUT).await { Ok(v) => v, Err(e) => { fallback(t.agent, &short(&e)); return None; } };
     let Some(thread) = started["thread"]["id"].as_str().map(str::to_owned) else { fallback(t.agent, "thread/start answered without a thread id"); return None };
+    if let Some(model) = started["model"].as_str() { run_record::note_model(model); }
     let exec = exec_of(host, watch_of(t.agent));
     let activity = Activity::new(t.agent);
     let reply = run_turn(client, None, &thread, prompt, t.effort.as_deref(), None, &exec, &activity, &chat_refs::image_files(t.attachments)).await;
@@ -445,6 +446,7 @@ async fn prepare(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, promp
     report_tools(&watch_of(t.agent), &tools);
     let started = match client.request("thread/start", thread_params(t.cwd, direct_instructions(instructions_text(Some(&profile))), t.model.as_deref(), tools, false), START_TIMEOUT).await { Ok(v) => v, Err(e) => { fallback(t.agent, &short(&e)); codex_home::after_run(home.as_deref()); return Ok(None); } };
     let Some(thread_id) = started["thread"]["id"].as_str().map(str::to_owned) else { fallback(t.agent, "thread/start answered without a thread id"); return Ok(None) };
+    if let Some(model) = started["model"].as_str() { run_record::note_model(model); }
     let entry = Arc::new(Live { client, thread_id, fingerprint, _guard: files, exec: exec_of(host, watch_of(t.agent)), used: StdMutex::new(Instant::now()), interrupting: StdMutex::default(), home });
     live().insert(key, entry.clone());
     Ok(Some((entry, compose(prompt(true)), TokenUsage::default(), fingerprint)))
@@ -520,7 +522,7 @@ mod tests {
         let outside = temp.join("outside"); fs::create_dir_all(&outside).unwrap();
         let secret = outside.join("secret.txt"); fs::write(&secret, "The second word is ZETA.").unwrap();
         let app = App { root: temp.clone(), runs: Mutex::new(HashMap::new()) };
-        let message = |role: &str, text: &str| chat_storage::StoredMessage { agent: agent.id.clone(), agent_name: "tester".into(), thread: conversation.clone(), mode: "live".into(), role: role.into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None, seq: None };
+        let message = |role: &str, text: &str| chat_storage::StoredMessage { agent: agent.id.clone(), agent_name: "tester".into(), thread: conversation.clone(), mode: "live".into(), role: role.into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None, seq: None, run: None };
         let ask = |text: &str| ChatRequest { agent: agent.id.clone(), mode: Mode::Live, turns: vec![ChatTurn { role: "user".into(), text: text.into() }], model: None, effort: None, language: Language::En, references: Vec::new(), conversation: Some(conversation.clone()) };
         let say = |text: &'static str| { chat_storage::save_message(message("user", text)).unwrap(); ask(text) };
         let ratio = |u: &Option<TokenUsage>| u.as_ref().map(|u| (u.input_tokens.unwrap_or(0), u.cached_input_tokens.unwrap_or(0)));

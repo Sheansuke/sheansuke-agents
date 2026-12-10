@@ -258,9 +258,14 @@ pub(super) fn touch(db: &Connection, flow: &str) -> io::Result<()> {
 
 /// A step starts (or starts again): running, one more attempt, with the configuration it uses.
 pub(super) fn step_started_in(db: &Connection, flow: &str, position: i64, snapshot: &serde_json::Value) -> io::Result<()> {
-    db.execute("UPDATE flow_steps SET status='running', attempts=attempts+1, snapshot=?3, error=NULL, started_at=CURRENT_TIMESTAMP, finished_at=NULL WHERE flow_id=?1 AND position=?2",
+    db.execute("UPDATE flow_steps SET status='running', attempts=attempts+1, snapshot=?3, run=NULL, error=NULL, started_at=CURRENT_TIMESTAMP, finished_at=NULL WHERE flow_id=?1 AND position=?2",
         params![flow, position, snapshot.to_string()]).map_err(db_err)?;
     touch(db, flow)
+}
+/// Run details of the step's latest attempt (see run_record.rs).
+pub(super) fn step_run_in(db: &Connection, flow: &str, position: i64, run: &str) -> io::Result<()> {
+    db.execute("UPDATE flow_steps SET run=?3 WHERE flow_id=?1 AND position=?2", params![flow, position, run]).map_err(db_err)?;
+    Ok(())
 }
 /// A step finished: its result (and the agent's short summary) is kept and the result is posted in the shared chat
 /// under the agent's name.

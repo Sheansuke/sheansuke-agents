@@ -185,6 +185,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
     ensure_finished_column(db)?;
+    ensure_run_columns(db)?;
     ensure_message_order_index(db)?;
     Ok(())
 }
@@ -454,6 +455,17 @@ fn ensure_turn_column(db: &mut Connection) -> io::Result<()> {
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='turn_id')", [], |r| r.get(0)).map_err(io::Error::other)?;
     if has { return Ok(()); }
     db.execute_batch("ALTER TABLE messages ADD COLUMN turn_id TEXT;").map_err(io::Error::other)
+}
+
+/// Run details (see run_record.rs): `messages.run` on a direct reply and `flow_steps.run` on a flow step hold, as JSON, what the
+/// turn used and what the provider reported. Like `steer`, plain added columns guarded by their own existence, NOT a schema
+/// version: an older build still opens the database and never reads them. Written only by the engine.
+fn ensure_run_columns(db: &mut Connection) -> io::Result<()> {
+    for table in ["messages", "flow_steps"] {
+        let has: bool = db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name='run')"), [], |r| r.get(0)).map_err(io::Error::other)?;
+        if !has { db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN run TEXT;")).map_err(io::Error::other)?; }
+    }
+    Ok(())
 }
 
 /// Messages are paged by `rowid` inside one chat (`messages_page_in`). An index on `conversation_id` alone is stored in
@@ -809,6 +821,9 @@ pub(super) struct StoredMessage {
     #[serde(default, skip_serializing_if="Option::is_none")] pub turn_id:Option<String>,
     /// The message's position in the history (its rowid); the cursor of `messages_page`. Set when reading, ignored when the UI saves a message.
     #[serde(default, skip_serializing_if="Option::is_none")] pub seq:Option<i64>,
+    /// Run details of an agent reply (its own, or its flow step's). Set when reading; never taken from the UI: the engine
+    /// attaches the record of `turn_id` when the reply is saved.
+    #[serde(default, skip_deserializing, skip_serializing_if="Option::is_none")] pub run:Option<super::run_record::RunRecord>,
 }
 /// Messages in a page when the UI does not say, and the most it can ask for.
 pub(super) const MESSAGE_PAGE_DEFAULT: usize = 50;
@@ -830,28 +845,31 @@ fn messages_page_in(db:&Connection, department:&str, conversation:&str, before:O
     let limit=limit.unwrap_or(MESSAGE_PAGE_DEFAULT).clamp(1,MESSAGE_PAGE_MAX);
     let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND deleted_at IS NULL)",rusqlite::params![conversation,department],|r|r.get(0)).map_err(io::Error::other)?;
     if !exists { return Err(io::Error::other("conversation.notFound")); }
-    let mut q=db.prepare("SELECT m.rowid,m.agent_id,m.agent_name,m.conversation_id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at,m.steer,m.turn_id FROM messages m WHERE m.conversation_id=?1 AND m.rowid<?2 ORDER BY m.rowid DESC LIMIT ?3").map_err(io::Error::other)?;
+    let mut q=db.prepare("SELECT m.rowid,m.agent_id,m.agent_name,m.conversation_id,m.mode,m.role,m.body,m.model,m.effort,m.flow_id,m.flow_step,m.created_at,m.steer,m.turn_id,CASE WHEN m.role='assistant' THEN COALESCE(m.run,(SELECT s.run FROM flow_steps s WHERE s.flow_id=m.flow_id AND s.position=m.flow_step)) END FROM messages m WHERE m.conversation_id=?1 AND m.rowid<?2 ORDER BY m.rowid DESC LIMIT ?3").map_err(io::Error::other)?;
     // One more than asked for tells whether older messages remain, without a second query.
-    let rows=q.query_map(rusqlite::params![conversation,before.unwrap_or(i64::MAX),limit as i64+1],|r|Ok(StoredMessage{seq:Some(r.get(0)?),agent:r.get(1)?,agent_name:r.get(2)?,thread:r.get(3)?,mode:r.get(4)?,role:r.get(5)?,text:r.get(6)?,model:r.get(7)?,effort:r.get(8)?,flow_id:r.get(9)?,flow_step:r.get(10)?,created_at:r.get(11)?,steer:r.get::<_,i64>(12)?!=0,turn_id:r.get(13)?})).map_err(io::Error::other)?;
+    let rows=q.query_map(rusqlite::params![conversation,before.unwrap_or(i64::MAX),limit as i64+1],|r|Ok(StoredMessage{seq:Some(r.get(0)?),agent:r.get(1)?,agent_name:r.get(2)?,thread:r.get(3)?,mode:r.get(4)?,role:r.get(5)?,text:r.get(6)?,model:r.get(7)?,effort:r.get(8)?,flow_id:r.get(9)?,flow_step:r.get(10)?,created_at:r.get(11)?,steer:r.get::<_,i64>(12)?!=0,turn_id:r.get(13)?,run:super::run_record::from_json(r.get::<_,Option<String>>(14)?.as_deref())})).map_err(io::Error::other)?;
     let mut messages=rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
     let has_more=messages.len()>limit;
     messages.truncate(limit);
     messages.reverse();
     Ok(MessagePage{messages,has_more})
 }
-pub(super) fn save_message(m:StoredMessage) -> io::Result<()> {
+pub(super) fn save_message(m:StoredMessage) -> io::Result<()> { let mut db=open()?; save_message_in(&mut db,m) }
+fn save_message_in(db:&mut Connection, m:StoredMessage) -> io::Result<()> {
     if !matches!(m.role.as_str(),"user"|"assistant")
        || !matches!(m.mode.as_str(),"simulated"|"live") || m.text.trim().is_empty() || m.text.len()>262144
        || m.agent_name.is_empty() || m.agent_name.chars().count()>24 {
         return Err(io::Error::other("Invalid message"));
     }
-    let mut db=open()?;
     let tx=db.transaction().map_err(io::Error::other)?;
     // Checked against the chat's own department, not the active one: a direct reply that arrives after the user
     // switched to another department is still saved in the chat it belongs to.
     let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN agents a ON a.id=?2 AND a.department_id=c.department_id AND a.enabled=1 WHERE c.id=?1 AND c.deleted_at IS NULL AND (c.kind='general' OR c.agent_id=a.id))",rusqlite::params![m.thread,m.agent],|r|r.get(0)).map_err(io::Error::other)?;
     if !valid { return Err(io::Error::other("Invalid conversation or agent")); }
-    tx.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort,steer,turn_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",rusqlite::params![uuid::Uuid::new_v4().to_string(),m.thread,m.role,m.agent,m.agent_name,m.text,m.mode,m.model,m.effort,m.steer&&m.role=="user",m.turn_id.as_deref().filter(|t|m.role=="assistant"&&t.len()<=64&&t.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'))]).map_err(io::Error::other)?;
+    let turn=m.turn_id.as_deref().filter(|t|m.role=="assistant"&&t.len()<=64&&t.chars().all(|c|c.is_ascii_alphanumeric()||c=='-'));
+    // The engine's own record of that turn, only for the agent that ran it (the UI cannot write run details).
+    let run=turn.and_then(|t|super::run_record::take_for(t,&m.agent)).filter(|_|m.mode=="live").and_then(|r|super::run_record::to_json(&r));
+    tx.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,model,effort,steer,turn_id,run) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",rusqlite::params![uuid::Uuid::new_v4().to_string(),m.thread,m.role,m.agent,m.agent_name,m.text,m.mode,m.model,m.effort,m.steer&&m.role=="user",turn,run]).map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)
 }
 
@@ -2060,6 +2078,30 @@ mod message_page_tests {
         let json = serde_json::to_value(MessagePage { messages: vec![m], has_more: false }).unwrap();
         assert_eq!(json["hasMore"], false);
         assert!(json["messages"][0]["seq"].as_i64().unwrap() > 0);
+        assert!(json["messages"][0].get("run").is_none(), "no run details: no field");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_reply_gets_the_engines_run_record_and_flow_replies_show_their_steps() {
+        let (dir, mut db) = fixture("runs");
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('ana','default','ana','claude'),('beto','default','beto','codex')", []).unwrap();
+        let turn = uuid::Uuid::new_v4().to_string();
+        super::super::run_record::finish(&turn, "ana", super::super::run_record::RunRecord { provider: "claude".into(), elapsed_ms: 1234, ..Default::default() });
+        let reply = |agent: &str, text: &str| StoredMessage { agent: agent.into(), agent_name: agent.into(), thread: "small".into(), mode: "live".into(), role: "assistant".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: Some(turn.clone()), seq: None, run: None };
+        // A run record sent by the UI is ignored (never deserialized); another agent cannot claim the turn's record.
+        let forged: StoredMessage = serde_json::from_value(serde_json::json!({"agent":"beto","agentName":"beto","thread":"small","mode":"live","role":"assistant","text":"x","model":null,"effort":null,"run":{"provider":"codex","elapsedMs":1}})).unwrap();
+        assert!(forged.run.is_none());
+        save_message_in(&mut db, reply("beto", "not mine")).unwrap();
+        save_message_in(&mut db, reply("ana", "mine")).unwrap();
+        save_message_in(&mut db, reply("ana", "again")).unwrap();
+        // A flow step reply shows its step's record.
+        db.execute("INSERT INTO flows(id,department_id,conversation_id,mode,language,request,status) VALUES('f','default','small','live','en','r','done')", []).unwrap();
+        db.execute("INSERT INTO flow_steps(flow_id,position,agent_id,agent_name,provider,status,run) VALUES('f',1,'beto','beto','codex','done','{\"provider\":\"codex\",\"elapsedMs\":7}')", []).unwrap();
+        db.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,flow_id,flow_step) VALUES('fu','small','user','beto','beto','go','live','f',NULL),('fs','small','assistant','beto','beto','step','live','f',1)", []).unwrap();
+        let page = messages_page_in(&db, "default", "small", None, None).unwrap();
+        let runs: Vec<(String, Option<u64>)> = page.messages.iter().map(|m| (m.text.clone(), m.run.as_ref().map(|r| r.elapsed_ms))).collect();
+        assert_eq!(runs, vec![("not mine".into(), None), ("mine".into(), Some(1234)), ("again".into(), None), ("go".into(), None), ("step".into(), Some(7))]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
