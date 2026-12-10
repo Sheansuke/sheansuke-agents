@@ -42,6 +42,11 @@ pub(super) struct RunRecord {
     pub skills_budget: Option<usize>,
     /// Each active skill and how it travelled.
     pub skills: Vec<SkillRecord>,
+    /// Measured: enabled guardrails (guidance) of the department and of the agent that were added to the turn, and the
+    /// characters they add together. Zero for records made before guardrails existed.
+    pub guardrails_department: usize,
+    pub guardrails_agent: usize,
+    pub guardrails_chars: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -104,6 +109,7 @@ pub(super) async fn record<T, F: Future<Output = Result<(T, Option<TokenUsage>),
         reported_model: facts.reported_model, elapsed_ms, ok: result.is_ok(), usage,
         instructions_chars: profile.instructions.chars().count(), skills_budget: profile.skills_budget.chars(),
         skills: facts.skills.unwrap_or_else(|| skills_of(profile)),
+        guardrails_department: profile.department_guardrails.len(), guardrails_agent: profile.agent_guardrails.len(), guardrails_chars: profile.guardrails_chars(),
     };
     (result, record)
 }

@@ -85,6 +85,12 @@ Cada agente tiene un proveedor (Claude, Codex o Antigravity), un nombre, un mode
 definen su rol (puedes soltar un archivo `.md` en el cuadro de instrucciones). Dales **skills** (por agente o compartidas
 por el departamento; importación de `.zip` arrastrando) y conecta **servidores MCP** que configures tú.
 
+Los **guardrails** son reglas cortas de «siempre» o «nunca» en forma de lista de tareas, por departamento y por agente (por
+ejemplo «no toques los tests», «usa siempre TypeScript»). Se añaden al final de cada turno, primero las del departamento,
+que ganan si hay conflicto, y el coordinador de planificación también las ve. En esta primera versión son una guía para el
+modelo, no controles que la app imponga, y solo se editan en la app (ninguna herramienta MCP externa puede cambiarlas). El
+panel muestra cuántos caracteres añaden a cada turno.
+
 ### Chat con referencias `#` y adjuntos
 
 Habla con un agente en su chat privado o menciónalo con `@nombre` en el chat general. El chat general conserva contexto

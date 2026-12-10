@@ -6,6 +6,7 @@ import {usePopover,moveMenuFocus} from "../../../web/popover";
 import {DepartmentFolders} from "./DepartmentFolders";
 import {AgentInstructionsEditor} from "./AgentInstructions";
 import {AgentSkillsEditor,DepartmentSkillsEditor,SkillsBudgetSettings} from "../../agent-skills";
+import {GuardrailsEditor} from "../../guardrails";
 import {AgentFolder} from "./AgentFolder";
 import {DeleteAgentDialog,DeletedAgentsPanel} from "./DeleteAgent";
 import {cleanAgentName,validAgentName,sameAgentName,DeletedChatsPanel} from "../../agents-chat";
@@ -39,13 +40,13 @@ const copy={
     newDepartment:"New department",departmentName:"Department name",create:"Create",cancel:"Cancel",save:"Save",rename:"Rename",renameDepartment:"Rename department",departmentNameHint:"1–40 characters, unique.",
     inScene:"Open in scene",openInScene:"Open in the scene",agentCount:(n:number)=>n===1?"1 agent":`${n} agents`,
     addTitle:"New agent",addTo:"Create in",name:"Name",provider:"Provider",add:"Add agent",fromLobby:"From the lobby",bring:"Bring",
-    actionsFor:"Actions for",moveTo:"Move to",duplicateIn:"Duplicate in",sendToLobby:"Send to lobby",showAgain:"Show in the department again",renameAgent:"Rename",hidden:"Hidden",agentNameFor:"New name for",instructions:"Instructions",editInstructions:"Edit instructions",editSkills:"Skills",hasInstructions:"With instructions",folderAndId:"Folder and id",deleteAgent:"Delete agent…",hiddenCount:(n:number)=>n===1?"1 hidden agent: show it again or delete it from its ⋯ menu.":`${n} hidden agents: show them again or delete them from their ⋯ menu.`},
+    actionsFor:"Actions for",moveTo:"Move to",duplicateIn:"Duplicate in",sendToLobby:"Send to lobby",showAgain:"Show in the department again",renameAgent:"Rename",hidden:"Hidden",agentNameFor:"New name for",instructions:"Instructions",editGuardrails:"Guardrails…",editInstructions:"Edit instructions",editSkills:"Skills",hasInstructions:"With instructions",folderAndId:"Folder and id",deleteAgent:"Delete agent…",hiddenCount:(n:number)=>n===1?"1 hidden agent: show it again or delete it from its ⋯ menu.":`${n} hidden agents: show them again or delete them from their ⋯ menu.`},
   es:{spaces:"Espacios",lobby:"Lobby",lobbyFull:"Lobby (sin departamento)",lobbyHint:"Agentes que esperan fuera de todo departamento. Conservan su configuración y sus chats privados.",lobbyEmpty:"El lobby está vacío. Aquí esperan los agentes que saques de un departamento.",
     departmentHint:"Los agentes de aquí aparecen en la escena y pueden chatear cuando este departamento está abierto.",departmentEmpty:"Este departamento aún no tiene agentes. Crea uno arriba o tráelo del lobby.",
     newDepartment:"Nuevo departamento",departmentName:"Nombre del departamento",create:"Crear",cancel:"Cancelar",save:"Guardar",rename:"Renombrar",renameDepartment:"Renombrar departamento",departmentNameHint:"De 1 a 40 caracteres, sin repetir.",
     inScene:"Abierto en la escena",openInScene:"Abrir en la escena",agentCount:(n:number)=>n===1?"1 agente":`${n} agentes`,
     addTitle:"Nuevo agente",addTo:"Crear en",name:"Nombre",provider:"Proveedor",add:"Agregar agente",fromLobby:"Desde el lobby",bring:"Traer",
-    actionsFor:"Acciones para",moveTo:"Mover a",duplicateIn:"Duplicar en",sendToLobby:"Enviar al lobby",showAgain:"Mostrar de nuevo en el departamento",renameAgent:"Renombrar",hidden:"Oculto",agentNameFor:"Nuevo nombre para",instructions:"Instrucciones",editInstructions:"Editar instrucciones",editSkills:"Skills",hasInstructions:"Con instrucciones",folderAndId:"Carpeta e id",deleteAgent:"Eliminar agente…",hiddenCount:(n:number)=>n===1?"1 agente oculto: muéstralo de nuevo o elimínalo desde su menú ⋯.":`${n} agentes ocultos: muéstralos de nuevo o elimínalos desde su menú ⋯.`},
+    actionsFor:"Acciones para",moveTo:"Mover a",duplicateIn:"Duplicar en",sendToLobby:"Enviar al lobby",showAgain:"Mostrar de nuevo en el departamento",renameAgent:"Renombrar",hidden:"Oculto",agentNameFor:"Nuevo nombre para",instructions:"Instrucciones",editGuardrails:"Guardrails…",editInstructions:"Editar instrucciones",editSkills:"Skills",hasInstructions:"Con instrucciones",folderAndId:"Carpeta e id",deleteAgent:"Eliminar agente…",hiddenCount:(n:number)=>n===1?"1 agente oculto: muéstralo de nuevo o elimínalo desde su menú ⋯.":`${n} agentes ocultos: muéstralos de nuevo o elimínalos desde su menú ⋯.`},
 };
 type Copy=typeof copy.en;
 
@@ -53,6 +54,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   const [deleting,setDeleting]=useState(false);
   const [instructionsOpen,setInstructionsOpen]=useState(false);
   const [skillsOpen,setSkillsOpen]=useState(false);
+  const [guardrailsOpen,setGuardrailsOpen]=useState(false);
   const [folderOpen,setFolderOpen]=useState(false);
   const menu=usePopover();
   const [editing,setEditing]=useState(false);
@@ -67,7 +69,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   const departmentTargets=others.filter(item=>item.id!==LOBBY);
   const run=(action:()=>void,restoreFocus=true)=>{menu.close(restoreFocus);action()};
   async function saveName(e:React.FormEvent){e.preventDefault();const clean=cleanAgentName(draft);if(clean===agent.name){setEditing(false);return}if(!validAgentName(clean)||!await onRename(clean)){setInvalid(true);return}setEditing(false)}
-  return <li className={"agent-card"+(agent.enabled?"":" is-hidden")+(instructionsOpen||skillsOpen||folderOpen?" is-editing-instructions":"")}>
+  return <li className={"agent-card"+(agent.enabled?"":" is-hidden")+(instructionsOpen||skillsOpen||guardrailsOpen||folderOpen?" is-editing-instructions":"")}>
     <span className={`agent-avatar provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>
     {editing?<form className="agent-card-rename" onSubmit={e=>void saveName(e)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setEditing(false);menu.trigger.current?.focus()}}}>
       <input ref={input} value={draft} maxLength={24} aria-label={`${c.agentNameFor} ${agent.name}`} aria-invalid={invalid} aria-describedby={`rename-hint-${agent.id}`} onChange={e=>{setDraft(e.target.value);setInvalid(false)}}/>
@@ -79,8 +81,9 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
       {menu.open&&<div ref={menu.panel} className={"popover-menu"+(up?" opens-up":"")} role="menu" aria-label={`${c.actionsFor} ${agent.name}`} onKeyDown={e=>{menu.onPanelKeyDown(e);moveMenuFocus(e)}}>
         {!agent.enabled&&agent.departmentId!==null&&<button type="button" role="menuitem" onClick={()=>run(onRestore)}>{c.showAgain}</button>}
         <button type="button" role="menuitem" onClick={()=>run(()=>{setDraft(agent.name);setInvalid(false);setEditing(true)},false)}>{c.renameAgent}</button>
-        <button type="button" role="menuitem" onClick={()=>run(()=>{setSkillsOpen(false);setInstructionsOpen(true)},false)}>{c.editInstructions}</button>
-        <button type="button" role="menuitem" onClick={()=>run(()=>{setInstructionsOpen(false);setSkillsOpen(true)},false)}>{c.editSkills}</button>
+        <button type="button" role="menuitem" onClick={()=>run(()=>{setSkillsOpen(false);setGuardrailsOpen(false);setInstructionsOpen(true)},false)}>{c.editInstructions}</button>
+        <button type="button" role="menuitem" onClick={()=>run(()=>{setInstructionsOpen(false);setGuardrailsOpen(false);setSkillsOpen(true)},false)}>{c.editSkills}</button>
+        <button type="button" role="menuitem" onClick={()=>run(()=>{setInstructionsOpen(false);setSkillsOpen(false);setGuardrailsOpen(true)},false)}>{c.editGuardrails}</button>
         <button type="button" role="menuitem" aria-expanded={folderOpen} onClick={()=>run(()=>setFolderOpen(open=>!open),false)}>{c.folderAndId}</button>
         {agent.departmentId!==null&&<button type="button" role="menuitem" onClick={()=>run(()=>onMove(null))}>{c.sendToLobby}</button>}
         {departmentTargets.length>0&&<><span className="popover-menu-label" role="presentation">{c.moveTo}</span>
@@ -93,6 +96,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
     {deleting&&onDeleted&&<DeleteAgentDialog agent={agent} language={language} onClose={()=>{setDeleting(false);menu.trigger.current?.focus()}} onDeleted={id=>{setDeleting(false);onDeleted(id)}}/>}
     {instructionsOpen&&<AgentInstructionsEditor agent={agent} language={language} onSave={onSaveInstructions} onClose={()=>{setInstructionsOpen(false);menu.trigger.current?.focus()}}/>}
     {folderOpen&&<div className="agent-card-folder"><AgentFolder agent={agent} language={language}/><button type="button" className="agent-instructions-close" aria-label="×" onClick={()=>{setFolderOpen(false);menu.trigger.current?.focus()}}>×</button></div>}
+    {guardrailsOpen&&<GuardrailsEditor owner={{kind:"agent",id:agent.id}} name={agent.name} language={language} disabled={busy} onClose={()=>{setGuardrailsOpen(false);menu.trigger.current?.focus()}}/>}
     {skillsOpen&&<AgentSkillsEditor agent={agent} agents={everyone} departments={departments} language={language} disabled={busy} onClose={()=>{setSkillsOpen(false);menu.trigger.current?.focus()}}/>}
   </li>;
 }
@@ -170,6 +174,7 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
         {department&&flowOrder&&<div className="settings-flow-order" key={`flow-${department.id}`}>{flowOrder(department.id)}</div>}
         {department&&<DepartmentFolders key={department.id} department={department} language={language} disabled={disabled}/>}
         {department&&<DepartmentSkillsEditor key={`skills-${department.id}`} department={department} agents={agents} departments={departments} language={language} disabled={disabled}/>}
+        {department&&<GuardrailsEditor key={`guardrails-${department.id}`} owner={{kind:"department",id:department.id}} name={departmentDisplayName(department,language)} language={language} disabled={disabled}/>}
         <form className="agent-create" onSubmit={e=>void submitAgent(e)} aria-labelledby="agent-create-title">
           <strong id="agent-create-title">{c.addTitle}</strong>
           <label className="agent-create-name">{c.name}<input value={name} maxLength={24} disabled={disabled} placeholder="director visual" onChange={e=>{setName(e.target.value);setInvalid(false)}} aria-invalid={invalid||takenHere(name)} aria-describedby="new-agent-hint"/></label>

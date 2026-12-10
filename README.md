@@ -85,6 +85,12 @@ Each agent has a provider (Claude, Codex or Antigravity), a name, a default mode
 role (you can drop a `.md` file into the instructions box). Give agents **skills** (per agent or shared by the
 department; `.zip` import by drag and drop) and connect **MCP servers** you configure yourself.
 
+**Guardrails** are short always/never rules kept as a checklist, per department and per agent (for example "don't touch
+tests", "always use TypeScript"). They are added at the end of every turn, the department's first and winning on
+conflict, and the planning coordinator sees them too. In this first version they are guidance for the model, not controls
+the app enforces, and they are edited only in the app (no outside MCP tool can change them). The panel shows how many
+characters they add to every turn.
+
 ### Chat with `#` references and attachments
 
 Talk to an agent in its private chat, or address agents with `@name` in the general chat. The general chat carries recent

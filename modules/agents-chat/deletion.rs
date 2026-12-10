@@ -128,6 +128,9 @@ pub(super) struct DeletedRecord {
     pub default_effort: Option<String>,
     pub instructions: String,
     pub flow_position: Option<i64>,
+    /// The agent's guardrails (text, enabled), in order, so restoring the agent brings them back. Older records have none.
+    #[serde(default)]
+    pub guardrails: Vec<(String, bool)>,
     /// Milliseconds since 1970 (UTC).
     pub deleted_at: u64,
     pub deleted_by: String,
@@ -172,6 +175,8 @@ pub(super) fn delete_in(db: &mut Connection, root: &Path, id: &str, approvals: u
     let private_chats = count(&tx, "SELECT COUNT(*) FROM conversations WHERE kind='private' AND agent_id=?1", id)?;
     let private_messages = count(&tx, "SELECT COUNT(*) FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.kind='private' AND c.agent_id=?1", id)?;
 
+    let guardrails: Vec<(String, bool)> = super::guardrail_store::list_in(&tx, super::guardrail_store::Scope::Agent(id))?.into_iter().map(|r| (r.text, r.enabled)).collect();
+    super::guardrail_store::delete_owner_in(&tx, super::guardrail_store::Scope::Agent(id))?;
     tx.execute("DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE kind='private' AND agent_id=?1)", [id]).map_err(db_err)?;
     tx.execute("DELETE FROM conversations WHERE kind='private' AND agent_id=?1", [id]).map_err(db_err)?;
     if tx.execute("DELETE FROM agents WHERE id=?1", [id]).map_err(db_err)? != 1 { return Err(code("notFound")); }
@@ -186,7 +191,7 @@ pub(super) fn delete_in(db: &mut Connection, root: &Path, id: &str, approvals: u
     let record = DeletedRecord {
         format: 1, id: agent.id.clone(), name: agent.name.clone(), provider: agent.provider.clone(), department_id: agent.department_id.clone(), department_name,
         enabled: agent.enabled, default_model: agent.default_model.clone(), default_effort: agent.default_effort.clone(), instructions: agent.instructions.clone(),
-        flow_position: agent.flow_position, deleted_at, deleted_by: "user".into(), private_chats, private_messages, had_folder,
+        flow_position: agent.flow_position, guardrails, deleted_at, deleted_by: "user".into(), private_chats, private_messages, had_folder,
         note: "Sheansuke Agents: deleted agent. Restore it from Settings > Agents > Deleted agents, or by hand: move the \"agent\" folder back to agents\\<id> and create an agent with these settings.".into(),
     };
     let staged = (|| -> io::Result<()> {
@@ -292,6 +297,7 @@ pub(super) fn restore_in(db: &mut Connection, root: &Path, trash_id: &str) -> io
     let name = free_lobby_name(&tx, &record.name)?;
     tx.execute("INSERT INTO agents(id,department_id,name,provider,enabled,default_model,default_effort,instructions) VALUES(?1,NULL,?2,?3,1,?4,?5,?6)",
         params![record.id, name, record.provider, record.default_model, record.default_effort, record.instructions]).map_err(|_| code("invalidRecord"))?;
+    super::guardrail_store::restore_agent_in(&tx, &record.id, &record.guardrails)?;
     let moved = dir.join("agent").is_dir();
     if moved && move_folder(&dir.join("agent"), &folder).is_err() { return Err(code("trashFailed")); }
     if let Err(e) = tx.commit() {
@@ -488,6 +494,19 @@ mod tests {
         assert_eq!(one(&f.db, "SELECT COUNT(*) FROM messages WHERE conversation_id='g' AND agent_id='a'"), 2, "general chat messages belong to it again");
         assert!(restore_in(&mut f.db, &f.base.clone(), &done.trash_id).is_err(), "only once");
         assert_eq!(restore_in(&mut f.db, &f.base.clone(), "../x").unwrap_err().to_string(), "agentDelete.trashNotFound");
+    }
+
+    #[test]
+    fn deleting_an_agent_removes_its_guardrails_and_restoring_it_brings_them_back() {
+        use super::super::guardrail_store::{set_in, list_in, RuleInput, Scope};
+        let mut f = fx();
+        set_in(&mut f.db, Scope::Agent("a"), &[RuleInput { text: "always use typescript".into(), enabled: true }, RuleInput { text: "off".into(), enabled: false }]).unwrap();
+        set_in(&mut f.db, Scope::Agent("b"), &[RuleInput { text: "beto's".into(), enabled: true }]).unwrap();
+        let done = delete_in(&mut f.db, &f.base.clone(), "a", 0).unwrap();
+        assert!(list_in(&f.db, Scope::Agent("a")).unwrap().is_empty(), "no orphan rows");
+        assert_eq!(list_in(&f.db, Scope::Agent("b")).unwrap().len(), 1, "other agents keep theirs");
+        let agent = restore_in(&mut f.db, &f.base.clone(), &done.trash_id).unwrap();
+        assert_eq!(list_in(&f.db, Scope::Agent(&agent.id)).unwrap().iter().map(|r| (r.text.as_str(), r.enabled)).collect::<Vec<_>>(), [("always use typescript", true), ("off", false)]);
     }
 
     #[test]

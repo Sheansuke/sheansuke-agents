@@ -223,11 +223,17 @@ pub(super) struct AgentProfile { pub(super) name: String, pub(super) instruction
     /// "<origin key>/<name>". Skills are then listed with their paths and read on demand instead of pasted.
     pub(super) skill_paths: Option<HashMap<String, String>>,
     /// The skills budget the user chose in Settings, read when the turn starts like the catalog itself.
-    pub(super) skills_budget: skill_catalog::SkillsBudget }
+    pub(super) skills_budget: skill_catalog::SkillsBudget,
+    /// The enabled guardrails (guidance only) of the agent's department and of the agent, read with the rest when the
+    /// turn or the flow starts. They go last in the system text and are never cut by the skills budget.
+    pub(super) department_guardrails: Vec<String>, pub(super) agent_guardrails: Vec<String> }
 impl AgentProfile {
     pub(super) fn of(agent: &chat_storage::DepartmentAgent) -> Self {
-        Self { name: agent.name.clone(), instructions: agent.instructions.clone(), skills: skill_store::catalog_for_turn(&agent.id), skill_paths: None, skills_budget: skill_store::skills_budget() }
+        let (department_guardrails, agent_guardrails) = guardrail_store::active_for_agent(&agent.id, agent.department_id.as_deref());
+        Self { name: agent.name.clone(), instructions: agent.instructions.clone(), skills: skill_store::catalog_for_turn(&agent.id), skill_paths: None, skills_budget: skill_store::skills_budget(), department_guardrails, agent_guardrails }
     }
+    /// Characters the guardrails add to every turn (0 without enabled rules).
+    pub(super) fn guardrails_chars(&self) -> usize { guardrail_store::prompt_block(&self.department_guardrails, &self.agent_guardrails).map_or(0, |b| b.chars().count()) }
     /// How many active skills go with their full content, as catalog only, or not at all, within `budget`.
     pub(super) fn skills_summary(&self) -> (usize, usize, usize) {
         let mut entries = self.skills.clone();
@@ -241,7 +247,8 @@ impl AgentProfile {
 /// nor active skills. Skills use the standard budget (see `agent_text`).
 pub(super) fn instructions_text(profile: Option<&AgentProfile>) -> Option<String> { agent_text(profile, profile.map_or(usize::MAX, |p| p.skills_budget.limit())) }
 
-/// The agent's instructions followed by its skills, with at most `skills_budget` characters of skills.
+/// The agent's instructions followed by its skills, with at most `skills_budget` characters of skills, and then its
+/// guardrails (department rules first), which are always complete.
 /// Until agents have file tools (phase C) a skill cannot be loaded on demand, so the catalog and the content of
 /// active skills travel here, every turn, within the budget; what does not fit goes as catalog only.
 /// The user's text is wrapped and passed as data to the client (file or escaped config value); it is never
@@ -256,12 +263,10 @@ pub(super) fn agent_text(profile: Option<&AgentProfile>, skills_budget: usize) -
         None => skill_catalog::skills_prompt_within(&profile.skills, skills_budget),
     }
         .map(|s| s.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect::<String>());
-    match (instructions, skills) {
-        (None, None) => None,
-        (Some(i), None) => Some(i),
-        (None, Some(s)) => Some(s),
-        (Some(i), Some(s)) => Some(format!("{i}\n\n{s}")),
-    }
+    // The guardrails go last (models weigh the end of the text), outside the skills budget.
+    let guardrails = guardrail_store::prompt_block(&profile.department_guardrails, &profile.agent_guardrails);
+    let parts: Vec<String> = [instructions, skills, guardrails].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// TOML basic string for a `-c key=value` override: every character that TOML does not allow raw is escaped.

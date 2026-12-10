@@ -506,7 +506,7 @@ mod prompt_tests {
 #[cfg(test)]
 mod instructions_tests {
     use super::*;
-    fn profile(text: &str) -> AgentProfile { AgentProfile { name: "ana".into(), instructions: text.into(), skills: Vec::new(), skill_paths: None, skills_budget: Default::default() } }
+    fn profile(text: &str) -> AgentProfile { AgentProfile { name: "ana".into(), instructions: text.into(), skills: Vec::new(), skill_paths: None, skills_budget: Default::default(), ..Default::default() } }
     fn temp() -> PathBuf { let dir = std::env::temp_dir().join(format!("sheansuke-instr-{}", Uuid::new_v4())); fs::create_dir(&dir).unwrap(); dir }
 
     #[test]
@@ -569,7 +569,7 @@ mod skills_delivery_tests {
     fn with_skills(instructions: &str, skills: &[(&str, &str, &str)]) -> AgentProfile {
         let docs = skills.iter().map(|(n, d, b)| SkillDoc { name: (*n).into(), description: (*d).into(), body: (*b).into(), ..SkillDoc::default() }).collect();
         let catalog = skill_catalog::resolve(&[SkillSource { origin: SkillOrigin::Agent, skills: docs, problems: vec![] }], &Default::default());
-        AgentProfile { name: "ana".into(), instructions: instructions.into(), skills: catalog, skill_paths: None, skills_budget: Default::default() }
+        AgentProfile { name: "ana".into(), instructions: instructions.into(), skills: catalog, skill_paths: None, skills_budget: Default::default(), ..Default::default() }
     }
 
     #[test]
@@ -618,6 +618,52 @@ mod skills_delivery_tests {
         assert!(!text.contains("- other:"), "a skill without a readable path is not offered");
         profile.skill_paths = None;
         assert!(instructions_text(Some(&profile)).unwrap().contains("SECRET-BODY-1"), "without file tools the old delivery is the fallback");
+    }
+
+    fn rules(department: &[&str], agent: &[&str], mut profile: AgentProfile) -> AgentProfile {
+        profile.department_guardrails = department.iter().map(|s| s.to_string()).collect();
+        profile.agent_guardrails = agent.iter().map(|s| s.to_string()).collect();
+        profile
+    }
+    #[test]
+    fn guardrails_go_last_department_first_and_survive_a_zero_skills_budget() {
+        let mut profile = rules(&["don't touch tests"], &["always use typescript"], with_skills("Eres Ana.", &[("uno", "d", &"x".repeat(5_000))]));
+        let text = instructions_text(Some(&profile)).unwrap();
+        let (instructions, skills, block, department, agent) = (text.find("Eres Ana.").unwrap(), text.find("# Skills").unwrap(), text.find("# Guardrails").unwrap(), text.find("don't touch tests").unwrap(), text.find("always use typescript").unwrap());
+        assert!(instructions < skills && skills < block && block < department && department < agent, "{text}");
+        assert!(text.contains("these take priority over agent rules on conflict") && text.trim_end().ends_with("- always use typescript"), "the final block ends the text");
+        profile.skills_budget = skill_catalog::SkillsBudget::Chars(0);
+        let cut = instructions_text(Some(&profile)).unwrap();
+        assert!(cut.contains("# Guardrails") && cut.contains("don't touch tests") && cut.contains("always use typescript"), "never subject to the skills budget cut");
+        let only = instructions_text(Some(&rules(&[], &["solo regla"], AgentProfile { name: "ana".into(), ..Default::default() }))).unwrap();
+        assert!(only.starts_with("# Guardrails") && !only.contains("# Agent instructions"), "rules alone are still delivered");
+        assert!(instructions_text(Some(&with_skills("hola", &[]))).unwrap().find("# Guardrails").is_none(), "no rules, no block");
+        assert_eq!(rules(&["a"], &["b"], AgentProfile::default()).guardrails_chars(), guardrail_store::prompt_block(&["a".into()], &["b".into()]).unwrap().chars().count());
+    }
+    #[test]
+    fn claude_gets_the_guardrails_in_its_appended_system_prompt_file() {
+        let dir = std::env::temp_dir().join(format!("guardrails-claude-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = claude_instructions_args(&dir, Some(&rules(&["no tests"], &["use ts"], with_skills("Sé breve.", &[])))).unwrap();
+        assert_eq!(args[0], "--append-system-prompt-file");
+        let written = std::fs::read_to_string(dir.join(CLAUDE_INSTRUCTIONS_FILE)).unwrap();
+        assert!(written.contains("Sé breve.") && written.ends_with("- use ts") && written.contains("- no tests"));
+        discard_instructions_file(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn codex_keeps_the_guardrails_whole_and_shrinks_the_skills_to_fit() {
+        let rule = "r".repeat(200);
+        let many: Vec<&str> = std::iter::repeat(rule.as_str()).take(20).collect();
+        let mut profile = rules(&many, &many, with_skills("Eres Ana.", &[("uno", "d", &"x".repeat(9_000)), ("dos", "d", &"y".repeat(9_000)), ("tres", "d", &"z".repeat(9_000))]));
+        profile.skills_budget = skill_catalog::SkillsBudget::Unlimited;
+        let args = codex_exec_args(None, None, Some(&profile)).unwrap();
+        let setting = args.iter().find(|a| a.starts_with("developer_instructions=")).unwrap();
+        assert!(setting.encode_utf16().count() <= skill_catalog::CODEX_ARG_LIMIT, "fits the command line");
+        assert_eq!(setting.matches(rule.as_str()).count(), 40, "every guardrail travels whole while skills shrank");
+        assert!(setting.contains("Department rules") && setting.contains("Agent rules"));
+        let no_skills = codex_exec_args(None, None, Some(&rules(&["solo"], &[], AgentProfile::default()))).unwrap();
+        assert!(no_skills.iter().any(|a| a.starts_with("developer_instructions=") && a.contains("solo")), "rules alone make a developer_instructions setting");
     }
 
     #[test]

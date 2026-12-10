@@ -10,6 +10,7 @@ const copy={
     title:"Run details",simulated:"Simulated: no provider call, no tokens",failed:"ended with an error",
     provider:"Provider",model:"Model",requested:"Requested",time:"Time",tokensIn:"Input",tokensOut:"Output",cacheRead:"Cache read",cacheWrite:"Cache write",
     instructions:"Instructions",chars:(n:number)=>`${n.toLocaleString("en-US")} characters`,noInstructions:"none",
+    guardrails:"Guardrails",noGuardrails:"none active",guardrailsUsed:(d:number,a:number,n:number)=>`${d} department + ${a} agent rules · ${n.toLocaleString("en-US")} characters`,
     skills:"Skills",noSkills:"none active",budget:(n:number|null)=>n===null?"budget: no limit":`budget: ${n.toLocaleString("en-US")} characters`,
     clientDefault:"client default",effort:"thinking",in:"in",out:"out",
     excludesCache:"Claude counts input without the cache reads.",includesCache:"Codex counts input including the cached part.",
@@ -22,6 +23,7 @@ const copy={
     title:"Detalles de la ejecución",simulated:"Simulado: sin llamada al proveedor ni tokens",failed:"terminó con error",
     provider:"Proveedor",model:"Modelo",requested:"Solicitado",time:"Tiempo",tokensIn:"Entrada",tokensOut:"Salida",cacheRead:"Caché leída",cacheWrite:"Caché escrita",
     instructions:"Instrucciones",chars:(n:number)=>`${n.toLocaleString("es-ES")} caracteres`,noInstructions:"ninguna",
+    guardrails:"Guardrails",noGuardrails:"ninguna activa",guardrailsUsed:(d:number,a:number,n:number)=>`${d} del departamento + ${a} del agente · ${n.toLocaleString("es-ES")} caracteres`,
     skills:"Skills",noSkills:"ninguna activa",budget:(n:number|null)=>n===null?"presupuesto: sin límite":`presupuesto: ${n.toLocaleString("es-ES")} caracteres`,
     clientDefault:"predeterminado del cliente",effort:"razonamiento",in:"entrada",out:"salida",
     excludesCache:"Claude cuenta la entrada sin las lecturas de caché.",includesCache:"Codex cuenta la entrada incluyendo la parte en caché.",
@@ -70,6 +72,7 @@ export function RunDetails({run,simulated,language,className}:{run?:RunRecord|nu
       <dt>{c.cacheRead}</dt><dd><Num value={u?.cacheRead} c={c}/> <Tag source={u?.cacheRead!=null?source:"none"} c={c}/></dd>
       <dt>{c.cacheWrite}</dt><dd><Num value={u?.cacheWrite} c={c}/> <Tag source={u?.cacheWrite!=null?source:"none"} c={c}/></dd>
       <dt>{c.instructions}</dt><dd>{run.instructionsChars>0?c.chars(run.instructionsChars):c.noInstructions} <Tag source="measured" c={c}/></dd>
+      <dt>{c.guardrails}</dt><dd>{(run.guardrailsDepartment??0)+(run.guardrailsAgent??0)===0?c.noGuardrails:c.guardrailsUsed(run.guardrailsDepartment,run.guardrailsAgent,run.guardrailsChars)} <Tag source="measured" c={c}/></dd>
       <dt>{c.skills}</dt><dd>{run.skills.length===0?c.noSkills:<>
         <ul className="rd-skills">{run.skills.map(s=><li key={`${s.origin}/${s.name}`}><code>{s.name}</code> <span className={`rd-delivery is-${s.delivery}`} title={c.deliveryHint[s.delivery]}>{c.delivery[s.delivery]}</span></li>)}</ul>
         <small>{c.budget(run.skillsBudget)}</small> <Tag source="measured" c={c}/></>}</dd>
