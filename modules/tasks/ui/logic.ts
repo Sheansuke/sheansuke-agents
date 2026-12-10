@@ -1,5 +1,5 @@
 /** Pure logic of the Tasks view (no React). Tests: node --experimental-strip-types --test modules/tasks/ui/logic.test.ts */
-import type {FileChange,FileChangeKind,TaskFilter,TaskItem,TaskStep} from "./types";
+import type {BoardColumnId,BoardItem,FileChange,FileChangeKind,InboxCard,Lane,TaskFilter,TaskItem,TaskStep,TasksView} from "./types";
 
 export const FILTERS:readonly TaskFilter[]=["all","attention","running","done"];
 export const PAGE_SIZE=50;
@@ -89,3 +89,51 @@ export function subtaskSummary(subtasks:{state:string}[]){
   const count=(state:string)=>subtasks.filter(s=>s.state===state).length;
   return {total:subtasks.length,done:count("done"),failed:count("failed"),notReported:count("notReported"),pending:count("pending")};
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Board (Kanban view). Pure helpers; the columns come from the engine, nothing here decides a status.
+
+export const VIEW_KEY="tasks-view";
+/** The saved choice between the list and the board (app-wide, not per department). Anything unknown is the list. */
+export function loadView(storage:Pick<Storage,"getItem">|null|undefined):TasksView{
+  try{return storage?.getItem(VIEW_KEY)==="board"?"board":"list"}catch{return "list"}
+}
+export function saveView(storage:Pick<Storage,"setItem">|null|undefined,view:TasksView){try{storage?.setItem(VIEW_KEY,view)}catch{/* private mode: the choice lasts this session */}}
+
+/** "inbox" is not a task status: it holds what outside tools left waiting. It is only shown when something waits. */
+export type BoardTab=BoardColumnId|"inbox";
+export const BOARD_ORDER:readonly BoardTab[]=["inbox","approve","running","attention","done","closed"];
+export const BOARD_PER_COLUMN=20;
+export const BOARD_DONE_STEP=20;
+export function visibleTabs(inbox:readonly InboxCard[]):BoardTab[]{return BOARD_ORDER.filter(t=>t!=="inbox"||inbox.length>0)}
+/** In a narrow window one column is shown at a time: the first that needs the user, else what is moving, else Done. */
+export function defaultTab(counts:Partial<Record<BoardTab,number>>):BoardTab{
+  for(const tab of ["attention","approve","inbox","running"] as const)if((counts[tab]??0)>0)return tab;
+  return "done";
+}
+
+/** The one action a card offers (the rest, Stop included, is in the task's detail). Every one is an action that already exists. */
+export type PrimaryAction={kind:"openPlan"}|{kind:"openApproval"}|{kind:"retry";flowId:string;position?:number}|null;
+export function primaryAction(task:Pick<BoardItem,"status"|"pause"|"reason"|"actions"|"flowId"|"paused">):PrimaryAction{
+  if(task.status==="pending"&&task.actions.includes("openPlan"))return {kind:"openPlan"};
+  if(task.status!=="paused")return null;
+  if(task.pause==="approval")return task.actions.includes("openApproval")?{kind:"openApproval"}:null;
+  if(!task.flowId||!task.actions.includes("retry"))return null;
+  // One step waiting: retry that one. Several (a parallel stage): retry them all, as the list's "Retry all" does.
+  const waiting=task.paused.filter(p=>p.actions.includes("retry"));
+  return waiting.length===1?{kind:"retry",flowId:task.flowId,position:waiting[0].position}:{kind:"retry",flowId:task.flowId};
+}
+
+/** The steps of a card grouped by stage (the agents of one stage work at the same time). */
+export function laneStages(lanes:readonly Lane[]|undefined):Lane[][]{
+  const stages=new Map<number,Lane[]>();
+  for(const lane of [...(lanes??[])].sort((a,b)=>a.stage-b.stage||a.position-b.position)){const list=stages.get(lane.stage)??[];list.push(lane);stages.set(lane.stage,list)}
+  return [...stages.values()];
+}
+
+/** Which cards changed column since the last read (to highlight them once); new cards are not "moved". */
+export function movedCards(before:ReadonlyMap<string,string>,now:ReadonlyMap<string,string>):string[]{
+  return [...now.entries()].filter(([id,column])=>before.has(id)&&before.get(id)!==column).map(([id])=>id);
+}
+/** The key a card is known by: a task id is unique inside its department only. */
+export const cardKey=(item:{departmentId:string;id:string})=>`${item.departmentId}/${item.id}`;

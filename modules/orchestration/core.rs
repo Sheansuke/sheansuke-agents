@@ -582,7 +582,7 @@ async fn blocking_store<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + S
 
 /// Everything about flows: "state" {departmentId} -> {order, flow}; "summary" {} -> {departments: [{departmentId, flow, approvals}]}; "setOrder" {departmentId, stages | agentIds};
 /// "start" {departmentId, conversationId, text, references, mode, language}; "stop" {flowId}; "retry" | "skip" {flowId, position?};
-/// "openReference" {departmentId, ref}.
+/// "openReference" {departmentId, ref}; "board" {perColumn?, doneLimit?} (read only, every department).
 pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
     match action {
         "state" => {
@@ -615,6 +615,34 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                 let db = flow_store::db()?;
                 let shared = task_store::also_running_in(&db, &department)?;
                 task_store::list_in(&db, &department, &task_store::Query { filter, limit, offset }, &waiting_approvals(&department), &shared)
+            }).await
+        }
+        // The board (Kanban view) of every department at once: "board" {perColumn?, doneLimit?} -> {columns, departments, inbox}. Columns
+        // group the derived status (task_store::board_in); "inbox" lists the requests outside tools left waiting (inbound MCP), which are
+        // not tasks yet.
+        "board" => {
+            let per_column = body.get("perColumn").and_then(Value::as_u64).map_or(task_store::BOARD_DEFAULT_PER_COLUMN, |n| n as usize);
+            let done_limit = body.get("doneLimit").and_then(Value::as_u64).map_or(per_column, |n| n as usize);
+            blocking_store(move || {
+                let db = flow_store::db()?;
+                let names: Vec<(String, String)> = {
+                    let mut q = db.prepare("SELECT id, name FROM departments ORDER BY rowid").map_err(io::Error::other)?;
+                    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(io::Error::other)?;
+                    rows.collect::<rusqlite::Result<_>>().map_err(io::Error::other)?
+                };
+                let mut departments = Vec::new();
+                let mut inbox = Vec::new();
+                for (id, name) in names {
+                    for item in super::inbound_store::items_in(&db, &id, None)?.into_iter().filter(|i| i.status == "pending") {
+                        let excerpt: String = item.text.chars().take(240).collect();
+                        inbox.push(json!({"id": item.id, "departmentId": item.department_id, "departmentName": name, "title": item.title, "excerpt": excerpt, "tokenName": item.token_name, "createdAt": item.created_at}));
+                    }
+                    let shared = task_store::also_running_in(&db, &id)?;
+                    departments.push(task_store::BoardDepartment { waiting: waiting_approvals(&id), shared, id, name });
+                }
+                let mut board = task_store::board_in(&db, &departments, per_column, done_limit)?;
+                board["inbox"] = Value::Array(inbox);
+                Ok(board)
             }).await
         }
         "task" => {

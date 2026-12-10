@@ -5,14 +5,16 @@ import {UndoButton,shortPath} from "../../agent-files";
 import {backgroundPollAllowed} from "../../notifications";
 import {Inbox,Proposals} from "../../inbound-mcp";
 import {listTasks,taskDetail} from "./api";
-import {FILTERS,PAGE_SIZE,appendPage,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey,type StatusKey} from "./logic";
-import type {FileChange,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus} from "./types";
+import {Board} from "./Board";
+import {FILTERS,PAGE_SIZE,appendPage,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,loadView,mergeFirstPage,parseEngineTime,relativeTime,saveView,statusKey,type StatusKey} from "./logic";
+import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus,TasksView} from "./types";
 
 /** The department's Tasks: a read-only history over its plans and flows (engine: modules/orchestration/task_store.rs). Every action
  *  reuses what already exists (flow retry / pass on / continue anyway / stop, the plan card, the approval card, Undo). */
 const copy={
   es:{
-    open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",back:"Volver a la lista",
+    open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",back:"Volver a la lista",backBoard:"Volver al tablero",
+    view:{label:"Vista de las tareas",list:"Lista",board:"Tablero"},allDepartments:"Todos los departamentos",
     hint:"Historial de lo que pidió este departamento: cada pedido con su plan, sus pasos y los archivos que cambió. Solo lectura: no se crea nada aquí.",
     filters:"Filtrar tareas",filter:{all:"Todas",attention:"Necesitan atención",running:"En curso",done:"Hechas"} as Record<TaskFilter,string>,
     loading:"Cargando…",failed:"No se pudieron cargar las tareas.",retryLoad:"Reintentar",refreshFailed:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
@@ -49,7 +51,8 @@ const copy={
       note:"Solo se muestra lo que el agente informó: lo que no informó no se da por hecho.",row:(done:number,total:number)=>`${done} de ${total} subtareas informadas como hechas`},
   },
   en:{
-    open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",back:"Back to the list",
+    open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",back:"Back to the list",backBoard:"Back to the board",
+    view:{label:"Tasks view",list:"List",board:"Board"},allDepartments:"All departments",
     hint:"History of what this department was asked: each request with its plan, its steps and the files it changed. Read only: nothing is created here.",
     filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
     loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",
@@ -297,16 +300,27 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
 
 /** Sidebar with the department's task history. Mount with key={departmentId}; it keeps its state while closed.
  *  `onChanged` runs after an action so the flow state and the status of all departments refresh at once. */
-export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,inboxPending,coordinatorOn,coordinatorBusy}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
+export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
+  /** Display name of any department (the board shows them all). */
+  departmentLabel:(id:string)=>string;
+  /** For a card of ANOTHER department: switch to it, then show its plan card, its approval, its Inbox or the chat message of a flow. */
+  onReveal:(departmentId:string,target:"plan"|"approval"|"inbox"|{flowId:string})=>void;
+  /** One-off view to open in (after a switch to see another department's Inbox); the saved choice is not changed. */
+  initialView?:TasksView;
   /** Items waiting in this department's Inbox (from other tools), and the coordinator's state: accepting needs it on and idle. */
   inboxPending:number;coordinatorOn:boolean;coordinatorBusy:boolean}){
   const c=copy[language];
   const [filter,setFilter]=useState<TaskFilter>("all");
-  const [selected,setSelected]=useState<string|null>(null);
+  const [selected,setSelected]=useState<{id:string;departmentId:string}|null>(null);
+  const [view,setViewState]=useState<TasksView>(()=>initialView??loadView(typeof localStorage==="undefined"?null:localStorage));
+  /** The user's own choice is saved; a view opened for them (the Inbox after a switch) is not. */
+  const chooseView=(next:TasksView)=>{setViewState(next);saveView(typeof localStorage==="undefined"?null:localStorage,next)};
+  const [refreshSignal,setRefreshSignal]=useState(0);
   const [busy,setBusy]=useState(false);
   const [note,setNote]=useState("");
   const [now,setNow]=useState(()=>Date.now());
-  const list=useTaskList(departmentId,open,filter);
+  // The list only reads while it is the view on screen (the board reads on its own).
+  const list=useTaskList(departmentId,open&&view==="list",filter);
   const alive=useRef(true);
   const title=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
@@ -329,25 +343,44 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
   const run:Run=useCallback((command,flowId,position)=>{
     setBusy(true);setNote("");
     flowCommand(command,flowId,position).then(()=>{onChanged()}).catch(e=>{if(alive.current)setNote(errorText(errorOf(e),language)||c.actionFailed)})
-      .finally(()=>{if(alive.current){setBusy(false);list.refresh()}});
+      .finally(()=>{if(alive.current){setBusy(false);list.refresh();setRefreshSignal(n=>n+1)}});
   },[onChanged,language,c.actionFailed,list.refresh]);
-  function showChat(flowId:string){
+  function showChat(flowId:string,department=departmentId){
+    if(department!==departmentId){onReveal(department,{flowId});return}
     const message=document.querySelector<HTMLElement>(`.chat-message[data-flow="${CSS.escape(flowId)}"]`);
     if(!message){setNote(c.chatMissing);return}
     setNote("");onClose();
     window.setTimeout(()=>{message.scrollIntoView({block:"center"});message.tabIndex=-1;message.focus({preventScroll:true})},60);
   }
   const back=()=>{setSelected(null);setNote("")};
-  return <aside id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
+  const board=view==="board";
+  /** A plan or approval card lives in its department's chat: another department's is shown after switching to it. */
+  const reveal=(department:string,target:"plan"|"approval")=>{
+    if(department!==departmentId){onReveal(department,target);return}
+    if(target==="plan")onOpenPlan();else onOpenApproval();
+  };
+  const openInbox=(card:InboxCard)=>{
+    // The Inbox (with the full text, its origin and the mode to accept in) is part of the list view of its department.
+    if(card.departmentId!==departmentId){onReveal(card.departmentId,"inbox");return}
+    setViewState("list");setNote("");
+  };
+  return <aside id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")+(board?" is-board":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
     <header className="tk-header">
-      {selected&&<button type="button" className="tk-icon-button" aria-label={c.back} title={c.back} onClick={back}><Icon d="M15 5l-7 7 7 7"/></button>}
-      <div className="tk-heading"><h2 ref={title} tabIndex={-1}>{c.title}</h2><small title={departmentName}>{departmentName}</small></div>
-      <button type="button" className="tk-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>list.reset()}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
+      {selected&&<button type="button" className="tk-icon-button" aria-label={board?c.backBoard:c.back} title={board?c.backBoard:c.back} onClick={back}><Icon d="M15 5l-7 7 7 7"/></button>}
+      <div className="tk-heading"><h2 ref={title} tabIndex={-1}>{c.title}</h2><small title={board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}>{board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}</small></div>
+      {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board"] as const).map(v=><button key={v} type="button" className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}>{c.view[v]}</button>)}</div>}
+      <button type="button" className="tk-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>{list.reset();setRefreshSignal(n=>n+1)}}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
       <button type="button" className="tk-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
-      {selected?<Detail departmentId={departmentId} id={selected} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval} onShowChat={showChat} setNote={setNote}/>:<>
+      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote}/>:board?<>
+        <Proposals departmentId={departmentId} language={language} open={open} pending={inboxPending} onApplied={onChanged}/>
+        <Board language={language} open={open} now={now} busy={busy} activeDepartment={departmentId} departmentLabel={departmentLabel}
+          chip={task=><StatusChip task={task} c={c}/>} statusLabel={task=>c.status[statusKey(task)]} reason={task=>reasonText(task,c,language)}
+          onOpen={(item:BoardItem)=>{setNote("");setSelected({id:item.id,departmentId:item.departmentId})}} onRun={(command,flowId,position)=>run(command,flowId,position)}
+          onReveal={reveal} onInbox={openInbox} refreshSignal={refreshSignal}/>
+      </>:<>
         <Inbox departmentId={departmentId} language={language} open={open} pending={inboxPending} coordinatorOn={coordinatorOn} coordinatorBusy={coordinatorBusy} onAccepted={onChanged}/>
         <Proposals departmentId={departmentId} language={language} open={open} pending={inboxPending} onApplied={onChanged}/>
         <p className="tk-hint">{c.hint}</p>
@@ -356,7 +389,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
         {list.status==="error"&&<div className="tk-state"><p role="alert" className="tk-error">{c.failed}</p><button type="button" className="alt compact" onClick={list.reset}>{c.retryLoad}</button></div>}
         {list.status==="ready"&&list.items.length===0&&<p className="tk-empty">{filter==="all"?c.empty:c.emptyFiltered}</p>}
         {list.stale&&<p className="tk-note" role="status">{c.refreshFailed}</p>}
-        {list.items.length>0&&<ul className="tk-list" aria-label={c.title}>{list.items.map(task=><Row key={task.id} task={task} c={c} language={language} now={now} busy={busy} onOpen={()=>{setNote("");setSelected(task.id)}} onRun={run} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>)}</ul>}
+        {list.items.length>0&&<ul className="tk-list" aria-label={c.title}>{list.items.map(task=><Row key={task.id} task={task} c={c} language={language} now={now} busy={busy} onOpen={()=>{setNote("");setSelected({id:task.id,departmentId})}} onRun={run} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>)}</ul>}
         {list.hasMore&&<button type="button" className="alt compact tk-more" onClick={list.more}>{c.more}</button>}
         <p className="tk-note">{c.directNote}</p>
       </>}
