@@ -681,6 +681,30 @@ fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<Stri
 pub(super) fn set_active_worktree_id(department:&str,worktree:Option<&str>)->io::Result<()>{
     set_active_worktree_id_in(&open()?,department,worktree)
 }
+fn active_project_key(department:&str)->String{format!("active_project:{department}")}
+/// The department's active project (a source key from the Git overview): agents work only inside it. `None` = all sources.
+pub(super) fn active_project_id(department:&str)->io::Result<Option<String>>{active_project_id_in(&open()?,department)}
+fn active_project_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_project_key(department))}
+/// Stores project and worktree together so the two never disagree. A worktree without a project is never stored.
+pub(super) fn set_work_scope(department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
+    set_work_scope_in(&open()?,department,project,worktree)
+}
+fn set_work_scope_in(db:&Connection,department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
+    let worktree=if project.is_some(){worktree}else{None};
+    match project{
+        Some(id)=>{db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![active_project_key(department),id]).map_err(io::Error::other)?;},
+        None=>{db.execute("DELETE FROM app_state WHERE key=?1",[active_project_key(department)]).map_err(io::Error::other)?;}
+    }
+    set_active_worktree_id_in(db,department,worktree)
+}
+/// Forgets the selection when the folder it points at stops being assigned (`folder:<id>` or `folder:<id>#child`).
+fn forget_scope_of_folder_in(db:&Connection,department:&str,folder_id:&str)->io::Result<()>{
+    let origin=format!("folder:{folder_id}");
+    if let Some(project)=active_project_id_in(db,department)?{
+        if project==origin||project.starts_with(&format!("{origin}#")){set_work_scope_in(db,department,None,None)?;}
+    }
+    Ok(())
+}
 fn set_active_worktree_id_in(db:&Connection,department:&str,worktree:Option<&str>)->io::Result<()>{
     let key=active_worktree_key(department);
     match worktree{Some(id)=>{db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,id]).map_err(io::Error::other)?;},None=>{db.execute("DELETE FROM app_state WHERE key=?1",[key]).map_err(io::Error::other)?;}}
@@ -690,6 +714,36 @@ fn set_active_worktree_id_in(db:&Connection,department:&str,worktree:Option<&str
 #[cfg(test)]
 mod worktree_context_tests{
     use super::*;
+    fn db()->Connection{
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE app_state(key TEXT PRIMARY KEY,value TEXT NOT NULL);").unwrap();
+        db
+    }
+    #[test]
+    fn project_and_worktree_are_stored_together_and_a_worktree_needs_a_project(){
+        let db=db();
+        set_work_scope_in(&db,"one",Some("folder:a"),Some("worktree:x")).unwrap();
+        assert_eq!(active_project_id_in(&db,"one").unwrap().as_deref(),Some("folder:a"));
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap().as_deref(),Some("worktree:x"));
+        set_work_scope_in(&db,"one",Some("folder:a"),None).unwrap();
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap(),None,"main copy selected: no worktree");
+        set_work_scope_in(&db,"one",None,Some("worktree:x")).unwrap();
+        assert_eq!(active_project_id_in(&db,"one").unwrap(),None);
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap(),None,"a worktree is never kept without its project");
+    }
+    #[test]
+    fn removing_a_source_clears_a_selection_that_points_at_it_and_only_that_one(){
+        let db=db();
+        set_work_scope_in(&db,"one",Some("folder:a#child"),Some("worktree:x")).unwrap();
+        set_work_scope_in(&db,"two",Some("folder:b"),None).unwrap();
+        forget_scope_of_folder_in(&db,"one","ab").unwrap();
+        assert_eq!(active_project_id_in(&db,"one").unwrap().as_deref(),Some("folder:a#child"),"a different folder id that shares a prefix is not touched");
+        forget_scope_of_folder_in(&db,"two","a").unwrap();
+        assert_eq!(active_project_id_in(&db,"two").unwrap().as_deref(),Some("folder:b"));
+        forget_scope_of_folder_in(&db,"one","a").unwrap();
+        assert_eq!(active_project_id_in(&db,"one").unwrap(),None);
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap(),None);
+    }
     #[test]
     fn active_worktree_is_department_local_and_uses_existing_app_state_without_schema_changes(){
         let db=Connection::open_in_memory().unwrap();
@@ -1152,6 +1206,7 @@ pub(super) fn remove_department_folder(department_id:&str, folder_id:&str) -> io
 fn remove_department_folder_in(db:&Connection, department_id:&str, folder_id:&str) -> io::Result<()> {
     let changed = db.execute("DELETE FROM department_folders WHERE id=?1 AND department_id=?2", [folder_id, department_id]).map_err(io::Error::other)?;
     if changed!=1 { return Err(folder_error("notAssigned")); }
+    forget_scope_of_folder_in(db, department_id, folder_id)?;
     Ok(())
 }
 

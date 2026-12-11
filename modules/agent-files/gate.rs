@@ -164,7 +164,8 @@ impl SessionGuard {
             let base = match &e.origin {
                 SkillOrigin::Agent if self.own_skills => access::SKILLS_ALIAS.to_owned(),
                 SkillOrigin::Agent => return None,
-                SkillOrigin::Department => ".agents/skills".to_owned(),
+                // With a project or worktree active the department folder is addressed as "department/…", not as the default path.
+                SkillOrigin::Department => match self.aliases.get("department").map(String::as_str) { Some("") | None => ".agents/skills".to_owned(), Some(alias) => format!("{alias}/.agents/skills") },
                 SkillOrigin::Folder { id, .. } => format!("{}/.agents/skills", self.aliases.get(&format!("folder:{id}"))?),
             };
             Some((format!("{}/{}", e.origin_key, e.name), format!("{base}/{}/SKILL.md", e.name)))

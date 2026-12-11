@@ -475,6 +475,48 @@ fn worktree_creation_makes_a_new_branch_from_the_selected_local_base_without_tou
     assert_eq!(create_worktree_with(&c,&roots,&department,&id,"three","feature/three","missing").unwrap_err().code,"baseBranchNotFound");
 }
 
+#[test]
+fn project_paths_cover_git_and_plain_sources_but_never_the_department_folder(){
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");write(&source.join("base.txt"),"base\n");commit_all(&t,&source,"base");
+    let plain=t.p("notes");fs::create_dir_all(&plain).unwrap();
+    let roots=roots_of(&[("department","",&department),("folder:git","project",&source),("folder:plain","notes",&plain)]);
+    assert_eq!(project_paths_with(&c,&roots,"folder:git"),Some(vec![refs::real(&source).unwrap()]));
+    assert_eq!(project_paths_with(&c,&roots,"folder:plain"),Some(vec![refs::real(&plain).unwrap()]));
+    assert_eq!(project_paths_with(&c,&roots,"folder:nope"),None);
+    assert_eq!(project_paths_with(&c,&roots,"department"),None,"the department folder is not a project");
+    assert_eq!(project_paths_plain(&roots,"folder:plain"),Some(vec![refs::real(&plain).unwrap()]),"without Git the folder keys still work");
+    assert_eq!(project_paths_plain(&roots,"folder:plain#..") ,None);
+}
+
+#[test]
+fn removing_a_managed_worktree_keeps_the_branch_and_refuses_uncommitted_work(){
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");write(&source.join("base.txt"),"base\n");commit_all(&t,&source,"base");
+    let roots=roots_of(&[("department","",&department),("folder:source","source",&source)]);
+    let id=id_of(&c,&roots);
+    let created=create_worktree_with(&c,&roots,&department,&id,"one","feature/one","main").unwrap();
+    let path=PathBuf::from(&created.path);
+    // Unknown ids and the repository itself are not worktrees.
+    assert_eq!(remove_worktree_with(&c,&roots,"worktree:nope").unwrap_err().code,"worktreeNotFound");
+    assert_eq!(remove_worktree_with(&c,&roots,&id).unwrap_err().code,"worktreeNotFound");
+    // Untracked work in the worktree: Git refuses, nothing is deleted.
+    write(&path.join("wip.txt"),"work in progress\n");
+    let err=remove_worktree_with(&c,&roots,&created.id).unwrap_err();
+    assert_eq!(err.code,"worktreeRemoveFailed");
+    assert!(path.join("wip.txt").exists());
+    fs::remove_file(path.join("wip.txt")).unwrap();
+    remove_worktree_with(&c,&roots,&created.id).unwrap();
+    assert!(!path.exists());
+    assert!(git_in(&t,&source,&["branch","--list","feature/one"]).contains("feature/one"),"the branch stays");
+    assert!(source.join("base.txt").exists(),"the real checkout is untouched");
+    assert_eq!(remove_worktree_with(&c,&roots,&created.id).unwrap_err().code,"worktreeNotFound");
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Errors
 
@@ -762,4 +804,13 @@ fn diff_text_is_shaped_for_the_ui() {
     assert_eq!(shape_diff(b"diff --git a/x b/x\nBinary files a/x and b/x differ\n", false, 1).kind, "binary");
     let cut = shape_diff(b"@@ -1 +1 @@\n+one\n+tw", true, 1);
     assert!(cut.truncated && cut.text.ends_with("+one\n"));
+}
+
+#[test]
+fn safe_directory_is_scoped_to_the_exact_repository() {
+    let found = Found { toplevel: PathBuf::from(r"\\?\D:\DEVELOPMENT\projects\Client\frontend"), git_dir: PathBuf::from("/x/.git"), common_dir: PathBuf::from("D:/DEVELOPMENT/projects/Client/frontend/.git") };
+    let list: Vec<String> = safe_directory_args(&found).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    // Same path once (verbatim prefix and backslashes normalized), never a wildcard.
+    assert_eq!(list, vec!["-c".to_owned(), "safe.directory=D:/DEVELOPMENT/projects/Client/frontend".to_owned()]);
+    assert!(!list.iter().any(|a| a.contains('*')));
 }

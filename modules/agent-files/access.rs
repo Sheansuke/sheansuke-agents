@@ -78,8 +78,11 @@ pub(super) struct Scope {
     pub app_dir: PathBuf,
     /// Real path of the department folder.
     pub own_folder: PathBuf,
-    /// Department root is kept as a secondary workspace when a linked worktree is active.
+    /// Department root is kept as a secondary workspace when a project or worktree is the active scope.
     department_folder: PathBuf,
+    /// Parts of the department folder that belong to other scopes (its `worktrees` folder while a project or worktree is active):
+    /// they resolve as outside every root, so they need the user's normal approval.
+    excluded: Vec<PathBuf>,
     pub trash_dir: PathBuf,
     pub log_file: PathBuf,
 }
@@ -87,15 +90,24 @@ pub(super) struct Scope {
 impl Scope {
     /// The scope of an agent of a department, read from the database and the disk.
     pub(super) fn for_agent(agent_id: &str, department: &str) -> io::Result<Self> {
-        let roots = chat_refs::department_roots(department)?;
-        let selected=super::chat_storage::active_worktree_id(department)?;
-        let roots=if let Some(id)=selected.as_deref(){
-            let path=super::git_review::managed_worktree_path(&roots,id).map_err(|_|io::Error::other("git.worktreeContextUnavailable"))?.ok_or_else(||io::Error::other("git.worktreeContextMissing"))?;
-            roots_with_active_worktree(roots,&path)?
-        }else{roots};
+        let all = chat_refs::department_roots(department)?;
+        let project_id = super::chat_storage::active_project_id(department)?;
+        let worktree_id = super::chat_storage::active_worktree_id(department)?;
+        // Fails closed: a selection that cannot be resolved (folder removed, worktree deleted outside the app) never widens the scope.
+        let worktree = match worktree_id.as_deref() {
+            Some(id) => Some(super::git_review::managed_worktree_path(&all, id).map_err(|_| io::Error::other("git.worktreeContextUnavailable"))?.ok_or_else(|| io::Error::other("git.worktreeContextMissing"))?),
+            None => None,
+        };
+        let project = match project_id.as_deref() {
+            Some(id) if worktree.is_none() => Some(super::git_review::project_paths(&all, id).map_err(|_| io::Error::other("git.projectContextUnavailable"))?.ok_or_else(|| io::Error::other("git.projectContextMissing"))?),
+            _ => None,
+        };
+        let (roots, excluded) = scoped_roots(all, project, worktree.as_deref())?;
         let app = super::chat_storage::app_root()?;
         let skills = super::skill_store::skills_dir(&app, agent_id)?;
-        Self::build(department, roots, Some(&skills), &app)
+        let mut scope = Self::build(department, roots, Some(&skills), &app)?;
+        scope.excluded = excluded;
+        Ok(scope)
     }
     /// Builds a scope from explicit places (also used by tests).
     pub(super) fn build(department: &str, roots: Vec<Root>, skills: Option<&Path>, app: &Path) -> io::Result<Self> {
@@ -104,31 +116,60 @@ impl Scope {
         let department_folder=roots.iter().find(|r|r.origin=="department").map(|r|r.path.clone()).unwrap_or_else(||own_folder.clone());
         let read_only = skills.and_then(|s| chat_refs::real(s).ok()).filter(|p| p.is_dir())
             .map(|path| vec![Root { alias: SKILLS_ALIAS.into(), path, origin: "agent-skills".into() }]).unwrap_or_default();
-        Ok(Self { roots, read_only, trash_dir: app.join("trash").join("agent-files").join(department), log_file: app.join("logs").join("file-activity").join(format!("{department}.jsonl")), app_dir, own_folder, department_folder })
+        Ok(Self { roots, read_only, trash_dir: app.join("trash").join("agent-files").join(department), log_file: app.join("logs").join("file-activity").join(format!("{department}.jsonl")), app_dir, own_folder, department_folder, excluded: Vec::new() })
     }
     /// Lines describing the roots for the agent's prompt and the list_roots tool.
     pub(super) fn describe(&self) -> String {
         let mut out = String::new();
         for root in &self.roots {
-            let name = if root.alias.is_empty() { if root.origin=="worktree"{"(active worktree: paths without a prefix go here)".to_owned()}else{"(department folder: paths without a prefix go here)".to_owned()} } else { format!("{}/", root.alias) };
+            let name = if root.alias.is_empty() { match root.origin.as_str() { "worktree" => "(active worktree: paths without a prefix go here)".to_owned(), "project" => "(active project: paths without a prefix go here)".to_owned(), _ => "(department folder: paths without a prefix go here)".to_owned() } } else { format!("{}/", root.alias) };
             out.push_str(&format!("- {name} -> {} [read and write]\n", root.path.display()));
         }
         for root in &self.read_only { out.push_str(&format!("- {}/ -> {} [your own skills: read only]\n", root.alias, root.path.display())); }
+        if self.roots.iter().any(|r| r.origin == "worktree" || r.origin == "project") {
+            out.push_str("The user limited this work to the folders above; other department sources and the department's worktrees folder are outside it and need the user's approval.\n");
+        }
         out
     }
 }
 
-/// Make the selected worktree the default path while keeping the department folder and sources addressable.
-fn roots_with_active_worktree(mut roots:Vec<Root>,worktree:&Path)->io::Result<Vec<Root>>{
-    let department=roots.iter().find(|root|root.origin=="department"&&root.alias.is_empty()).ok_or_else(||io::Error::other("Department folder not found"))?;
-    let path=chat_refs::real(worktree)?;
-    if !path.is_dir()||!chat_refs::within(&path,&department.path){return Err(io::Error::other("git.worktreeContextUnsafe"))}
-    let mut alias="department".to_owned();let mut suffix=2;
-    while roots.iter().any(|root|root.alias==alias){alias=format!("department~{suffix}");suffix+=1;}
-    let department=roots.iter_mut().find(|root|root.origin=="department"&&root.alias.is_empty()).ok_or_else(||io::Error::other("Department folder not found"))?;
-    department.alias=alias;
-    roots.insert(0,chat_refs::Root{alias:String::new(),path,origin:"worktree".into()});
-    Ok(roots)
+/// The roots an agent gets for the department's current selection, and the department subfolders that stay outside them.
+/// - Nothing selected (`All · department context`): every root, as assigned.
+/// - A project (its main copy): only that project's folders, the first one as the default path; the department folder stays
+///   reachable as `department/` (outputs, resources, skills) without its `worktrees` folder.
+/// - A worktree: only that worktree as the default path, plus the department folder in the same way. A worktree wins over a project.
+/// Sources outside the selection are not removed from the department: they are simply "outside", so the normal approval applies.
+fn scoped_roots(all: Vec<Root>, project: Option<Vec<PathBuf>>, worktree: Option<&Path>) -> io::Result<(Vec<Root>, Vec<PathBuf>)> {
+    if project.is_none() && worktree.is_none() { return Ok((all, Vec::new())); }
+    let mut department = all.iter().find(|root| root.origin == "department" && root.alias.is_empty()).cloned().ok_or_else(|| io::Error::other("Department folder not found"))?;
+    let mut picked: Vec<(PathBuf, &'static str)> = Vec::new();
+    if let Some(path) = worktree {
+        let path = chat_refs::real(path)?;
+        if !path.is_dir() || !chat_refs::within(&path, &department.path) { return Err(io::Error::other("git.worktreeContextUnsafe")); }
+        picked.push((path, "worktree"));
+    } else {
+        for path in project.unwrap_or_default() {
+            let path = chat_refs::real(&path)?;
+            // A project is always made of folders the user assigned.
+            if !path.is_dir() || !all.iter().any(|root| root.origin != "department" && chat_refs::within(&path, &root.path)) { return Err(io::Error::other("git.projectContextUnsafe")); }
+            if !picked.iter().any(|(p, _)| *p == path) { picked.push((path, "project")); }
+        }
+        if picked.is_empty() { return Err(io::Error::other("git.projectContextMissing")); }
+    }
+    let mut roots: Vec<Root> = Vec::new();
+    for (index, (path, origin)) in picked.into_iter().enumerate() {
+        let alias = if index == 0 { String::new() } else {
+            let base = path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "project".into());
+            let mut alias = base.clone(); let mut n = 2;
+            while alias.eq_ignore_ascii_case("department") || roots.iter().any(|r: &Root| r.alias.eq_ignore_ascii_case(&alias)) { alias = format!("{base}~{n}"); n += 1; }
+            alias
+        };
+        roots.push(Root { alias, path, origin: origin.into() });
+    }
+    let excluded = vec![department.path.join("worktrees")];
+    department.alias = "department".into();
+    roots.push(department);
+    Ok((roots, excluded))
 }
 
 /// Where a path really points.
@@ -338,7 +379,7 @@ fn is_git_data(root: &Path, path: &Path, relative: &Path) -> bool {
 pub(super) fn resolve(scope: &Scope, given: &str) -> Result<Target, FileError> {
     let lexical = lexical(scope, given)?;
     let (path, exists, is_dir) = real_path(&lexical);
-    let find = |roots: &[Root], p: &Path| roots.iter().position(|r| chat_refs::within(p, &r.path));
+    let find = |roots: &[Root], p: &Path| roots.iter().position(|r| chat_refs::within(p, &r.path) && !(r.origin == "department" && scope.excluded.iter().any(|e| chat_refs::within(p, e))));
     let place = if let Some(i) = find(&scope.roots, &path) { Place::Root(i) } else if let Some(i) = find(&scope.read_only, &path) { Place::ReadOnly(i) } else { Place::Outside };
     let via_link = place == Place::Outside && (find(&scope.roots, &lexical).is_some() || find(&scope.read_only, &lexical).is_some());
     let relative = match place {
@@ -881,20 +922,102 @@ mod tests {
     }
     fn base(scope: &Scope) -> PathBuf { scope.app_dir.parent().unwrap().to_path_buf() }
 
-    #[test]
-    fn active_worktree_becomes_default_and_department_and_sources_remain_available() {
-        let (_tmp, original) = setup();
-        let worktree = original.own_folder.join("worktrees").join("project").join("feature");
-        fs::create_dir_all(&worktree).unwrap();
-        fs::write(worktree.join("work.txt"), "active").unwrap();
-        let roots = roots_with_active_worktree(original.roots.clone(), &worktree).unwrap();
-        let scope = Scope::build("d1", roots, None, &original.app_dir).unwrap();
+    /// Scope with a second assigned folder, a worktree below the department's `worktrees` folder and another project's worktree.
+    fn scoped(original: &Scope, project: Option<Vec<PathBuf>>, worktree: Option<&Path>) -> Scope {
+        let (roots, excluded) = scoped_roots(original.roots.clone(), project, worktree).unwrap();
+        let mut scope = Scope::build("d1", roots, Some(&original.app_dir.join("agents").join("a1").join("skills")), &original.app_dir).unwrap();
+        scope.excluded = excluded;
+        scope
+    }
+    fn worktrees(original: &Scope) -> (PathBuf, PathBuf) {
+        let mine = original.own_folder.join("worktrees").join("proyecto-f1").join("feature");
+        let other = original.own_folder.join("worktrees").join("otro-f2").join("rama");
+        for dir in [&mine, &other] { fs::create_dir_all(dir).unwrap(); fs::write(dir.join("work.txt"), "w").unwrap(); }
+        (mine, other)
+    }
 
-        assert_eq!(scope.own_folder, chat_refs::real(&worktree).unwrap());
+    #[test]
+    fn all_department_context_keeps_every_assigned_source() {
+        let (_tmp, original) = setup();
+        let scope = scoped(&original, None, None);
+        assert_eq!(scope.roots.len(), original.roots.len());
+        assert_eq!(resolve(&scope, "proyecto/src/main.rs").unwrap().place, Place::Root(1));
+        assert!(!scope.describe().contains("The user limited"));
+    }
+
+    #[test]
+    fn active_project_limits_agents_to_that_source_and_keeps_the_department_folder_without_worktrees() {
+        let (_tmp, original) = setup();
+        let (mine, other) = worktrees(&original);
+        // A second assigned folder that is NOT the active project.
+        let second = base(&original).join("segundo");
+        fs::create_dir_all(&second).unwrap();
+        fs::write(second.join("x.txt"), "x").unwrap();
+        let mut all = original.roots.clone();
+        all.push(Root { alias: "segundo".into(), path: chat_refs::real(&second).unwrap(), origin: "folder:f2".into() });
+        let (roots, excluded) = scoped_roots(all, Some(vec![original.roots[1].path.clone()]), None).unwrap();
+        let mut scope = Scope::build("d1", roots, None, &original.app_dir).unwrap();
+        scope.excluded = excluded;
+
+        let code = resolve(&scope, "src/main.rs").unwrap();
+        assert_eq!(code.path, original.roots[1].path.join("src/main.rs"), "paths without a prefix go to the project");
+        assert!(reasons(&code, Op::Write).is_empty());
+        assert!(scope.describe().contains("(active project: paths without a prefix go here)"));
+        // The other source is outside: normal approval, never opened by the selection.
+        let outside = resolve(&scope, &second.join("x.txt").to_string_lossy()).unwrap();
+        assert_eq!(outside.place, Place::Outside);
+        assert_eq!(reasons(&outside, Op::Write), vec![Reason::Outside]);
+        // Department folder: outputs and resources still work through the `department/` alias.
+        let out = resolve(&scope, "department/outputs/a.txt").unwrap();
+        assert!(matches!(out.place, Place::Root(_)) && reasons(&out, Op::Write).is_empty());
+        // But the department's worktrees folder (every project's worktrees) is outside the scope, even by full path.
+        for path in [mine.join("work.txt"), other.join("work.txt")] {
+            let t = resolve(&scope, &path.to_string_lossy()).unwrap();
+            assert_eq!(t.place, Place::Outside, "{path:?}");
+            assert_eq!(reasons(&t, Op::Write), vec![Reason::Outside]);
+        }
+        let via_alias = resolve(&scope, "department/worktrees/otro-f2/rama/work.txt").unwrap();
+        assert_eq!(via_alias.place, Place::Outside);
+    }
+
+    #[test]
+    fn active_worktree_is_the_only_checkout_available_and_other_worktrees_and_sources_are_outside() {
+        let (_tmp, original) = setup();
+        let (mine, other) = worktrees(&original);
+        let scope = scoped(&original, None, Some(&mine));
+        assert_eq!(scope.own_folder, chat_refs::real(&mine).unwrap());
         assert_eq!(resolve(&scope, "work.txt").unwrap().path, scope.own_folder.join("work.txt"));
-        assert_eq!(resolve(&scope, "department/resources/brief.md").unwrap().path, original.own_folder.join("resources/brief.md"));
-        assert_eq!(resolve(&scope, "proyecto/src/main.rs").unwrap().path, original.roots[1].path.join("src/main.rs"));
+        assert!(reasons(&resolve(&scope, "work.txt").unwrap(), Op::Write).is_empty());
         assert!(scope.describe().contains("(active worktree: paths without a prefix go here)"));
+        assert_eq!(resolve(&scope, "department/resources/brief.md").unwrap().path, original.own_folder.join("resources/brief.md"));
+        // The project's real checkout and every other worktree are not available without approval.
+        let main_copy = resolve(&scope, &original.roots[1].path.join("src/main.rs").to_string_lossy()).unwrap();
+        assert_eq!(main_copy.place, Place::Outside);
+        assert_eq!(reasons(&main_copy, Op::Write), vec![Reason::Outside]);
+        assert_eq!(resolve(&scope, &other.join("work.txt").to_string_lossy()).unwrap().place, Place::Outside);
+        let old_alias = resolve(&scope, "proyecto/src/main.rs").unwrap();
+        assert_eq!(old_alias.path, scope.own_folder.join("proyecto/src/main.rs"), "the old alias of the source is gone: it is just a path inside the worktree");
+    }
+
+    #[test]
+    fn a_command_working_folder_follows_the_same_scope() {
+        // run_command resolves `cwd` through resolve(): inside the scope it is a plain root, elsewhere it needs approval.
+        let (_tmp, original) = setup();
+        let (mine, _) = worktrees(&original);
+        let scope = scoped(&original, None, Some(&mine));
+        assert_eq!(resolve(&scope, ".").unwrap().place, Place::Root(0));
+        assert_eq!(resolve(&scope, &original.roots[1].path.to_string_lossy()).unwrap().place, Place::Outside);
+    }
+
+    #[test]
+    fn a_selection_that_is_not_inside_the_assigned_folders_is_refused() {
+        let (_tmp, original) = setup();
+        let outside = base(&original).join("fuera");
+        assert!(scoped_roots(original.roots.clone(), Some(vec![outside.clone()]), None).is_err(), "a project outside every assigned folder");
+        assert!(scoped_roots(original.roots.clone(), None, Some(&outside)).is_err(), "a worktree outside the department folder");
+        assert!(scoped_roots(original.roots.clone(), Some(Vec::new()), None).is_err(), "an empty project never means everything");
+        // The department folder itself is not an assigned source either.
+        assert!(scoped_roots(original.roots.clone(), Some(vec![original.own_folder.clone()]), None).is_err());
     }
 
     #[test]

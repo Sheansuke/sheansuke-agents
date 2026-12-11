@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/git/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {agentsOf,joinPath,listed,normalizePath,omittedCount,parseDiff,pickRepo,recordedByPath,recordedFor,splitPath,visible} from "./logic.ts";
+import {changesTarget,normalizeScope,projectsOf,scopeKind,sourceKind,worktreesOf,agentsOf,joinPath,listed,normalizePath,omittedCount,parseDiff,pickRepo,recordedByPath,recordedFor,splitPath,visible} from "./logic.ts";
 
 const entry=(over:Record<string,unknown>)=>({id:"1",time:1000,departmentId:"d",agentId:"a1",agentName:"Ana",op:"write",path:"C:\\Users\\x\\proj\\src\\a.ts",outcome:"done",approval:"notNeeded",reasons:[],restorable:false,...over}) as never;
 const change=(path:string,extra:Record<string,unknown>={})=>({path,status:"modified",...extra}) as never;
@@ -57,8 +57,52 @@ test("pickRepo opens the saved one, the only one, or asks",()=>{
   assert.equal(pickRepo([card("a"),card("b")],"gone"),null);
   assert.equal(pickRepo([card("a")],null),"a");
   assert.equal(pickRepo([],"x"),null);
+  assert.equal(pickRepo([card("a")],null,true),null,"the worktrees tab lists repositories first");
+  assert.equal(pickRepo([card("a")],"a",true),"a");
 });
 test("splitPath separates the folder from the name",()=>{
   assert.deepEqual(splitPath("a/b/c.ts"),{dir:"a/b/",name:"c.ts"});
   assert.deepEqual(splitPath("c.ts"),{dir:"",name:"c.ts"});
+});
+
+// ---- work scope ----
+const overview=()=>({git:{available:true,version:"2",},repos:[{...card("folder:a") as object,name:"web",head:{branch:"master",detached:false,unborn:false},sources:[{key:"folder:a",label:"web",scope:""}]},{...card("folder:b#api") as object,name:"api",sources:[{key:"folder:b#api",label:"b/api",scope:""}]}],
+  worktrees:[{id:"worktree:web-a/one",repoId:"folder:a",repoName:"web",name:"one",path:"x",detached:false,locked:false,prunable:false},{id:"worktree:api-b/two",repoId:"folder:b#api",repoName:"api",name:"two",path:"y",detached:false,locked:false,prunable:false}],
+  withoutGit:[{key:"department",label:""},{key:"folder:c",label:"notes"}],omitted:0,generatedAt:0}) as never;
+test("projects are the repositories and the Git-free folders, never the department folder",()=>{
+  const list=projectsOf(overview());
+  assert.deepEqual(list.map(p=>[p.id,p.git]),[["folder:a",true],["folder:b#api",true],["folder:c",false]]);
+  assert.equal(list[0].branch,"master");
+});
+test("a project lists only its own worktrees, and none for no project",()=>{
+  assert.deepEqual(worktreesOf(overview(),"folder:a").map(w=>w.name),["one"]);
+  assert.deepEqual(worktreesOf(overview(),"folder:c"),[]);
+  assert.deepEqual(worktreesOf(overview(),null),[]);
+});
+test("an old stored worktree gets the project that owns it; a complete scope is kept",()=>{
+  assert.deepEqual(normalizeScope(overview(),{projectId:null,worktreeId:"worktree:api-b/two"}),{projectId:"folder:b#api",worktreeId:"worktree:api-b/two"});
+  assert.deepEqual(normalizeScope(overview(),{projectId:"folder:a",worktreeId:null}),{projectId:"folder:a",worktreeId:null});
+  assert.deepEqual(normalizeScope(overview(),{projectId:null,worktreeId:null}),{projectId:null,worktreeId:null});
+});
+test("scope kinds: all department, main copy of a project, a worktree",()=>{
+  assert.equal(scopeKind({projectId:null,worktreeId:null}),"all");
+  assert.equal(scopeKind({projectId:"folder:a",worktreeId:null}),"main");
+  assert.equal(scopeKind({projectId:"folder:a",worktreeId:"w"}),"worktree");
+});
+test("Changes follows the scope: whole department by default, one repository, one worktree, or not applicable without Git",()=>{
+  const o=overview();
+  assert.deepEqual(changesTarget(o,{projectId:null,worktreeId:null}),{kind:"all"});
+  assert.deepEqual(changesTarget(o,{projectId:"folder:a",worktreeId:null}),{kind:"repo",id:"folder:a"});
+  assert.deepEqual(changesTarget(o,{projectId:"folder:a",worktreeId:"worktree:web-a/one"}),{kind:"repo",id:"worktree:web-a/one"});
+  assert.deepEqual(changesTarget(o,{projectId:null,worktreeId:"worktree:web-a/one"}),{kind:"repo",id:"worktree:web-a/one"});
+  assert.deepEqual(changesTarget(o,{projectId:"folder:c",worktreeId:null}),{kind:"notApplicable",name:"notes"});
+  assert.deepEqual(changesTarget(o,{projectId:"folder:gone",worktreeId:null}),{kind:"missing"});
+  assert.deepEqual(changesTarget(o,{projectId:"folder:a",worktreeId:"worktree:gone"}),{kind:"missing"});
+});
+test("a source is marked git, plain or as holding repositories",()=>{
+  const o=overview();
+  assert.equal(sourceKind(o,"a"),"git");
+  assert.equal(sourceKind(o,"c"),"plain");
+  assert.equal(sourceKind(o,"b"),"contains-git");
+  assert.equal(sourceKind(o,"zzz"),"unknown");
 });

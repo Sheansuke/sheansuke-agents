@@ -500,7 +500,7 @@ async fn add_department_folder_api(UrlPath(id):UrlPath<String>, headers:HeaderMa
 }
 async fn remove_department_folder_api(UrlPath((id,folder)):UrlPath<(String,String)>, headers:HeaderMap) -> Api<Json<Value>> {
     ui_write(&headers)?;
-    chat_storage::remove_department_folder(&id,&folder).map(|_|Json(json!({"removed":true}))).map_err(folder_failure)
+    tokio::task::spawn_blocking(move||remove_folder_checked(&id,&folder)).await.map_err(|_|disk())?.map(|_|Json(json!({"removed":true}))).map_err(folder_failure)
 }
 #[derive(Deserialize)]
 struct FolderPicker { #[serde(default)] title:String }
@@ -649,7 +649,7 @@ async fn explorer_delete_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Jso
 async fn explorer_editors_api() -> Api<Json<Vec<file_explorer::EditorInfo>>> { tokio::task::spawn_blocking(file_explorer::editors).await.map(Json).map_err(|_| disk()) }
 /// Git review/worktree endpoints. A refusal is a JSON `Problem` whose `code` is `git.<code>` for the UI.
 fn git_failure(problem:git_review::Problem) -> Failure {
-    let status = match problem.code { "repoNotFound"|"departmentNotFound" => StatusCode::NOT_FOUND, "notChanged"|"worktreePathExists" => StatusCode::CONFLICT, "unsafeDirectory"|"outside"|"localConfig"|"worktreePathUnsafe" => StatusCode::FORBIDDEN, "timeout" => StatusCode::GATEWAY_TIMEOUT, "notInstalled"|"tooOld" => StatusCode::SERVICE_UNAVAILABLE, _ => StatusCode::BAD_REQUEST };
+    let status = match problem.code { "repoNotFound"|"departmentNotFound"|"worktreeNotFound" => StatusCode::NOT_FOUND, "notChanged"|"worktreePathExists"|"worktreeContextBusy"|"worktreeActive" => StatusCode::CONFLICT, "unsafeDirectory"|"outside"|"localConfig"|"worktreePathUnsafe" => StatusCode::FORBIDDEN, "timeout" => StatusCode::GATEWAY_TIMEOUT, "notInstalled"|"tooOld" => StatusCode::SERVICE_UNAVAILABLE, _ => StatusCode::BAD_REQUEST };
     failure(status, serde_json::to_string(&problem).unwrap_or_default())
 }
 fn git_roots(id:&str) -> Result<Vec<chat_refs::Root>,git_review::Problem> { chat_refs::department_roots(id).map_err(|_| git_review::Problem::department_missing()) }
@@ -659,38 +659,76 @@ async fn git_overview_api(UrlPath(id):UrlPath<String>) -> Api<Json<git_review::O
     tokio::task::spawn_blocking(move || git_roots(&id).map(|roots| git_review::overview(&roots))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
 }
 async fn git_active_worktree_api(UrlPath(id):UrlPath<String>) -> Api<Json<Value>> {
-    let selected=tokio::task::spawn_blocking(move||chat_storage::active_worktree_id(&id)).await.map_err(|_|disk())?.map_err(|_|disk())?;
-    Ok(Json(json!({"worktreeId":selected})))
+    tokio::task::spawn_blocking(move||git_active_worktree(id)).await.map_err(|_|disk())?.map(Json).map_err(|_|disk())
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
-struct GitWorktreeSelection { worktree_id:Option<String> }
-fn set_git_worktree_context(department:&str,selected:Option<&str>)->Result<(),git_review::Problem>{
+struct GitWorktreeSelection { #[serde(default)] project_id:Option<String>, #[serde(default)] worktree_id:Option<String> }
+/// Stores which project (and worktree of it) the department's agents work in. Nothing selected = all assigned sources.
+/// The engine validates it, refuses it while a flow or reply is running, and the file gate reads it for every tool call.
+fn set_git_work_scope(department:&str,project:Option<&str>,worktree:Option<&str>)->Result<(Option<String>,Option<String>),git_review::Problem>{
     let roots=git_roots(department)?;
-    if let Some(id)=selected {
-        if id.len()>chat_refs::MAX_REF_CHARS{return Err(git_review::Problem::new("worktreeContextInvalid"))}
+    let too_long=|id:&str|id.chars().count()>chat_refs::MAX_REF_CHARS;
+    if project.is_some_and(too_long)||worktree.is_some_and(too_long){return Err(git_review::Problem::new("worktreeContextInvalid"))}
+    let mut project=project.map(str::to_owned);
+    if let Some(id)=worktree {
         let overview=git_review::overview(&roots);
         if !overview.git.available{return Err(overview.git.problem.unwrap_or_else(||git_review::Problem::new("notInstalled")))}
-        let worktree=overview.worktrees.iter().find(|item|item.id==id).ok_or_else(||git_review::Problem::new("worktreeContextInvalid"))?;
-        if worktree.locked||worktree.prunable{return Err(git_review::Problem::new("worktreeContextInvalid"))}
+        let found=overview.worktrees.iter().find(|item|item.id==id).ok_or_else(||git_review::Problem::new("worktreeContextInvalid"))?;
+        if found.locked||found.prunable{return Err(git_review::Problem::new("worktreeContextInvalid"))}
+        // A client that only sends the worktree (older UI) gets its project; a different project is a mismatch.
+        match project.as_deref() { None=>project=Some(found.repo_id.clone()), Some(p) if p==found.repo_id=>{}, Some(_)=>return Err(git_review::Problem::new("worktreeContextInvalid")) }
+    }
+    if let Some(id)=project.as_deref() {
+        if git_review::project_paths(&roots,id)?.is_none(){return Err(git_review::Problem::new("projectContextInvalid"))}
     }
     let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
     if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
-    chat_storage::set_active_worktree_id(department,selected).map_err(|_|git_review::Problem::new("failed"))
+    chat_storage::set_work_scope(department,project.as_deref(),worktree).map_err(|_|git_review::Problem::new("failed"))?;
+    Ok((project,worktree.map(str::to_owned)))
 }
 pub fn git_active_worktree(department_id:String)->Result<Value,String>{
-    chat_storage::active_worktree_id(&department_id).map(|worktree_id|json!({"worktreeId":worktree_id})).map_err(|e|e.to_string())
+    let project=chat_storage::active_project_id(&department_id).map_err(|e|e.to_string())?;
+    let worktree=chat_storage::active_worktree_id(&department_id).map_err(|e|e.to_string())?;
+    // A worktree stored by an older version has no project: the UI derives it from the worktree list.
+    Ok(json!({"projectId":project,"worktreeId":worktree}))
 }
-pub fn git_set_active_worktree(department_id:String,worktree_id:Option<String>)->Result<Value,String>{
-    set_git_worktree_context(&department_id,worktree_id.as_deref()).map_err(|problem|serde_json::to_string(&problem).unwrap_or_else(|_|"git.failed".into()))?;
-    Ok(json!({"worktreeId":worktree_id}))
+pub fn git_set_active_worktree(department_id:String,project_id:Option<String>,worktree_id:Option<String>)->Result<Value,String>{
+    let (project,worktree)=set_git_work_scope(&department_id,project_id.as_deref(),worktree_id.as_deref()).map_err(|problem|serde_json::to_string(&problem).unwrap_or_else(|_|"git.failed".into()))?;
+    Ok(json!({"projectId":project,"worktreeId":worktree}))
 }
 async fn set_git_worktree_api(UrlPath(id):UrlPath<String>,headers:HeaderMap,Json(body):Json<GitWorktreeSelection>)->Api<Json<Value>>{
     ui_write(&headers)?;
-    let selected=body.worktree_id;
-    let value=selected.clone();
-    tokio::task::spawn_blocking(move||set_git_worktree_context(&id,value.as_deref())).await.map_err(|_|disk())?.map_err(git_failure)?;
-    Ok(Json(json!({"worktreeId":selected})))
+    let (project,worktree)=(body.project_id,body.worktree_id);
+    let saved=tokio::task::spawn_blocking(move||set_git_work_scope(&id,project.as_deref(),worktree.as_deref())).await.map_err(|_|disk())?.map_err(git_failure)?;
+    Ok(Json(json!({"projectId":saved.0,"worktreeId":saved.1})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct GitWorktreeRemoval { worktree_id:String }
+/// Removes a managed worktree. Refused while it is the active one or a flow/reply is running (agents may be writing in it).
+fn remove_git_worktree(department:&str,worktree:&str)->Result<(),git_review::Problem>{
+    if worktree.chars().count()>chat_refs::MAX_REF_CHARS{return Err(git_review::Problem::new("worktreeNotFound"))}
+    let roots=git_roots(department)?;
+    let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
+    if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
+    if chat_storage::active_worktree_id(department).map_err(|_|git_review::Problem::new("failed"))?.as_deref()==Some(worktree){return Err(git_review::Problem::new("worktreeActive"))}
+    git_review::remove_worktree(&roots,worktree)
+}
+pub fn git_remove_worktree(department_id:String,worktree_id:String)->Result<Value,String>{
+    remove_git_worktree(&department_id,&worktree_id).map_err(|problem|serde_json::to_string(&problem).unwrap_or_else(|_|"git.failed".into()))?;
+    Ok(json!({"removed":true}))
+}
+async fn git_remove_worktree_api(UrlPath(id):UrlPath<String>,headers:HeaderMap,Json(body):Json<GitWorktreeRemoval>)->Api<Json<Value>>{
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move||remove_git_worktree(&id,&body.worktree_id)).await.map_err(|_|disk())?.map_err(git_failure)?;
+    Ok(Json(json!({"removed":true})))
+}
+/// Removing an assigned folder changes what a running flow can reach, so it waits for the flow and any reply to finish.
+fn remove_folder_checked(department:&str,folder:&str)->io::Result<()>{
+    let db=chat_storage::open_db()?;
+    if flow_store::unfinished_in(&db,department)?.is_some()||chat_steering::department_busy(department){return Err(io::Error::other("folder.flowRunning"))}
+    chat_storage::remove_department_folder(department,folder)
 }
 async fn git_status_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<GitQuery>) -> Api<Json<git_review::Detail>> {
     if query.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
@@ -921,6 +959,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/git/status", get(git_status_api))
         .route("/api/departments/{id}/git/diff", get(git_diff_api))
         .route("/api/departments/{id}/git/worktrees", post(git_create_worktree_api))
+        .route("/api/departments/{id}/git/worktrees/remove", post(git_remove_worktree_api))
         .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
         .route("/api/departments/{id}/flow", get(flow_state_api))
         .route("/api/flow/{action}", post(flow_action_api))
