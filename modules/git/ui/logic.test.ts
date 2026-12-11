@@ -57,6 +57,8 @@ test("pickRepo opens the saved one, the only one, or asks",()=>{
   assert.equal(pickRepo([card("a"),card("b")],"gone"),null);
   assert.equal(pickRepo([card("a")],null),"a");
   assert.equal(pickRepo([],"x"),null);
+  assert.equal(pickRepo([card("a")],null,true),null,"the worktrees tab lists repositories first");
+  assert.equal(pickRepo([card("a")],"a",true),"a");
 });
 test("splitPath separates the folder from the name",()=>{
   assert.deepEqual(splitPath("a/b/c.ts"),{dir:"a/b/",name:"c.ts"});

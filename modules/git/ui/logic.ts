@@ -88,10 +88,10 @@ export function visible(detail:Detail,section:Section,recorded:Map<string,Record
   const list=detail[section];
   return onlyRecorded?list.filter(c=>recordedFor(recorded,detail.root,c).length>0):list;
 }
-/** Which repository to open without asking: the saved one if it is still there, the only one, or none. */
-export function pickRepo(repos:RepoCard[],saved:string|null):string|null{
+/** Which repository to open without asking: the saved one if it is still there, the only one (unless `listFirst`), or none. */
+export function pickRepo(repos:RepoCard[],saved:string|null,listFirst=false):string|null{
   if(saved&&repos.some(r=>r.id===saved))return saved;
-  return repos.length===1?repos[0].id:null;
+  return !listFirst&&repos.length===1?repos[0].id:null;
 }
 /** "dir/" and "file.ts" of a repo-relative path. */
 export function splitPath(path:string):{dir:string;name:string}{

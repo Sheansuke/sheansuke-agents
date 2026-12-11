@@ -133,7 +133,7 @@ function problemText(c:Copy,problem:Problem):string{
   if(problem.code==="localConfig")return (c.problems.localConfig as (k:string)=>string)((problem.keys??[]).join(", "));
   if(problem.code==="tooOld")return c.gitOld(problem.detail??"");
   const base=typeof entry==="string"?entry:c.problems.failed as string;
-  return problem.code==="failed"&&problem.detail?`${base} (${problem.detail})`:base;
+  return (problem.code==="failed"||problem.code==="worktreeFailed"||problem.code==="unsafeDirectory")&&problem.detail?`${base} (${problem.detail})`:base;
 }
 const formatSize=(n:number|undefined)=>n===undefined?"":n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(0)} KB`:`${(n/1048576).toFixed(1)} MB`;
 const savedKey=(departmentId:string,mode:"changes"|"worktrees")=>"git-repo-"+mode+"-"+departmentId;
@@ -188,7 +188,7 @@ export function GitChanges({departmentId,language,active,onWide,mode="changes"}:
       const data=await gitOverview(departmentId);
       if(!alive.current||mine!==seq.current.overview)return;
       setOverview({status:"ready",data});setNow(Date.now());
-      const next=data.worktrees.some(w=>w.id===repoRef.current)?repoRef.current:pickRepo(data.repos,repoRef.current);
+      const next=data.worktrees.some(w=>w.id===repoRef.current)?repoRef.current:pickRepo(data.repos,repoRef.current,mode==="worktrees");
       if(next!==repoRef.current){setRepo(next);writeSaved(departmentId,mode,next)}
       if(next)void loadDetail(next);
     }catch(error){if(alive.current&&mine===seq.current.overview)setOverview({status:"error",problem:error instanceof GitError?error.problem:toProblem(error)})}
@@ -240,7 +240,7 @@ export function GitChanges({departmentId,language,active,onWide,mode="changes"}:
   else if(overview.status==="error"||!data)body=<div className="gx-state" role="alert"><p>{problemText(c,overview.problem??{code:"failed"})}</p><button type="button" className="fx-action" onClick={refresh}>{c.retry}</button></div>;
   else if(!data.git.available)body=<div className="gx-state" role="alert"><p>{data.git.problem?.code==="tooOld"?c.gitOld(data.git.problem.detail??data.git.version):c.gitMissing}</p></div>;
   else if(view&&card)body=<DiffPanel c={c} language={language} card={card} view={view} recorded={recorded} now={now} onBack={closeDiff} onCopy={()=>void copyPath(card.root,view.change)} notice={notice} onStale={refresh}/>;
-  else if(card)body=<RepoPanel c={c} mode={mode} departmentId={departmentId} card={card} repos={data.repos} worktrees={data.worktrees} detail={detail} recorded={recorded} now={now} onlyRecorded={onlyRecorded} onOnly={setOnlyRecorded} onSwitch={chooseRepo} onRefresh={loadOverview} canGoBack={data.repos.length>1} onBack={()=>chooseRepo(null)} onOpen={openDiff} onRetry={()=>repo&&void loadDetail(repo)}/>;
+  else if(card)body=<RepoPanel c={c} mode={mode} departmentId={departmentId} card={card} repos={data.repos} worktrees={data.worktrees} detail={detail} recorded={recorded} now={now} onlyRecorded={onlyRecorded} onOnly={setOnlyRecorded} onSwitch={chooseRepo} onRefresh={loadOverview} canGoBack={mode==="worktrees"||data.repos.length>1} onBack={()=>chooseRepo(null)} onOpen={openDiff} onRetry={()=>repo&&void loadDetail(repo)}/>;
   else body=<RepoList c={c} data={data} onOpen={id=>chooseRepo(id)}/>;
 
   return <div id={mode==="worktrees"?"gx-worktrees-view":"gx-panel"} className="gx-panel" role="tabpanel" aria-label={mode==="worktrees"?"Worktrees":c.detailLabel} aria-busy={overview.status==="loading"}>
@@ -326,7 +326,7 @@ function RepoPanel({c,mode,departmentId,card,repos,worktrees,detail,recorded,now
       <summary>{c.worktrees}{linked.length>0?` (${linked.length})`:""}</summary>
       {linked.length>0?<ul className="gx-worktree-list">{linked.map(item=><li key={item.id}><button type="button" className="fx-link" onClick={()=>onSwitch(item.id)}>{item.name}</button><span className="gx-muted">{item.branch??item.path}</span></li>)}</ul>:<p className="fx-note">{c.worktreesEmpty}</p>}
       {card.state==="ok"&&<form className="gx-worktree-form" onSubmit={e=>void createWorktree(e)}>
-        <label>{c.worktreeName}<input required maxLength={64} pattern="[A-Za-z0-9_-]+" value={worktreeName} disabled={creating} onChange={e=>setWorktreeName(e.target.value)}/></label>
+        <label>{c.worktreeName}<input required maxLength={64} pattern="[A-Za-z0-9_\-]+" value={worktreeName} disabled={creating} onChange={e=>setWorktreeName(e.target.value)}/></label>
         <label>{c.branchName}<input required maxLength={240} value={branchName} placeholder="feature/my-change" disabled={creating} onChange={e=>setBranchName(e.target.value)}/></label>
         <label>{c.baseBranch}<select required value={baseBranch} disabled={creating||card.localBranches.length===0} onChange={e=>setBaseBranch(e.target.value)}>{card.localBranches.map(branch=><option key={branch} value={branch}>{branch}</option>)}</select></label>
         <p className="fx-note">{c.worktreePathHint}</p>

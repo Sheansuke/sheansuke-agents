@@ -763,3 +763,12 @@ fn diff_text_is_shaped_for_the_ui() {
     let cut = shape_diff(b"@@ -1 +1 @@\n+one\n+tw", true, 1);
     assert!(cut.truncated && cut.text.ends_with("+one\n"));
 }
+
+#[test]
+fn safe_directory_is_scoped_to_the_exact_repository() {
+    let found = Found { toplevel: PathBuf::from(r"\\?\D:\DEVELOPMENT\projects\Client\frontend"), git_dir: PathBuf::from("/x/.git"), common_dir: PathBuf::from("D:/DEVELOPMENT/projects/Client/frontend/.git") };
+    let list: Vec<String> = safe_directory_args(&found).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    // Same path once (verbatim prefix and backslashes normalized), never a wildcard.
+    assert_eq!(list, vec!["-c".to_owned(), "safe.directory=D:/DEVELOPMENT/projects/Client/frontend".to_owned()]);
+    assert!(!list.iter().any(|a| a.contains('*')));
+}

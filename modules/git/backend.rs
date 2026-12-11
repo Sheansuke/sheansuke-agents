@@ -832,7 +832,10 @@ fn create_worktree_with(ctx:&Ctx,roots: &[Root], department: &Path, repo_id: &st
     if target.exists() || fs::symlink_metadata(&target).is_ok() { return Err(Problem::new("worktreePathExists")); }
 
     let target_text = target.to_string_lossy().into_owned();
-    let mut command = args(&["worktree", "add", "-b", branch]);
+    // This command runs with an empty global config (below), so a `safe.directory` the user set globally would not apply.
+    // Trust exactly this repository for this one command (command-line config is a protected scope for safe.directory).
+    let mut command = safe_directory_args(&group.found);
+    command.extend(args(&["worktree", "add", "-b", branch]));
     command.push(target_text.clone().into());
     command.push(base_branch.into());
     // Checkout honors .gitattributes. Do not let repository-controlled attributes activate filters from the user's global
@@ -849,6 +852,7 @@ fn create_worktree_with(ctx:&Ctx,roots: &[Root], department: &Path, repo_id: &st
         let mut detail = format!("Git exited with code {:?}: {}", result.exit_code, result.stderr);
         let stdout = String::from_utf8_lossy(&result.stdout);
         if !stdout.trim().is_empty() { if !detail.is_empty() { detail.push('\n'); } detail.push_str(stdout.trim()); }
+        if result.stderr.to_lowercase().contains("dubious ownership") { return Err(Problem::with("unsafeDirectory", &detail)); }
         return Err(Problem::with("worktreeFailed", &detail));
     }
     let path = refs::real(&target).unwrap_or(target);
@@ -857,6 +861,22 @@ fn create_worktree_with(ctx:&Ctx,roots: &[Root], department: &Path, repo_id: &st
     let repo_id = group.parent_id.clone().unwrap_or_else(|| group.id.clone());
     let repo_name = group.parent_name.clone().unwrap_or_else(|| group.found.common_dir.parent().map(name_of).unwrap_or_else(|| name_of(&group.found.toplevel)));
     Ok(Worktree { id, repo_id, repo_name, name:name_of(&path), path: show(&path), branch: Some(branch.to_owned()), detached: false, locked: false, prunable: false })
+}
+
+/// `-c safe.directory=<path>` for exactly the repository being written to (its work tree and the work tree that owns the
+/// common dir), never a wildcard. The paths come from Git's own discovery of a folder the user added to the department.
+fn safe_directory_args(found: &Found) -> Vec<OsString> {
+    let mut paths: Vec<String> = vec![git_config_path(&found.toplevel)];
+    if let Some(parent) = found.common_dir.parent() { let owner = git_config_path(parent); if !paths.contains(&owner) { paths.push(owner); } }
+    let mut args = Vec::new();
+    for path in paths { args.push(OsString::from("-c")); args.push(OsString::from(format!("safe.directory={path}"))); }
+    args
+}
+/// Git compares `safe.directory` values textually: forward slashes, and no `\\?\` verbatim prefix on Windows.
+fn git_config_path(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).replace('\\', "/");
+    text.trim_end_matches('/').to_owned()
 }
 
 fn ensure_managed_directory(department: &Path, path: &Path) -> Result<(), Problem> {
