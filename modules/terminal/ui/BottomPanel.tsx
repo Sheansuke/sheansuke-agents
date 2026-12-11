@@ -11,8 +11,8 @@ const KEY="bottom-panel";
 const MIN=160,MAX=900,DEFAULT=300;
 type Saved={tab:Tab;open:boolean;height:number};
 function load():Saved{
-  try{const v=JSON.parse(localStorage.getItem(KEY)??"{}") as Partial<Saved>;return {tab:v.tab==="output"?"output":"terminal",open:v.open!==false,height:typeof v.height==="number"&&v.height>=MIN&&v.height<=MAX?v.height:DEFAULT}}
-  catch{return {tab:"terminal",open:true,height:DEFAULT}}
+  try{const v=JSON.parse(localStorage.getItem(KEY)??"{}") as Partial<Saved>;return {tab:v.tab==="output"?"output":"terminal",open:false,height:typeof v.height==="number"&&v.height>=MIN&&v.height<=MAX?v.height:DEFAULT}}
+  catch{return {tab:"terminal",open:false,height:DEFAULT}}
 }
 
 /** The panel under the department scene: the user's own terminals and the agents' Output log.
@@ -68,7 +68,8 @@ export function BottomPanel({language,departmentId,dark,output,outputCount,outpu
     const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:(index+(event.key==="ArrowRight"?1:-1)+tabs.length)%tabs.length;
     update({tab:tabs[next].id,open:true});tabRefs.current[tabs[next].id]?.focus();
   }
-  return <section className={"bottom-panel"+(open?"":" collapsed")} aria-label={text.panel}>
+  return <><button type="button" className="sidebar-toggle terminal-toggle" aria-label={text.panel} title={text.panel} aria-expanded={open} aria-controls="bottom-panel" onClick={()=>update({open:!open})}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m5 0h5"/></svg></button>
+  <section id="bottom-panel" className="bottom-panel terminal-overlay" aria-label={text.panel} hidden={!open}>
     {open&&<div className="bottom-panel-resize" role="separator" aria-orientation="horizontal" aria-label={text.resize} aria-valuemin={MIN} aria-valuemax={MAX} aria-valuenow={height} tabIndex={0}
       onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);drag.current={y:e.clientY,height}}}
       onPointerMove={e=>{if(!drag.current||!e.currentTarget.hasPointerCapture(e.pointerId))return;update({height:Math.max(MIN,Math.min(MAX,Math.round(drag.current.height+drag.current.y-e.clientY)))})}}
@@ -77,7 +78,7 @@ export function BottomPanel({language,departmentId,dark,output,outputCount,outpu
     <div className="bottom-panel-bar">
       <div role="tablist" aria-label={text.panel} className="bottom-panel-tabs" onKeyDown={onTabKey}>
         {tabs.map(t=><button key={t.id} ref={el=>{tabRefs.current[t.id]=el}} type="button" role="tab" id={`bottom-tab-${t.id}`} aria-controls={`bottom-pane-${t.id}`} aria-selected={open&&tab===t.id} tabIndex={tab===t.id?0:-1}
-          onClick={()=>update(open&&tab===t.id?{open:false}:{tab:t.id,open:true})}>
+          onClick={()=>update({tab:t.id,open:true})}>
           {t.label}{t.id==="output"&&unseen>0&&!(open&&tab==="output")&&<><span className="bottom-panel-badge" aria-hidden="true">{unseen>99?"99+":unseen}</span><span className="visually-hidden">{language==="es"?`, ${unseen} nuevas`:`, ${unseen} new`}</span></>}
           {t.id==="terminal"&&!!terminals.list?.length&&<span className="bottom-panel-count" aria-hidden="true">{terminals.list.length}</span>}
         </button>)}
@@ -86,7 +87,7 @@ export function BottomPanel({language,departmentId,dark,output,outputCount,outpu
         <span className="bottom-panel-note" role="status" aria-live="polite">{logNote}</span>
         <button type="button" className="bottom-panel-action" disabled={logBusy} aria-label={text.copyLog} title={`${text.copyLog}. ${text.logHint}`} onClick={()=>void copyLog()}><span aria-hidden="true">⧉</span><span className="bottom-panel-action-label">{text.copyLog}</span></button>
         <button type="button" className="bottom-panel-action" disabled={logBusy} aria-label={text.downloadLog} title={`${text.downloadLog}. ${text.logHint}`} onClick={()=>void downloadLog()}><span aria-hidden="true">⤓</span><span className="bottom-panel-action-label">{text.downloadLog}</span></button>
-      <button type="button" className="bottom-panel-toggle" aria-expanded={open} aria-label={open?text.collapse:text.expand} title={open?text.collapse:text.expand} onClick={()=>update({open:!open})}>{open?"▾":"▴"}</button>
+      <button type="button" className="bottom-panel-toggle" aria-label={text.collapse} title={text.collapse} onClick={()=>{update({open:false});document.querySelector<HTMLButtonElement>(".terminal-toggle")?.focus()}}>×</button>
       </div>
     </div>
     <div className="bottom-panel-body" style={{height}} hidden={!open}>
@@ -95,5 +96,5 @@ export function BottomPanel({language,departmentId,dark,output,outputCount,outpu
       </div>
       <div role="tabpanel" id="bottom-pane-output" aria-labelledby="bottom-tab-output" hidden={tab!=="output"} className="bottom-pane">{output}</div>
     </div>
-  </section>;
+  </section></>;
 }

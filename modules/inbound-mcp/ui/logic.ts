@@ -66,7 +66,7 @@ export const TOKEN_PLACEHOLDER="YOUR_TOKEN";
 export const maskSecret=(text:string,secret:string):string=>secret?text.split(secret).join("shg_••••••••"):text;
 /** The tools the server offers and what each can do: the one table the settings text and both READMEs repeat. `write` is true only for the Inbox submission. */
 export const MCP_TOOLS:readonly {name:string;write:boolean}[]=[
-  {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},
+  {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},{name:"get_app_context",write:false},
 ];
 /** The configuration tools, offered only to tokens with "read" or "write" access. `write` = changes something (directly for empty creation, otherwise as a proposal). */
 export const CONFIG_TOOLS:readonly {name:string;write:boolean;level:"read"|"write"}[]=[

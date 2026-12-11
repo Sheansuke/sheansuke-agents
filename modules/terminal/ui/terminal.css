@@ -1,5 +1,19 @@
 /* Bottom panel under the department scene: the user's terminals and the agents' Output log. */
 .bottom-panel{position:relative;margin-top:14px;background:var(--surface);border:1px solid var(--border,#d5dde3);border-radius:14px;box-shadow:0 1px 2px #24394712;min-width:0;overflow:hidden}
+.sidebar-toggle.terminal-toggle{top:248px}
+.bottom-panel.terminal-overlay{position:fixed;z-index:22;left:76px;right:16px;bottom:16px;margin:0;max-height:calc(100dvh - 32px);box-shadow:var(--floating-shadow)}
+.bottom-panel.terminal-overlay[hidden]{display:none}
+.terminal-overlay .bottom-panel-body{max-height:calc(100dvh - 100px)}
+@media(max-width:680px){
+  :root .sidebar-toggle.explorer-toggle{left:calc(8.333% - 22px)}
+  :root .sidebar-toggle.tasks-toggle{left:calc(25% - 22px)}
+  :root .sidebar-toggle.inbound-indicator{left:calc(41.667% - 22px)}
+  :root .sidebar-toggle.report-toggle{left:calc(58.333% - 22px)}
+  :root .sidebar-toggle.terminal-toggle{top:auto;bottom:calc(10px + env(safe-area-inset-bottom, 0px));left:calc(75% - 22px)}
+  :root .sidebar-toggle.settings-toggle{left:calc(91.667% - 22px)}
+  .bottom-panel.terminal-overlay{left:12px;right:12px;bottom:calc(72px + env(safe-area-inset-bottom, 0px));max-height:calc(100dvh - 84px)}
+  .terminal-overlay .bottom-panel-body{max-height:calc(100dvh - 160px)}
+}
 .bottom-panel [hidden]{display:none!important}
 .bottom-panel-resize{position:absolute;top:0;left:0;right:0;height:7px;cursor:ns-resize;z-index:2;touch-action:none}
 .bottom-panel-resize::after{content:"";position:absolute;left:50%;top:2px;width:42px;height:3px;margin-left:-21px;border-radius:3px;background:var(--border-strong,#b7c4cb);opacity:.7}

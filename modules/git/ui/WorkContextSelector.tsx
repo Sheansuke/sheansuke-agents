@@ -7,16 +7,10 @@ const copy={
   es:{project:"Proyecto activo",worktree:"Worktree activo",all:"Todos · contexto del departamento",main:(branch:string)=>`${branch} · copia principal`,mainNoBranch:"copia principal",git:"Git",noGit:"sin Git",stale:"El proyecto o worktree seleccionado ya no está disponible",
     busy:"Termina el flujo o la respuesta actual antes de cambiar el alcance",failed:"No se pudo cambiar el alcance de los agentes.",
     scopeAll:"Los agentes ven todas las fuentes asignadas.",
-    scopeMain:(name:string,branch:string)=>`⚠ Los agentes trabajan solo en ${name}${branch?` (rama ${branch})`:""}, en el checkout real: lo que escriban cambia tu carpeta, no una copia aislada.`,
-    scopePlain:(name:string)=>`Los agentes trabajan solo en ${name}.`,
-    scopeWorktree:(name:string)=>`Los agentes trabajan solo en el worktree ${name} (copia aislada).`,
     locked:"Bloqueado mientras corre un flujo o una respuesta."},
   en:{project:"Active project",worktree:"Active worktree",all:"All · department context",main:(branch:string)=>`${branch} · main copy`,mainNoBranch:"main copy",git:"Git",noGit:"no Git",stale:"The selected project or worktree is no longer available",
     busy:"Finish the current flow or reply before changing the scope",failed:"Could not change what the agents can reach.",
     scopeAll:"Agents see every assigned source.",
-    scopeMain:(name:string,branch:string)=>`⚠ Agents work only in ${name}${branch?` (branch ${branch})`:""}, in the real checkout: what they write changes your folder, not an isolated copy.`,
-    scopePlain:(name:string)=>`Agents work only in ${name}.`,
-    scopeWorktree:(name:string)=>`Agents work only in worktree ${name} (isolated copy).`,
     locked:"Locked while a flow or reply is running."},
 } as const;
 
@@ -43,9 +37,12 @@ export function WorkContextSelector({departmentId,language,locked=false}:{depart
     setSaving(false);
   }
   const kind=scopeKind(scope);
-  const summary=stale?c.stale:kind==="all"?c.scopeAll:kind==="worktree"?c.scopeWorktree(worktree?.name??""):project?.git?c.scopeMain(project.name,project.branch??""):c.scopePlain(project?.name??"");
+  // The selected project/worktree is already explicit in its picker. Keep only
+  // guidance that adds information: all assigned sources, stale scope, and the
+  // real-checkout warning for Git projects.
+  const summary=stale?c.stale:kind==="all"?c.scopeAll:null;
   const mainLabel=project?.git?(project.branch&&!project.detached?c.main(project.branch):c.mainNoBranch):"";
-  return <div className="department-scope">
+  return <div className={`department-scope${kind==="all"?" is-all":""}`}>
     <label className="department-worktree-picker">
       <span>{c.project}</span>
       <select aria-label={c.project} value={scope.projectId??""} disabled={disabled} title={locked?c.locked:undefined} onChange={event=>void change(event.target.value||null,null)}>
@@ -63,7 +60,7 @@ export function WorkContextSelector({departmentId,language,locked=false}:{depart
       </select>
     </label>}
     {saving&&<small role="status">…</small>}
-    <small className={"department-scope-chip is-"+(stale?"stale":kind)} role="status" title={locked?c.locked:undefined}>{summary}</small>
+    {summary&&<small className={"department-scope-chip is-"+(stale?"stale":kind)} role="status" title={locked?c.locked:undefined}>{summary}</small>}
     {error&&<small className="department-worktree-error" role="alert">{error}</small>}
   </div>;
 }

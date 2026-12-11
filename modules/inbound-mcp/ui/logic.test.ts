@@ -34,7 +34,7 @@ test("a notification is due only when a department holds more than before",()=>{
 });
 
 test("only the Inbox submission writes, and an all-departments token has no department name",()=>{
-  assert.deepEqual(MCP_TOOLS.map(t=>t.name),["list_departments","submit_task","list_tasks","get_task_status","get_plan"]);
+  assert.deepEqual(MCP_TOOLS.map(t=>t.name),["list_departments","submit_task","list_tasks","get_task_status","get_plan","get_app_context"]);
   assert.deepEqual(MCP_TOOLS.filter(t=>t.write).map(t=>t.name),["submit_task"]);
   assert.equal(tokenReach({scope:"all",departmentName:null}),null);
   assert.equal(tokenReach({scope:"department",departmentName:"Ventas"}),"Ventas");
