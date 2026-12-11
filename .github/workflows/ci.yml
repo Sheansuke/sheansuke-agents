@@ -40,8 +40,12 @@ jobs:
           retention-days: 14
 
   engine:
-    name: Rust engine tests
-    runs-on: windows-latest
+    name: Rust engine tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - name: Install stable Rust
