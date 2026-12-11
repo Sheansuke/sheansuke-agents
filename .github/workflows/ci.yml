@@ -26,8 +26,18 @@ jobs:
         run: cargo build --locked
       - name: Install Chromium for Playwright
         run: npx playwright install --with-deps chromium
-      - name: Run Git changes browser test
+      - name: Run browser tests
         run: npm run test:e2e
+      - name: Upload Playwright evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-evidence
+          path: |
+            evidencias/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 14
 
   engine:
     name: Rust engine tests

@@ -68,7 +68,14 @@ impl Problem {
     pub(super) fn department_missing() -> Self { Self::new("departmentNotFound") }
     fn with(code: &'static str, detail: &str) -> Self { Self { code, detail: first_line(detail), keys: Vec::new() } }
 }
-fn first_line(text: &str) -> String { text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect() }
+fn first_line(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let diagnostic = lines.iter().copied().find(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("fatal:") || lower.starts_with("error:")
+    }).or_else(|| lines.first().copied()).unwrap_or("");
+    diagnostic.chars().take(200).collect()
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -244,7 +251,7 @@ fn find_git() -> Option<PathBuf> {
     Some(found)
 }
 
-struct Run { stdout: Vec<u8>, cut: bool, stderr: String, ok: bool }
+struct Run { stdout: Vec<u8>, cut: bool, stderr: String, exit_code: Option<i32>, ok: bool }
 
 fn null_path() -> &'static str { if cfg!(windows) { "NUL" } else { "/dev/null" } }
 
@@ -336,7 +343,8 @@ fn run(ctx: &Ctx, cwd: &Path, args: &[OsString], timeout: Duration, max_out: usi
     let stdout = data.lock().map(|b| b.clone()).unwrap_or_default();
     let stderr = String::from_utf8_lossy(&messages.lock().map(|b| b.clone()).unwrap_or_default()).into_owned();
     let was_cut = cut.load(Ordering::SeqCst);
-    Ok(Run { stdout, cut: was_cut, stderr, ok: was_cut || status.is_some_and(|s| s.success()) })
+    let exit_code = status.and_then(|s| s.code());
+    Ok(Run { stdout, cut: was_cut, stderr, exit_code, ok: was_cut || exit_code == Some(0) })
 }
 
 fn args(list: &[&str]) -> Vec<OsString> { list.iter().map(OsString::from).collect() }
@@ -808,7 +816,12 @@ pub(super) fn create_worktree(roots: &[Root], department: &Path, repo_id: &str, 
     let result = run(&controlled, &group.found.toplevel, &command, WORKTREE_TIMEOUT, 16 * 1024);
     let _ = fs::remove_file(&config_path);
     let result = result?;
-    if !result.ok { return Err(Problem::with("worktreeFailed", &result.stderr)); }
+    if !result.ok {
+        let mut detail = format!("Git exited with code {:?}: {}", result.exit_code, result.stderr);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        if !stdout.trim().is_empty() { if !detail.is_empty() { detail.push('\n'); } detail.push_str(stdout.trim()); }
+        return Err(Problem::with("worktreeFailed", &detail));
+    }
     let path = refs::real(&target).unwrap_or(target);
     let department = refs::real(department.as_path()).unwrap_or(department);
     let id = worktree_id(&path, &department).unwrap_or_else(|| format!("worktree:{}", path.to_string_lossy()));
