@@ -95,6 +95,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
 /// Every few seconds: refresh the status line and tooltip, and toast what needs the user while the window is out of sight.
 async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
     let mut watcher = rules::Watcher::default();
+    let mut starts = rules::StartWatcher::default();
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let Ok((status, snapshot)) = tauri::async_runtime::spawn_blocking(rules::read).await else { continue };
@@ -104,6 +105,12 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
         if let Some(tray) = app.tray_by_id("main") { let _ = tray.set_tooltip(Some(format!("Sheansuke Agents · {line}"))); }
         for notice in watcher.observe(snapshot, window_out_of_sight(&app)) {
             let (title, body) = rules::notice_text(notice, es);
+            toast(&app, title, &body);
+        }
+        // One notice per request that began on its own (inbound MCP auto-accept + department auto-run), only with notifications on.
+        let started = tauri::async_runtime::spawn_blocking(rules::read_auto_starts).await.unwrap_or_default();
+        for department in starts.observe(&started, window_out_of_sight(&app), rules::notify_enabled()) {
+            let (title, body) = rules::start_text(&department, es);
             toast(&app, title, &body);
         }
     }

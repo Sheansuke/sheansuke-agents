@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// app_state key of the "when I close the window" setting.
 pub const CLOSE_KEY: &str = "background_close";
+/// app_state key of the "desktop notifications" switch of the page (the window sends it; the engine has no other copy).
+pub const NOTIFY_KEY: &str = "background_notify";
 /// app_state key of the language of the tray and the toasts (the window sends it; the engine has no other copy).
 pub const LANGUAGE_KEY: &str = "background_language";
 
@@ -146,6 +148,50 @@ pub fn language_is_es() -> bool { super::chat_storage::app_value(LANGUAGE_KEY).o
 pub fn set_language(language: &str) -> Result<(), String> {
     if !matches!(language, "es" | "en") { return Err("background.invalid".into()); }
     super::chat_storage::set_app_value(LANGUAGE_KEY, language).map_err(|e| e.to_string())
+}
+
+/// Whether the user has desktop notifications on in the page's settings (off until the window says so).
+pub fn notify_enabled() -> bool { super::chat_storage::app_value(NOTIFY_KEY).ok().flatten().as_deref() == Some("on") }
+pub fn set_notify(enabled: bool) -> Result<(), String> { super::chat_storage::set_app_value(NOTIFY_KEY, if enabled { "on" } else { "off" }).map_err(|e| e.to_string()) }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Start notice: a request that came in through the inbound MCP and began running with nobody approving it
+
+/// Longest department name shown in a toast.
+const NAME_MAX: usize = 60;
+
+/// Running plans (id → department name) that began with no approval at all: the token auto-accepted the request
+/// (`inbound.autoAccepted` of its Inbox item) AND the department auto-approved the plan (`plan.autoApproved`).
+/// A manual accept or a manual plan approval leaves one of the two marks out, so they never match. Errors read as none.
+pub fn auto_starts_in(db: &rusqlite::Connection) -> BTreeMap<String, String> {
+    let sql = "SELECT p.id, d.name FROM plans p JOIN departments d ON d.id = p.department_id WHERE p.status = 'running' \
+        AND EXISTS(SELECT 1 FROM autonomous_log l WHERE l.ref_id = p.id AND l.kind = 'plan.autoApproved') \
+        AND EXISTS(SELECT 1 FROM inbound_items i JOIN autonomous_log a ON a.ref_id = i.id AND a.kind = 'inbound.autoAccepted' WHERE i.plan_id = p.id)";
+    let Ok(mut q) = db.prepare(sql) else { return BTreeMap::new() };
+    let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return BTreeMap::new() };
+    rows.flatten().collect()
+}
+pub fn read_auto_starts() -> BTreeMap<String, String> { super::chat_storage::open_db().map(|db| auto_starts_in(&db)).unwrap_or_default() }
+
+/// Looks at `auto_starts_in` between two reads and says which departments to tell about, one entry per request.
+/// Like `Watcher`, it consumes what it sees also while the window is visible or the switch is off, so nothing old is
+/// announced later; the first look is only the starting point.
+#[derive(Default)]
+pub struct StartWatcher { seen: Option<BTreeSet<String>> }
+impl StartWatcher {
+    pub fn observe(&mut self, now: &BTreeMap<String, String>, window_hidden: bool, notifications_on: bool) -> Vec<String> {
+        let ids: BTreeSet<String> = now.keys().cloned().collect();
+        let Some(prev) = self.seen.replace(ids) else { return Vec::new() };
+        if !window_hidden || !notifications_on { return Vec::new(); }
+        now.iter().filter(|(id, _)| !prev.contains(*id)).map(|(_, name)| name.clone()).collect()
+    }
+}
+
+/// The toast: the department's name only. Never the request, the token's name or any path.
+pub fn start_text(department: &str, es: bool) -> (&'static str, String) {
+    let name: String = department.chars().take(NAME_MAX).collect();
+    if es { ("Trabajando en tu solicitud", format!("El departamento {name} está trabajando en tu solicitud.")) }
+    else { ("Working on your request", format!("The {name} department is working on your request.")) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -294,5 +340,81 @@ mod tests {
         let s = Status { flows_running: 2, approvals_pending: 1, mcp_on: true, auto_modes: true, ..Default::default() };
         assert_eq!(status_line(&s, false), "2 flows running · 1 approval pending · inbound MCP on · automatic mode on");
         assert_eq!(status_line(&Status { auto_modes: true, ..Default::default() }, true), "Inactivo · modo automático activo");
+    }
+
+    fn start_db() -> rusqlite::Connection {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE departments(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE plans(id TEXT PRIMARY KEY, department_id TEXT NOT NULL, status TEXT NOT NULL);
+            CREATE TABLE inbound_items(id TEXT PRIMARY KEY, plan_id TEXT);
+            CREATE TABLE autonomous_log(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref_id TEXT NOT NULL DEFAULT '');
+            INSERT INTO departments VALUES('d1','Marketing');").unwrap();
+        db
+    }
+    /// A plan `p` of item `i`, with the marks the given automatic steps leave.
+    fn plan_of_item(db: &rusqlite::Connection, p: &str, i: &str, status: &str, item_auto: bool, plan_auto: bool) {
+        db.execute("INSERT INTO plans VALUES(?1,'d1',?2)", [p, status]).unwrap();
+        db.execute("INSERT INTO inbound_items VALUES(?1,?2)", [i, p]).unwrap();
+        if item_auto { db.execute("INSERT INTO autonomous_log(kind, ref_id) VALUES('inbound.autoAccepted', ?1)", [i]).unwrap(); }
+        if plan_auto { db.execute("INSERT INTO autonomous_log(kind, ref_id) VALUES('plan.autoApproved', ?1)", [p]).unwrap(); }
+    }
+
+    #[test]
+    fn the_automatic_path_gives_exactly_one_start_notice_per_request() {
+        let db = start_db();
+        let mut w = StartWatcher::default();
+        assert!(w.observe(&auto_starts_in(&db), true, true).is_empty(), "the first look is only the starting point");
+        plan_of_item(&db, "p1", "i1", "running", true, true);
+        assert_eq!(w.observe(&auto_starts_in(&db), true, true), vec!["Marketing".to_owned()]);
+        for _ in 0..3 { assert!(w.observe(&auto_starts_in(&db), true, true).is_empty(), "not once per step or per look"); }
+        plan_of_item(&db, "p2", "i2", "running", true, true);
+        assert_eq!(w.observe(&auto_starts_in(&db), true, true).len(), 1, "a second request is a second notice");
+    }
+
+    #[test]
+    fn manual_approval_gives_no_start_notice() {
+        let db = start_db();
+        let mut w = StartWatcher::default();
+        w.observe(&auto_starts_in(&db), true, true);
+        // The token auto-accepted but the plan waited for the user's click.
+        plan_of_item(&db, "p1", "i1", "running", true, false);
+        // The user accepted the Inbox item by hand and the plan started by itself.
+        plan_of_item(&db, "p2", "i2", "running", false, true);
+        // A plan with no Inbox item at all (a message typed in the app) started by itself.
+        db.execute("INSERT INTO plans VALUES('p3','d1','running')", []).unwrap();
+        db.execute("INSERT INTO autonomous_log(kind, ref_id) VALUES('plan.autoApproved','p3')", []).unwrap();
+        // Waiting for approval (not running yet) says nothing either.
+        plan_of_item(&db, "p4", "i4", "draft", true, false);
+        assert!(auto_starts_in(&db).is_empty());
+        assert!(w.observe(&auto_starts_in(&db), true, true).is_empty());
+    }
+
+    #[test]
+    fn the_start_notice_respects_the_window_and_the_switch_and_is_not_replayed() {
+        let db = start_db();
+        let mut w = StartWatcher::default();
+        w.observe(&auto_starts_in(&db), true, true);
+        plan_of_item(&db, "p1", "i1", "running", true, true);
+        assert!(w.observe(&auto_starts_in(&db), false, true).is_empty(), "the window is visible: the user already sees it");
+        assert!(w.observe(&auto_starts_in(&db), true, true).is_empty(), "and it is not announced when the window hides later");
+        plan_of_item(&db, "p2", "i2", "running", true, true);
+        assert!(w.observe(&auto_starts_in(&db), true, false).is_empty(), "notifications off in the settings");
+        assert!(w.observe(&auto_starts_in(&db), true, true).is_empty(), "nor when they are turned on later");
+    }
+
+    #[test]
+    fn the_start_notice_names_only_the_department() {
+        for es in [true, false] {
+            let (title, body) = start_text("Marketing", es);
+            assert!(body.contains("Marketing") && !title.is_empty());
+        }
+        assert_eq!(start_text("Marketing", true).1, "El departamento Marketing está trabajando en tu solicitud.");
+        let db = start_db();
+        plan_of_item(&db, "p1", "i1", "running", true, true);
+        db.execute("UPDATE plans SET status='running'", []).unwrap();
+        // The only things the reading carries are a plan id and the department's name: the request text is not even read.
+        let read = auto_starts_in(&db);
+        assert_eq!(read.values().collect::<Vec<_>>(), vec!["Marketing"]);
+        assert!(start_text(&"x".repeat(500), false).1.len() < 140, "a very long name is cut");
     }
 }
