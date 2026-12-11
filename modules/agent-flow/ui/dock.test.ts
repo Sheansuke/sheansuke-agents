@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/agent-flow/ui/dock.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {dockSummary as summary,dockItems as items,planStageCount} from "./dock.ts";
+import {dockSummary as summary,dockItems as items,planStageCount,isStaleAutoPlanConflict} from "./dock.ts";
 import {flowProgress} from "./turns.ts";
 import {visiblePlan} from "./plan.ts";
 
@@ -62,4 +62,15 @@ test("planning and its failures are reported, but a failure to approve a draft s
   assert.equal(dockSummary({flow:null,coordinator:co({plan:plan("draft")}),planError:"plan.notDraft"}),null);
   assert.equal(dockSummary({flow:null,coordinator:co(),planError:"plan.busy"})!.primary.kind,"planError");
   assert.deepEqual(dockItems({flow:null,coordinator:co({busy:true,error:"x"})}).map(i=>i.kind),["planning"]);
+});
+
+test("a late plan.notDraft after auto-start finished the plan is stale and not reported, any other failure still is",()=>{
+  const done=co({planAuto:true,plan:plan("done")});
+  assert.equal(isStaleAutoPlanConflict("plan.notDraft",done),true);
+  assert.equal(dockItems({flow:null,coordinator:done,planError:"plan.notDraft"}).some(i=>i.kind==="planError"),false);
+  assert.equal(dockItems({flow:null,coordinator:co({planAuto:true,plan:plan("done"),error:"plan.notDraft"})}).some(i=>i.kind==="planError"),false);
+  assert.equal(isStaleAutoPlanConflict("plan.notDraft",co({plan:plan("done")})),false,"without auto-start it is a real conflict");
+  assert.equal(isStaleAutoPlanConflict("plan.notDraft",co({planAuto:true,plan:plan("approved")})),false);
+  assert.equal(isStaleAutoPlanConflict("plan.busy",done),false);
+  assert.equal(dockItems({flow:null,coordinator:done,planError:"plan.busy"}).some(i=>i.kind==="planError"),true);
 });

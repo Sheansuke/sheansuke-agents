@@ -59,6 +59,7 @@ impl Drop for TurnHandle {
 /// Registers a running direct turn. `steerable`: the provider takes messages into the running turn. None when another
 /// turn of the same chat and agent is registered (the UI never sends two at once). Without a conversation id the turn
 /// still runs but can be neither stopped nor steered.
+#[cfg(test)]
 pub(super) fn begin(conversation: Option<&str>, agent: &str, steerable: bool) -> Option<TurnHandle> {
     begin_in_department(None,conversation,agent,steerable)
 }
