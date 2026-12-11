@@ -1,5 +1,10 @@
 import type {CoordinatorState,Flow,FlowStep,Plan} from "./types";
 
+/** A delayed plan.notDraft can arrive after auto-start completed this exact plan. That conflict is stale, not a failed answer. */
+export function isStaleAutoPlanConflict(error:string|null|undefined,c:CoordinatorState|null|undefined):boolean{
+  return error==="plan.notDraft"&&!!c?.planAuto&&c.plan?.status==="done";
+}
+
 /** What the status dock above the chat composer says: every status card of the general chat (approvals, the flow,
  * failures and pauses, the planning turn, the settled plan) is summarised in one line; the floating panel holds the
  * detail. A draft plan waiting for approval is not here: it keeps its own card (see PlanCard). Pure so it is testable. */
@@ -50,7 +55,9 @@ export function dockItems({flow,progress,plan,coordinator,planError,approvals=0,
   }
   if(coordinator?.busy)items.push({kind:"planning"});
   // A failure to approve or edit a draft stays on the draft card; the dock reports the coordinator's own failures.
-  if(!coordinator?.busy&&(coordinator?.error||(planError&&coordinator?.plan?.status!=="draft")))items.push({kind:"planError"});
+  const coordinatorError=isStaleAutoPlanConflict(coordinator?.error,coordinator)?"":coordinator?.error;
+  const operationError=isStaleAutoPlanConflict(planError,coordinator)?"":planError;
+  if(!coordinator?.busy&&(coordinatorError||(operationError&&coordinator?.plan?.status!=="draft")))items.push({kind:"planError"});
   if(flow&&progress&&(flow.status==="done"||flow.status==="stopped")&&flow.id!==closedFlow){
     const p=progress!;
     items.push({kind:"finished",done:p.done,total:p.total,status:flow.status});

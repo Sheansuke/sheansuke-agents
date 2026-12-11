@@ -7,6 +7,7 @@ import type {FlowState} from "./Flow";
 import {flowErrorText} from "./Flow";
 import {openReference} from "./api";
 import type {Plan,PlanStatus} from "./types";
+import {isStaleAutoPlanConflict} from "./dock";
 import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
@@ -301,7 +302,9 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const planKey=plan?`${plan.id}:${plan.revision}:${plan.status}`:"";
   useEffect(()=>{setEditing(false);setConfirmDiscard(false);setNote("")},[planKey]);
   // A failure of the draft itself (approving it failed) stays on the draft card; the dock reports the rest.
-  const error=co?.error||(co?.plan?.status==="draft"?"":state.planError)||"";
+  const coordinatorError=isStaleAutoPlanConflict(co?.error,co)?"":co?.error;
+  const localError=isStaleAutoPlanConflict(state.planError,co)?"":state.planError;
+  const error=coordinatorError||(co?.plan?.status==="draft"?"":localError)||"";
   const settled=view==="settled";
   if(!plan&&!(settled&&(co?.busy||error)))return null;
   const problem=editing?draftProblem(drafts):null;
