@@ -1,15 +1,16 @@
-//! Git changes view (phase 1, READ ONLY): which repositories the department's folders belong to, their branch and state,
-//! the files that differ (staged, unstaged, untracked, conflicts) and the diff of one file.
+//! Git review and managed worktrees: read-only repository status/diffs plus explicit creation of a linked worktree.
 //!
 //! It runs the user's own `git` with a fixed list of read commands (`rev-parse`, `config --list`, `status`, `diff`) and never
-//! through a shell. Nothing here writes: no stage, commit, checkout, branch, worktree, fetch or network access, and the files
-//! of the project are never touched. What keeps it read only, and what it does NOT promise, is written down in
+//! through a shell. Review never writes. The only mutation is user-requested `git worktree add -b` into the department's
+//! managed worktree folder; it does not stage, commit, fetch, merge or alter the original source checkout. What keeps
+//! review read only, and what it does NOT promise, is written down in
 //! `docs`-style comments next to each guard below and proved by the tests at the end of this file (marker scripts that must
 //! never run, and byte-for-byte snapshots of the repository before and after).
 //!
 //! Boundaries:
-//! - The client never sends a path of its own: it names a department folder (`department`, `folder:<id>` or `folder:<id>#<child>`)
-//!   and a repo-relative path that must be one of the paths Git itself just reported for that repository.
+//! - For review, the client names a department folder (`department`, `folder:<id>` or `folder:<id>#<child>`) and a repo-relative
+//!   path that Git itself just reported. For creation it sends a repo id, a validated folder name and a validated branch; the
+//!   engine derives the destination under the department folder.
 //! - A repository may be larger than the folder the user assigned. Only the assigned folders' part is listed (a pathspec limit),
 //!   and the card says so.
 //! - Credentials and key files are listed (the user should know they changed) but their diff is never read or sent.
@@ -42,6 +43,8 @@ const MAX_UNTRACKED_BYTES: u64 = 256 * 1024;
 const MAX_CHILDREN: usize = 100;
 /// Repositories shown for one department.
 const MAX_REPOS: usize = 12;
+const MAX_WORKTREES: usize = 100;
+const WORKTREE_TIMEOUT: Duration = Duration::from_secs(120);
 const MIN_GIT: (u32, u32) = (2, 20);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -141,11 +144,28 @@ pub(super) struct FolderNote { pub key: String, pub label: String }
 pub(super) struct Overview {
     pub git: GitInfo,
     pub repos: Vec<RepoCard>,
+    pub worktrees: Vec<Worktree>,
     /// Assigned folders that are not part of a repository (not an error: the rest of the app works the same).
     pub without_git: Vec<FolderNote>,
     /// Repositories or folders left out because there were too many.
     pub omitted: usize,
     pub generated_at: u64,
+}
+
+/// A linked worktree known to Git. Only worktrees under the department's managed `worktrees` folder are exposed in its
+/// selector; other linked worktrees remain outside the department's file scope.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Worktree {
+    pub id: String,
+    pub repo_id: String,
+    pub repo_name: String,
+    pub name: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub locked: bool,
+    pub prunable: bool,
 }
 
 /// One changed path. `status` is "modified", "added", "deleted", "typeChanged".
@@ -406,7 +426,7 @@ fn child_candidates(root: &Source) -> Vec<Source> {
     names.into_iter().take(MAX_CHILDREN).map(|name| Source { key: format!("{}#{}", root.key, name), label: if root.label.is_empty() { name.clone() } else { format!("{}/{}", root.label, name) }, path: root.path.join(name) }).collect()
 }
 
-struct Group { id: String, found: Found, sources: Vec<(Source, String)> }
+struct Group { id: String, found: Found, sources: Vec<(Source, String)>, worktree: Option<WorktreeRecord>, parent_id: Option<String>, parent_name: Option<String> }
 enum Probe { Repo(Found), NotRepo, Broken(Problem) }
 
 fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
@@ -426,7 +446,54 @@ fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R>
 
 fn key_of(path: &Path) -> String { let text = path.to_string_lossy().replace('\\', "/"); if cfg!(windows) { text.to_lowercase() } else { text } }
 
-struct Discovery { groups: Vec<Group>, broken: Vec<(Source, Problem)>, plain: Vec<Source>, omitted: usize }
+#[derive(Debug, Clone, Default)]
+struct WorktreeRecord { path: PathBuf, branch: Option<String>, detached: bool, locked: bool, prunable: bool }
+
+fn worktree_records(ctx: &Ctx, repo: &Path) -> Result<Vec<WorktreeRecord>, Problem> {
+    let out = run(ctx, repo, &args(&["worktree", "list", "--porcelain", "-z"]), QUICK_TIMEOUT, 1024 * 1024)?;
+    if !out.ok { return Err(failure(&out)); }
+    let mut records = Vec::new();
+    let mut row = WorktreeRecord::default();
+    let mut has_path = false;
+    for field in String::from_utf8_lossy(&out.stdout).split('\0') {
+        if field.is_empty() {
+            if has_path { records.push(row); row = WorktreeRecord::default(); has_path = false; }
+        } else if let Some(path) = field.strip_prefix("worktree ") {
+            row.path = PathBuf::from(path); has_path = true;
+        } else if let Some(branch) = field.strip_prefix("branch refs/heads/") { row.branch = Some(branch.to_owned()); }
+        else if field == "detached" { row.detached = true; }
+        else if field == "locked" || field.starts_with("locked ") { row.locked = true; }
+        else if field == "prunable" || field.starts_with("prunable ") { row.prunable = true; }
+    }
+    if has_path { records.push(row); }
+    Ok(records)
+}
+
+fn worktree_id(path: &Path, department: &Path) -> Option<String> {
+    let prefix = format!("{}/", key_of(department).trim_end_matches('/'));
+    let relative = key_of(path).strip_prefix(&prefix)?.to_owned();
+    Some(format!("worktree:{relative}"))
+}
+
+fn safe_component(value: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    for c in value.chars() {
+        if c.is_ascii_alphanumeric() { out.push(c.to_ascii_lowercase()); }
+        else if !out.is_empty() && !out.ends_with('-') { out.push('-'); }
+        if out.len() >= 24 { break; }
+    }
+    let out = out.trim_matches('-').to_owned();
+    if out.is_empty() { fallback.to_owned() } else { out }
+}
+
+fn valid_worktree_name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value == value.trim()
+        && !value.ends_with('.') && !value.ends_with(' ') && value != "." && value != ".."
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        && !["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"].contains(&value.to_ascii_lowercase().as_str())
+}
+
+struct Discovery { groups: Vec<Group>, worktrees: Vec<Group>, broken: Vec<(Source, Problem)>, plain: Vec<Source>, omitted: usize }
 
 /// Every repository the department's folders belong to, grouped (two folders of one repository are one entry).
 fn discover_all(ctx: &Ctx, roots: &[Root]) -> Discovery {
@@ -442,6 +509,7 @@ fn discover_all(ctx: &Ctx, roots: &[Root]) -> Discovery {
     if children.len() > MAX_REPOS { omitted += children.len() - MAX_REPOS; children.truncate(MAX_REPOS); }
     all.extend(par_map(children, |s| { let probe = match discover(ctx, &s.path) { Ok(Some(f)) => Probe::Repo(f), Ok(None) => Probe::NotRepo, Err(p) => Probe::Broken(p) }; (s, probe) }));
     let mut groups: Vec<Group> = Vec::new();
+    let mut worktrees: Vec<Group> = Vec::new();
     let mut broken = Vec::new();
     for (source, probe) in all {
         match probe {
@@ -457,13 +525,50 @@ fn discover_all(ctx: &Ctx, roots: &[Root]) -> Discovery {
                 let top = key_of(&found.toplevel);
                 match groups.iter_mut().find(|g| key_of(&g.found.toplevel) == top) {
                     Some(group) => group.sources.push((source, scope)),
-                    None => groups.push(Group { id: source.key.clone(), found, sources: vec![(source, scope)] }),
+                    None => groups.push(Group { id: source.key.clone(), found, sources: vec![(source, scope)], worktree: None, parent_id: None, parent_name: None }),
+                }
+            }
+        }
+    }
+    // Worktrees created by Sheansuke live below the department folder, not inside the user's source project. Discover
+    // them from Git's own linked-worktree registry and expose them in that project's selector.
+    if let Some(department) = roots.iter().find(|r| r.alias.is_empty()).and_then(|r| refs::real(&r.path).ok()) {
+        let managed = department.join("worktrees");
+        if let Ok(managed_real) = refs::real(&managed) {
+            if refs::within(&managed_real, &department) {
+                let mut sources: Vec<(String, PathBuf, PathBuf, String)> = Vec::new();
+                for g in &groups {
+                    if sources.iter().any(|(_, _, common, _)| key_of(common) == key_of(&g.found.common_dir)) { continue; }
+                    sources.push((g.id.clone(), g.found.toplevel.clone(), g.found.common_dir.clone(), g.sources.first().map(|(s, _)| s.label.clone()).unwrap_or_default()));
+                }
+                let mut candidates = Vec::new();
+                for (parent_id, repo, common, label) in sources {
+                    let Ok(records) = worktree_records(ctx, &repo) else { continue };
+                    for record in records {
+                        let path = refs::real(&record.path).unwrap_or_else(|_| record.path.clone());
+                        if !refs::within(&path, &managed_real) || key_of(&path) == key_of(&repo) { continue; }
+                        let Some(id) = worktree_id(&path, &department) else { continue };
+                        if groups.iter().any(|g| key_of(&g.found.toplevel) == key_of(&path)) || worktrees.iter().any(|g| key_of(&g.found.toplevel) == key_of(&path)) || candidates.iter().any(|(p, _, _, _, _, _): &(PathBuf, PathBuf, String, String, WorktreeRecord, String)| key_of(p) == key_of(&path)) { continue; }
+                        candidates.push((path, common.clone(), label.clone(), id, record, parent_id.clone()));
+                    }
+                }
+                if worktrees.len() + candidates.len() > MAX_WORKTREES { omitted += worktrees.len() + candidates.len() - MAX_WORKTREES; candidates.truncate(MAX_WORKTREES.saturating_sub(worktrees.len())); }
+                for (path, common, label, id, record, parent_id) in candidates {
+                    match discover(ctx, &path) {
+                        Ok(Some(found)) if key_of(&found.common_dir) == key_of(&common) => {
+                            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "worktree".into());
+                            let source = Source { key: id.clone(), label: if label.is_empty() { name } else { format!("{label} · {name}") }, path };
+                            let parent_name = common.parent().map(name_of).unwrap_or_else(|| name_of(&common));
+                            worktrees.push(Group { id, found, sources: vec![(source, String::new())], worktree: Some(record), parent_id: Some(parent_id), parent_name: Some(parent_name) });
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
     }
     if groups.len() > MAX_REPOS { omitted += groups.len() - MAX_REPOS; groups.truncate(MAX_REPOS); }
-    Discovery { groups, broken, plain, omitted }
+    Discovery { groups, worktrees, broken, plain, omitted }
 }
 
 impl Group {
@@ -659,15 +764,87 @@ fn broken_card(source: &Source, problem: Problem) -> RepoCard {
 // Entry points
 
 pub(super) fn overview(roots: &[Root]) -> Overview {
-    match Ctx::system() { Ok((ctx, version)) => overview_with(&ctx, roots, version), Err((info, _)) => Overview { git: info, repos: Vec::new(), without_git: Vec::new(), omitted: 0, generated_at: now_ms() } }
+    match Ctx::system() { Ok((ctx, version)) => overview_with(&ctx, roots, version), Err((info, _)) => Overview { git: info, repos: Vec::new(), worktrees: Vec::new(), without_git: Vec::new(), omitted: 0, generated_at: now_ms() } }
+}
+
+/// Creates a new branch and linked worktree under the department's managed folder. The repository itself is never given
+/// a destination path: it is derived from the department root and a validated leaf name.
+pub(super) fn create_worktree(roots: &[Root], department: &Path, repo_id: &str, name: &str, branch: &str) -> Result<Worktree, Problem> {
+    if !valid_worktree_name(name) { return Err(Problem::new("invalidWorktreeName")); }
+    if branch.is_empty() || branch.len() > 240 || branch.starts_with('-') || branch.contains('\0') { return Err(Problem::new("invalidBranch")); }
+    let (ctx, _) = Ctx::system().map_err(|(_, p)| p)?;
+    let group = match find_group(&ctx, roots, repo_id)? { Ok(g) => g, Err((_, p)) => return Err(p) };
+    let review = inspect(&ctx, &group);
+    if review.card.state != "ok" { return Err(review.card.problem.unwrap_or_else(|| Problem::new("failed"))); }
+    let branch_check = run(&ctx, &group.found.toplevel, &args(&["check-ref-format", "--branch", branch]), QUICK_TIMEOUT, 4096)?;
+    if !branch_check.ok { return Err(Problem::new("invalidBranch")); }
+    let branches = run(&ctx, &group.found.toplevel, &args(&["branch", "--list", "--format=%(refname:short)", branch]), QUICK_TIMEOUT, 128 * 1024)?;
+    if !branches.ok { return Err(failure(&branches)); }
+    let existing_branch = String::from_utf8_lossy(&branches.stdout).lines().any(|line| line.trim() == branch);
+
+    let department = refs::real(department).map_err(|_| Problem::new("departmentNotFound"))?;
+    let project_name = name_of(&group.found.toplevel);
+    let source_key = group.parent_id.as_deref().or_else(|| group.sources.first().map(|(s, _)| s.key.as_str())).unwrap_or("source");
+    let project = format!("{}-{}", safe_component(&project_name, "project"), safe_component(source_key, "source"));
+    let managed = department.join("worktrees");
+    ensure_managed_directory(&department, &managed)?;
+    let project_dir = managed.join(project);
+    ensure_managed_directory(&department, &project_dir)?;
+    let target = project_dir.join(name);
+    if target.exists() || fs::symlink_metadata(&target).is_ok() { return Err(Problem::new("worktreePathExists")); }
+
+    let target_text = target.to_string_lossy().into_owned();
+    let mut command = args(&["worktree", "add"]);
+    if !existing_branch { command.extend(args(&["-b", branch])); }
+    command.push(target_text.clone().into());
+    command.push(if existing_branch { branch.into() } else { "HEAD".into() });
+    // Checkout honors .gitattributes. Do not let repository-controlled attributes activate filters from the user's global
+    // Git config during this write operation; local filter config was already rejected by local_config_problem().
+    let config_path = std::env::temp_dir().join(format!("sheansuke-worktree-{}.config", uuid::Uuid::new_v4()));
+    fs::OpenOptions::new().write(true).create_new(true).open(&config_path).map_err(|_| Problem::new("worktreeCreateFailed"))?;
+    let mut controlled = ctx.clone();
+    controlled.env.push(("GIT_CONFIG_GLOBAL".into(), config_path.to_string_lossy().into_owned()));
+    controlled.env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    let result = run(&controlled, &group.found.toplevel, &command, WORKTREE_TIMEOUT, 16 * 1024);
+    let _ = fs::remove_file(&config_path);
+    let result = result?;
+    if !result.ok { return Err(Problem::with("worktreeFailed", &result.stderr)); }
+    let path = refs::real(&target).unwrap_or(target);
+    let department = refs::real(department.as_path()).unwrap_or(department);
+    let id = worktree_id(&path, &department).unwrap_or_else(|| format!("worktree:{}", path.to_string_lossy()));
+    let repo_id = group.parent_id.clone().unwrap_or_else(|| group.id.clone());
+    let repo_name = group.parent_name.clone().unwrap_or_else(|| group.found.common_dir.parent().map(name_of).unwrap_or_else(|| name_of(&group.found.toplevel)));
+    Ok(Worktree { id, repo_id, repo_name, name:name_of(&path), path: show(&path), branch: Some(branch.to_owned()), detached: false, locked: false, prunable: false })
+}
+
+fn ensure_managed_directory(department: &Path, path: &Path) -> Result<(), Problem> {
+    if !refs::within(path, department) { return Err(Problem::new("outside")); }
+    let relative = path.strip_prefix(department).map_err(|_| Problem::new("outside"))?;
+    let mut current = department.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return Err(Problem::new("worktreePathUnsafe")),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&current).map_err(|_| Problem::new("worktreeCreateFailed"))?,
+            Err(_) => return Err(Problem::new("worktreeCreateFailed")),
+        }
+        let real = refs::real(&current).map_err(|_| Problem::new("worktreePathUnsafe"))?;
+        if !refs::within(&real, department) { return Err(Problem::new("outside")); }
+    }
+    Ok(())
 }
 
 fn overview_with(ctx: &Ctx, roots: &[Root], version: String) -> Overview {
     let found = discover_all(ctx, roots);
     let mut repos: Vec<RepoCard> = par_map(found.groups.iter().collect(), |g| inspect(ctx, g).card);
     repos.extend(found.broken.into_iter().map(|(s, p)| broken_card(&s, p)));
+    let worktrees = found.worktrees.iter().filter_map(|g| {
+        let record = g.worktree.as_ref()?;
+        Some(Worktree { id:g.id.clone(), repo_id:g.parent_id.clone()?, repo_name:g.parent_name.clone().unwrap_or_default(), name:name_of(&g.found.toplevel), path:show(&g.found.toplevel), branch:record.branch.clone(), detached:record.detached, locked:record.locked, prunable:record.prunable })
+    }).collect();
     Overview {
-        git: GitInfo { available: true, version, problem: None }, repos,
+        git: GitInfo { available: true, version, problem: None }, repos, worktrees,
         without_git: found.plain.iter().map(|s| FolderNote { key: s.key.clone(), label: s.label.clone() }).collect(), omitted: found.omitted, generated_at: now_ms(),
     }
 }
@@ -679,7 +856,7 @@ pub(super) fn detail(roots: &[Root], id: &str) -> Result<Detail, Problem> {
 
 fn find_group(ctx: &Ctx, roots: &[Root], id: &str) -> Result<Result<Group, (Source, Problem)>, Problem> {
     let found = discover_all(ctx, roots);
-    if let Some(group) = found.groups.into_iter().find(|g| g.id == id) { return Ok(Ok(group)); }
+    if let Some(group) = found.groups.into_iter().find(|g| g.id == id).or_else(|| found.worktrees.into_iter().find(|g| g.id == id)) { return Ok(Ok(group)); }
     if let Some(pair) = found.broken.into_iter().find(|(s, _)| s.key == id) { return Ok(Err(pair)); }
     Err(Problem::new("repoNotFound"))
 }

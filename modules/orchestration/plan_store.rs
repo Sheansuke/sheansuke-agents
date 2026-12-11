@@ -489,7 +489,25 @@ pub(super) fn render_markdown(plan: &Plan, flow: Option<&super::flow_store::Flow
             out.push_str(&format!("- **{}** ({} {}): {state}{}{}\n", s.agent_name, l("etapa", "stage"), s.stage, s.summary.as_deref().filter(|x| !x.is_empty()).map(|x| format!(" — {x}")).unwrap_or_default(), if s.attempts > 1 { format!(" ({} {})", s.attempts, l("intentos", "attempts")) } else { String::new() }));
             if let Some(error) = s.error.as_deref().filter(|_| s.status == "failed") { out.push_str(&format!("  - {}: {error}\n", l("Error", "Error"))); }
         }
-        if let Some(last) = flow.steps.iter().rev().find(|s| s.status == "done") {
+        if let Some(consolidation) = &flow.consolidation {
+            let final_stage = flow.stages();
+            out.push_str(&format!("\n## {}\n\n", l("Entregas de la etapa final", "Final-stage deliveries")));
+            for step in flow.stage_steps(final_stage) {
+                let state = match (step.status.as_str(), es) { ("done", true) => "hecho", ("failed", true) => "falló", ("skipped", true) => "saltado", ("done", false) => "done", ("failed", false) => "failed", ("skipped", false) => "skipped", (s, _) => s };
+                out.push_str(&format!("### {} — {state}\n\n", step.agent_name));
+                if let Some(text) = step.result.as_deref() {
+                    let shown: String = text.chars().take(MAX_RESULT_CHARS).collect();
+                    out.push_str(&format!("{}{}\n\n", shown, if text.chars().count() > MAX_RESULT_CHARS { l("\n\n[…recortado]", "\n\n[…truncated]") } else { "" }));
+                }
+                if let Some(error) = step.error.as_deref() { out.push_str(&format!("- {}: {error}\n\n", l("Error", "Error"))); }
+            }
+            out.push_str(&format!("\n### {} ({})\n\n- {}: {}\n", l("Consolidación del coordinador", "Coordinator consolidation"), consolidation.coordinator_name, l("Estado", "Status"), match (consolidation.status.as_str(), es) { ("done", true) => "hecha", ("failed", true) => "falló", ("skipped", true) => "omitida", ("stopped", true) => "detenida", (s, _) => s }));
+            if let Some(error) = consolidation.error.as_deref() { out.push_str(&format!("- {}: {error}\n", l("Error", "Error"))); }
+            if let Some(text) = consolidation.result.as_deref() {
+                let shown: String = text.chars().take(MAX_RESULT_CHARS).collect();
+                out.push_str(&format!("\n{}{}\n", shown, if text.chars().count() > MAX_RESULT_CHARS { l("\n\n[…recortado]", "\n\n[…truncated]") } else { "" }));
+            }
+        } else if let Some(last) = flow.steps.iter().rev().find(|s| s.status == "done") {
             let text = last.result.as_deref().unwrap_or("").trim();
             let shown: String = text.chars().take(MAX_RESULT_CHARS).collect();
             out.push_str(&format!("\n### {} ({})\n\n{}{}\n", l("Entrega final", "Final delivery"), last.agent_name, shown, if text.chars().count() > MAX_RESULT_CHARS { l("\n\n[…recortado]", "\n\n[…truncated]") } else { "" }));
@@ -750,6 +768,10 @@ mod tests {
         assert!(md.contains("- Estado: terminado") && md.contains("## Resultado") && md.contains("**ana** (etapa 1): hecho — hizo 1") && md.contains("### Entrega final (beto)
 
 R2 final"), "{md}");
+        let mut consolidated = ended.clone();
+        consolidated.consolidation = Some(flow_store::Consolidation { coordinator_id: "k".into(), coordinator_name: "coord".into(), status: "done".into(), result: Some("Las entregas coinciden; no se integraron archivos.".into()), error: None, attempts: 1 });
+        let consolidated_md = render_markdown(&load_in(&db, &plan.id).unwrap(), Some(&consolidated));
+        assert!(consolidated_md.contains("### Consolidación del coordinador (coord)") && consolidated_md.contains("no se integraron archivos") && !consolidated_md.contains("### Entrega final (beto)"), "{consolidated_md}");
         assert_eq!(slug("Informe ñandú: ¡ya!"), "informe-nandu-ya");
         assert_eq!(slug("???"), "plan");
     }

@@ -26,6 +26,12 @@ test("a running flow is one calm-but-busy line naming who works",()=>{
   assert.equal(s.extra,0);
 });
 
+test("the dock names the coordinator during final parallel consolidation",()=>{
+  const f=flow("running",[step(1,"done"),step(2,"done")]);
+  f.consolidation={coordinatorId:"k",coordinatorName:"coord",status:"running",result:null,error:null,attempts:1};
+  assert.deepEqual(dockSummary({flow:f,coordinator:co()})!.primary,{kind:"consolidating",coordinator:"coord"});
+});
+
 test("failures, empty-step pauses and approvals are urgent and come first",()=>{
   const failed=dockSummary({flow:flow("failed",[step(1,"done"),step(2,"failed",{error:"boom"})]),coordinator:co()})!;
   assert.equal(failed.tone,"urgent");

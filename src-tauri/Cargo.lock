@@ -4008,6 +4008,7 @@ dependencies = [
  "async-stream",
  "axum",
  "image",
+ "libc",
  "pdf-extract",
  "portable-pty",
  "reqwest 0.12.28",

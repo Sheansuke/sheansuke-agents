@@ -2,22 +2,22 @@ import React,{useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {fileActivity} from "../../agent-files/ui/api";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
-import {GitError,gitDiff,gitOverview,gitStatus,toProblem} from "./api";
+import {GitError,gitCreateWorktree,gitDiff,gitOverview,gitStatus,toProblem} from "./api";
 import {SECTIONS,agentsOf,joinPath,omittedCount,parseDiff,pickRepo,recordedByPath,recordedFor,splitPath,totalChanges,visible,type DiffLine,type Recorded,type Section} from "./logic";
 import type {Change,ChangeStatus,Detail,Diff,Overview,Problem,RepoCard,Side} from "./types";
 
 const copy={
   es:{
     tab:"Cambios",
-    intro:"Estado de Git de las carpetas del departamento. Solo lectura: esta vista no cambia ramas, no hace stage ni commit y no toca tus archivos.",
+    intro:"Revisa Git en las fuentes del departamento y crea worktrees enlazados en la carpeta del departamento.",
     refresh:"Actualizar",loading:"Leyendo Git…",retry:"Reintentar",generated:(ago:string)=>`Leído ${ago}`,
     ago:(ms:number)=>{const s=Math.round(ms/1000);return s<5?"ahora":s<60?`hace ${s} s`:s<3600?`hace ${Math.round(s/60)} min`:`hace ${Math.round(s/3600)} h`},
     gitMissing:"Git no está instalado, o la app no lo encuentra. Instálalo desde git-scm.com y pulsa Actualizar. El resto de la app funciona igual.",
     gitOld:(v:string)=>`Tu Git es demasiado antiguo${v?` (${v})`:""}: hace falta la versión 2.20 o posterior.`,
     noRepos:"Ninguna carpeta de este departamento pertenece a un repositorio Git. No pasa nada: el resto de la app funciona igual, y esta pestaña mostrará los cambios si asignas una carpeta con Git.",
     withoutGit:(n:number)=>`Sin Git (${n} ${n===1?"carpeta":"carpetas"})`,withoutGitHint:"Estas carpetas no están dentro de un repositorio Git. No es un error.",deptFolder:"Carpeta del departamento",
-    omitted:(n:number)=>`${n} más no se muestran (límite de ${12} repositorios).`,
-    repos:"Repositorios",back:"Volver",backRepos:"Volver a los repositorios",
+    omitted:(n:number)=>`${n} proyectos o worktrees más no se muestran por el límite de la lista.`,
+    repos:"Repositorios",back:"Volver",backRepos:"Volver a los repositorios",worktrees:"Worktrees de este proyecto",switchWorktree:(n:string)=>`Abrir ${n}`,createWorktree:"Crear worktree",worktreeName:"Nombre de carpeta",branchName:"Rama existente o nueva",worktreePathHint:"Si la rama existe y está libre, se reutiliza; si no, se crea desde el HEAD actual. Ruta: departamento/worktrees/.",creatingWorktree:"Creando worktree…",worktreesEmpty:"Todavía no hay worktrees administrados por Sheansuke para este proyecto.",cancel:"Cancelar",create:"Crear",
     openRepo:(name:string)=>`Abrir el repositorio ${name}`,
     changesCount:(n:number)=>n===0?"Sin cambios":n===1?"1 cambio":`${n} cambios`,
     head:{branch:(b:string)=>`Rama ${b}`,detached:(o:string)=>`HEAD desacoplado${o?` en ${o}`:""}`,unborn:(b:string)=>`Sin commits todavía${b?` en ${b}`:""}`},
@@ -61,20 +61,21 @@ const copy={
       timeout:"Git tardó demasiado en responder. Puede ser un repositorio muy grande o un disco lento: reintenta.",outside:"La carpeta de trabajo que Git indica para este repositorio no coincide con la carpeta asignada, así que no se lee.",
       notChanged:"Este archivo ya no tiene ese cambio. Actualiza la lista.",repoNotFound:"Ese repositorio ya no está en el departamento. Actualiza.",departmentNotFound:"No se encontró el departamento.",notRepo:"La carpeta ya no está en un repositorio Git.",
       failed:"Git no pudo leer este repositorio.",
+      invalidWorktreeName:"Usa para la carpeta solo letras, números, guiones o guiones bajos (máximo 64 caracteres).",invalidBranch:"Ese nombre de rama no es válido.",worktreePathExists:"Ya existe una carpeta con ese nombre en el destino.",worktreePathUnsafe:"La carpeta de destino contiene un enlace o no es una carpeta segura.",worktreeCreateFailed:"No se pudo preparar la carpeta dentro del departamento.",worktreeFailed:"Git no pudo crear el worktree. Revisa si la rama ya existe o está en uso.",
     } as Record<string,unknown>,
     detailLabel:"Detalle de Git",
   },
   en:{
     tab:"Changes",
-    intro:"Git state of the department's folders. Read only: this view does not change branches, stage or commit, and never touches your files.",
+    intro:"Review Git for the department's sources and create linked worktrees in the department folder.",
     refresh:"Refresh",loading:"Reading Git…",retry:"Retry",generated:(ago:string)=>`Read ${ago}`,
     ago:(ms:number)=>{const s=Math.round(ms/1000);return s<5?"just now":s<60?`${s} s ago`:s<3600?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`},
     gitMissing:"Git is not installed, or the app cannot find it. Install it from git-scm.com and press Refresh. The rest of the app works the same.",
     gitOld:(v:string)=>`Your Git is too old${v?` (${v})`:""}: version 2.20 or later is needed.`,
     noRepos:"None of this department's folders is part of a Git repository. That is fine: the rest of the app works the same, and this tab will show changes if you assign a folder that uses Git.",
     withoutGit:(n:number)=>`Without Git (${n} ${n===1?"folder":"folders"})`,withoutGitHint:"These folders are not inside a Git repository. That is not an error.",deptFolder:"Department folder",
-    omitted:(n:number)=>`${n} more are not shown (limit of ${12} repositories).`,
-    repos:"Repositories",back:"Back",backRepos:"Back to repositories",
+    omitted:(n:number)=>`${n} more projects or worktrees are hidden by the list limit.`,
+    repos:"Repositories",back:"Back",backRepos:"Back to repositories",worktrees:"Worktrees for this project",switchWorktree:(n:string)=>`Open ${n}`,createWorktree:"Create worktree",worktreeName:"Folder name",branchName:"Existing or new branch",worktreePathHint:"An existing free branch is reused; otherwise a new branch starts from the current HEAD. Path: department/worktrees/.",creatingWorktree:"Creating worktree…",worktreesEmpty:"There are no Sheansuke-managed worktrees for this project yet.",cancel:"Cancel",create:"Create",
     openRepo:(name:string)=>`Open the repository ${name}`,
     changesCount:(n:number)=>n===0?"No changes":n===1?"1 change":`${n} changes`,
     head:{branch:(b:string)=>`Branch ${b}`,detached:(o:string)=>`Detached HEAD${o?` at ${o}`:""}`,unborn:(b:string)=>`No commits yet${b?` on ${b}`:""}`},
@@ -118,6 +119,7 @@ const copy={
       timeout:"Git took too long to answer. It may be a very large repository or a slow disk: retry.",outside:"The working folder Git reports for this repository does not match the assigned folder, so it is not read.",
       notChanged:"This file no longer has that change. Refresh the list.",repoNotFound:"That repository is no longer in the department. Refresh.",departmentNotFound:"The department was not found.",notRepo:"The folder is no longer inside a Git repository.",
       failed:"Git could not read this repository.",
+      invalidWorktreeName:"Use only letters, numbers, hyphens or underscores for the folder (64 characters max).",invalidBranch:"That branch name is not valid.",worktreePathExists:"A folder with that name already exists at the destination.",worktreePathUnsafe:"The destination contains a link or is not a safe folder.",worktreeCreateFailed:"Could not prepare the folder inside the department.",worktreeFailed:"Git could not create the worktree. Check whether the branch already exists or is in use.",
     } as Record<string,unknown>,
     detailLabel:"Git detail",
   },
@@ -142,8 +144,8 @@ type Load<T>={status:"idle"|"loading"|"ready"|"error";data?:T;problem?:Problem};
 type DiffView={side:Side;change:Change;load:Load<Diff>};
 const STATUS_LETTER:Record<ChangeStatus,string>={modified:"M",added:"A",deleted:"D",typeChanged:"T",conflict:"U"};
 
-/** The "Changes" tab of the explorer drawer: repositories of the department, their branch and state, the changed files and their diff.
- *  Read only. Engine: modules/git/backend.rs. It is mounted while the drawer exists and only reads Git while `active`. */
+/** The "Changes" tab of the explorer drawer: repository review and department-managed worktree creation/switching.
+ *  Engine: modules/git/backend.rs. It reads Git while `active`; worktree creation is an explicit user action. */
 export function GitChanges({departmentId,language,active,onWide}:{departmentId:string;language:Language;active:boolean;onWide:(wide:boolean)=>void}){
   const c=copy[language];
   const [overview,setOverview]=useState<Load<Overview>>({status:"idle"});
@@ -186,7 +188,7 @@ export function GitChanges({departmentId,language,active,onWide}:{departmentId:s
       const data=await gitOverview(departmentId);
       if(!alive.current||mine!==seq.current.overview)return;
       setOverview({status:"ready",data});setNow(Date.now());
-      const next=pickRepo(data.repos,repoRef.current);
+      const next=data.worktrees.some(w=>w.id===repoRef.current)?repoRef.current:pickRepo(data.repos,repoRef.current);
       if(next!==repoRef.current){setRepo(next);writeSaved(departmentId,next)}
       if(next)void loadDetail(next);
     }catch(error){if(alive.current&&mine===seq.current.overview)setOverview({status:"error",problem:error instanceof GitError?error.problem:toProblem(error)})}
@@ -228,7 +230,9 @@ export function GitChanges({departmentId,language,active,onWide}:{departmentId:s
 
   const data=overview.data;
   const when=data?c.ago(now-data.generatedAt):"";
-  const card=data?.repos.find(r=>r.id===repo)??null;
+  const selectedWorktree=data?.worktrees.find(w=>w.id===repo);
+  const parentCard=selectedWorktree?data?.repos.find(r=>r.id===selectedWorktree.repoId):undefined;
+  const card=data?.repos.find(r=>r.id===repo)??(selectedWorktree&&parentCard?{...parentCard,id:selectedWorktree.id,name:selectedWorktree.name,root:selectedWorktree.path,sources:[{key:selectedWorktree.id,label:selectedWorktree.name,scope:""}],limited:false,head:{branch:selectedWorktree.branch,detached:selectedWorktree.detached,unborn:false},worktreeOf:selectedWorktree.repoName,counts:{staged:0,unstaged:0,untracked:0,conflicts:0},truncated:false}:null);
   const refreshButton=<button type="button" className="fx-action gx-refresh" disabled={overview.status==="loading"} onClick={refresh}>{overview.status==="loading"?c.loading:c.refresh}</button>;
 
   let body:React.ReactNode;
@@ -236,7 +240,7 @@ export function GitChanges({departmentId,language,active,onWide}:{departmentId:s
   else if(overview.status==="error"||!data)body=<div className="gx-state" role="alert"><p>{problemText(c,overview.problem??{code:"failed"})}</p><button type="button" className="fx-action" onClick={refresh}>{c.retry}</button></div>;
   else if(!data.git.available)body=<div className="gx-state" role="alert"><p>{data.git.problem?.code==="tooOld"?c.gitOld(data.git.problem.detail??data.git.version):c.gitMissing}</p></div>;
   else if(view&&card)body=<DiffPanel c={c} language={language} card={card} view={view} recorded={recorded} now={now} onBack={closeDiff} onCopy={()=>void copyPath(card.root,view.change)} notice={notice} onStale={refresh}/>;
-  else if(card)body=<RepoPanel c={c} card={card} detail={detail} recorded={recorded} now={now} onlyRecorded={onlyRecorded} onOnly={setOnlyRecorded} canGoBack={data.repos.length>1} onBack={()=>chooseRepo(null)} onOpen={openDiff} onRetry={()=>repo&&void loadDetail(repo)}/>;
+  else if(card)body=<RepoPanel c={c} departmentId={departmentId} card={card} repos={data.repos} worktrees={data.worktrees} detail={detail} recorded={recorded} now={now} onlyRecorded={onlyRecorded} onOnly={setOnlyRecorded} onSwitch={chooseRepo} onRefresh={loadOverview} canGoBack={data.repos.length>1} onBack={()=>chooseRepo(null)} onOpen={openDiff} onRetry={()=>repo&&void loadDetail(repo)}/>;
   else body=<RepoList c={c} data={data} onOpen={id=>chooseRepo(id)}/>;
 
   return <div id="gx-panel" className="gx-panel" role="tabpanel" aria-label={c.detailLabel} aria-busy={overview.status==="loading"}>
@@ -284,9 +288,23 @@ function whereText(c:Copy,card:RepoCard):string{
   return card.sources.filter(s=>s.scope).map(s=>`«${s.scope}»`).join(", ")||card.sources.map(s=>s.label||c.deptFolder).join(", ");
 }
 
-function RepoPanel({c,card,detail,recorded,now,onlyRecorded,onOnly,canGoBack,onBack,onOpen,onRetry}:{c:Copy;card:RepoCard;detail:Load<Detail>;recorded:Map<string,Recorded[]>;now:number;onlyRecorded:boolean;onOnly:(v:boolean)=>void;canGoBack:boolean;onBack:()=>void;onOpen:(side:Side,change:Change)=>void;onRetry:()=>void}){
+function RepoPanel({c,departmentId,card,repos,worktrees,detail,recorded,now,onlyRecorded,onOnly,onSwitch,onRefresh,canGoBack,onBack,onOpen,onRetry}:{c:Copy;departmentId:string;card:RepoCard;repos:RepoCard[];worktrees:Overview["worktrees"];detail:Load<Detail>;recorded:Map<string,Recorded[]>;now:number;onlyRecorded:boolean;onOnly:(v:boolean)=>void;onSwitch:(id:string|null)=>void;onRefresh:()=>Promise<void>;canGoBack:boolean;onBack:()=>void;onOpen:(side:Side,change:Change)=>void;onRetry:()=>void}){
   const d=detail.data?.id===card.id?detail.data:undefined;
   const shown=d??card;
+  const [worktreeName,setWorktreeName]=useState("");
+  const [branchName,setBranchName]=useState("");
+  const [creating,setCreating]=useState(false);
+  const [createError,setCreateError]=useState("");
+  const currentWorktree=worktrees.find(w=>w.id===card.id);
+  const projectId=currentWorktree?.repoId??card.id;
+  const projectName=repos.find(r=>r.id===projectId)?.name??card.worktreeOf??card.name;
+  const linked=worktrees.filter(w=>w.repoId===projectId&&w.id!==card.id);
+  async function createWorktree(event:React.FormEvent<HTMLFormElement>){
+    event.preventDefault();setCreating(true);setCreateError("");
+    try{const created=await gitCreateWorktree(departmentId,card.id,worktreeName.trim(),branchName.trim());setWorktreeName("");setBranchName("");await onRefresh();onSwitch(created.id)}
+    catch(error){setCreateError(problemText(c,error instanceof GitError?error.problem:toProblem(error)))}
+    finally{setCreating(false)}
+  }
   return <>
     <div className="gx-head">
       {canGoBack&&<button type="button" className="fx-link gx-back" onClick={onBack}>← {c.backRepos}</button>}
@@ -301,6 +319,17 @@ function RepoPanel({c,card,detail,recorded,now,onlyRecorded,onOnly,canGoBack,onB
     {shown.head.detached&&<p className="gx-banner" role="note">{c.detachedHint}</p>}
     {shown.worktreeOf&&<p className="gx-banner" role="note">{c.worktree(shown.worktreeOf)}</p>}
     {shown.limited&&<p className="gx-banner" role="note">{c.limited(whereText(c,shown),card.root)}</p>}
+    <details className="gx-worktrees">
+      <summary>{c.worktrees}{linked.length>0?` (${linked.length})`:""}</summary>
+      {linked.length>0?<ul className="gx-worktree-list">{linked.map(item=><li key={item.id}><button type="button" className="fx-link" onClick={()=>onSwitch(item.id)}>{item.name}</button><span className="gx-muted">{item.branch??item.path}</span></li>)}</ul>:<p className="fx-note">{c.worktreesEmpty}</p>}
+      {card.state==="ok"&&<form className="gx-worktree-form" onSubmit={e=>void createWorktree(e)}>
+        <label>{c.worktreeName}<input required maxLength={64} pattern="[A-Za-z0-9_-]+" value={worktreeName} disabled={creating} onChange={e=>setWorktreeName(e.target.value)}/></label>
+        <label>{c.branchName}<input required maxLength={240} value={branchName} placeholder="feature/my-change" disabled={creating} onChange={e=>setBranchName(e.target.value)}/></label>
+        <p className="fx-note">{c.worktreePathHint}</p>
+        {createError&&<p className="fx-error" role="alert">{createError}</p>}
+        <span className="inline-actions"><button type="submit" className="fx-action" disabled={creating||!worktreeName.trim()||!branchName.trim()}>{creating?c.creatingWorktree:c.createWorktree}</button></span>
+      </form>}
+    </details>
     {shown.state!=="ok"?<div className="gx-state" role="alert"><p>{shown.problem?problemText(c,shown.problem):c.problems.failed as string}</p><button type="button" className="fx-action" onClick={onRetry}>{c.retry}</button></div>
     :detail.status==="error"?<div className="gx-state" role="alert"><p>{problemText(c,detail.problem??{code:"failed"})}</p><button type="button" className="fx-action" onClick={onRetry}>{c.retry}</button></div>
     :!d?<p className="fx-note" role="status">{c.loading}</p>

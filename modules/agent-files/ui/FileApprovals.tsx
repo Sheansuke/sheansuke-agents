@@ -2,13 +2,14 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import type {Language} from "../../../web/types";
 import type {FileActivityEntry,FileApproval,FileOp,FileReason} from "./types";
-import {decideFileApproval,fileActivity,fileApprovals,restoreFile} from "./api";
+import {decideCommandApproval,decideFileApproval,fileActivity,fileApprovals,restoreFile} from "./api";
 import {UndoButton} from "./UndoDialog";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
 
 const copy={
   es:{
     waiting:"Espero tu aprobación.",accept:"Aceptar",reject:"Rechazar",details:"Ver detalles",close:"Cerrar",
+    commandTitle:"quiere ejecutar un comando",commandLabel:"Comando completo",commandFolder:"Carpeta",commandShell:"Shell y sistema",commandRisk:"Se ejecutará sin sandbox y con los permisos de tu usuario: puede leer o modificar otros archivos y usar la red. Los scripts del proyecto pueden ejecutar código arbitrario. El comando y su salida se guardan en la base de datos local; sus cambios no pasan por el control de archivos ni se pueden revertir con Undo.",commandSimulation:"Simulación: no se ejecutará ningún comando.",commandOnce:"Aprobar una vez",commandRemember:"Aprobar este comando para esta tarea",
     wants:(agent:string,op:string)=>`${agent} quiere ${op}`,to:"a",reasonsTitle:"Por qué pide permiso",expires:(min:number)=>min<=1?"Se rechaza sola en menos de 1 min":`Se rechaza sola en ${min} min`,
     pendingTitle:(n:number)=>n===1?"1 operación espera tu aprobación":`${n} operaciones esperan tu aprobación`,
     content:"Contenido que escribiría",current:"Contenido actual",before:"Texto que reemplaza",after:"Texto nuevo",cut:"Vista previa recortada.",
@@ -26,6 +27,7 @@ const copy={
   },
   en:{
     waiting:"Waiting for your approval.",accept:"Accept",reject:"Reject",details:"View details",close:"Close",
+    commandTitle:"wants to run a command",commandLabel:"Full command",commandFolder:"Folder",commandShell:"Shell and system",commandRisk:"It runs without a sandbox and with your user permissions: it can read or modify other files and use the network. Project scripts can execute arbitrary code. The command and its output are stored in the local database; its changes bypass file controls and cannot be reverted with Undo.",commandSimulation:"Simulation: no command will run.",commandOnce:"Approve once",commandRemember:"Approve this command for this task",
     wants:(agent:string,op:string)=>`${agent} wants to ${op}`,to:"to",reasonsTitle:"Why it asks",expires:(min:number)=>min<=1?"Rejected automatically in under 1 min":`Rejected automatically in ${min} min`,
     pendingTitle:(n:number)=>n===1?"1 operation is waiting for your approval":`${n} operations are waiting for your approval`,
     content:"Content it would write",current:"Current content",before:"Text it replaces",after:"New text",cut:"Preview cut.",
@@ -77,6 +79,9 @@ function size(language:Language,n?:number){return n===undefined?"":copy[language
 /** The full request: what, where, why, and a preview of the change. Used from the scene and from the chat. */
 function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;language:Language;onDecide:(approve:boolean)=>void;onClose:()=>void}){
   const c=copy[language];
+  const [commandError,setCommandError]=useState(false);
+  const [commandPending,setCommandPending]=useState(false);
+  const commandDecide=async(decision:"approve"|"remember"|"reject")=>{setCommandPending(true);try{await decideCommandApproval(item.id,decision);onClose()}catch{setCommandError(true);setCommandPending(false)}};
   const first=useRef<HTMLButtonElement>(null);
   const back=useRef<Element|null>(null);
   useEffect(()=>{back.current=document.activeElement;first.current?.focus();return()=>{if(back.current instanceof HTMLElement)back.current.focus()}},[]);
@@ -84,9 +89,8 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
   // Rendered on the body: the scene bubble is transformed, which would trap a fixed-position dialog inside it.
   return createPortal(<div className="file-approval-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget)onClose()}}>
     <div className="file-approval-dialog" role="dialog" aria-modal="true" aria-labelledby={`file-approval-${item.id}`} onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();onClose()}}}>
-      <div className="file-approval-head panel-head"><strong id={`file-approval-${item.id}`}>{c.wants(item.agentName,c.ops[item.op])}</strong><button type="button" className="file-approval-close" aria-label={c.close} onClick={onClose}>×</button></div>
-      <p className="file-approval-path"><code>{item.path}</code>{item.to&&<> {c.to} <code>{item.to}</code></>}</p>
-      <div className="file-approval-why"><small>{c.reasonsTitle}</small><ul>{item.reasons.map(r=><li key={r}>{c.reasons[r]}</li>)}</ul></div>
+      <div className="file-approval-head panel-head"><strong id={`file-approval-${item.id}`}>{item.command?`${item.agentName} ${c.commandTitle}`:c.wants(item.agentName,c.ops[item.op])}</strong><button type="button" className="file-approval-close" aria-label={c.close} onClick={onClose}>×</button></div>
+      {!item.command&&<><p className="file-approval-path"><code>{item.path}</code>{item.to&&<> {c.to} <code>{item.to}</code></>}</p><div className="file-approval-why"><small>{c.reasonsTitle}</small><ul>{item.reasons.map(r=><li key={r}>{c.reasons[r]}</li>)}</ul></div></>}
       <div className="file-approval-preview">
         {p.kind==="edit"&&<><small>{c.before}</small><pre className="is-before">{p.before}</pre><small>{c.after}</small><pre className="is-after">{p.after}</pre></>}
         {p.kind==="text"&&item.op==="write"&&<>{p.before!==undefined&&<><small>{c.current}</small><pre className="is-before">{p.before}</pre></>}<small>{c.content}{!p.exists&&<> · {c.newFile}</>}</small><pre className="is-after">{p.after}</pre></>}
@@ -97,10 +101,12 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
         {p.kind==="list"&&<p>{c.listNote}</p>}
         {p.kind==="request"&&p.after&&<><small>{c.requestDetails}</small><pre>{p.after}</pre></>}
         {p.kind==="mcp"&&<>{p.before&&<><small>{c.toolDescription}</small><pre>{p.before}</pre></>}<small>{c.toolArgs}</small><pre className="is-after">{p.after}</pre><p>{c.mcpNote}</p></>}
+        {item.command&&<>{item.command.os==="simulation"&&<p role="status">{c.commandSimulation}</p>}<small>{c.commandLabel}</small><pre>{item.command.command}</pre><small>{c.commandFolder}</small><pre>{item.command.cwd}</pre><small>{c.commandShell}</small><pre>{item.command.shell} · {item.command.os}</pre><p>{c.commandRisk}</p></>}
         {p.truncated&&<small>{c.cut}</small>}
       </div>
       <small className="file-approval-expiry">{c.expires(minutesLeft(item))}</small>
-      <div className="file-approval-actions"><button ref={first} type="button" onClick={()=>onDecide(true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(false)}>{c.reject}</button></div>
+      {commandError&&<small role="alert" className="error">{c.decideFailed}</small>}
+      {item.command?<div className="file-approval-actions"><button type="button" disabled={commandPending} onClick={()=>void commandDecide("approve")}>{c.commandOnce}</button>{item.command.canRemember&&<button type="button" disabled={commandPending} onClick={()=>void commandDecide("remember")}>{c.commandRemember}</button>}<button ref={first} type="button" className="alt" disabled={commandPending} onClick={()=>void commandDecide("reject")}>{c.reject}</button></div>:<div className="file-approval-actions"><button ref={first} type="button" onClick={()=>onDecide(true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(false)}>{c.reject}</button></div>}
     </div>
   </div>,document.body);
 }
@@ -117,7 +123,7 @@ export function ApprovalBubble({items,language,onDecide}:{items:FileApproval[];l
   return <span className="thought file-approval-bubble" role="group" aria-label={`${c.waiting} ${c.wants(item.agentName,c.ops[item.op])}`}>
     <span>{c.waiting}{items.length>1&&<b> ×{items.length}</b>}</span>
     <span className="file-approval-bubble-op" title={item.path}>{c.ops[item.op]}: {item.op==="mcp"||item.op==="ask"?item.path:item.path.split(/[\\/]/).pop()}</span>
-    <span className="file-approval-bubble-actions"><button type="button" onClick={()=>onDecide(item.id,true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(item.id,false)}>{c.reject}</button><button type="button" className="alt" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
+    <span className="file-approval-bubble-actions">{!item.command&&<><button type="button" onClick={()=>onDecide(item.id,true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(item.id,false)}>{c.reject}</button></>}<button type="button" className="alt" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
     {shown&&<ApprovalDetails item={shown} language={language} onClose={()=>details.setOpen(null)} onDecide={approve=>{details.setOpen(null);onDecide(shown.id,approve)}}/>}
   </span>;
 }
@@ -132,7 +138,7 @@ export function ApprovalNotices({state,language}:{state:FileApprovalsState;langu
     {state.items.length>0&&<strong className="file-approval-notices-title">🔐 {c.pendingTitle(state.items.length)}</strong>}
     {state.items.map(item=><div key={item.id} className="file-approval-notice">
       <span className="file-approval-notice-text"><b>{c.wants(item.agentName,c.ops[item.op])}</b> <code title={item.path}>{item.path}</code>{item.to&&<> {c.to} <code title={item.to}>{item.to}</code></>}<small>{item.reasons.map(r=>c.reasons[r]).join(" ")}</small></span>
-      <span className="file-approval-notice-actions"><button type="button" className="compact" onClick={()=>void state.decide(item.id,true)}>{c.accept}</button><button type="button" className="alt compact" onClick={()=>void state.decide(item.id,false)}>{c.reject}</button><button type="button" className="alt compact" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
+      <span className="file-approval-notice-actions">{!item.command&&<><button type="button" className="compact" onClick={()=>void state.decide(item.id,true)}>{c.accept}</button><button type="button" className="alt compact" onClick={()=>void state.decide(item.id,false)}>{c.reject}</button></>}<button type="button" className="alt compact" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
     </div>)}
     {state.error&&<small role="alert" className="error">{c.decideFailed}</small>}
     {shown&&<ApprovalDetails item={shown} language={language} onClose={()=>details.setOpen(null)} onDecide={approve=>{details.setOpen(null);void state.decide(shown.id,approve)}}/>}

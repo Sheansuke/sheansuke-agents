@@ -36,7 +36,7 @@ The app never asks for API keys and removes API-key variables from the programs 
 
 ## What can agents do to my files?
 
-Inside a department's own folder and the folders you assigned they can read and write; anything outside those, sensitive files (keys, `.env`), links to other places and, for Antigravity, shell commands, ask for your approval on a card. Deleted files go to a trash you can restore from. Antigravity's own file tools inside its workspace do not go through the app's trash or activity log. Keep backups.
+Inside a department's own folder and the folders you assigned they can read and write; anything outside those, sensitive files (keys, `.env`) and links to other places ask for your approval on a card. Antigravity's provider-native shell execution is blocked; to propose a non-interactive command, it must use the app's `run_command` tool, which asks for approval on a card. Deleted files go to a trash you can restore from. Antigravity's own file tools inside its workspace do not go through the app's trash or activity log. Keep backups.
 
 ## How do I undo what an agent did?
 

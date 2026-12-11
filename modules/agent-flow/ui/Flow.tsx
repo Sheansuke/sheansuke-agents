@@ -21,6 +21,7 @@ const copy={
     stop:"Detener flujo",stopAll:"Detener todo",retry:"Reintentar paso",skip:"Pasar al siguiente",retryAll:"Reintentar los que fallaron",accept:"Continuar igual",acceptOne:(name:string)=>`Continuar igual con ${name}`,noFilesTag:"sin archivos",skipAll:"Pasar todos al siguiente",retryOne:(name:string)=>`Reintentar a ${name}`,skipOne:(name:string)=>`Pasar a ${name} al siguiente`,
     stageOf:(n:number,k:number)=>`etapa ${n}/${k}`,parallelTag:"a la vez",stillWorking:(names:string)=>`${names} sigue${names.includes(",")?"n":""} trabajando.`,details:"Ver detalles",hideDetails:"Ocultar detalles",close:"Cerrar",
     failedAt:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedAt:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
+    consolidationPending:(name:string)=>`La síntesis de ${name} empezará al terminar la etapa.`,consolidating:(name:string)=>`${name} está comparando las entregas en modo de solo lectura.`,consolidationDone:"El coordinador guardó la síntesis en el chat.",consolidationFailed:(name:string)=>`Falló la consolidación de ${name}. Puedes reintentarla o terminar el flujo y revisar las entregas por separado.`,consolidationSkipped:"Terminó sin la síntesis del coordinador; revisa las entregas por separado.",
     request:"Petición",attempts:(n:number)=>n===1?"1 intento":`${n} intentos`,model:"Modelo",defaultModel:"predeterminado del cliente",indications:"Tus indicaciones",
     skipHint:"«Pasar al siguiente» da a la siguiente etapa los resultados disponibles.",
     simulated:"simulado",live:"real",
@@ -39,6 +40,7 @@ const copy={
     stop:"Stop flow",stopAll:"Stop all",retry:"Retry step",skip:"Pass to the next",retryAll:"Retry the failed ones",accept:"Continue anyway",acceptOne:(name:string)=>`Continue anyway with ${name}`,noFilesTag:"no files",skipAll:"Pass them all on",retryOne:(name:string)=>`Retry ${name}`,skipOne:(name:string)=>`Pass ${name} on`,
     stageOf:(n:number,k:number)=>`stage ${n}/${k}`,parallelTag:"at once",stillWorking:(names:string)=>`${names} ${names.includes(",")?"are":"is"} still working.`,details:"View details",hideDetails:"Hide details",close:"Close",
     failedAt:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedAt:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
+    consolidationPending:(name:string)=>`${name}'s synthesis will start when the stage ends.`,consolidating:(name:string)=>`${name} is comparing the deliveries in read-only mode.`,consolidationDone:"The coordinator saved the synthesis in chat.",consolidationFailed:(name:string)=>`${name}'s consolidation failed. Retry it or finish the flow and review the deliveries separately.`,consolidationSkipped:"The flow ended without coordinator synthesis; review the deliveries separately.",
     request:"Request",attempts:(n:number)=>n===1?"1 attempt":`${n} attempts`,model:"Model",defaultModel:"client default",indications:"Your indications",
     skipHint:"“Pass to the next” gives the next stage the results available.",
     simulated:"simulated",live:"live",
@@ -64,6 +66,8 @@ export function flowErrorText(error:string,language:Language):string{
     "flow.notPaused":["El flujo ya no está esperando esa decisión.","The flow is no longer waiting for that choice."],
     "flow.notRunning":["El flujo ya terminó.","The flow already ended."],
     "flow.interrupted":["El motor se cerró mientras este paso trabajaba.","The engine closed while this step was working."],
+    "flow.consolidationFailed":["No se pudo consolidar la entrega del coordinador. Reinténtala o termina el flujo y revisa las entregas por separado.","The coordinator could not consolidate the deliveries. Retry it or finish the flow and review them separately."],
+    "flow.consolidationInterrupted":["El motor se cerró durante la consolidación. Reinténtala o termina el flujo.","The engine closed during consolidation. Retry it or finish the flow."],
     "flow.agentGone":["El agente ya no está en el departamento (se movió, ocultó o borró).","The agent is no longer in the department (moved, hidden or deleted)."],
     "flow.providerDisabled":["El proveedor de este agente está desactivado en Configuración.","This agent's provider is disabled in Settings."],
     "flow.agentNotInDepartment":["Ese agente no está en este departamento.","That agent is not in this department."],
@@ -189,6 +193,11 @@ export function FlowPanel({state,language,isDeletedAgent,closedId,onClose}:{stat
       {f.error==="flow.noFiles"&&<span className="flow-panel-step-actions"><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("accept",f.position)}>{c.acceptOne(f.agentName)}</button></span>}
       {failed.length>1&&<span className="flow-panel-step-actions"><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("retry",f.position)}>{c.retryOne(f.agentName)}</button><button type="button" className="alt compact" disabled={state.busy} onClick={()=>void state.command("skip",f.position)}>{c.skipOne(f.agentName)}</button></span>}
     </div>)}
+    {flow.consolidation&&<div className={`flow-panel-consolidation is-${flow.consolidation.status}`} role={flow.consolidation.status==="failed"?"alert":"status"}>
+      <b>{flow.consolidation.coordinatorName}</b>{" · "}
+      {flow.consolidation.status==="pending"?c.consolidationPending(flow.consolidation.coordinatorName):flow.consolidation.status==="running"?c.consolidating(flow.consolidation.coordinatorName):flow.consolidation.status==="done"?c.consolidationDone:flow.consolidation.status==="failed"?c.consolidationFailed(flow.consolidation.coordinatorName):c.consolidationSkipped}
+      {flow.consolidation.status==="failed"&&<span className="flow-panel-step-actions"><button type="button" className="compact" disabled={state.busy} onClick={()=>void state.command("retry")}>{c.retry}</button><button type="button" className="alt compact" disabled={state.busy} onClick={()=>void state.command("skip")}>{c.skip}</button></span>}
+    </div>}
     {paused&&working.length>0&&<small className="flow-panel-working">{c.stillWorking(working.map(s=>s.agentName).join(", "))}</small>}
     {details&&<div className="flow-panel-details">
       <p><small>{c.request}</small><br/>{flow.request}</p>

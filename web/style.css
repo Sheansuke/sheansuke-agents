@@ -972,7 +972,7 @@ button.danger:not(:disabled):hover{background:#912018}
 .file-approval-preview pre{max-height:220px;margin:0;overflow:auto;padding:8px;border-radius:8px;background:var(--muted-surface);font-size:.78rem;white-space:pre-wrap;overflow-wrap:anywhere}
 .file-approval-preview pre.is-before{border-left:4px solid #c2563a}
 .file-approval-preview pre.is-after{border-left:4px solid #2f8f6b}
-.file-approval-actions{display:flex;gap:8px;justify-content:flex-end}
+.file-approval-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 .file-activity{display:grid;gap:8px}
 .file-activity-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .file-activity-head select{width:auto;max-width:180px}
@@ -1085,6 +1085,9 @@ button.danger:not(:disabled):hover{background:#912018}
 .flow-step.is-waitingApproval .flow-step-status{color:#9a5b00;font-weight:700}
 .flow-step.is-failed .flow-step-status{color:#b42318;font-weight:700}
 .flow-panel-error{margin:0;color:#7c2d12;font-size:.8rem}
+.flow-panel-consolidation{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px;border-radius:9px;background:var(--surface);font-size:.78rem}
+.flow-panel-consolidation.is-failed{color:#7c2d12;background:color-mix(in srgb,#fca5a5 15%,var(--surface))}
+.flow-panel-consolidation.is-done{color:var(--muted)}
 .flow-panel-error span{display:block;font-size:.76rem}
 .flow-panel-details{display:grid;gap:4px;padding:8px;border-radius:10px;background:var(--surface);font-size:.78rem;max-height:220px;overflow:auto}
 .flow-panel-details p{margin:0;overflow-wrap:anywhere}
@@ -1111,6 +1114,7 @@ button.danger:not(:disabled):hover{background:#912018}
 :root[data-theme="dark"] .flow-panel.is-stopped{background:var(--surface);border-color:var(--border)}
 :root[data-theme="dark"] .flow-step[aria-current=step]{background:#ffffff14}
 :root[data-theme="dark"] .flow-panel-error{color:#f8b4a2}
+:root[data-theme="dark"] .flow-panel-consolidation.is-failed{color:#fecaca}
 :root[data-theme="dark"] .flow-step.is-failed .flow-step-status{color:#f8b4a2}
 :root[data-theme="dark"] .flow-step.is-waitingApproval .flow-step-status{color:#f2c46d}
 :root[data-theme="dark"] .flow-hint{color:#7fd6cf}
@@ -2425,6 +2429,14 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .gx-banner.is-rec { border-color: transparent; background: var(--accent-soft); }
 .gx-attr { margin: 6px 16px; font-size: .78rem; color: var(--muted); }
 .gx-attr p { margin: 6px 0 0; font-size: inherit; color: var(--text); }
+.gx-worktrees { margin: 8px 16px; padding: 8px 10px; border: 1px solid var(--fx-line); border-radius: 10px; font-size: .8rem; }
+.gx-worktrees > summary { cursor: pointer; font-weight: 650; }
+.gx-worktree-list { margin: 8px 0; padding-left: 18px; }
+.gx-worktree-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.gx-worktree-form { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--fx-line); }
+.gx-worktree-form label { display: grid; gap: 4px; color: var(--muted); }
+.gx-worktree-form input { width: 100%; min-width: 0; }
+.gx-worktree-form p { margin: 0; }
 .gx-filter { display: flex; align-items: center; gap: 6px; margin: 4px 16px 6px; font-size: .8rem; }
 .gx-filter input { width: auto; margin: 0; }
 .gx-section { margin: 6px 0 0; border-top: 1px solid var(--fx-line); }

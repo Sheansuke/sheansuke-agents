@@ -334,7 +334,7 @@ async fn antigravity_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + 
     result.map(|reply| (reply.text, reply.usage))
 }
 fn antigravity_note(roots: &str) -> String {
-    format!("You have the file tools of the Sheansuke Agents app (MCP server \"{}\": list_roots, list, read, find, write, edit, create_folder, move, delete). Prefer them for files in the department: they keep a trash and an activity log and ask the user about sensitive files. Your own built-in tools also work: editing files inside your workspace (the folders below) is allowed; anything outside it, and every shell command, asks the user first.\nDepartment folders you may use freely:\n{roots}", file_gate::SERVER_NAME)
+    format!("You have the file tools of the Sheansuke Agents app (MCP server \"{}\": list_roots, list, read, find, write, edit, create_folder, move, delete, run_command). Prefer them for files in the department: they keep a trash and an activity log and ask the user about sensitive files. Your own built-in file tools also work inside the workspace (the folders below). Native shell/execution is blocked by the app. For a necessary non-interactive command, call the app's run_command tool: it shows the complete command and working folder for approval unless an exact task rule exists. Do not try to work around a rejected native command. The command runs as the user without an OS sandbox, and its changes bypass the app's file activity and Undo.\nDepartment folders you may use freely:\n{roots}", file_gate::SERVER_NAME)
 }
 
 /// One live turn with Codex or Claude. `files` is the URL of the turn's file tools, or None for an isolated turn;
@@ -487,8 +487,10 @@ mod prompt_tests {
         let note = antigravity_note("- /work/dept
 - /work/shared
 ");
-        assert!(note.contains("MCP server \"files\"") && note.contains("- /work/dept") && note.contains("- /work/shared"));
-        assert!(note.contains("every shell command, asks the user first"));
+        assert!(note.contains("MCP server \"files\"") && note.contains("run_command") && note.contains("- /work/dept") && note.contains("- /work/shared"));
+        assert!(note.contains("Native shell/execution is blocked by the app"));
+        assert!(note.contains("shows the complete command and working folder for approval"));
+        assert!(note.contains("without an OS sandbox") && note.contains("bypass the app's file activity and Undo"));
     }
 
     #[test]

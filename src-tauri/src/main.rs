@@ -104,6 +104,11 @@ mod engine {
         if repo.chars().count()>chat_refs::MAX_REF_CHARS { return git_json::<()>(Err(git_review::Problem::new("repoNotFound"))); }
         git_json(chat_refs::department_roots(&department_id).map_err(|_|git_review::Problem::department_missing()).and_then(|roots|git_review::diff(&roots,&repo,&side,&path)))
     }
+    pub fn git_create_worktree(department_id:String,repo:String,name:String,branch:String) -> Result<serde_json::Value,String> {
+        if repo.chars().count()>chat_refs::MAX_REF_CHARS { return git_json::<()>(Err(git_review::Problem::new("repoNotFound"))); }
+        let department=chat_storage::department_folder(&department_id).map_err(|_|"git.departmentNotFound".to_owned())?;
+        git_json(chat_refs::department_roots(&department_id).map_err(|_|git_review::Problem::department_missing()).and_then(|roots|git_review::create_worktree(&roots,&department,&repo,&name,&branch)))
+    }
     pub fn explorer_editors() -> Result<serde_json::Value,String> { serde_json::to_value(file_explorer::editors()).map_err(|e|e.to_string()) }
     pub fn active_department() -> Result<String,String> { chat_storage::active_department().map_err(|e|e.to_string()) }
     pub fn set_active_department(department_id:String) -> Result<String,String> { chat_storage::set_active_department(&department_id).map_err(|e|e.to_string()) }
@@ -131,6 +136,14 @@ mod engine {
     pub async fn agent_flow(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { flow_action(&action,body).await.map_err(|(_,m)|m) }
     pub fn file_approvals(department_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(file_gate::pending(&department_id)).map_err(|e|e.to_string()) }
     pub fn decide_file_approval(id:String,approve:bool) -> Result<(),String> { file_gate::decide(&id,approve) }
+    pub fn decide_command_approval(id:String,decision:String) -> Result<(),String> {
+        let decision=match decision.as_str() { "approve"=>file_gate::Decision::Approve, "remember"=>file_gate::Decision::Remember, "reject"=>file_gate::Decision::Reject, _=>return Err("files.invalidDecision".into()) };
+        file_gate::decide_command(&id,decision)
+    }
+    pub fn command_runs(department_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(command_runner::persisted_list(&department_id).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
+    pub fn command_rules(department_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(command_store::list(&department_id).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
+    pub fn revoke_command_rule(department_id:String,id:String) -> Result<(),String> { match command_store::revoke(&department_id,&id).map_err(|e|e.to_string())? { true=>Ok(()), false=>Err("commands.ruleNotFound".into()) } }
+    pub fn cancel_command(department_id:String,id:String) -> Result<(),String> { if command_runner::cancel(&department_id,&id) { Ok(()) } else { Err("commands.notRunning".into()) } }
     pub fn file_activity(department_id:String,agent:Option<String>) -> Result<serde_json::Value,String> { serde_json::to_value(file_gate::activity(&department_id,agent.as_deref().filter(|a|!a.is_empty()))?).map_err(|e|e.to_string()) }
     pub fn restore_file(department_id:String,entry_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(file_gate::restore(&department_id,&entry_id)?).map_err(|e|e.to_string()) }
     // Bottom panel (terminals and Output): same engine functions as /api/terminals and /api/output.
@@ -161,18 +174,19 @@ mod engine {
         }
     }
     pub fn agent_output(after:u64,department_id:Option<String>) -> Result<serde_json::Value,String> { to_json(agent_output::since(after,department_id.as_deref().filter(|d|!d.is_empty()))) }
-    pub struct Desktop(Shared, fs::File);
+    pub struct Desktop(Shared, fs::File, fs::File);
     impl Desktop {
         pub fn new(root: PathBuf) -> io::Result<Self> {
             let lock = fs::OpenOptions::new().write(true).create(true).open(root.join("engine.lock"))?;
             lock.try_lock().map_err(|_| io::Error::other("La aplicación ya está abierta."))?;
+            let shared_lock = chat_storage::lock_engine_in(&chat_storage::app_root()?)?;
             chat_storage::initialize()?;
             app_mcp_store::harden_existing_file();
             exec_path::warm();
             // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).
             tauri::async_runtime::spawn(inbound_mcp::autostart());
             let loaded = load_runs(&root)?;
-            Ok(Self(Arc::new(App { root, runs: Mutex::new(loaded) }), lock))
+            Ok(Self(Arc::new(App { root, runs: Mutex::new(loaded) }), lock, shared_lock))
         }
         pub async fn list(&self) -> serde_json::Value {
             serde_json::to_value(runs(State(self.0.clone())).await.0).unwrap()
@@ -286,6 +300,8 @@ async fn git_status(department_id:String,repo:String) -> Result<serde_json::Valu
 #[tauri::command]
 async fn git_diff(department_id:String,repo:String,side:String,path:String) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::git_diff(department_id,repo,side,path)).await.map_err(|e|e.to_string())? }
 #[tauri::command]
+async fn git_create_worktree(department_id:String,repo:String,name:String,branch:String) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::git_create_worktree(department_id,repo,name,branch)).await.map_err(|e|e.to_string())? }
+#[tauri::command]
 async fn explorer_editors() -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(engine::explorer_editors).await.map_err(|e|e.to_string())? }
 #[tauri::command]
 async fn check_department_references(department_id:String,refs:Vec<String>) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::check_department_references(department_id,refs)).await.map_err(|e|e.to_string())? }
@@ -341,6 +357,16 @@ async fn agy_login(action:String,body:serde_json::Value) -> Result<serde_json::V
 fn file_approvals(department_id:String) -> Result<serde_json::Value,String> { engine::file_approvals(department_id) }
 #[tauri::command]
 fn decide_file_approval(id:String,approve:bool) -> Result<(),String> { engine::decide_file_approval(id,approve) }
+#[tauri::command]
+fn decide_command_approval(id:String,decision:String) -> Result<(),String> { engine::decide_command_approval(id,decision) }
+#[tauri::command]
+fn command_runs(department_id:String) -> Result<serde_json::Value,String> { engine::command_runs(department_id) }
+#[tauri::command]
+fn command_rules(department_id:String) -> Result<serde_json::Value,String> { engine::command_rules(department_id) }
+#[tauri::command]
+fn revoke_command_rule(department_id:String,id:String) -> Result<(),String> { engine::revoke_command_rule(department_id,id) }
+#[tauri::command]
+fn cancel_command(department_id:String,id:String) -> Result<(),String> { engine::cancel_command(department_id,id) }
 #[tauri::command]
 async fn file_activity(department_id:String,agent:Option<String>) -> Result<serde_json::Value,String> { tauri::async_runtime::spawn_blocking(move||engine::file_activity(department_id,agent)).await.map_err(|e|e.to_string())? }
 #[tauri::command]
@@ -438,7 +464,7 @@ fn main() {
             app.manage(engine::Desktop::new(root)?);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![git_overview, git_status, git_diff, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, guardrails, set_guardrails, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
+        .invoke_handler(tauri::generate_handler![git_overview, git_status, git_diff, git_create_worktree, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, guardrails, set_guardrails, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, decide_command_approval, command_runs, cancel_command, command_rules, revoke_command_rule, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
         .run(|_, event| { if let tauri::RunEvent::Exit = event { engine::terminal_close_all(); } });

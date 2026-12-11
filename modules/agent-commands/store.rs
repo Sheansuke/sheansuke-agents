@@ -1,0 +1,186 @@
+//! Persisted command approvals. These rules are only for an exact command in one flow, never an executable wildcard.
+//! This store is not exposed to agents: only a user's explicit approval may create a rule.
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use std::io;
+
+fn db_err(error: rusqlite::Error) -> io::Error { io::Error::other(error) }
+
+/// Version 19. The version and table are committed together so a failed migration leaves the old database intact.
+pub(super) fn migrate(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
+    if version >= 19 { return Ok(()); }
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute_batch("CREATE TABLE command_rules (
+        id TEXT PRIMARY KEY,
+        department_id TEXT NOT NULL,
+        flow_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        command TEXT NOT NULL,
+        os TEXT NOT NULL,
+        shell TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(department_id, flow_id, agent_id, cwd, command, os, shell)
+    );
+    PRAGMA user_version=19;").map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
+/// Persist bounded command history separately from remembered permissions.
+pub(super) fn migrate_runs(db: &mut Connection) -> io::Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
+    if version >= 20 { return Ok(()); }
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute_batch("CREATE TABLE command_runs (
+        id TEXT PRIMARY KEY, department_id TEXT NOT NULL,
+        status TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)),
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX command_runs_by_department ON command_runs(department_id, created_at DESC);
+    PRAGMA user_version=20;").map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
+/// Save a complete view atomically; retaining only the newest 100 completed entries per department bounds storage.
+pub(super) fn save_run_in(db: &mut Connection, id: &str, department: &str, status: &str, payload: &str) -> io::Result<()> {
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute("INSERT INTO command_runs(id,department_id,status,payload) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET status=excluded.status,payload=excluded.payload WHERE command_runs.department_id=excluded.department_id", params![id,department,status,payload]).map_err(db_err)?;
+    tx.execute("DELETE FROM command_runs WHERE department_id=?1 AND status!='running' AND id NOT IN (SELECT id FROM command_runs WHERE department_id=?1 AND status!='running' ORDER BY created_at DESC,rowid DESC LIMIT 100)", [department]).map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
+pub(super) fn recover_runs_in(db: &Connection) -> io::Result<usize> {
+    db.execute("UPDATE command_runs SET status='interrupted',payload=json_set(payload,'$.status','interrupted') WHERE status='running'", []).map_err(db_err)
+}
+
+pub(super) fn run_payloads_in(db: &Connection, department: &str) -> io::Result<Vec<String>> {
+    let mut query = db.prepare("SELECT payload FROM command_runs WHERE department_id=?1 ORDER BY created_at DESC,rowid DESC LIMIT 104").map_err(db_err)?;
+    let rows = query.query_map([department], |row| row.get(0)).map_err(db_err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+
+/// All fields are compared exactly. `flow_id` is mandatory: direct chats cannot create unbounded remembered rules.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Rule {
+    pub id: String,
+    pub department_id: String,
+    pub flow_id: String,
+    pub agent_id: String,
+    pub cwd: String,
+    pub command: String,
+    pub os: String,
+    pub shell: String,
+    pub created_at: String,
+}
+
+#[derive(Debug)]
+pub(super) struct Scope<'a> {
+    pub department_id: &'a str,
+    pub flow_id: &'a str,
+    pub agent_id: &'a str,
+    pub cwd: &'a str,
+    pub command: &'a str,
+    pub os: &'a str,
+    pub shell: &'a str,
+}
+
+fn valid(scope: &Scope<'_>) -> bool {
+    [scope.department_id, scope.flow_id, scope.agent_id, scope.cwd, scope.command, scope.os, scope.shell]
+        .iter().all(|v| !v.is_empty() && !v.contains('\0'))
+}
+
+pub(super) fn matches_in(db: &Connection, scope: &Scope<'_>) -> io::Result<bool> {
+    if !valid(scope) { return Ok(false); }
+    db.query_row("SELECT 1 FROM command_rules WHERE department_id=?1 AND flow_id=?2 AND agent_id=?3 AND cwd=?4 AND command=?5 AND os=?6 AND shell=?7",
+        params![scope.department_id, scope.flow_id, scope.agent_id, scope.cwd, scope.command, scope.os, scope.shell], |_| Ok(()))
+        .optional().map(|r| r.is_some()).map_err(db_err)
+}
+
+/// The caller must have obtained a user decision for precisely this scope before calling this function.
+pub(super) fn remember_in(db: &Connection, scope: &Scope<'_>) -> io::Result<()> {
+    if !valid(scope) { return Err(io::Error::other("commands.invalidScope")); }
+    db.execute("INSERT INTO command_rules(id,department_id,flow_id,agent_id,cwd,command,os,shell) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(department_id,flow_id,agent_id,cwd,command,os,shell) DO NOTHING",
+        params![uuid::Uuid::new_v4().to_string(), scope.department_id, scope.flow_id, scope.agent_id, scope.cwd, scope.command, scope.os, scope.shell]).map_err(db_err)?;
+    Ok(())
+}
+
+pub(super) fn list_in(db: &Connection, department: &str) -> io::Result<Vec<Rule>> {
+    let mut q = db.prepare("SELECT id,department_id,flow_id,agent_id,cwd,command,os,shell,created_at FROM command_rules WHERE department_id=?1 ORDER BY created_at DESC,id").map_err(db_err)?;
+    let rows = q.query_map([department], |r| Ok(Rule { id:r.get(0)?, department_id:r.get(1)?, flow_id:r.get(2)?, agent_id:r.get(3)?, cwd:r.get(4)?, command:r.get(5)?, os:r.get(6)?, shell:r.get(7)?, created_at:r.get(8)? })).map_err(db_err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+
+pub(super) fn revoke_in(db: &Connection, department: &str, id: &str) -> io::Result<bool> {
+    db.execute("DELETE FROM command_rules WHERE department_id=?1 AND id=?2", params![department,id]).map(|n| n == 1).map_err(db_err)
+}
+
+pub(super) fn list(department: &str) -> io::Result<Vec<Rule>> { list_in(&super::chat_storage::open()?, department) }
+pub(super) fn revoke(department: &str, id: &str) -> io::Result<bool> { revoke_in(&super::chat_storage::open()?, department, id) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn scope<'a>(command: &'a str) -> Scope<'a> { Scope { department_id:"d", flow_id:"f", agent_id:"a", cwd:"C:/work", command, os:"windows", shell:"cmd" } }
+    #[test]
+    fn rules_match_every_field_and_can_be_reviewed_and_revoked() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        let original = scope("npm run test");
+        assert!(!matches_in(&db, &original).unwrap());
+        remember_in(&db, &original).unwrap();
+        remember_in(&db, &original).unwrap();
+        assert!(matches_in(&db, &original).unwrap());
+        assert!(!matches_in(&db, &scope("npm run test && other")).unwrap());
+        assert!(!matches_in(&db, &Scope { flow_id:"other", ..scope("npm run test") }).unwrap());
+        assert!(!matches_in(&db, &Scope { agent_id:"other", ..scope("npm run test") }).unwrap());
+        assert!(!matches_in(&db, &Scope { cwd:"C:/other", ..scope("npm run test") }).unwrap());
+        assert!(!matches_in(&db, &Scope { shell:"powershell", ..scope("npm run test") }).unwrap());
+        assert!(!matches_in(&db, &Scope { os:"macos", ..scope("npm run test") }).unwrap());
+        assert!(!matches_in(&db, &Scope { department_id:"other", ..scope("npm run test") }).unwrap());
+        assert!(remember_in(&db, &Scope { flow_id:"", ..scope("npm run test") }).is_err());
+        let rules = list_in(&db, "d").unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(!revoke_in(&db, "other", &rules[0].id).unwrap());
+        assert!(revoke_in(&db, "d", &rules[0].id).unwrap());
+        assert!(!matches_in(&db, &original).unwrap());
+    }
+
+    #[test]
+    fn migration_is_atomic_and_does_not_change_existing_data_on_failure() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE existing(value TEXT); INSERT INTO existing VALUES('preserved'); CREATE TABLE command_rules(unexpected TEXT); PRAGMA user_version=18;").unwrap();
+        assert!(migrate(&mut db).is_err());
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        let value: String = db.query_row("SELECT value FROM existing", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 18);
+        assert_eq!(value, "preserved");
+    }
+
+    #[test]
+    fn command_history_recovers_running_entries_without_changing_completed_results() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        migrate_runs(&mut db).unwrap();
+        save_run_in(&mut db, "running", "d", "running", r#"{"id":"running","status":"running","result":null}"#).unwrap();
+        save_run_in(&mut db, "done", "d", "done", r#"{"id":"done","status":"done","result":{"stdout":"ok"}}"#).unwrap();
+        save_run_in(&mut db, "other", "other", "done", r#"{"id":"other","status":"done"}"#).unwrap();
+        assert_eq!(recover_runs_in(&db).unwrap(), 1);
+        let rows: Vec<serde_json::Value> = run_payloads_in(&db, "d").unwrap().iter().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.iter().find(|r| r["id"] == "running").unwrap()["status"], "interrupted");
+        assert_eq!(rows.iter().find(|r| r["id"] == "done").unwrap()["result"]["stdout"], "ok");
+    }
+
+    #[test]
+    fn shared_engine_lock_prevents_two_live_instances() {
+        let root = std::env::temp_dir().join(format!("sheansuke-engine-lock-{}", uuid::Uuid::new_v4()));
+        let first = super::super::chat_storage::lock_engine_in(&root).unwrap();
+        assert!(super::super::chat_storage::lock_engine_in(&root).is_err());
+        drop(first);
+        let next = super::super::chat_storage::lock_engine_in(&root).unwrap();
+        drop(next);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
