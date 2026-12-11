@@ -1367,7 +1367,7 @@ p.flow-order-locked{margin:0;padding:6px 8px;border:2px solid #c98a2b;background
 :root[data-theme="dark"] .department-signal.is-done{background:#1f4a2b;color:#c9f0d2}
 .department-switcher-menu .menu-text{display:inline-flex;flex-wrap:wrap;align-items:center;row-gap:2px}
 .department-attention-dot{width:9px;height:9px;margin-left:2px;border-radius:50%;background:#d9480f;box-shadow:0 0 0 2px var(--muted-surface,#fff);flex:none}
-.other-departments-sign{position:absolute;left:8px;bottom:8px;z-index:8;display:flex;flex-direction:column;gap:3px;max-width:min(60%,300px);padding:5px 8px;color:#382f40;background:#fff1ce;border:3px solid #514052;box-shadow:3px 3px 0 #273b3d80,inset 0 0 0 2px #d9bb93;font-size:.72rem;line-height:1.25}
+.other-departments-sign{position:absolute;left:8px;bottom:8px;z-index:8;display:flex;flex-direction:column;gap:3px;max-width:min(60%,300px);max-height:min(40%,240px);overflow-y:auto;overscroll-behavior:contain;padding:5px 8px;color:#382f40;background:#fff1ce;border:3px solid #514052;box-shadow:3px 3px 0 #273b3d80,inset 0 0 0 2px #d9bb93;font-size:.72rem;line-height:1.25}
 .other-departments-sign>small{font-size:.64rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:#6b5560}
 .other-departments-sign ul{display:flex;flex-direction:column;gap:3px;margin:0;padding:0;list-style:none}
 .department-scene .other-departments-sign button{display:block;width:100%;padding:2px 6px;text-align:left;font:inherit;font-weight:600;color:#382f40;background:#e9f3f4;border:2px solid #514052;border-radius:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

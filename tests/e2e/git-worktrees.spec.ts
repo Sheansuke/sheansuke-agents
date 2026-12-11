@@ -1,5 +1,5 @@
 import {execFileSync} from "node:child_process";
-import {mkdir,mkdtemp,rm,writeFile} from "node:fs/promises";
+import {mkdir,mkdtemp,realpath,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {basename,join,relative,sep} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -74,13 +74,22 @@ test("creates managed worktrees outside the source and switches between them",as
   await apiJson("/api/departments/active",{method:"PUT",data:{departmentId}});
   const added=await apiJson<{folder:{id:string}}>(`/api/departments/${departmentId}/folders`,{method:"POST",data:{path:fixture,confirmBroad:false}});
   folderId=added.folder.id;
+  const overview=await apiJson<{repos:{id:string;name:string;state:string;problem?:{code:string}}[]}>(`/api/departments/${departmentId}/git`);
+  const sourceRepo=overview.repos.find(item=>item.name===basename(fixture));
+  expect(sourceRepo,`Git overview did not discover ${fixture}: ${JSON.stringify(overview.repos)}`).toBeTruthy();
 
   await noProviders(page);await page.setViewportSize({width:1280,height:900});await page.addInitScript(()=>localStorage.setItem("department-layout-focus","department"));await page.goto("/?token="+token);
   await page.getByRole("button",{name:"Open file explorer"}).click();
   const explorer=page.locator("#file-explorer");await expect(explorer).toBeVisible();
   await explorer.getByRole("tab",{name:"Changes"}).click();
-  await page.getByRole("button",{name:`Open the repository ${basename(fixture)}`}).click();
   const worktreePanel=page.locator(".gx-worktrees");
+  const repositoryList=page.getByRole("heading",{name:"Repositories",exact:true});
+  await expect.poll(async()=>await worktreePanel.isVisible()||await repositoryList.isVisible()).toBe(true);
+  if(await repositoryList.isVisible()){
+    const repositoryButton=page.getByRole("button",{name:`Open the repository ${sourceRepo!.name}`});
+    await expect(repositoryButton).toBeVisible();
+    await repositoryButton.click();
+  }
   await expect(worktreePanel).toBeVisible();
   await worktreePanel.locator("summary").click();
   await worktreePanel.getByLabel("Folder name").fill("one");
@@ -99,8 +108,10 @@ test("creates managed worktrees outside the source and switches between them",as
   let managed=await apiJson<{worktrees:Worktree[]}>(`/api/departments/${departmentId}/git`);
   const firstWorktree=managed.worktrees.find(item=>item.name==="one");
   expect(firstWorktree).toBeTruthy();worktreePaths.push(firstWorktree!.path);
-  expect(relative(departmentPath,firstWorktree!.path).split(sep)[0]).toBe("worktrees");
-  expect(relative(fixture,firstWorktree!.path).startsWith("..")).toBe(true);
+  const canonicalDepartment=await realpath(departmentPath),canonicalFixture=await realpath(fixture),canonicalFirst=await realpath(firstWorktree!.path);
+  const firstRelative=relative(canonicalDepartment,canonicalFirst);
+  expect(firstRelative,`department=${departmentPath}; worktree=${firstWorktree!.path}`).toMatch(/^worktrees[\\/]/);
+  expect(relative(canonicalFixture,canonicalFirst).startsWith("..")).toBe(true);
   expect(git(["rev-parse","HEAD"])).toBe(sourceHead);expect(git(["status","--porcelain"])).toBe(sourceStatus);
 
   await worktreePanel.getByLabel("Folder name").fill("two");
@@ -116,7 +127,7 @@ test("creates managed worktrees outside the source and switches between them",as
   }).toBe(true);
   const second=managed.worktrees.find(item=>item.name==="two");
   expect(second).toBeTruthy();worktreePaths.push(second!.path);
-  expect(relative(departmentPath,second!.path).split(sep)[0]).toBe("worktrees");
+  expect(relative(canonicalDepartment,await realpath(second!.path)).split(sep)[0]).toBe("worktrees");
   expect(git(["rev-parse","HEAD"])).toBe(sourceHead);expect(git(["status","--porcelain"])).toBe(sourceStatus);
 
   if(!await worktreePanel.evaluate(element=>(element as HTMLDetailsElement).open))await worktreePanel.locator("summary").click();

@@ -7,6 +7,7 @@ const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const token="playwright-fixture-token-not-a-secret";
 const repo=fileURLToPath(new URL("../..",import.meta.url));
 const evidence=join(repo,"evidencias");
+const simulatedCwd=process.platform==="win32"?"C:\\demo\\project":"/demo/project";
 let api:APIRequestContext;
 let departmentId="";
 
@@ -49,7 +50,7 @@ test("simulated command approval is isolated from generic file approval and neve
   await expect.poll(async()=>{
     const approvals=await apiJson<Approval[]>(`/api/departments/${departmentId}/file-approvals`);
     return approvals.find(item=>item.command?.os==="simulation")?.command??null;
-  }).toMatchObject({command:"npm run test",cwd:"C:\\demo\\project",os:"simulation",canRemember:false});
+  }).toMatchObject({command:"npm run test",cwd:simulatedCwd,os:"simulation",canRemember:false});
   const approvals=await apiJson<Approval[]>(`/api/departments/${departmentId}/file-approvals`);
   const approval=approvals.find(item=>item.command?.os==="simulation");
   expect(approval?.id).toBeTruthy();
@@ -62,7 +63,7 @@ test("simulated command approval is isolated from generic file approval and neve
   const dialog=page.getByRole("dialog");
   await expect(dialog).toContainText("Simulation: no command will run.");
   await expect(dialog).toContainText("npm run test");
-  await expect(dialog).toContainText("C:\\demo\\project");
+  await expect(dialog).toContainText(simulatedCwd);
   await expect(dialog.getByRole("button",{name:"Reject"})).toBeFocused();
   await mkdir(evidence,{recursive:true});
   await dialog.screenshot({path:join(evidence,"agent-command-approval-simulated.png")});
