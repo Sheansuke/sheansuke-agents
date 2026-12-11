@@ -678,9 +678,6 @@ pub(super) fn set_app_value(key:&str, value:&str) -> io::Result<()> {
 fn active_worktree_key(department:&str)->String{format!("active_worktree:{department}")}
 pub(super) fn active_worktree_id(department:&str)->io::Result<Option<String>>{active_worktree_id_in(&open()?,department)}
 fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_worktree_key(department))}
-pub(super) fn set_active_worktree_id(department:&str,worktree:Option<&str>)->io::Result<()>{
-    set_active_worktree_id_in(&open()?,department,worktree)
-}
 fn active_project_key(department:&str)->String{format!("active_project:{department}")}
 /// The department's active project (a source key from the Git overview): agents work only inside it. `None` = all sources.
 pub(super) fn active_project_id(department:&str)->io::Result<Option<String>>{active_project_id_in(&open()?,department)}
