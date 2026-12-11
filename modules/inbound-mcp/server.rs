@@ -837,7 +837,7 @@ mod tests {
         let _ = plain;
         // A tasks-only token does not even see the tools, and calling one is refused.
         let (_, tools) = post(server.port, "/mcp", Some(&plain_secret), None, None, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
         let (error, text) = call(server.port, &plain_secret, "create_agent", json!({"name": "x", "provider": "claude"})).await;
         assert!(error && text.as_str().unwrap().starts_with("inbound.configNotAllowed"), "{text}");
         // A write token creates an empty agent and gets a proposal that changes nothing until the user applies it.

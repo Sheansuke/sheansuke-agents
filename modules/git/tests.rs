@@ -54,7 +54,7 @@ fn snapshot(root: &Path) -> std::collections::BTreeMap<String, (u64, u128, u64)>
     fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, (u64, u128, u64)>) {
         for entry in fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
-            let meta = fs::symlink_metadata(&path).unwrap();
+            let meta = fs::symlink_metadata(&path).unwrap_or_else(|e| panic!("cannot inspect {}: {e}", path.display()));
             let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
             if meta.is_dir() { out.insert(format!("{rel}/"), (0, 0, 0)); walk(base, &path, out); continue; }
             let bytes = if meta.file_type().is_symlink() { fs::read_link(&path).unwrap().to_string_lossy().into_owned().into_bytes() } else { fs::read(&path).unwrap() };
