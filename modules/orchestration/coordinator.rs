@@ -37,6 +37,8 @@ fn all() -> &'static std::sync::Mutex<HashMap<String, Planning>> {
 fn status(department: &str) -> Planning { all().lock().unwrap_or_else(|e| e.into_inner()).get(department).cloned().unwrap_or_default() }
 /// Whether a planning turn of the department is running now (a chat of the department cannot be deleted meanwhile).
 pub(super) fn planning_busy(department: &str) -> bool { status(department).busy }
+/// How many departments have a planning turn running now.
+pub(super) fn planning_count() -> usize { all().lock().unwrap_or_else(|e| e.into_inner()).values().filter(|p| p.busy).count() }
 /// Marks the department's planning turn as started; false when one is already running.
 fn begin(department: &str) -> bool {
     let mut all = all().lock().unwrap_or_else(|e| e.into_inner());

@@ -94,7 +94,7 @@ onNotificationPrefs(()=>{if(!notificationPrefs().enabled||!notificationPrefs().t
 
 /** What the last call to notify() did, for the diagnostic in Settings (the tab indicator moves before the permission is
  * checked, so a changing tab alone does not prove the system notification is allowed). */
-export type NotifyOutcome="shown"|"sent"|"off"|"event-off"|"in-focus"|"no-permission"|"error";
+export type NotifyOutcome="shown"|"sent"|"off"|"event-off"|"in-focus"|"engine"|"no-permission"|"error";
 export type NotifyAttempt={at:number;event:NotificationEvent;outcome:NotifyOutcome;detail?:string};
 let lastAttempt:NotifyAttempt|null=null;
 export const lastNotifyAttempt=()=>lastAttempt;
@@ -112,6 +112,9 @@ export function notify(event:NotificationEvent,title:string,body:string,options:
     if(!prefs.enabled){record(event,"off");return false}
     if(!prefs.events[event]){record(event,"event-off");return false}
     if(appInFocus()&&!options.otherDepartment){record(event,"in-focus");return false}
+    // Desktop app with the window hidden to the tray or minimized: the engine notifies approvals and flow ends itself
+    // (src-tauri/src/background.rs), so the page stays quiet and nothing shows twice.
+    if(isTauri()&&document.visibilityState==="hidden"){record(event,"engine");return false}
   }
   if(!options.force)markTab(event);
   if(notificationSupport()!=="granted"){record(event,"no-permission",String(typeof window!=="undefined"&&"Notification" in window?window.Notification.permission:"unsupported"));return false}

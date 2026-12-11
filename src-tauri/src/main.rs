@@ -2,6 +2,8 @@
 use std::fs;
 use tauri::Manager;
 
+mod background;
+
 mod engine {
     include!("../../src/main.rs");
 
@@ -451,12 +453,29 @@ fn terminal_attach(id:String,cols:Option<u16>,rows:Option<u16>,on_event:tauri::i
 #[tauri::command]
 fn terminal_detach(attach:String) { if let Some(task)=attachments().lock().unwrap_or_else(|e|e.into_inner()).remove(&attach) { task.abort(); } }
 fn uuid_like() -> String { format!("{:x}{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_nanos()).unwrap_or(0), std::process::id()) }
+/// Background run (Settings › General): what closing the window does, and what the engine is doing now.
+#[tauri::command]
+fn background_settings() -> serde_json::Value {
+    // Linux has no tray here, so the window never hides there (see background.rs).
+    serde_json::json!({"close":engine::background::close_setting().as_str(),"trayAvailable":!cfg!(target_os="linux")})
+}
+#[tauri::command]
+fn set_background_close(value:String) -> Result<String,String> { engine::background::set_close_setting(&value).map(|s|s.as_str().to_owned()) }
+#[tauri::command]
+fn set_background_language(language:String) -> Result<(),String> { engine::background::set_language(&language) }
+#[tauri::command]
+async fn background_status() -> Result<serde_json::Value,String> {
+    let (status,_)=tauri::async_runtime::spawn_blocking(engine::background::read).await.map_err(|e|e.to_string())?;
+    serde_json::to_value(status).map_err(|e|e.to_string())
+}
 #[tauri::command]
 fn agent_output(after:u64,department_id:Option<String>) -> Result<serde_json::Value,String> { engine::agent_output(after,department_id) }
 fn main() {
     // Started again only to read one document safely (see doc_text): do that and nothing else.
     if engine::document_reader() { return; }
     tauri::Builder::default()
+        // First: a second launch shows the window of the running app instead of starting another engine.
+        .plugin(tauri_plugin_single_instance::init(|app,_args,_cwd| background::show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -468,10 +487,18 @@ fn main() {
                 if !target.exists() { fs::copy(resource.join(name), target)?; }
             }
             app.manage(engine::Desktop::new(root)?);
+            background::setup(app)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![git_overview, git_active_worktree, git_set_active_worktree, git_status, git_diff, git_create_worktree, git_remove_worktree, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, guardrails, set_guardrails, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, decide_command_approval, command_runs, cancel_command, command_rules, revoke_command_rule, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
+        .on_window_event(|window,event| background::on_window_event(window,event))
+        .invoke_handler(tauri::generate_handler![background_settings, set_background_close, set_background_language, background_status, git_overview, git_active_worktree, git_set_active_worktree, git_status, git_diff, git_create_worktree, git_remove_worktree, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, guardrails, set_guardrails, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, decide_command_approval, command_runs, cancel_command, command_rules, revoke_command_rule, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
-        .run(|_, event| { if let tauri::RunEvent::Exit = event { engine::terminal_close_all(); } });
+        .run(|_app, event| match event {
+            tauri::RunEvent::Exit => engine::terminal_close_all(),
+            // macOS: clicking the Dock icon brings back a window hidden to the menu bar.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => background::show_main(_app),
+            _ => {}
+        });
 }

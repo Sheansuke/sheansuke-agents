@@ -78,6 +78,9 @@ pub(super) fn begin_in_department(department:Option<&str>,conversation:Option<&s
     Some(TurnHandle { key: Some(key), token, stop, inbox })
 }
 
+/// How many direct turns are running now (the background run keeps the app alive while there are any).
+pub(super) fn active_count() -> usize { active().len() }
+
 /// Whether any direct turn of this chat is running (a chat with a running turn cannot be deleted).
 pub(super) fn conversation_busy(conversation: &str) -> bool { active().keys().any(|(c, _)| c == conversation) }
 

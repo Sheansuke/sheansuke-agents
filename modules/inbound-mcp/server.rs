@@ -76,6 +76,8 @@ fn last_error() -> &'static Mutex<Option<String>> {
     ERROR.get_or_init(|| Mutex::new(None))
 }
 fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+/// Whether the inbound MCP server is listening now (the background run stays alive while it is).
+pub(super) fn is_running() -> bool { running_port().is_some() }
 fn running_port() -> Option<u16> { lock(running()).as_ref().map(|s| s.port) }
 fn stop_running() { if let Some(mut server) = lock(running()).take() { server.stop(); } }
 fn app_db() -> OpenDb { Arc::new(chat_storage::open_db) }

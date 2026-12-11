@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
+import {invoke,isTauri} from "@tauri-apps/api/core";
 import {startWebSession} from "./session";
 import {UndoButton} from "../modules/agent-files/ui/UndoDialog";
 import {ReportBugToggle} from "../modules/settings/ui/ReportBug";
@@ -30,6 +31,8 @@ import "./hybrid.css";
 function App(){
   const {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice}=useSettings();
   const t=translations[language];
+  // The tray and the toasts of the background run (desktop) use the language of the window.
+  useEffect(()=>{if(isTauri())void invoke("set_background_language",{language}).catch(()=>{})},[language]);
   const [problem,setProblem]=useState("");
   const settingsDialog=useRef<HTMLDialogElement>(null);
   const settingsToggle=useRef<HTMLButtonElement>(null);

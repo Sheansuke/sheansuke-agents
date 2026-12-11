@@ -12,7 +12,7 @@ tauri-build = { version = "2", features = [] }
 pdf-extract = "0.9"
 # Shrinks big images before they go to a model (the original file is never touched).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 axum = { version = "0.8", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -31,6 +31,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 tauri-plugin-dialog = "2"
 # Desktop notifications (window.Notification bridge to Windows toasts).
 tauri-plugin-notification = "2"
+# A second launch shows the running app instead of opening another engine (background run).
+tauri-plugin-single-instance = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # HTTP MCP servers configured in the app (phase C.3). rustls with ring: no OpenSSL or extra build tools on Windows.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
