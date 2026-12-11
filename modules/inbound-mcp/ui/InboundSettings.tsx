@@ -38,6 +38,7 @@ const copy={
     test:"Probar la conexión",testing:"Probando…",testOk:(ms:number)=>`El puerto responde (${ms} ms).`,testDown:"Nadie escucha en ese puerto: enciende el interruptor y revisa el puerto.",
     toolsTitle:"Qué herramientas ofrece este servidor",toolsCols:["Herramienta","Tipo","Qué puede hacer","Qué no puede hacer"],kindRead:"Lectura",kindWrite:"Escritura",
     toolInfo:{
+      get_app_context:["Describe la app, el alcance de esta llave y cómo preparar una migración.","No lee el entorno de origen ni cambia la configuración."],
       list_departments:["Lista los departamentos a los que esta llave puede enviar (solo id y nombre). Una llave de un departamento ve solo el suyo.","No muestra nada más de los departamentos ni los de otras llaves."],
       submit_task:["Deja una petición PENDIENTE en la bandeja del departamento elegido. Es lo único que escribe.","No ejecuta nada: no empieza hasta que tú la aceptas en la app y apruebas el plan del coordinador."],
       list_tasks:["Lista el estado de las tareas del departamento de la llave y las peticiones que esa misma llave dejó en la bandeja. Una llave de todos los departamentos lista solo sus propias peticiones.","No lee chats, salidas de los agentes ni archivos."],
@@ -98,6 +99,7 @@ const copy={
     test:"Test the connection",testing:"Testing…",testOk:(ms:number)=>`The port answers (${ms} ms).`,testDown:"Nothing is listening on that port: turn the switch on and check the port.",
     toolsTitle:"What tools this server offers",toolsCols:["Tool","Type","What it can do","What it cannot do"],kindRead:"Read",kindWrite:"Write",
     toolInfo:{
+      get_app_context:["Describes the app, this token's scope, and how to prepare a migration.","It does not read the source environment or change configuration."],
       list_departments:["Lists the departments this token may submit to (id and name only). A one-department token sees only its own.","It shows nothing else about departments, and no department outside the token's reach."],
       submit_task:["Leaves a PENDING request in the Inbox of the chosen department. It is the only tool that writes.","It runs nothing: nothing starts until you accept it in the app and approve the coordinator's plan."],
       list_tasks:["Lists the status of the token's department's tasks and the requests this same token left in the Inbox. An all-departments token lists only its own requests.","It does not read chats, agent outputs or files."],
