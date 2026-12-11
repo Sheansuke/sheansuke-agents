@@ -447,7 +447,7 @@ fn git_missing_too_old_unsafe_and_corrupt_cases() {
     assert_eq!(parse_version("git version 2.43.0.windows.1"), Some((2, 43)));
     assert!(parse_version("git version 1.9.5").unwrap() < MIN_GIT && parse_version("garbage").is_none());
     // Git's own messages become codes.
-    let run_with = |stderr: &str| Run { stdout: Vec::new(), cut: false, stderr: stderr.into(), ok: false };
+    let run_with = |stderr: &str| Run { stdout: Vec::new(), cut: false, stderr: stderr.into(), exit_code: None, ok: false };
     assert_eq!(failure(&run_with("fatal: detected dubious ownership in repository at '/x'\nTo add an exception run")).code, "unsafeDirectory");
     assert_eq!(failure(&run_with("fatal: not a git repository (or any of the parent directories): .git")).code, "notRepo");
     assert_eq!(failure(&run_with("fatal: something odd\nmore")).detail, "fatal: something odd");
