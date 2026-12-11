@@ -1,12 +1,13 @@
 import {spawn,spawnSync} from "node:child_process";
 import {cpSync,copyFileSync,mkdtempSync,mkdirSync,rmSync} from "node:fs";
 import {dirname,join,resolve} from "node:path";
+import {tmpdir} from "node:os";
 import {fileURLToPath} from "node:url";
 
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
-const testResults=join(repo,"test-results");
-mkdirSync(testResults,{recursive:true});
-const runtime=mkdtempSync(join(testResults,"sheansuke-playwright-server-"));
+// Keep the app profile outside the checkout: Git walks upward from a department folder,
+// so a profile nested under test-results would make the checkout itself look like a source.
+const runtime=mkdtempSync(join(tmpdir(),"sheansuke-playwright-server-"));
 const home=join(runtime,"home");
 const app=join(runtime,"app");
 mkdirSync(home,{recursive:true});
