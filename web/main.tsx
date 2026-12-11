@@ -19,7 +19,7 @@ import {McpSceneSummary} from "../modules/app-mcps";
 import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
 import {GitChanges,WorkContextSelector,WorktreesManager,gitTabLabel,useSourceKinds,worktreesTabLabel} from "../modules/git";
 import {TasksDrawer,TasksToggle} from "../modules/tasks";
-import {useDesktopNotifications} from "../modules/notifications";
+import {useDesktopNotifications,notificationPrefs,onNotificationPrefs} from "../modules/notifications";
 import {announceDataChanged} from "./dataChanged";
 import {InboundIndicator,waitingIn,useInboundNotifications,useInboundOverview} from "../modules/inbound-mcp";
 import {BottomPanel} from "../modules/terminal";
@@ -33,6 +33,8 @@ function App(){
   const t=translations[language];
   // The tray and the toasts of the background run (desktop) use the language of the window.
   useEffect(()=>{if(isTauri())void invoke("set_background_language",{language}).catch(()=>{})},[language]);
+  // The notifications switch of the settings also gates the engine's start notice while the window is hidden.
+  useEffect(()=>{if(!isTauri())return;const send=()=>{void invoke("set_background_notify",{enabled:notificationPrefs().enabled}).catch(()=>{})};send();return onNotificationPrefs(send)},[]);
   const [problem,setProblem]=useState("");
   const settingsDialog=useRef<HTMLDialogElement>(null);
   const settingsToggle=useRef<HTMLButtonElement>(null);
