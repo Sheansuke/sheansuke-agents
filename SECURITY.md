@@ -61,8 +61,8 @@ Only the latest release and the `main` branch get fixes. There are no long-term 
 
 - **Provider requests.** Claude Code, Codex and Antigravity are started with **your own** logins. What you write, files you
   attach, text extracted from documents and file paths go to those providers' services, under their terms. The app never asks
-  for API keys and removes API-key variables from the programs it starts. For Codex, the default mode copies your `auth.json`
-  into the app's own Codex folder and writes the renewed login back to yours.
+  for API keys and removes API-key variables from the programs it starts. For Codex, the app keeps its own login in its own
+  Codex folder (Settings › Providers › Codex › Sign in); it never reads, copies or changes your `~/.codex/auth.json`.
 - **HTTP MCP servers** you configure receive the requests the agents make to them, with the headers you set.
 - **The bug report is never sent by the app.** The button prepares a text (version, system, agent program versions, latest
   errors), shows **all** of it, and only copies it or opens the public form when you press the buttons. The app tries to remove

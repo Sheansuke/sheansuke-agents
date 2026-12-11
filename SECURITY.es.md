@@ -64,8 +64,8 @@ Solo la última versión publicada y la rama `main` reciben correcciones. No hay
 
 - **Peticiones a los proveedores.** Claude Code, Codex y Antigravity se inician con **tus propias** cuentas. Lo que escribes, los
   archivos que adjuntas, el texto extraído de documentos y las rutas de archivos van a los servicios de esos proveedores, bajo sus
-  términos. La app nunca pide claves de API y quita las variables de API de los programas que inicia. En Codex, el modo por defecto
-  copia tu `auth.json` a la carpeta propia de la app y devuelve a la tuya la sesión renovada.
+  términos. La app nunca pide claves de API y quita las variables de API de los programas que inicia. En Codex, la app guarda su propia
+  sesión en su carpeta de Codex (Ajustes › Proveedores › Codex › Iniciar sesión); nunca lee, copia ni modifica tu `~/.codex/auth.json`.
 - **Servidores MCP HTTP** que configuras reciben las peticiones que los agentes les hacen, con las cabeceras que definiste.
 - **La app nunca envía el informe de errores.** El botón prepara un texto (versión, sistema, versiones de los programas de agentes,
   últimos errores), te lo muestra **completo** y solo lo copia o abre el formulario público cuando pulsas los botones. La app

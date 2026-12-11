@@ -31,7 +31,7 @@ The project collects nothing: no account, analytics or telemetry. What leaves yo
 
 The app never asks for API keys and removes API-key variables from the programs it starts. You sign in with the official programs (or use **Sign in** under Settings › Providers for Antigravity); the app does not store provider passwords. Two details to know:
 
-- **Codex:** in the default mode the app copies your Codex `auth.json` into its own Codex folder, and writes the renewed login back to yours. A "own login" mode keeps a separate login instead.
+- **Codex:** the app keeps its own Codex sign-in in its own Codex folder (Settings › Providers › Codex › **Sign in**). It never reads, copies or changes your terminal's `~/.codex` login.
 - **Antigravity:** the code you paste in the in-app login goes straight to `agy` and is not saved or logged by the app.
 
 ## What can agents do to my files?
