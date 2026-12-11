@@ -65,10 +65,11 @@ type Folder={status:"loading"|"ready"|"error";entries:ExplorerNode[];truncated:b
 const formatSize=(n:number|null)=>n===null?"":n<1024?`${n} B`:n<1048576?`${(n/1024).toFixed(n<10240?1:0)} KB`:`${(n/1048576).toFixed(1)} MB`;
 
 /** Sidebar with the tree of the current department's folders. Mount with key={departmentId}; it keeps its state while closed. */
+export type ExplorerTabId="files"|"changes"|"worktrees"|"sources";
 export type ExplorerTab={label:string;render:(props:{active:boolean;onWide:(wide:boolean)=>void})=>React.ReactNode};
-export function FileExplorer({departmentId,departmentName,language,open,onClose,returnFocus,onBringToChat,changesTab,worktreesTab}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onBringToChat:(ref:string)=>void;
+export function FileExplorer({departmentId,departmentName,language,open,onClose,returnFocus,onBringToChat,changesTab,worktreesTab,sourcesTab}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onBringToChat:(ref:string)=>void;
   /** An optional second tab (the Git changes of modules/git): this module does not know what it shows. */
-  changesTab?:ExplorerTab;worktreesTab?:ExplorerTab}){
+  changesTab?:ExplorerTab;worktreesTab?:ExplorerTab;sourcesTab?:ExplorerTab}){
   const c=copy[language];
   const [folders,setFolders]=useState<Record<string,Folder>>({});
   const [expanded,setExpanded]=useState<Set<string>>(()=>new Set());
@@ -83,7 +84,7 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
   const [deleting,setDeleting]=useState(false);
   const [confirmError,setConfirmError]=useState("");
   const [flash,setFlash]=useState<{text:string;undo?:{entryId:string}}|null>(null);
-  const [tab,setTab]=useState<"files"|"changes"|"worktrees">("files");
+  const [tab,setTab]=useState<ExplorerTabId>("files");
   const [wide,setWide]=useState(false);
   const tabRef=useRef(tab);tabRef.current=tab;
   const alive=useRef(true);
@@ -245,20 +246,21 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
     return <><pre className="fx-code" tabIndex={0} aria-label={p.name}>{p.text||" "}</pre>{p.truncated&&<p className="fx-note">{c.cut}</p>}</>;
   },[preview,c]);
 
-  const tabOrder:Array<"files"|"changes"|"worktrees">=["files",...(changesTab?["changes" as const]:[]),...(worktreesTab?["worktrees" as const]:[])];
-  const selectTab=(next:"files"|"changes"|"worktrees")=>{setTab(next);window.setTimeout(()=>document.getElementById("fx-tab-"+next)?.focus(),0)};
+  const tabOrder:ExplorerTabId[]=["files",...(changesTab?["changes" as const]:[]),...(worktreesTab?["worktrees" as const]:[]),...(sourcesTab?["sources" as const]:[])];
+  const selectTab=(next:ExplorerTabId)=>{setTab(next);window.setTimeout(()=>document.getElementById("fx-tab-"+next)?.focus(),0)};
   return <aside id="file-explorer" className={"fx-drawer"+(open?" is-open":"")+(tab!=="files"&&wide?" is-wide":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
     <header className="fx-header">
       <div className="fx-heading"><h2>{c.title}</h2><small title={departmentName}>{departmentName}</small></div>
       <button type="button" className="fx-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>void refresh()}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
       <button type="button" className="fx-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus({preventScroll:true})}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
-    {(changesTab||worktreesTab)&&<div className="fx-tabs" role="tablist" aria-label={c.title} onKeyDown={event=>{if(event.key==="ArrowRight"||event.key==="ArrowLeft"||event.key==="Home"||event.key==="End"){const index=tabOrder.indexOf(tab);const next=event.key==="Home"?tabOrder[0]:event.key==="End"?tabOrder.at(-1)!:tabOrder[(index+(event.key==="ArrowRight"?1:tabOrder.length-1))%tabOrder.length];selectTab(next);event.preventDefault()}}}>
-      <button type="button" role="tab" id="fx-tab-files" aria-selected={tab==="files"} aria-controls="fx-files-panel" tabIndex={tab==="files"?0:-1} className={"fx-tab"+(tab==="files"?" is-on":"")} onClick={()=>setTab("files")}><Icon d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>{c.title}</button>
-      {changesTab&&<button type="button" role="tab" id="fx-tab-changes" aria-selected={tab==="changes"} aria-controls="gx-panel" tabIndex={tab==="changes"?0:-1} className={"fx-tab"+(tab==="changes"?" is-on":"")} onClick={()=>setTab("changes")}><Icon d="M6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm12-14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 7v10M18 7a6 6 0 0 1-6 6H6"/>{changesTab.label}</button>}
-      {worktreesTab&&<button type="button" role="tab" id="fx-tab-worktrees" aria-selected={tab==="worktrees"} aria-controls="worktrees-panel" tabIndex={tab==="worktrees"?0:-1} className={"fx-tab"+(tab==="worktrees"?" is-on":"")} onClick={()=>setTab("worktrees")}><Icon d="M6 3v18M6 6h10a3 3 0 1 0-3-3M6 18h10a3 3 0 1 1-3 3"/>{worktreesTab.label}</button>}
+    {(changesTab||worktreesTab||sourcesTab)&&<div className="fx-tabs" role="tablist" aria-label={c.title} onKeyDown={event=>{if(event.key==="ArrowRight"||event.key==="ArrowLeft"||event.key==="Home"||event.key==="End"){const index=tabOrder.indexOf(tab);const next=event.key==="Home"?tabOrder[0]:event.key==="End"?tabOrder.at(-1)!:tabOrder[(index+(event.key==="ArrowRight"?1:tabOrder.length-1))%tabOrder.length];selectTab(next);event.preventDefault()}}}>
+      <button type="button" role="tab" id="fx-tab-files" aria-selected={tab==="files"} aria-controls="fx-files-panel" tabIndex={tab==="files"?0:-1} className={"fx-tab"+(tab==="files"?" is-on":"")} title={c.title} onClick={()=>setTab("files")}><Icon d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><span className="fx-tab-label">{c.title}</span></button>
+      {changesTab&&<button type="button" role="tab" id="fx-tab-changes" aria-selected={tab==="changes"} aria-controls="gx-panel" tabIndex={tab==="changes"?0:-1} className={"fx-tab"+(tab==="changes"?" is-on":"")} title={changesTab.label} onClick={()=>setTab("changes")}><Icon d="M6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm12-14a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 7v10M18 7a6 6 0 0 1-6 6H6"/><span className="fx-tab-label">{changesTab.label}</span></button>}
+      {worktreesTab&&<button type="button" role="tab" id="fx-tab-worktrees" aria-selected={tab==="worktrees"} aria-controls="worktrees-panel" tabIndex={tab==="worktrees"?0:-1} className={"fx-tab"+(tab==="worktrees"?" is-on":"")} title={worktreesTab.label} onClick={()=>setTab("worktrees")}><Icon d="M6 3v18M6 6h10a3 3 0 1 0-3-3M6 18h10a3 3 0 1 1-3 3"/><span className="fx-tab-label">{worktreesTab.label}</span></button>}
+      {sourcesTab&&<button type="button" role="tab" id="fx-tab-sources" aria-selected={tab==="sources"} aria-controls="sources-panel" tabIndex={tab==="sources"?0:-1} className={"fx-tab"+(tab==="sources"?" is-on":"")} title={sourcesTab.label} onClick={()=>setTab("sources")}><Icon d="M4 7a8 3 0 1 0 16 0 8 3 0 1 0-16 0zM4 7v5a8 3 0 0 0 16 0V7M4 12v5a8 3 0 0 0 16 0v-5"/><span className="fx-tab-label">{sourcesTab.label}</span></button>}
     </div>}
-    <div id="fx-files-panel" className="fx-files" role={changesTab||worktreesTab?"tabpanel":undefined} aria-labelledby={changesTab||worktreesTab?"fx-tab-files":undefined} hidden={tab!=="files"}>
+    <div id="fx-files-panel" className="fx-files" role={changesTab||worktreesTab||sourcesTab?"tabpanel":undefined} aria-labelledby={changesTab||worktreesTab||sourcesTab?"fx-tab-files":undefined} hidden={tab!=="files"}>
     <p className="fx-hint">{c.hint}</p>
     <div className="fx-actions" role="group" aria-label={c.opening(target)}>
       <span className="fx-actions-label" title={target}>{c.opening(target)}</span>
@@ -277,6 +279,7 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
     </section>}
     </div>
     {changesTab&&<div className="fx-changes" hidden={tab!=="changes"}>{changesTab.render({active:open&&tab==="changes",onWide:setWide})}</div>}
+    {sourcesTab&&<div id="sources-panel" className="fx-changes" role="tabpanel" aria-labelledby="fx-tab-sources" hidden={tab!=="sources"}>{sourcesTab.render({active:open&&tab==="sources",onWide:setWide})}</div>}
     {worktreesTab&&<div id="worktrees-panel" className="fx-changes" role="tabpanel" aria-labelledby="fx-tab-worktrees" hidden={tab!=="worktrees"}>{worktreesTab.render({active:open&&tab==="worktrees",onWide:setWide})}</div>}
     {menu&&<RowMenu c={c} node={menu.node} x={menu.x} y={menu.y} onClose={closeMenu}
       onReveal={()=>{closeMenu();void revealNode(menu.node)}} onBring={()=>{closeMenu(false);bring(menu.node)}} onDelete={()=>{closeMenu(false);setConfirmError("");setConfirm(menu.node)}}/>}

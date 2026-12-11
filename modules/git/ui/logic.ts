@@ -1,4 +1,4 @@
-import type {Change,Detail,RepoCard} from "./types";
+import type {Change,Detail,Overview,Project,RepoCard,WorkScope,Worktree} from "./types";
 import type {FileActivityEntry} from "../../agent-files/ui/types";
 
 /** Same text for the same path whatever the separators, case (Windows) or `\\?\` prefix (same rule as file-explorer/ui/changes.ts). */
@@ -97,4 +97,42 @@ export function pickRepo(repos:RepoCard[],saved:string|null,listFirst=false):str
 export function splitPath(path:string):{dir:string;name:string}{
   const i=path.lastIndexOf("/");
   return i<0?{dir:"",name:path}:{dir:path.slice(0,i+1),name:path.slice(i+1)};
+}
+
+// ---- Work scope: project and worktree ---------------------------------------------------------------------------
+
+/** Everything the department can be limited to: its Git repositories and its folders without Git. The department's own folder is not a project. */
+export function projectsOf(overview:Overview):Project[]{
+  const git:Project[]=overview.repos.map(r=>({id:r.id,name:r.name,git:true,branch:r.head.branch,detached:r.head.detached,path:r.root,state:r.state}));
+  const plain:Project[]=overview.withoutGit.filter(f=>f.key!=="department").map(f=>({id:f.key,name:f.label||f.key,git:false,path:f.label||f.key}));
+  return [...git,...plain];
+}
+export const worktreesOf=(overview:Overview,projectId:string|null):Worktree[]=>projectId?overview.worktrees.filter(w=>w.repoId===projectId):[];
+/** A worktree stored by an older version has no project: it belongs to the repository the worktree lists. */
+export function normalizeScope(overview:Overview,scope:WorkScope):WorkScope{
+  if(scope.projectId||!scope.worktreeId)return scope;
+  const owner=overview.worktrees.find(w=>w.id===scope.worktreeId)?.repoId??null;
+  return owner?{projectId:owner,worktreeId:scope.worktreeId}:scope;
+}
+export type ScopeKind="all"|"main"|"worktree";
+export const scopeKind=(scope:WorkScope):ScopeKind=>scope.worktreeId?"worktree":scope.projectId?"main":"all";
+/** What the Changes tab shows: the whole department, one repository (the project's main copy or a worktree), or "not applicable". */
+export type ChangesTarget={kind:"all"}|{kind:"repo";id:string}|{kind:"notApplicable";name:string}|{kind:"missing"};
+export function changesTarget(overview:Overview,scope:WorkScope):ChangesTarget{
+  const s=normalizeScope(overview,scope);
+  if(s.worktreeId)return overview.worktrees.some(w=>w.id===s.worktreeId)?{kind:"repo",id:s.worktreeId}:{kind:"missing"};
+  if(!s.projectId)return {kind:"all"};
+  if(overview.repos.some(r=>r.id===s.projectId))return {kind:"repo",id:s.projectId};
+  const plain=overview.withoutGit.find(f=>f.key===s.projectId);
+  return plain?{kind:"notApplicable",name:plain.label||plain.key}:{kind:"missing"};
+}
+export type SourceKind="git"|"plain"|"contains-git"|"unknown";
+/** Whether an assigned folder (`folder:<id>`) is a Git repository, has none, or only holds repositories (`folder:<id>#child`). */
+export function sourceKind(overview:Overview,folderId:string):SourceKind{
+  const key="folder:"+folderId;
+  const keys=overview.repos.flatMap(r=>r.sources.map(s=>s.key));
+  if(keys.includes(key))return "git";
+  if(overview.withoutGit.some(f=>f.key===key))return "plain";
+  if(keys.some(k=>k.startsWith(key+"#"))||overview.repos.some(r=>r.id.startsWith(key+"#")))return "contains-git";
+  return "unknown";
 }

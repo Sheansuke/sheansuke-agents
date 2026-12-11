@@ -863,6 +863,53 @@ fn create_worktree_with(ctx:&Ctx,roots: &[Root], department: &Path, repo_id: &st
     Ok(Worktree { id, repo_id, repo_name, name:name_of(&path), path: show(&path), branch: Some(branch.to_owned()), detached: false, locked: false, prunable: false })
 }
 
+/// The folders agents may use while `id` is the active project: every assigned folder of that project (a Git repository can be
+/// reached through several assigned folders) or the plain folder. `id` is a repository card id or a Git-free folder key from the
+/// overview. The department's own folder is never a project. Without Git installed only the folder keys are known.
+pub(super) fn project_paths(roots: &[Root], id: &str) -> Result<Option<Vec<PathBuf>>, Problem> {
+    if id.is_empty() || id == "department" { return Ok(None); }
+    Ok(match Ctx::system() { Ok((ctx, _)) => project_paths_with(&ctx, roots, id), Err(_) => project_paths_plain(roots, id) })
+}
+#[cfg_attr(not(test), allow(dead_code))]
+fn project_paths_with(ctx: &Ctx, roots: &[Root], id: &str) -> Option<Vec<PathBuf>> {
+    if id.is_empty() || id == "department" { return None; }
+    let found = discover_all(ctx, roots);
+    if let Some(group) = found.groups.iter().find(|g| g.id == id) { return Some(group.sources.iter().map(|(s, _)| s.path.clone()).collect()); }
+    if let Some((source, _)) = found.broken.iter().find(|(s, _)| s.key == id) { return Some(vec![source.path.clone()]); }
+    found.plain.iter().find(|s| s.key == id).map(|s| vec![s.path.clone()])
+}
+fn project_paths_plain(roots: &[Root], id: &str) -> Option<Vec<PathBuf>> {
+    if id.is_empty() || id == "department" { return None; }
+    if let Some(root) = roots.iter().find(|r| r.origin == id) { return Some(vec![root.path.clone()]); }
+    let (origin, child) = id.split_once('#')?;
+    let root = roots.iter().find(|r| r.origin == origin)?;
+    (!child.is_empty() && !child.contains(['/', '\\']) && child != "..").then(|| root.path.join(child)).filter(|p| p.is_dir()).map(|p| vec![p])
+}
+
+/// Removes one worktree that Sheansuke manages (below the department's `worktrees` folder). Git itself refuses when the worktree has
+/// uncommitted or untracked work (no `--force`), so that work is never destroyed here. The branch is kept.
+pub(super) fn remove_worktree(roots: &[Root], id: &str) -> Result<(), Problem> {
+    let (ctx, _) = Ctx::system().map_err(|(_, p)| p)?;
+    remove_worktree_with(&ctx, roots, id)
+}
+fn remove_worktree_with(ctx: &Ctx, roots: &[Root], id: &str) -> Result<(), Problem> {
+    let found = discover_all(ctx, roots);
+    let group = found.worktrees.iter().find(|g| g.id == id).ok_or_else(|| Problem::new("worktreeNotFound"))?;
+    if group.worktree.as_ref().is_some_and(|w| w.locked) { return Err(Problem::new("worktreeLocked")); }
+    let parent = found.groups.iter().find(|g| Some(&g.id) == group.parent_id.as_ref()).ok_or_else(|| Problem::new("worktreeNotFound"))?;
+    let mut command = safe_directory_args(&parent.found);
+    command.extend(args(&["worktree", "remove"]));
+    command.push(group.found.toplevel.clone().into_os_string());
+    let result = run(ctx, &parent.found.toplevel, &command, WORKTREE_TIMEOUT, 16 * 1024)?;
+    if !result.ok {
+        let mut detail = format!("Git exited with code {:?}: {}", result.exit_code, result.stderr);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        if !stdout.trim().is_empty() { detail.push('\n'); detail.push_str(stdout.trim()); }
+        return Err(Problem::with("worktreeRemoveFailed", &detail));
+    }
+    Ok(())
+}
+
 /// `-c safe.directory=<path>` for exactly the repository being written to (its work tree and the work tree that owns the
 /// common dir), never a wildcard. The paths come from Git's own discovery of a folder the user added to the department.
 fn safe_directory_args(found: &Found) -> Vec<OsString> {
