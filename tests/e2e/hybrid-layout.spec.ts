@@ -19,12 +19,12 @@ test("workspace panels fit the viewport and keep their controls in light and dar
   const settings=page.getByRole("button",{name:"Settings",exact:true});
   await expect(office).toBeVisible();
   await expect(chat).toBeVisible();
-  await expect(output).toBeVisible();
+  await expect(output).toBeHidden();
   await page.getByRole("button",{name:/Expand chat to the whole window/}).click();
   await expect(office).toBeHidden();
   await expect(output).toBeHidden();
   await page.getByRole("button",{name:/Show department and chat/}).click();
-  await expect(output).toBeVisible();
+  await expect(output).toBeHidden();
   await page.getByRole("button",{name:"Open file explorer"}).click();
   const explorer=page.getByRole("complementary",{name:"Files"});
   await expect(explorer).toBeVisible();
@@ -37,23 +37,24 @@ test("workspace panels fit the viewport and keep their controls in light and dar
 
   for(const {width,height} of [{width:1440,height:1000},{width:900,height:800},{width:700,height:900},{width:390,height:844},{width:320,height:720}]){
     await page.setViewportSize({width,height});
-    const boxes=await Promise.all([office.boundingBox(),chat.boundingBox(),output.boundingBox()]);
+    const boxes=await Promise.all([office.boundingBox(),chat.boundingBox()]);
     expect(boxes.every(Boolean)).toBeTruthy();
-    const [a,b,c]=boxes as [{x:number;y:number;width:number;height:number},{x:number;y:number;width:number;height:number},{x:number;y:number;width:number;height:number}];
-    expect(c.y).toBeGreaterThanOrEqual(Math.max(a.y+a.height,b.y+b.height)-1);
-    for(const box of [a,b,c]){expect(box.x).toBeGreaterThanOrEqual(-1);expect(box.x+box.width).toBeLessThanOrEqual(width+1)}
+    const [a,b]=boxes as [{x:number;y:number;width:number;height:number},{x:number;y:number;width:number;height:number}];
+    for(const box of [a,b]){expect(box.x).toBeGreaterThanOrEqual(-1);expect(box.x+box.width).toBeLessThanOrEqual(width+1)}
     expect(await page.evaluate(()=>document.documentElement.scrollWidth),"page does not overflow horizontally").toBeLessThanOrEqual(width+1);
     if(width<=760)expect(b.y).toBeGreaterThanOrEqual(a.y+a.height-1);
     if(width<=680){
       const buttons=page.locator(".sidebar-toggle");
       const nav=await buttons.evaluateAll(elements=>elements.map(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}}));
-      expect(nav).toHaveLength(5);
+      expect(nav).toHaveLength(6);
       for(const box of nav){expect(box.top).toBeGreaterThanOrEqual(height-75);expect(box.bottom).toBeLessThanOrEqual(height)}
       const sorted=nav.sort((x,y)=>x.left-y.left);
       for(let i=1;i<sorted.length;i++)expect(sorted[i].left).toBeGreaterThanOrEqual(sorted[i-1].right);
     }
     if([1440,900,390].includes(width))await page.screenshot({path:testInfo.outputPath(`workspace-${width}.png`),fullPage:true});
   }
+  await page.getByRole("button",{name:"Terminal and output"}).click();
+  await expect(output).toBeVisible();
   const terminalTab=output.getByRole("tab",{name:/Terminal/});
   await terminalTab.focus();
   await page.keyboard.press("ArrowRight");

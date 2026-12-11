@@ -1,7 +1,7 @@
 import type {Language} from "../../../web/types";
 
 const en={
-  panel:"Bottom panel",terminalTab:"Terminal",outputTab:"Output",collapse:"Collapse panel",expand:"Expand panel",resize:"Resize bottom panel",
+  panel:"Terminal and output",terminalTab:"Terminal",outputTab:"Output",collapse:"Close panel",expand:"Open panel",resize:"Resize panel",
   terminals:"Terminals",newTerminal:"New terminal",shell:"Shell",open:"Open",noShells:"No shells were found on this machine.",
   empty:"No terminal is open. Terminals keep running while you switch department and close when the app closes.",
   rename:"Rename",renameHint:"Double-click or F2 to rename",close:"Close terminal",closeNamed:(name:string)=>`Close ${name}`,save:"Save",cancel:"Cancel",
@@ -23,7 +23,7 @@ const en={
   unknownError:"Something went wrong with the terminal.",
 };
 const es:typeof en={
-  panel:"Panel inferior",terminalTab:"Terminal",outputTab:"Output",collapse:"Contraer panel",expand:"Expandir panel",resize:"Cambiar el alto del panel inferior",
+  panel:"Terminal y salida",terminalTab:"Terminal",outputTab:"Output",collapse:"Cerrar panel",expand:"Abrir panel",resize:"Cambiar el alto del panel",
   terminals:"Terminales",newTerminal:"Nueva terminal",shell:"Shell",open:"Abrir",noShells:"No se encontró ningún shell en esta máquina.",
   empty:"No hay ninguna terminal abierta. Las terminales siguen funcionando al cambiar de departamento y se cierran al cerrar la app.",
   rename:"Renombrar",renameHint:"Doble clic o F2 para renombrar",close:"Cerrar terminal",closeNamed:(name:string)=>`Cerrar ${name}`,save:"Guardar",cancel:"Cancelar",

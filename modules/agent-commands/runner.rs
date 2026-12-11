@@ -140,6 +140,11 @@ pub(super) fn list(department: &str) -> Vec<RunView> {
     RUNS.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().filter(|r| r.view.department_id == department).map(|r| r.view.clone()).collect()
 }
 
+/// How many agent commands are running now.
+pub(super) fn running_count() -> usize {
+    RUNS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.view.status == "running").count()
+}
+
 pub(super) fn cancel(department: &str, id: &str) -> bool {
     let runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
     runs.iter().find(|r| r.view.department_id == department && r.view.id == id).and_then(|r| r.cancel.as_ref()).is_some_and(|c| c.send(true).is_ok())

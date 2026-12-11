@@ -339,9 +339,9 @@ mod tests {
         let db = database();
         let names = |who: &Principal| super::super::inbound_mcp::tool_names_for_tests(who);
         let tasks = who(&db, "d1", Config::None, Limits::default());
-        assert_eq!(names(&tasks), ["list_departments", "submit_task", "list_tasks", "get_task_status", "get_plan"]);
+        assert_eq!(names(&tasks), ["list_departments", "submit_task", "list_tasks", "get_task_status", "get_plan", "get_app_context"]);
         let read = who(&db, "*", Config::Read, Limits::default());
-        assert_eq!(names(&read)[5..], ["list_agents", "get_agent", "get_flow", "get_coordinator", "get_proposal_status"]);
+        assert_eq!(names(&read)[6..], ["list_agents", "get_agent", "get_flow", "get_coordinator", "get_proposal_status"]);
         let write_dept = names(&Principal { scope: Scope::Department("d1".into()), config: Config::Write, ..read.clone() });
         assert!(write_dept.contains(&"create_agent".to_owned()) && !write_dept.contains(&"create_department".to_owned()) && !write_dept.contains(&"propose_move_agent".to_owned()));
         let write_all = names(&Principal { config: Config::Write, ..read.clone() });

@@ -56,13 +56,13 @@ impl Drop for TurnHandle {
     }
 }
 
-/// Registers a running direct turn. `steerable`: the provider takes messages into the running turn. None when another
-/// turn of the same chat and agent is registered (the UI never sends two at once). Without a conversation id the turn
-/// still runs but can be neither stopped nor steered.
 #[cfg(test)]
 pub(super) fn begin(conversation: Option<&str>, agent: &str, steerable: bool) -> Option<TurnHandle> {
     begin_in_department(None,conversation,agent,steerable)
 }
+/// Registers a running direct turn. `steerable`: the provider takes messages into the running turn. None when another
+/// turn of the same chat and agent is registered (the UI never sends two at once). Without a conversation id the turn
+/// still runs but can be neither stopped nor steered.
 pub(super) fn begin_in_department(department:Option<&str>,conversation:Option<&str>,agent:&str,steerable:bool)->Option<TurnHandle>{
     let _context=worktree_context_guard();
     let stop = Arc::new(Notify::new());
@@ -77,6 +77,9 @@ pub(super) fn begin_in_department(department:Option<&str>,conversation:Option<&s
     map.insert(key.clone(), Entry { department:department.map(str::to_owned),steer: tx, accepting, stop: stop.clone(), token });
     Some(TurnHandle { key: Some(key), token, stop, inbox })
 }
+
+/// How many direct turns are running now (the background run keeps the app alive while there are any).
+pub(super) fn active_count() -> usize { active().len() }
 
 /// Whether any direct turn of this chat is running (a chat with a running turn cannot be deleted).
 pub(super) fn conversation_busy(conversation: &str) -> bool { active().keys().any(|(c, _)| c == conversation) }

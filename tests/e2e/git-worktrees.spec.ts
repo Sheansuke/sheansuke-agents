@@ -90,11 +90,12 @@ test("creates managed worktrees outside the source and switches between them",as
   await explorer.getByRole("tab",{name:"Worktrees"}).click();
   const worktreePanel=page.locator("#gx-worktrees-view .gx-project",{hasText:sourceRepo!.name});
   await expect(worktreePanel).toBeVisible();
+  await worktreePanel.getByRole("button",{name:`Create worktree: ${sourceRepo!.name}`}).click();
   await worktreePanel.getByLabel("Folder name").fill("one");
   await worktreePanel.getByLabel("New branch name").fill("feature/one");
   await expect(worktreePanel.getByLabel("Create from branch")).toHaveValue("main");
   const firstCreate=page.waitForResponse(response=>response.request().method()==="POST"&&response.url().includes(`/api/departments/${departmentId}/git/worktrees`));
-  await worktreePanel.getByRole("button",{name:"Create worktree"}).click();
+  await worktreePanel.getByRole("form",{name:`Create worktree in ${sourceRepo!.name}`}).getByRole("button",{name:"Create worktree"}).click();
   const firstResponse=await firstCreate;
   expect(firstResponse.ok(),await firstResponse.text()).toBe(true);
   await expect(worktreePanel.locator(".gx-worktree-main .gx-muted",{hasText:"feature/one"})).toBeVisible();
@@ -115,10 +116,11 @@ test("creates managed worktrees outside the source and switches between them",as
   expect(outsideSource,`source=${canonicalFixture}; worktree=${canonicalFirst}; relative=${sourceRelative}`).toBe(true);
   expect(git(["rev-parse","HEAD"])).toBe(sourceHead);expect(git(["status","--porcelain"])).toBe(sourceStatus);
 
+  await worktreePanel.getByRole("button",{name:`Create worktree: ${sourceRepo!.name}`}).click();
   await worktreePanel.getByLabel("Folder name").fill("two");
   await worktreePanel.getByLabel("New branch name").fill("feature/from-main");
   const secondCreate=page.waitForResponse(response=>response.request().method()==="POST"&&response.url().includes(`/api/departments/${departmentId}/git/worktrees`));
-  await worktreePanel.getByRole("button",{name:"Create worktree"}).click();
+  await worktreePanel.getByRole("form",{name:`Create worktree in ${sourceRepo!.name}`}).getByRole("button",{name:"Create worktree"}).click();
   const secondResponse=await secondCreate;
   expect(secondResponse.ok(),await secondResponse.text()).toBe(true);
   await expect(worktreePanel.locator(".gx-worktree-main .gx-muted",{hasText:"feature/from-main"})).toBeVisible();
@@ -137,11 +139,11 @@ test("creates managed worktrees outside the source and switches between them",as
   await project.selectOption(sourceRepo!.id);
   const context=page.getByRole("combobox",{name:"Active worktree"});
   await expect(context.locator("option").first()).toContainText("main copy");
-  await expect(page.locator(".department-scope-chip")).toContainText("real checkout");
+  await expect(project).toHaveValue(sourceRepo!.id);
   await expect.poll(async()=>await (await api.get(`/api/departments/${departmentId}/git/worktree-selection`)).json()).toEqual({projectId:sourceRepo!.id,worktreeId:null});
   await context.selectOption(firstWorktree!.id);
   await expect.poll(async()=>await (await api.get(`/api/departments/${departmentId}/git/worktree-selection`)).json()).toEqual({projectId:sourceRepo!.id,worktreeId:firstWorktree!.id});
-  await expect(page.locator(".department-scope-chip")).toContainText("isolated copy");
+  await expect(context).toHaveValue(firstWorktree!.id);
 
   // Management: the active worktree cannot be removed; another one can, and its branch stays.
   await expect(worktreePanel.getByRole("button",{name:"Remove worktree one"})).toBeDisabled();

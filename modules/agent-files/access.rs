@@ -1284,7 +1284,8 @@ mod tests {
         let t = resolve(&scope, &abs).unwrap();
         assert!(t.exists && t.place == Place::Root(0), "a full path with backslashes works on Unix too");
         let case = resolve(&scope, "Resources/brief.md").unwrap();
-        assert!(!case.exists, "names are case-sensitive on Linux (only aliases ignore case)");
+        let case_sensitive = !scope.own_folder.join("Resources").exists();
+        assert_eq!(case.exists, !case_sensitive, "path lookup follows the filesystem's case sensitivity");
     }
 
     #[test]

@@ -48,14 +48,16 @@ fn card_of(c: &Ctx, roots: &[Root]) -> RepoCard { let o = overview_with(c, roots
 fn paths(list: &[Change]) -> Vec<&str> { list.iter().map(|c| c.path.as_str()).collect() }
 fn id_of(c: &Ctx, roots: &[Root]) -> String { overview_with(c, roots, String::new()).repos[0].id.clone() }
 
-/// Everything that makes up a directory tree: relative path → (length, modified time, content hash).
+/// Repository tree snapshot, excluding Git's transient background maintenance lock.
 fn snapshot(root: &Path) -> std::collections::BTreeMap<String, (u64, u128, u64)> {
     use std::hash::{Hash, Hasher};
     fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, (u64, u128, u64)>) {
         for entry in fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
-            let meta = fs::symlink_metadata(&path).unwrap();
             let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            // Git's background maintenance can create and remove this lock independently of our read.
+            if rel == ".git/objects/maintenance.lock" { continue; }
+            let meta = fs::symlink_metadata(&path).unwrap_or_else(|e| panic!("cannot inspect {}: {e}", path.display()));
             if meta.is_dir() { out.insert(format!("{rel}/"), (0, 0, 0)); walk(base, &path, out); continue; }
             let bytes = if meta.file_type().is_symlink() { fs::read_link(&path).unwrap().to_string_lossy().into_owned().into_bytes() } else { fs::read(&path).unwrap() };
             let mut hasher = std::collections::hash_map::DefaultHasher::new();

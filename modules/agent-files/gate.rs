@@ -314,6 +314,12 @@ pub(super) fn pending(department: &str) -> Vec<ApprovalView> {
     out
 }
 
+/// Ids of every approval waiting for the user, in any department (the background run compares these between looks).
+pub(super) fn pending_ids() -> Vec<String> {
+    let Some(gate) = GATE.get() else { return Vec::new() };
+    gate.pending.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
+}
+
 /// The user's answer. "files.approvalNotFound" when it already ended (answered, expired or the turn finished).
 pub(super) fn decide(id: &str, approve: bool) -> Result<(), String> {
     let gate = GATE.get().ok_or("files.approvalNotFound")?;
