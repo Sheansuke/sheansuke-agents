@@ -530,6 +530,7 @@ async fn approve(id: String) -> Api<Value> {
     let (department, conversation, mode, language, request, references) = (plan.department_id.clone(), plan.conversation_id.clone(), plan.mode.clone(), plan.language.clone(), plan.request.clone(), plan.references.clone());
     let id3 = id.clone();
     let flow = blocking(move || {
+        let _context=chat_steering::worktree_context_guard();
         let mut db = flow_store::db()?;
         flow_store::create_in(&mut db, &flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &request, references: &references, plan: Some(&start) })
             .inspect_err(|_| plan_store::give_back_in(&db, &id3))

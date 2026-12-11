@@ -1,11 +1,12 @@
 import {spawn,spawnSync} from "node:child_process";
 import {cpSync,copyFileSync,mkdtempSync,mkdirSync,rmSync} from "node:fs";
-import {tmpdir} from "node:os";
 import {dirname,join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),"../..");
-const runtime=mkdtempSync(join(tmpdir(),"sheansuke-playwright-server-"));
+const testResults=join(repo,"test-results");
+mkdirSync(testResults,{recursive:true});
+const runtime=mkdtempSync(join(testResults,"sheansuke-playwright-server-"));
 const home=join(runtime,"home");
 const app=join(runtime,"app");
 mkdirSync(home,{recursive:true});

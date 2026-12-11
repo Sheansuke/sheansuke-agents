@@ -68,6 +68,8 @@ pub(super) struct Rule {
     pub department_id: String,
     pub flow_id: String,
     pub agent_id: String,
+    pub agent_name: String,
+    pub task_label: String,
     pub cwd: String,
     pub command: String,
     pub os: String,
@@ -107,8 +109,8 @@ pub(super) fn remember_in(db: &Connection, scope: &Scope<'_>) -> io::Result<()> 
 }
 
 pub(super) fn list_in(db: &Connection, department: &str) -> io::Result<Vec<Rule>> {
-    let mut q = db.prepare("SELECT id,department_id,flow_id,agent_id,cwd,command,os,shell,created_at FROM command_rules WHERE department_id=?1 ORDER BY created_at DESC,id").map_err(db_err)?;
-    let rows = q.query_map([department], |r| Ok(Rule { id:r.get(0)?, department_id:r.get(1)?, flow_id:r.get(2)?, agent_id:r.get(3)?, cwd:r.get(4)?, command:r.get(5)?, os:r.get(6)?, shell:r.get(7)?, created_at:r.get(8)? })).map_err(db_err)?;
+    let mut q = db.prepare("SELECT r.id,r.department_id,r.flow_id,r.agent_id,COALESCE(a.name,r.agent_id),COALESCE(NULLIF(p.goal,''),NULLIF(f.request,''),'Task'),r.cwd,r.command,r.os,r.shell,r.created_at FROM command_rules r LEFT JOIN agents a ON a.id=r.agent_id LEFT JOIN flows f ON f.id=r.flow_id LEFT JOIN plans p ON p.id=f.plan_id WHERE r.department_id=?1 ORDER BY COALESCE(a.name,r.agent_id) COLLATE NOCASE,r.created_at DESC,r.id").map_err(db_err)?;
+    let rows = q.query_map([department], |r| Ok(Rule { id:r.get(0)?, department_id:r.get(1)?, flow_id:r.get(2)?, agent_id:r.get(3)?, agent_name:r.get(4)?, task_label:r.get(5)?, cwd:r.get(6)?, command:r.get(7)?, os:r.get(8)?, shell:r.get(9)?, created_at:r.get(10)? })).map_err(db_err)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
 }
 
@@ -140,8 +142,10 @@ mod tests {
         assert!(!matches_in(&db, &Scope { os:"macos", ..scope("npm run test") }).unwrap());
         assert!(!matches_in(&db, &Scope { department_id:"other", ..scope("npm run test") }).unwrap());
         assert!(remember_in(&db, &Scope { flow_id:"", ..scope("npm run test") }).is_err());
+        db.execute_batch("CREATE TABLE agents(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE flows(id TEXT PRIMARY KEY,request TEXT,plan_id TEXT); CREATE TABLE plans(id TEXT PRIMARY KEY,goal TEXT); INSERT INTO agents VALUES('a','Developer'); INSERT INTO flows VALUES('f','fallback request',NULL);").unwrap();
         let rules = list_in(&db, "d").unwrap();
         assert_eq!(rules.len(), 1);
+        assert_eq!((rules[0].agent_name.as_str(),rules[0].task_label.as_str()),("Developer","fallback request"));
         assert!(!revoke_in(&db, "other", &rules[0].id).unwrap());
         assert!(revoke_in(&db, "d", &rules[0].id).unwrap());
         assert!(!matches_in(&db, &original).unwrap());

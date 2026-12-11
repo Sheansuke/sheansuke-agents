@@ -759,7 +759,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                 tokio::task::spawn_blocking(move || chat_refs::department_roots(&d).map_err(|_| "refs.departmentNotFound").and_then(|roots| chat_refs::attach(&roots, &refs).map(|_| ())))
                     .await.map_err(|_| disk())?.map_err(|code| failure(StatusCode::BAD_REQUEST, code))?;
             }
-            let flow = blocking_store(move || flow_store::create(&flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &text, references: &references, plan: None })).await?;
+            let flow = blocking_store(move || { let _context=chat_steering::worktree_context_guard(); flow_store::create(&flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &text, references: &references, plan: None }) }).await?;
             if flow.mode == "live" {
                 // Report a disabled provider now rather than as a failed step later.
                 if let Some(step) = flow.steps.iter().find(|s| !chat_storage::provider_enabled(&s.provider).unwrap_or(false)) {

@@ -658,6 +658,40 @@ struct GitQuery { #[serde(default)] repo:String, #[serde(default)] side:String, 
 async fn git_overview_api(UrlPath(id):UrlPath<String>) -> Api<Json<git_review::Overview>> {
     tokio::task::spawn_blocking(move || git_roots(&id).map(|roots| git_review::overview(&roots))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
 }
+async fn git_active_worktree_api(UrlPath(id):UrlPath<String>) -> Api<Json<Value>> {
+    let selected=tokio::task::spawn_blocking(move||chat_storage::active_worktree_id(&id)).await.map_err(|_|disk())?.map_err(|_|disk())?;
+    Ok(Json(json!({"worktreeId":selected})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct GitWorktreeSelection { worktree_id:Option<String> }
+fn set_git_worktree_context(department:&str,selected:Option<&str>)->Result<(),git_review::Problem>{
+    let roots=git_roots(department)?;
+    if let Some(id)=selected {
+        if id.len()>chat_refs::MAX_REF_CHARS{return Err(git_review::Problem::new("worktreeContextInvalid"))}
+        let overview=git_review::overview(&roots);
+        if !overview.git.available{return Err(overview.git.problem.unwrap_or_else(||git_review::Problem::new("notInstalled")))}
+        let worktree=overview.worktrees.iter().find(|item|item.id==id).ok_or_else(||git_review::Problem::new("worktreeContextInvalid"))?;
+        if worktree.locked||worktree.prunable{return Err(git_review::Problem::new("worktreeContextInvalid"))}
+    }
+    let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
+    if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
+    chat_storage::set_active_worktree_id(department,selected).map_err(|_|git_review::Problem::new("failed"))
+}
+pub fn git_active_worktree(department_id:String)->Result<Value,String>{
+    chat_storage::active_worktree_id(&department_id).map(|worktree_id|json!({"worktreeId":worktree_id})).map_err(|e|e.to_string())
+}
+pub fn git_set_active_worktree(department_id:String,worktree_id:Option<String>)->Result<Value,String>{
+    set_git_worktree_context(&department_id,worktree_id.as_deref()).map_err(|problem|serde_json::to_string(&problem).unwrap_or_else(|_|"git.failed".into()))?;
+    Ok(json!({"worktreeId":worktree_id}))
+}
+async fn set_git_worktree_api(UrlPath(id):UrlPath<String>,headers:HeaderMap,Json(body):Json<GitWorktreeSelection>)->Api<Json<Value>>{
+    ui_write(&headers)?;
+    let selected=body.worktree_id;
+    let value=selected.clone();
+    tokio::task::spawn_blocking(move||set_git_worktree_context(&id,value.as_deref())).await.map_err(|_|disk())?.map_err(git_failure)?;
+    Ok(Json(json!({"worktreeId":selected})))
+}
 async fn git_status_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<GitQuery>) -> Api<Json<git_review::Detail>> {
     if query.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
     tokio::task::spawn_blocking(move || git_roots(&id).and_then(|roots| git_review::detail(&roots,&query.repo))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
@@ -668,14 +702,14 @@ async fn git_diff_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):a
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
-struct NewGitWorktree { repo:String, name:String, branch:String }
+struct NewGitWorktree { repo:String, name:String, branch:String, base_branch:String }
 async fn git_create_worktree_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<NewGitWorktree>) -> Api<Json<git_review::Worktree>> {
     ui_write(&headers)?;
     if body.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
     let result = tokio::task::spawn_blocking(move || {
         let roots = git_roots(&id)?;
         let department = chat_storage::department_folder(&id).map_err(|_|git_review::Problem::department_missing())?;
-        git_review::create_worktree(&roots, &department, &body.repo, &body.name, &body.branch)
+        git_review::create_worktree(&roots, &department, &body.repo, &body.name, &body.branch, &body.base_branch)
     }).await.map_err(|_| disk())?;
     result.map(Json).map_err(git_failure)
 }
@@ -883,6 +917,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/explorer/delete", post(explorer_delete_api))
         .route("/api/explorer/editors", get(explorer_editors_api))
         .route("/api/departments/{id}/git", get(git_overview_api))
+        .route("/api/departments/{id}/git/worktree-selection", get(git_active_worktree_api).put(set_git_worktree_api))
         .route("/api/departments/{id}/git/status", get(git_status_api))
         .route("/api/departments/{id}/git/diff", get(git_diff_api))
         .route("/api/departments/{id}/git/worktrees", post(git_create_worktree_api))

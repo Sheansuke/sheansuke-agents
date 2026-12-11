@@ -43,7 +43,7 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
     let report = |kind: &str, level: &'static str, detail: &str| agent_output::push(agent_output::Event::new("chat", kind, level)
         .department(agent.department_id.clone().unwrap_or_default()).agent(agent.id.clone(), agent.name.clone()).detail(detail));
     // Registered while it runs so the user can steer it (when the provider takes messages mid-turn) or stop it.
-    let handle = chat_steering::begin(body.conversation.as_deref(), &agent.id, chat_steering::can_steer(provider, agent.department_id.is_some())).ok_or_else(|| failure(StatusCode::CONFLICT, "Este agente ya está respondiendo en este chat."))?;
+    let handle = chat_steering::begin_in_department(agent.department_id.as_deref(),body.conversation.as_deref(), &agent.id, chat_steering::can_steer(provider, agent.department_id.is_some())).ok_or_else(|| failure(StatusCode::CONFLICT, "Este agente ya está respondiendo en este chat."))?;
     if matches!(body.mode, Mode::Simulated) {
         report("chat.simulated", "info", provider);
         let slow = if body.conversation.is_some() && is_slow_simulation(&body.turns[body.turns.len() - 1].text) { Some(simulated_wait(&handle, body.language, SIMULATED_SLOW).await) } else { None };
@@ -334,7 +334,7 @@ async fn antigravity_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + 
     result.map(|reply| (reply.text, reply.usage))
 }
 fn antigravity_note(roots: &str) -> String {
-    format!("You have the file tools of the Sheansuke Agents app (MCP server \"{}\": list_roots, list, read, find, write, edit, create_folder, move, delete, run_command). Prefer them for files in the department: they keep a trash and an activity log and ask the user about sensitive files. Your own built-in file tools also work inside the workspace (the folders below). Native shell/execution is blocked by the app. For a necessary non-interactive command, call the app's run_command tool: it shows the complete command and working folder for approval unless an exact task rule exists. Do not try to work around a rejected native command. The command runs as the user without an OS sandbox, and its changes bypass the app's file activity and Undo.\nDepartment folders you may use freely:\n{roots}", file_gate::SERVER_NAME)
+    format!("You have the file tools of the Sheansuke Agents app (MCP server \"{}\": list_roots, list, read, find, write, edit, create_folder, move, delete, run_command). Prefer them for files in the department: they keep a trash and an activity log and ask the user about sensitive files. Your own built-in file tools also work inside the workspace (the folders below). Native shell/execution is blocked by the app. For a necessary non-interactive command, call the app's run_command tool: it shows the complete command and working folder for approval unless an exact task rule exists. Do not try to work around a rejected native command. The command runs as the user without an OS sandbox, and its changes bypass the app's file activity and Undo.\nYour primary folder and additional project folders you may use freely:\n{roots}", file_gate::SERVER_NAME)
 }
 
 /// One live turn with Codex or Claude. `files` is the URL of the turn's file tools, or None for an isolated turn;

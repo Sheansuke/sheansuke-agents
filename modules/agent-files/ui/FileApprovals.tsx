@@ -88,7 +88,7 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
   const p=item.preview;
   // Rendered on the body: the scene bubble is transformed, which would trap a fixed-position dialog inside it.
   return createPortal(<div className="file-approval-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget)onClose()}}>
-    <div className="file-approval-dialog" role="dialog" aria-modal="true" aria-labelledby={`file-approval-${item.id}`} onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();onClose()}}}>
+    <div className={"file-approval-dialog"+(item.command?" is-command-approval":"")} role="dialog" aria-modal="true" aria-labelledby={`file-approval-${item.id}`} onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();onClose()}}}>
       <div className="file-approval-head panel-head"><strong id={`file-approval-${item.id}`}>{item.command?`${item.agentName} ${c.commandTitle}`:c.wants(item.agentName,c.ops[item.op])}</strong><button type="button" className="file-approval-close" aria-label={c.close} onClick={onClose}>×</button></div>
       {!item.command&&<><p className="file-approval-path"><code>{item.path}</code>{item.to&&<> {c.to} <code>{item.to}</code></>}</p><div className="file-approval-why"><small>{c.reasonsTitle}</small><ul>{item.reasons.map(r=><li key={r}>{c.reasons[r]}</li>)}</ul></div></>}
       <div className="file-approval-preview">
@@ -106,7 +106,7 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
       </div>
       <small className="file-approval-expiry">{c.expires(minutesLeft(item))}</small>
       {commandError&&<small role="alert" className="error">{c.decideFailed}</small>}
-      {item.command?<div className="file-approval-actions"><button type="button" disabled={commandPending} onClick={()=>void commandDecide("approve")}>{c.commandOnce}</button>{item.command.canRemember&&<button type="button" disabled={commandPending} onClick={()=>void commandDecide("remember")}>{c.commandRemember}</button>}<button ref={first} type="button" className="alt" disabled={commandPending} onClick={()=>void commandDecide("reject")}>{c.reject}</button></div>:<div className="file-approval-actions"><button ref={first} type="button" onClick={()=>onDecide(true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(false)}>{c.reject}</button></div>}
+      {item.command?<div className="file-approval-actions"><button type="button" disabled={commandPending} onClick={()=>void commandDecide("approve")}>{c.commandOnce}</button>{item.command.canRemember&&<button type="button" disabled={commandPending} onClick={()=>void commandDecide("remember")}>{c.commandRemember}</button>}<button ref={first} type="button" className="alt is-reject" disabled={commandPending} onClick={()=>void commandDecide("reject")}>{c.reject}</button></div>:<div className="file-approval-actions"><button ref={first} type="button" onClick={()=>onDecide(true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(false)}>{c.reject}</button></div>}
     </div>
   </div>,document.body);
 }

@@ -675,6 +675,36 @@ pub(super) fn set_app_value(key:&str, value:&str) -> io::Result<()> {
     open()?.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[key,value]).map_err(io::Error::other)?;
     Ok(())
 }
+fn active_worktree_key(department:&str)->String{format!("active_worktree:{department}")}
+pub(super) fn active_worktree_id(department:&str)->io::Result<Option<String>>{active_worktree_id_in(&open()?,department)}
+fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_worktree_key(department))}
+pub(super) fn set_active_worktree_id(department:&str,worktree:Option<&str>)->io::Result<()>{
+    set_active_worktree_id_in(&open()?,department,worktree)
+}
+fn set_active_worktree_id_in(db:&Connection,department:&str,worktree:Option<&str>)->io::Result<()>{
+    let key=active_worktree_key(department);
+    match worktree{Some(id)=>{db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,id]).map_err(io::Error::other)?;},None=>{db.execute("DELETE FROM app_state WHERE key=?1",[key]).map_err(io::Error::other)?;}}
+    Ok(())
+}
+
+#[cfg(test)]
+mod worktree_context_tests{
+    use super::*;
+    #[test]
+    fn active_worktree_is_department_local_and_uses_existing_app_state_without_schema_changes(){
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE app_state(key TEXT PRIMARY KEY,value TEXT NOT NULL); PRAGMA user_version=21;").unwrap();
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap(),None);
+        set_active_worktree_id_in(&db,"one",Some("worktree-1")).unwrap();
+        set_active_worktree_id_in(&db,"two",Some("worktree-2")).unwrap();
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap().as_deref(),Some("worktree-1"));
+        set_active_worktree_id_in(&db,"one",None).unwrap();
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap(),None);
+        assert_eq!(active_worktree_id_in(&db,"two").unwrap().as_deref(),Some("worktree-2"));
+        let version:i64=db.pragma_query_value(None,"user_version",|row|row.get(0)).unwrap();
+        assert_eq!(version,21);
+    }
+}
 /// A program path for Settings › Providers: empty, or an absolute path to an existing file (at most 1024 bytes).
 fn valid_executable(path:&str) -> bool {
     path.is_empty() || (path.len()<=1024 && !path.contains('\n') && Path::new(path).is_absolute() && Path::new(path).is_file())

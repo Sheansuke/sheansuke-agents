@@ -20,6 +20,7 @@ import {NotificationSettings} from "../../notifications";
 import {THEME_KEY,parseThemePref,resolveTheme,type Theme,type ThemePref} from "./theme";
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const providerIcons: Record<Provider,string> = {codex:openaiIcon,claude:claudeIcon,antigravity:antigravityIcon};
+function NavIcon({d}:{d:string}){return <svg className="settings-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={d}/></svg>}
 export type FontChoice = "system"|"segoe"|"sans"|"serif"|"mono";
 const fontStacks: Record<FontChoice,string> = {system:"system-ui,sans-serif",segoe:'"Segoe UI",system-ui,sans-serif',sans:'Inter,Roboto,"Helvetica Neue",Arial,sans-serif',serif:'Georgia,"Times New Roman",serif',mono:'ui-monospace,"Cascadia Mono",Consolas,monospace'};
 const fontChoices=Object.keys(fontStacks) as FontChoice[];
@@ -44,20 +45,22 @@ export function useSettings(){
   useEffect(()=>{document.documentElement.style.fontFamily=fontStacks[fontChoice];localStorage.setItem("department-font",fontChoice)},[fontChoice]);
   return {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice};
 }
-export type SettingsSection="general"|"agents"|"providers"|"mcps";
+export type SettingsSection="general"|"personalization"|"notifications"|"agents"|"providers"|"mcps";
 export function Settings({t,language,onChange,theme,themePref,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,...agentProps}:{t:UIStrings;language:Language;onChange:(language:Language)=>void;theme:Theme;themePref:ThemePref;onThemeChange:(theme:ThemePref)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>}&AgentsManagerProps) {
   const setSection=onSectionChange;
   return <div className="settings-layout">
     <nav className="settings-nav" aria-label={t.settings}>
       <strong className="settings-nav-title"><img src={logoMark} alt="" width="22" height="22"/>{t.settings}</strong>
-      <button type="button" aria-current={section==="general"?"page":undefined} onClick={()=>setSection("general")}>{language==="es"?"General":"General"}</button>
-      <button type="button" aria-current={section==="providers"?"page":undefined} onClick={()=>setSection("providers")}>{language==="es"?"Proveedores":"Providers"}</button>
-      <button type="button" aria-current={section==="agents"?"page":undefined} onClick={()=>setSection("agents")}>{language==="es"?"Agentes":"Agents"}</button>
-      <button type="button" aria-current={section==="mcps"?"page":undefined} onClick={()=>setSection("mcps")}>MCPs</button>
+      <button type="button" aria-current={section==="general"?"page":undefined} onClick={()=>setSection("general")}><NavIcon d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>General</button>
+      <button type="button" aria-current={section==="providers"?"page":undefined} onClick={()=>setSection("providers")}><NavIcon d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-5 1v4"/>{language==="es"?"Proveedores":"Providers"}</button>
+      <button type="button" aria-current={section==="agents"?"page":undefined} onClick={()=>setSection("agents")}><NavIcon d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m6-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm7-3h5m-2.5-2.5v5"/>{language==="es"?"Agentes":"Agents"}</button>
+      <button type="button" aria-current={section==="mcps"?"page":undefined} onClick={()=>setSection("mcps")}><NavIcon d="M12 3v4m0 10v4M3 12h4m10 0h4M5.6 5.6l2.2 2.2m8.4 8.4 2.2 2.2m0-12.8-2.2 2.2m-8.4 8.4-2.2 2.2M10 12a2 2 0 1 0 4 0 2 2 0 0 0-4 0Z"/>MCPs</button>
+      <button type="button" aria-current={section==="personalization"?"page":undefined} onClick={()=>setSection("personalization")}><NavIcon d="M4 4h16v16H4zM8 8h8m-8 4h5m-5 4h8"/>{language==="es"?"Personalización":"Personalization"}</button>
+      <button type="button" aria-current={section==="notifications"?"page":undefined} onClick={()=>setSection("notifications")}><NavIcon d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12h4"/>{language==="es"?"Notificaciones":"Notifications"}</button>
       <div className="settings-nav-footer"><ReportBugButton language={language} compact/></div>
     </nav>
     <div className="settings-content">
-      <header className="settings-content-header"><span>{t.settings}</span><span aria-hidden="true">/</span><strong>{section==="general"?"General":section==="providers"?(language==="es"?"Proveedores":"Providers"):section==="mcps"?"MCPs":(language==="es"?"Agentes":"Agents")}</strong></header>
+      <header className="settings-content-header"><span>{t.settings}</span><span aria-hidden="true">/</span><strong>{section==="general"?"General":section==="providers"?(language==="es"?"Proveedores":"Providers"):section==="mcps"?"MCPs":section==="personalization"?(language==="es"?"Personalización":"Personalization"):section==="notifications"?(language==="es"?"Notificaciones":"Notifications"):(language==="es"?"Agentes":"Agents")}</strong></header>
       {section==="general"?<div className="settings-section">
         <h2>General</h2>
         <div className="settings-row"><label htmlFor="language-setting">{t.language}</label><select id="language-setting" value={language} onChange={e=>onChange(e.target.value as Language)}><option value="en">English</option><option value="es">Español</option></select></div>
@@ -65,11 +68,11 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
         <div className="settings-row"><label htmlFor="theme-setting">{t.darkMode}</label><input id="theme-setting" className="theme-switch" type="checkbox" role="switch" checked={theme==="dark"} disabled={themePref==="system"} onChange={e=>onThemeChange(e.target.checked?"dark":"light")}/></div>
         <div className="settings-row"><label htmlFor="font-setting">{language==="es"?"Tipo de letra":"Font"}</label><select id="font-setting" value={fontChoice} onChange={e=>onFontChoiceChange(e.target.value as FontChoice)}>{fontChoices.map(f=><option key={f} value={f}>{fontLabels[f][language]}</option>)}</select></div>
         <div className="settings-row"><label htmlFor="scale-setting">{language==="es"?"Tamaño de la interfaz":"Interface size"}</label><span className="settings-scale"><input id="scale-setting" type="range" min={MIN_SCALE} max={MAX_SCALE} step={5} value={uiScale} onChange={e=>onUiScaleChange(Number(e.target.value))} aria-valuetext={`${uiScale}%`}/><output htmlFor="scale-setting">{uiScale}%</output><button type="button" className="alt compact" onClick={()=>onUiScaleChange(DEFAULT_SCALE)} disabled={uiScale===DEFAULT_SCALE}>{language==="es"?"Restablecer":"Reset"}</button></span></div>
-        <div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" className="theme-switch" type="checkbox" role="switch" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div>
-        <NotificationSettings language={language}/>
         <section className="settings-help" aria-label={helpTitle(language)}><h3>{helpTitle(language)}</h3><ReportBugButton language={language}/></section>
         <AboutLegal language={language}/>
-      </div>:section==="providers"?<div className="settings-section"><h2>{language==="es"?"Proveedores":"Providers"}</h2>
+      </div>:section==="personalization"?<div className="settings-section"><h2>{language==="es"?"Personalización":"Personalization"}</h2><div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" className="theme-switch" type="checkbox" role="switch" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div></div>
+      :section==="notifications"?<div className="settings-section"><h2>{language==="es"?"Notificaciones":"Notifications"}</h2><NotificationSettings language={language}/></div>
+      :section==="providers"?<div className="settings-section"><h2>{language==="es"?"Proveedores":"Providers"}</h2>
         <div className="provider-list">{providers.map(p=><div key={p.id} className="provider-card">
           <details className="provider-details"><summary className="provider-summary">
             <span className="provider-mark" aria-hidden="true"><img src={providerIcons[p.id]} alt=""/></span>

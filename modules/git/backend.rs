@@ -124,6 +124,7 @@ pub(super) struct RepoCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
     pub head: Head,
+    pub local_branches: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
     /// Commits ahead of / behind the upstream as of the last fetch (Sheansuke never fetches).
@@ -739,7 +740,7 @@ fn empty_card(group: &Group, state: &'static str, problem: Option<Problem>) -> R
     let worktree_of = (key_of(&group.found.git_dir) != key_of(&group.found.common_dir)).then(|| group.found.common_dir.parent().map(name_of).unwrap_or_default());
     RepoCard {
         id: group.id.clone(), name: name_of(&group.found.toplevel), root: show(&group.found.toplevel), sources: source_infos(group), limited: !group.scopes().is_empty(),
-        state, problem, head: Head::default(), upstream: None, ahead: None, behind: None, operation: operation(&group.found.git_dir), worktree_of, counts: Counts::default(), truncated: false,
+        state, problem, head: Head::default(), local_branches:Vec::new(), upstream: None, ahead: None, behind: None, operation: operation(&group.found.git_dir), worktree_of, counts: Counts::default(), truncated: false,
     }
 }
 
@@ -764,8 +765,16 @@ fn inspect(ctx: &Ctx, group: &Group) -> Detail {
 fn broken_card(source: &Source, problem: Problem) -> RepoCard {
     RepoCard {
         id: source.key.clone(), name: name_of(&source.path), root: show(&source.path), sources: vec![SourceInfo { key: source.key.clone(), label: source.label.clone(), scope: String::new() }], limited: false,
-        state: "error", problem: Some(problem), head: Head::default(), upstream: None, ahead: None, behind: None, operation: None, worktree_of: None, counts: Counts::default(), truncated: false,
+        state: "error", problem: Some(problem), head: Head::default(), local_branches:Vec::new(), upstream: None, ahead: None, behind: None, operation: None, worktree_of: None, counts: Counts::default(), truncated: false,
     }
+}
+
+/// Local branch names used only as a base-branch choice when creating a fresh worktree branch.
+fn local_branches(ctx:&Ctx,repo:&Path)->Vec<String>{
+    let reply=run(ctx,repo,&args(&["branch","--list","--format=%(refname:short)"]),QUICK_TIMEOUT,64*1024);
+    let Ok(reply)=reply else{return Vec::new()};
+    if !reply.ok||reply.cut{return Vec::new()}
+    String::from_utf8_lossy(&reply.stdout).lines().map(str::trim).filter(|name|!name.is_empty()).take(200).map(str::to_owned).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -775,23 +784,44 @@ pub(super) fn overview(roots: &[Root]) -> Overview {
     match Ctx::system() { Ok((ctx, version)) => overview_with(&ctx, roots, version), Err((info, _)) => Overview { git: info, repos: Vec::new(), worktrees: Vec::new(), without_git: Vec::new(), omitted: 0, generated_at: now_ms() } }
 }
 
+/// Resolve a stored selection without building repository status cards (file tools call this during agent turns).
+pub(super) fn managed_worktree_path(roots:&[Root],id:&str)->Result<Option<PathBuf>,Problem>{
+    let (ctx,_)=Ctx::system().map_err(|(_,problem)|problem)?;
+    managed_worktree_path_with(&ctx,roots,id)
+}
+fn managed_worktree_path_with(ctx:&Ctx,roots:&[Root],id:&str)->Result<Option<PathBuf>,Problem>{
+    let found=discover_all(ctx,roots);
+    Ok(found.worktrees.into_iter().find(|group|group.id==id).and_then(|group|{
+        let record=group.worktree?;
+        (!record.locked&&!record.prunable).then_some(group.found.toplevel)
+    }))
+}
+
 /// Creates a new branch and linked worktree under the department's managed folder. The repository itself is never given
 /// a destination path: it is derived from the department root and a validated leaf name.
-pub(super) fn create_worktree(roots: &[Root], department: &Path, repo_id: &str, name: &str, branch: &str) -> Result<Worktree, Problem> {
+pub(super) fn create_worktree(roots: &[Root], department: &Path, repo_id: &str, name: &str, branch: &str, base_branch:&str) -> Result<Worktree, Problem> {
+    let (ctx,_) = Ctx::system().map_err(|(_, p)| p)?;
+    create_worktree_with(&ctx,roots,department,repo_id,name,branch,base_branch)
+}
+fn create_worktree_with(ctx:&Ctx,roots: &[Root], department: &Path, repo_id: &str, name: &str, branch: &str, base_branch:&str) -> Result<Worktree, Problem> {
     if !valid_worktree_name(name) { return Err(Problem::new("invalidWorktreeName")); }
     if branch.is_empty() || branch.len() > 240 || branch.starts_with('-') || branch.contains('\0') { return Err(Problem::new("invalidBranch")); }
-    let (ctx, _) = Ctx::system().map_err(|(_, p)| p)?;
-    let group = match find_group(&ctx, roots, repo_id)? { Ok(g) => g, Err((_, p)) => return Err(p) };
-    let review = inspect(&ctx, &group);
+    if base_branch.is_empty()||base_branch.len()>240||base_branch.starts_with('-')||base_branch.contains('\0'){return Err(Problem::new("invalidBaseBranch"))}
+    let group = match find_group(ctx, roots, repo_id)? { Ok(g) => g, Err((_, p)) => return Err(p) };
+    let review = inspect(ctx, &group);
     if review.card.state != "ok" { return Err(review.card.problem.unwrap_or_else(|| Problem::new("failed"))); }
-    let branch_check = run(&ctx, &group.found.toplevel, &args(&["check-ref-format", "--branch", branch]), QUICK_TIMEOUT, 4096)?;
+    let branch_check = run(ctx, &group.found.toplevel, &args(&["check-ref-format", "--branch", branch]), QUICK_TIMEOUT, 4096)?;
     if !branch_check.ok { return Err(Problem::new("invalidBranch")); }
-    let branches = run(&ctx, &group.found.toplevel, &args(&["branch", "--list", "--format=%(refname:short)", branch]), QUICK_TIMEOUT, 128 * 1024)?;
+    let base_check=run(ctx,&group.found.toplevel,&args(&["check-ref-format","--branch",base_branch]),QUICK_TIMEOUT,4096)?;
+    if !base_check.ok{return Err(Problem::new("invalidBaseBranch"))}
+    let branches = run(ctx, &group.found.toplevel, &args(&["branch", "--list", "--format=%(refname:short)", branch]), QUICK_TIMEOUT, 128 * 1024)?;
     if !branches.ok { return Err(failure(&branches)); }
-    let existing_branch = String::from_utf8_lossy(&branches.stdout).lines().any(|line| line.trim() == branch);
+    if String::from_utf8_lossy(&branches.stdout).lines().any(|line| line.trim() == branch){return Err(Problem::new("branchExists"))}
+    let base_branches=run(ctx,&group.found.toplevel,&args(&["branch","--list","--format=%(refname:short)",base_branch]),QUICK_TIMEOUT,64*1024)?;
+    if !base_branches.ok||!String::from_utf8_lossy(&base_branches.stdout).lines().any(|line|line.trim()==base_branch){return Err(Problem::new("baseBranchNotFound"))}
 
     let department = refs::real(department).map_err(|_| Problem::new("departmentNotFound"))?;
-    let project_name = name_of(&group.found.toplevel);
+    let project_name = group.parent_name.clone().unwrap_or_else(||name_of(&group.found.toplevel));
     let source_key = group.parent_id.as_deref().or_else(|| group.sources.first().map(|(s, _)| s.key.as_str())).unwrap_or("source");
     let project = format!("{}-{}", safe_component(&project_name, "project"), safe_component(source_key, "source"));
     let managed = department.join("worktrees");
@@ -802,10 +832,9 @@ pub(super) fn create_worktree(roots: &[Root], department: &Path, repo_id: &str, 
     if target.exists() || fs::symlink_metadata(&target).is_ok() { return Err(Problem::new("worktreePathExists")); }
 
     let target_text = target.to_string_lossy().into_owned();
-    let mut command = args(&["worktree", "add"]);
-    if !existing_branch { command.extend(args(&["-b", branch])); }
+    let mut command = args(&["worktree", "add", "-b", branch]);
     command.push(target_text.clone().into());
-    command.push(if existing_branch { branch.into() } else { "HEAD".into() });
+    command.push(base_branch.into());
     // Checkout honors .gitattributes. Do not let repository-controlled attributes activate filters from the user's global
     // Git config during this write operation; local filter config was already rejected by local_config_problem().
     let config_path = std::env::temp_dir().join(format!("sheansuke-worktree-{}.config", uuid::Uuid::new_v4()));
@@ -850,7 +879,11 @@ fn ensure_managed_directory(department: &Path, path: &Path) -> Result<(), Proble
 
 fn overview_with(ctx: &Ctx, roots: &[Root], version: String) -> Overview {
     let found = discover_all(ctx, roots);
-    let mut repos: Vec<RepoCard> = par_map(found.groups.iter().collect(), |g| inspect(ctx, g).card);
+    let mut repos: Vec<RepoCard> = par_map(found.groups.iter().collect(), |g|{
+        let mut card=inspect(ctx,g).card;
+        if card.state=="ok"{card.local_branches=local_branches(ctx,Path::new(&card.root));}
+        card
+    });
     repos.extend(found.broken.into_iter().map(|(s, p)| broken_card(&s, p)));
     let worktrees = found.worktrees.iter().filter_map(|g| {
         let record = g.worktree.as_ref()?;
