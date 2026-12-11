@@ -248,6 +248,17 @@ pub(super) fn valid_name(name: &str) -> bool {
 fn clean(text: &str, max: usize) -> bool { text.len() <= max && !text.chars().any(|c| c.is_control()) }
 fn valid_env_key(key: &str) -> bool { (1..=128).contains(&key.len()) && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !key.starts_with(|c: char| c.is_ascii_digit()) }
 fn valid_header_key(key: &str) -> bool { (1..=128).contains(&key.len()) && key.chars().all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)) }
+fn valid_http_endpoint(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else { return false };
+    match url.scheme() {
+        "https" => url.host_str().is_some(),
+        "http" => url.host_str().is_some_and(|host| {
+            host.eq_ignore_ascii_case("localhost") || host.trim_start_matches('[').trim_end_matches(']')
+                .parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        }),
+        _ => false,
+    }
+}
 
 /// Checks a form (or an imported entry). `existing` is the stored server being edited, if any.
 fn check(input: &ServerInput, editing: bool) -> Result<(), String> {
@@ -273,7 +284,7 @@ fn check(input: &ServerInput, editing: bool) -> Result<(), String> {
         }
         Transport::Http => {
             let url = input.url.trim();
-            if !clean(url, 2048) || !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(char::is_whitespace) || url.split("://").nth(1).is_none_or(|rest| rest.is_empty() || rest.starts_with('/')) { return Err("mcp.urlInvalid".into()); }
+            if !clean(url, 2048) || url.contains(char::is_whitespace) || !valid_http_endpoint(url) { return Err("mcp.urlInvalid".into()); }
             if input.headers.len() > MAX_PAIRS { return Err("mcp.headerInvalid".into()); }
             let mut seen = Vec::new();
             for pair in &input.headers {
@@ -321,6 +332,8 @@ fn overview_of(root: &Path, stored: &Stored) -> Overview {
 fn taken(stored: &Stored, name: &str, except: Option<&str>) -> bool { stored.servers.iter().any(|s| s.name.eq_ignore_ascii_case(name.trim()) && Some(s.id.as_str()) != except) }
 
 fn resolve(s: &StoredServer) -> Result<Resolved, String> {
+    // Revalidate persisted settings too: older versions allowed remote HTTP endpoints.
+    if s.transport == Transport::Http && !valid_http_endpoint(&s.url) { return Err("mcp.urlInvalid".into()); }
     use std::hash::{Hash, Hasher};
     let open = |pairs: &[SealedPair]| pairs.iter().map(|p| seal::open(&p.value).map(|v| (p.key.clone(), v))).collect::<Result<Vec<_>, String>>();
     let (env, headers) = (open(&s.env)?, open(&s.headers)?);
@@ -583,6 +596,14 @@ mod tests {
         let http = |url: &str| ServerInput { name: "h".into(), transport: Transport::Http, url: url.into(), headers: vec![PairInput { key: "Authorization".into(), value: Some("Bearer x".into()) }], ..Default::default() };
         assert_eq!(create_in(&root, &http("ftp://x")).unwrap_err(), "mcp.urlInvalid");
         assert_eq!(create_in(&root, &http("https://")).unwrap_err(), "mcp.urlInvalid");
+        assert_eq!(create_in(&root, &http("http://example.com/mcp")).unwrap_err(), "mcp.urlInvalid", "credentials must not be sent over cleartext to remote hosts");
+        assert!(check(&http("http://127.0.0.1:3000/mcp"), false).is_ok());
+        assert!(check(&http("http://[::1]:3000/mcp"), false).is_ok());
+        assert!(check(&http("http://localhost:3000/mcp"), false).is_ok());
+        let legacy_http = StoredServer { id: "legacy".into(), name: "legacy".into(), enabled: true, transport: Transport::Http,
+            command: String::new(), args: Vec::new(), env: Vec::new(), cwd: None, url: "http://example.com/mcp".into(),
+            headers: vec![SealedPair { key: "Authorization".into(), value: seal::close("Bearer legacy").unwrap() }], policy: Policy::Auto, created_at: 0, updated_at: 0 };
+        assert_eq!(resolve(&legacy_http).unwrap_err(), "mcp.urlInvalid", "persisted legacy settings must not bypass the new transport rule");
         let mut crlf = http("https://example.com/mcp"); crlf.headers[0].value = Some("x\r\nInjected: 1".into());
         assert_eq!(create_in(&root, &crlf).unwrap_err(), "mcp.headerInvalid");
         let o = create_in(&root, &http("https://example.com/mcp")).unwrap();

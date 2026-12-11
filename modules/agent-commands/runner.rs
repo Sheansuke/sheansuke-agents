@@ -408,15 +408,15 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "Requires Node.js and npm installed; run explicitly in an isolated temporary project"]
-    async fn npm_run_test_executes_in_an_isolated_project() {
-        let dir = std::env::temp_dir().join(format!("sheansuke-npm-test-{}", uuid::Uuid::new_v4()));
+    #[ignore = "Requires Node.js and pnpm installed; run explicitly in an isolated temporary project"]
+    async fn pnpm_run_test_executes_in_an_isolated_project() {
+        let dir = std::env::temp_dir().join(format!("sheansuke-pnpm-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("package.json"), r#"{"name":"isolated-command-test","version":"1.0.0","scripts":{"test":"node test.js"}}"#).unwrap();
         std::fs::write(dir.join("test.js"), "require('fs').writeFileSync('test-result.txt','passed'); console.log('isolated test passed');").unwrap();
         let (_tx, rx) = watch::channel(false);
-        let result = run("npm run test", &dir, rx).await.unwrap();
-        assert_eq!(result.exit_code, Some(0), "{}", result.stderr);
+        let result = run("pnpm --config.verify-deps-before-run=warn run test", &dir, rx).await.unwrap();
+        assert_eq!(result.exit_code, Some(0), "stdout={}, stderr={}", result.stdout, result.stderr);
         assert_eq!(std::fs::read_to_string(dir.join("test-result.txt")).unwrap(), "passed");
         assert!(result.stdout.contains("isolated test passed"));
         std::fs::remove_dir_all(dir).unwrap();
