@@ -10,6 +10,14 @@ pub(super) fn app_root() -> io::Result<PathBuf> {
     Ok(PathBuf::from(home.ok_or_else(|| io::Error::other("Cannot locate user home directory"))?).join(".sheansukeagents"))
 }
 
+/// Desktop and local web share one database and must not recover each other's active work.
+pub(super) fn lock_engine_in(root: &Path) -> io::Result<std::fs::File> {
+    std::fs::create_dir_all(root)?;
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("engine.lock"))?;
+    file.try_lock().map_err(|_| io::Error::other("The shared engine is already running"))?;
+    Ok(file)
+}
+
 pub(super) fn initialize() -> io::Result<()> {
     let root = app_root()?;
     std::fs::create_dir_all(&root)?;
@@ -31,6 +39,7 @@ pub(super) fn initialize() -> io::Result<()> {
     }
     // Flows that were running when the engine stopped are marked interrupted (retry, pass on or stop from the chat).
     match super::flow_store::recover_in(&db) { Ok(0) => (), Ok(n) => eprintln!("[sheansuke] {n} flujo(s) quedaron interrumpidos al cerrar el motor."), Err(e) => eprintln!("[sheansuke] No se pudieron revisar los flujos interrumpidos: {e}") }
+    super::command_store::recover_runs_in(&db)?;
     refresh_folder_labels_in(&db, &root);
     Ok(())
 }
@@ -159,7 +168,7 @@ pub(super) fn open_department_folder(id:&str) -> io::Result<()> {
 }
 
 /// The schema version this build writes and understands.
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 20;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
@@ -182,10 +191,13 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     migrate_inbound_scope(db)?;
     super::inbound_store::migrate_config(db)?;
     super::guardrail_store::migrate(db)?;
+    super::command_store::migrate(db)?;
+    super::command_store::migrate_runs(db)?;
     ensure_steer_column(db)?;
     ensure_deleted_column(db)?;
     ensure_turn_column(db)?;
     ensure_finished_column(db)?;
+    ensure_flow_consolidations(db)?;
     ensure_run_columns(db)?;
     super::plan_store::ensure_autonomy(db)?;
     ensure_message_order_index(db)?;
@@ -495,6 +507,21 @@ fn ensure_finished_column(db: &mut Connection) -> io::Result<()> {
     db.execute_batch("ALTER TABLE flows ADD COLUMN finished_at TEXT; UPDATE flows SET finished_at=updated_at WHERE status IN ('done','stopped');").map_err(io::Error::other)
 }
 
+/// Final-stage synthesis for parallel flows. This additive table preserves the database version used by older
+/// entry points and keeps coordinator progress/results in the engine's existing flow store.
+fn ensure_flow_consolidations(db: &Connection) -> io::Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS flow_consolidations (
+        flow_id TEXT PRIMARY KEY REFERENCES flows(id) ON DELETE CASCADE,
+        coordinator_id TEXT NOT NULL,
+        coordinator_name TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','running','done','failed','stopped','skipped')),
+        result TEXT,
+        error TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );").map_err(io::Error::other)
+}
+
 /// Version 12 (planning coordinator): one agent per department may be the coordinator (`agents.is_coordinator`, never
 /// with a turn in the flow), a department switches planning on with `departments.coordinator_enabled`, plans are
 /// stored in `plans`, and a flow started from an approved plan keeps `flows.plan_id` and each step its `task`.
@@ -648,6 +675,36 @@ pub(super) fn set_app_value(key:&str, value:&str) -> io::Result<()> {
     open()?.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[key,value]).map_err(io::Error::other)?;
     Ok(())
 }
+fn active_worktree_key(department:&str)->String{format!("active_worktree:{department}")}
+pub(super) fn active_worktree_id(department:&str)->io::Result<Option<String>>{active_worktree_id_in(&open()?,department)}
+fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_worktree_key(department))}
+pub(super) fn set_active_worktree_id(department:&str,worktree:Option<&str>)->io::Result<()>{
+    set_active_worktree_id_in(&open()?,department,worktree)
+}
+fn set_active_worktree_id_in(db:&Connection,department:&str,worktree:Option<&str>)->io::Result<()>{
+    let key=active_worktree_key(department);
+    match worktree{Some(id)=>{db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,id]).map_err(io::Error::other)?;},None=>{db.execute("DELETE FROM app_state WHERE key=?1",[key]).map_err(io::Error::other)?;}}
+    Ok(())
+}
+
+#[cfg(test)]
+mod worktree_context_tests{
+    use super::*;
+    #[test]
+    fn active_worktree_is_department_local_and_uses_existing_app_state_without_schema_changes(){
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE app_state(key TEXT PRIMARY KEY,value TEXT NOT NULL); PRAGMA user_version=21;").unwrap();
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap(),None);
+        set_active_worktree_id_in(&db,"one",Some("worktree-1")).unwrap();
+        set_active_worktree_id_in(&db,"two",Some("worktree-2")).unwrap();
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap().as_deref(),Some("worktree-1"));
+        set_active_worktree_id_in(&db,"one",None).unwrap();
+        assert_eq!(active_worktree_id_in(&db,"one").unwrap(),None);
+        assert_eq!(active_worktree_id_in(&db,"two").unwrap().as_deref(),Some("worktree-2"));
+        let version:i64=db.pragma_query_value(None,"user_version",|row|row.get(0)).unwrap();
+        assert_eq!(version,21);
+    }
+}
 /// A program path for Settings › Providers: empty, or an absolute path to an existing file (at most 1024 bytes).
 fn valid_executable(path:&str) -> bool {
     path.is_empty() || (path.len()<=1024 && !path.contains('\n') && Path::new(path).is_absolute() && Path::new(path).is_file())
@@ -712,7 +769,7 @@ pub(super) struct Conversation {
 
 /// The app database for the flow store (phase D.1), with the same settings as every other caller.
 pub(super) fn open_db() -> io::Result<Connection> { open() }
-fn open() -> io::Result<Connection> { open_at(&app_root()?.join("sheansukeagens.db")) }
+pub(super) fn open() -> io::Result<Connection> { open_at(&app_root()?.join("sheansukeagens.db")) }
 /// Opens the database at `path` with the app's one connection configuration. Startup (migrations) and `open()` both
 /// go through here so they can never drift apart.
 fn open_at(path: &Path) -> io::Result<Connection> {
@@ -1380,6 +1437,9 @@ mod department_tests {
         super::super::inbound_store::migrate_config(&mut db).unwrap();
         super::super::inbound_store::migrate_config(&mut db).unwrap();
         super::super::guardrail_store::migrate(&mut db).unwrap();
+        super::super::command_store::migrate(&mut db).unwrap();
+        super::super::command_store::migrate_runs(&mut db).unwrap();
+        ensure_flow_consolidations(&db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         ensure_deleted_column(&mut db).unwrap();
         db
@@ -1391,6 +1451,7 @@ mod department_tests {
         prepare(&mut db).unwrap();
         // Back to a version 10 database with a chain and a saved flow.
         db.execute_batch("DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task;
+            DROP TABLE command_runs; DROP TABLE command_rules;
             ALTER TABLE agents DROP COLUMN flow_stage; ALTER TABLE flow_steps DROP COLUMN summary; ALTER TABLE flow_steps DROP COLUMN stage; PRAGMA user_version=10;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO conversations(id,department_id,kind,title) VALUES('g1','d1','general','General');
@@ -1410,7 +1471,7 @@ mod department_tests {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         prepare(&mut db).unwrap();
-        db.execute_batch("DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
+        db.execute_batch("DROP TABLE command_runs; DROP TABLE command_rules; DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO agents(id,department_id,name,provider,flow_position,flow_stage) VALUES('a','d1','ana','claude',1,1),('b','d1','beto','codex',NULL,NULL);").unwrap();
         prepare(&mut db).unwrap();

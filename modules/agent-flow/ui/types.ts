@@ -2,6 +2,7 @@
 export type FlowStatus="running"|"failed"|"interrupted"|"done"|"stopped";
 /** "waitingApproval" is shown while the step's agent waits for an approval (the engine adds it to the view). */
 export type FlowStepStatus="pending"|"running"|"waitingApproval"|"done"|"failed"|"skipped"|"stopped";
+export type FlowConsolidation={coordinatorId:string;coordinatorName:string;status:"pending"|"running"|"done"|"failed"|"stopped"|"skipped";result:string|null;error:string|null;attempts:number};
 export type FlowStep={position:number;
   /** Stage 1..k: steps of the same stage run at the same time (parallel stages). */
   stage:number;
@@ -11,7 +12,7 @@ export type FlowStep={position:number;
   snapshot:{model?:string|null;effort?:string|null;instructions?:string;skills?:string[]}|null;steering:string;attempts:number;startedAt:string|null;finishedAt:string|null;
   /** The task the approved plan gave this agent (a flow started from a plan). */
   task?:{task:string;expectedOutput?:string;uses?:string[]}|null};
-export type Flow={planId?:string|null;plan?:{goal:string;summary:string;revision:number}|null;id:string;departmentId:string;conversationId:string;mode:"simulated"|"live";language:"es"|"en";request:string;references:string[];status:FlowStatus;error:string|null;revision:number;createdAt:string;updatedAt:string;steps:FlowStep[]};
+export type Flow={planId?:string|null;plan?:{goal:string;summary:string;revision:number}|null;consolidation?:FlowConsolidation|null;id:string;departmentId:string;conversationId:string;mode:"simulated"|"live";language:"es"|"en";request:string;references:string[];status:FlowStatus;error:string|null;revision:number;createdAt:string;updatedAt:string;steps:FlowStep[]};
 /** Present agents of the department: the active ones in order (position 1..n, stage 1..k), then the inactive ones
  * (position and stage null). Agents with the same stage work at the same time. */
 export type FlowOrderEntry={agentId:string;name:string;provider:string;position:number|null;stage?:number|null};

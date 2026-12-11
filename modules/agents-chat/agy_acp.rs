@@ -7,8 +7,9 @@
 //! `call_mcp_tool`). It never used the client's fs or terminal methods, so none are advertised.
 //!
 //! The app answers each permission request itself: calls to the app's own MCP servers (file tools, flow tools) are
-//! allowed because that gate asks the user for what needs it; everything else becomes an approval card of the
-//! department (the same one `request_approval` shows) and agy gets allow or reject. Without a department (the lobby)
+//! allowed because that gate asks the user for what needs it. Native execution requests are rejected: the generic
+//! approval card cannot safely present a complete command and working directory. Other requests become an approval card
+//! of the department (the same one `request_approval` shows). Without a department (the lobby)
 //! nothing can be asked, so every request is rejected. There is no `--dangerously-skip-permissions`.
 //!
 //! Chat sessions: a direct chat keeps one agy session per (conversation, agent). Each turn still starts a fresh
@@ -276,11 +277,22 @@ impl Client {
         let option = |kind: &str| params["options"].as_array().and_then(|list| list.iter().find(|o| o["kind"] == kind)).and_then(|o| o["optionId"].as_str()).map(str::to_owned);
         let select = |id: Option<String>| match id { Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}), None => json!({"outcome": {"outcome": "cancelled"}}) };
         if own_server_call(call, &self.servers) { return select(option("allow_once")); }
+        if native_rejected(call, spec.guard.is_some_and(|g| g.session.planning.is_some())) { self.rejected += 1; return select(option("reject_once")); }
         let Some(guard) = spec.guard.filter(|_| self.guard_asks) else { self.rejected += 1; return select(option("reject_once")) };
         let (action, details) = describe(call);
         if guard.ask_permission(&action, &details).await { select(option("allow_once")) } else { self.rejected += 1; select(option("reject_once")) }
     }
 }
+
+/// ACP marks both native commands and MCP calls as execute. MCP calls retain their existing approval path;
+/// native execution must not be approved through a card that can omit or truncate the command.
+fn native_execution(call: &Value) -> bool {
+    call["kind"] == "execute" && call["name"] != "call_mcp_tool"
+}
+
+/// The planner can use the app's own read-only MCP tools, handled before this check. It must never obtain native
+/// permission to act outside its temporary workspace, even if the generic approval UI could ask the user.
+fn native_rejected(call: &Value, planning: bool) -> bool { planning || native_execution(call) }
 
 /// A call of agy's MCP tool to one of the app's own servers.
 fn own_server_call(call: &Value, servers: &[String]) -> bool {
@@ -328,6 +340,17 @@ mod tests {
         let other = json!({"name": "call_mcp_tool", "rawInput": {"ServerName": "evil", "ToolName": "x"}});
         let shell = json!({"name": "run_command", "rawInput": {"ServerName": "files", "CommandLine": "rm -rf /"}});
         assert!(own_server_call(&own, &servers) && !own_server_call(&other, &servers) && !own_server_call(&shell, &servers));
+    }
+
+    #[test]
+    fn native_execution_is_rejected_without_blocking_mcp_or_file_permissions() {
+        assert!(native_execution(&json!({"kind": "execute", "name": "run_command", "rawInput": {"CommandLine": "echo hello"}})));
+        assert!(native_execution(&json!({"kind": "execute"})));
+        assert!(!native_execution(&json!({"kind": "execute", "name": "call_mcp_tool"})));
+        assert!(!native_execution(&json!({"kind": "edit", "name": "write_file"})));
+        assert!(native_rejected(&json!({"kind": "edit", "name": "write_file"}), true));
+        assert!(native_rejected(&json!({"kind": "execute", "name": "call_mcp_tool"}), true));
+        assert!(!native_rejected(&json!({"kind": "edit", "name": "write_file"}), false));
     }
 
     #[test]

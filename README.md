@@ -109,7 +109,7 @@ a plan (stages and tasks) and, once you edit and approve it, turns it into a flo
 
 ### You stay in control
 
-- **File approvals:** agents can freely use the department's folders; anything outside them, sensitive files (keys, `.env`), links, and shell commands (Antigravity) wait for your approval on a card. Deleted files go to a trash you can restore from, and the previous version of a replaced file is kept.
+- **File approvals:** agents can freely use the department's folders; anything outside them, sensitive files (keys, `.env`) and links wait for your approval on a card. Antigravity's native shell execution is blocked; to propose a non-interactive command, it must use the app's `run_command` tool, which asks for approval on a card. Deleted files go to a trash you can restore from, and the previous version of a replaced file is kept.
 - **Undo:** restore file changes per response, flow or flow step. This covers the app's file tools, not shell commands, MCP tools or Antigravity's own file tools.
 - **Git changes (read-only):** inspect repositories, branches, changed-file states and diffs from the app. Sheansuke Agents does not stage, commit, switch branches or create worktrees.
 - **File explorer** sidebar, a bottom **terminal and Output panel**, and the pixel-art office scene that shows who is working.

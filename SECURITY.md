@@ -36,8 +36,17 @@ Only the latest release and the `main` branch get fixes. There are no long-term 
 ## Permission model
 
 - **File gate.** Agents reach files only through the app's file tools. Inside a department's own folder and the folders you
-  assigned they can read and write. Anything outside those, sensitive files (keys, `.env`), links to other places and, for
-  Antigravity, shell commands wait for your approval on a card.
+  assigned they can read and write. Anything outside those, sensitive files (keys, `.env`) and links to other places wait for
+  your approval on a card. Antigravity's provider-native shell execution is blocked; to propose a command, it must use the app's
+  `run_command` tool, which follows the approval rules below.
+- **Agent shell commands (development build).** A command runs only after approval of its complete text and working folder;
+  a remembered approval is scoped to that exact command, folder, shell, OS, agent, department, and task. It runs as your user,
+  without an operating-system sandbox, so it can read or modify other files available to that user and use the network. Project
+  scripts (for example `npm run test`) can execute arbitrary code. The child process receives a reduced environment containing
+  runtime and temporary-folder variables, not the engine's provider credentials, app tokens, or arbitrary process overrides.
+  Commands and their bounded output are stored in the local database. Their changes bypass the app's file gate, activity log,
+  trash, and Undo. Cancellation is best effort; a process may escape descendant cleanup. Live provider integration and macOS
+  execution have not been verified for this feature.
 - **Trash.** Deleted files go to a trash you can restore from, and the previous version of a replaced file is kept (the
   activity log keeps up to 50 MB of them).
 - **Undo.** You can preview and undo what an agent did through the app's file tools: one reply, a whole flow, or some steps.

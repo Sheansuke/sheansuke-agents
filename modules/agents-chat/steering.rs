@@ -21,10 +21,13 @@ const GRACE_AFTER_RESULT: Duration = Duration::from_secs(30);
 /// Time given to a Claude process to exit once its input is closed.
 const EXIT_WAIT: Duration = Duration::from_secs(10);
 
-struct Entry { steer: Option<mpsc::UnboundedSender<String>>, accepting: Arc<std::sync::atomic::AtomicBool>, stop: Arc<Notify>, token: u64 }
+struct Entry { department:Option<String>,steer: Option<mpsc::UnboundedSender<String>>, accepting: Arc<std::sync::atomic::AtomicBool>, stop: Arc<Notify>, token: u64 }
 static ACTIVE: LazyLock<StdMutex<HashMap<(String, String), Entry>>> = LazyLock::new(StdMutex::default);
 static TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static WORKTREE_CONTEXT: LazyLock<StdMutex<()>> = LazyLock::new(StdMutex::default);
 fn active() -> std::sync::MutexGuard<'static, HashMap<(String, String), Entry>> { ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) }
+/// Serializes starting an agent turn or flow with changing its department's active worktree.
+pub(super) fn worktree_context_guard()->std::sync::MutexGuard<'static,()> { WORKTREE_CONTEXT.lock().unwrap_or_else(|e|e.into_inner()) }
 
 /// Receiving side of the steering messages of one turn (cloneable: the retry of a turn without tools reuses it).
 #[derive(Clone)]
@@ -57,20 +60,37 @@ impl Drop for TurnHandle {
 /// turn of the same chat and agent is registered (the UI never sends two at once). Without a conversation id the turn
 /// still runs but can be neither stopped nor steered.
 pub(super) fn begin(conversation: Option<&str>, agent: &str, steerable: bool) -> Option<TurnHandle> {
+    begin_in_department(None,conversation,agent,steerable)
+}
+pub(super) fn begin_in_department(department:Option<&str>,conversation:Option<&str>,agent:&str,steerable:bool)->Option<TurnHandle>{
+    let _context=worktree_context_guard();
     let stop = Arc::new(Notify::new());
-    let Some(conversation) = conversation else { return Some(TurnHandle { key: None, token: 0, stop, inbox: None }) };
-    let key = (conversation.to_owned(), agent.to_owned());
+    let token = TOKENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let identified=conversation.is_some();
+    let conversation=conversation.map(str::to_owned).unwrap_or_else(||format!("__untracked_turn__:{token}"));
+    let key = (conversation, agent.to_owned());
     let mut map = active();
     if map.contains_key(&key) { return None; }
-    let token = TOKENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let accepting = Arc::new(std::sync::atomic::AtomicBool::new(steerable));
-    let (tx, inbox) = if steerable { let (tx, rx) = mpsc::unbounded_channel(); (Some(tx), Some(SteerInbox(Arc::new(Mutex::new(rx)), accepting.clone()))) } else { (None, None) };
-    map.insert(key.clone(), Entry { steer: tx, accepting, stop: stop.clone(), token });
+    let accepting = Arc::new(std::sync::atomic::AtomicBool::new(steerable&&identified));
+    let (tx, inbox) = if steerable&&identified { let (tx, rx) = mpsc::unbounded_channel(); (Some(tx), Some(SteerInbox(Arc::new(Mutex::new(rx)), accepting.clone()))) } else { (None, None) };
+    map.insert(key.clone(), Entry { department:department.map(str::to_owned),steer: tx, accepting, stop: stop.clone(), token });
     Some(TurnHandle { key: Some(key), token, stop, inbox })
 }
 
 /// Whether any direct turn of this chat is running (a chat with a running turn cannot be deleted).
 pub(super) fn conversation_busy(conversation: &str) -> bool { active().keys().any(|(c, _)| c == conversation) }
+
+/// Worktree context cannot change while a direct turn is running in any chat of this department.
+pub(super) fn department_busy(department:&str)->bool{
+    let ids:Result<std::collections::HashSet<String>,_>=super::chat_storage::open_db().and_then(|db|{
+        let mut q=db.prepare("SELECT id FROM conversations WHERE department_id=?1 AND deleted_at IS NULL").map_err(std::io::Error::other)?;
+        let rows=q.query_map([department],|row|row.get(0)).map_err(std::io::Error::other)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(std::io::Error::other)
+    });
+    let Ok(ids)=ids else{return true};
+    let running=active();
+    running.values().any(|entry|entry.department.as_deref()==Some(department))||running.keys().any(|(conversation,_)|ids.contains(conversation))
+}
 
 /// Asks the running turn of this chat and agent to stop. False when none is running.
 pub(super) fn stop(conversation: &str, agent: &str) -> bool {

@@ -1,7 +1,7 @@
 import {execFileSync} from "node:child_process";
 import {mkdir,mkdtemp,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {basename,join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {expect,request as playwrightRequest,test,type APIRequestContext,type Page} from "@playwright/test";
 
@@ -78,6 +78,10 @@ test.beforeAll(async()=>{
     method:"POST",headers:{"Content-Type":"application/json"},data:{path:fixture,confirmBroad:false},
   });
   assignedFolderId=added.folder.id;
+  const overview=await apiJson<{repos:Array<{id:string;root:string;counts:{staged:number}}>}> ("/api/departments/default/git");
+  const fixtureRepo=overview.repos.find(item=>basename(item.root)===basename(fixture));
+  expect(fixtureRepo,"the assigned temporary repository should be discovered; repositories: "+JSON.stringify(overview.repos)).toBeDefined();
+  expect(fixtureRepo!.counts.staged,"the fixture must contain a staged change before the browser opens").toBeGreaterThan(0);
 });
 
 test.afterAll(async()=>{
@@ -102,6 +106,8 @@ test("shows Git status and diff without exposing a sensitive untracked file",asy
   const explorer=page.locator("#file-explorer");
   await expect(explorer).toBeVisible();
   await explorer.getByRole("tab",{name:"Changes"}).click();
+  const fixtureRepoButton=explorer.getByRole("button",{name:"Open the repository "+basename(fixture),exact:true});
+  if(await fixtureRepoButton.count())await fixtureRepoButton.click();
 
   await expect(page.getByText("Branch main",{exact:true})).toBeVisible();
   await expect(page.getByText("Staged (index vs. last commit)",{exact:true})).toBeVisible();

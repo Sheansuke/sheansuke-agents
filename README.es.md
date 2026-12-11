@@ -109,7 +109,7 @@ lee tu petición, propone un plan (etapas y tareas) y, cuando lo editas y aprueb
 
 ### Tú mantienes el control
 
-- **Aprobaciones de archivos:** los agentes usan libremente las carpetas del departamento; lo que esté fuera, los archivos sensibles (claves, `.env`), los enlaces y los comandos de shell (Antigravity) esperan tu aprobación en una tarjeta. Lo borrado va a una papelera de la que puedes restaurar, y se guarda la versión anterior de un archivo reemplazado.
+- **Aprobaciones de archivos:** los agentes usan libremente las carpetas del departamento; lo que esté fuera, los archivos sensibles (claves, `.env`) y los enlaces esperan tu aprobación en una tarjeta. La ejecución de shell nativa de Antigravity está bloqueada; para proponer un comando no interactivo, debe usar `run_command` de la app, que pide aprobación en una tarjeta. Lo borrado va a una papelera de la que puedes restaurar, y se guarda la versión anterior de un archivo reemplazado.
 - **Deshacer:** restaura cambios por respuesta, flujo o paso. Solo cubre las herramientas de archivos de la app; no cubre comandos de shell, herramientas MCP ni las herramientas de archivos propias de Antigravity.
 - **Cambios de Git (solo lectura):** consulta repositorios, ramas, estados de archivos modificados y diferencias desde la app. Sheansuke Agents no hace stage, commits, cambios de rama ni crea worktrees.
 - **Explorador de archivos** lateral, un **terminal y panel de salida** inferior, y la escena de oficina en pixel art que muestra quién trabaja.

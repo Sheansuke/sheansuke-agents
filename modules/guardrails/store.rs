@@ -311,10 +311,10 @@ mod tests {
     #[test]
     fn a_version_17_database_gains_the_table_and_keeps_its_data() {
         let mut db = database();
-        db.execute_batch("DROP TABLE guardrails; PRAGMA user_version=17;").unwrap();
+        db.execute_batch("DROP TABLE command_runs; DROP TABLE command_rules; DROP TABLE guardrails; PRAGMA user_version=17;").unwrap();
         super::super::chat_storage::prepare(&mut db).unwrap();
         super::super::chat_storage::prepare(&mut db).unwrap();
-        assert_eq!(db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 18);
+        assert_eq!(db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0)).unwrap(), 20);
         assert_eq!(list_in(&db, Scope::Agent("a")).unwrap().len(), 0);
         let agents: i64 = db.query_row("SELECT count(*) FROM agents", [], |r| r.get(0)).unwrap();
         assert_eq!(agents, 3);

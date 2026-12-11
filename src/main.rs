@@ -60,6 +60,8 @@ use uuid::Uuid;
 #[path = "../modules/agent-skills/store.rs"] mod skill_store;
 #[path = "../modules/agent-skills/import.rs"] mod skill_import;
 #[path = "../modules/guardrails/store.rs"] mod guardrail_store;
+#[path = "../modules/agent-commands/store.rs"] mod command_store;
+#[path = "../modules/agent-commands/runner.rs"] mod command_runner;
 #[path = "../modules/agent-files/access.rs"] mod file_access;
 #[path = "../modules/agent-files/gate.rs"] mod file_gate;
 #[path = "../modules/agent-files/undo.rs"] mod file_undo;
@@ -645,9 +647,9 @@ async fn explorer_delete_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Jso
     result.map(|entry| Json(json!({"deleted":true,"entryId":entry}))).map_err(|code| failure(match code.as_str() { "files.notFound"|"explorer.notFound"|"explorer.departmentNotFound" => StatusCode::NOT_FOUND, "files.outside"|"files.link"|"files.protected"|"files.rootLocked"|"explorer.outside" => StatusCode::FORBIDDEN, _ => StatusCode::INTERNAL_SERVER_ERROR }, code))
 }
 async fn explorer_editors_api() -> Api<Json<Vec<file_explorer::EditorInfo>>> { tokio::task::spawn_blocking(file_explorer::editors).await.map(Json).map_err(|_| disk()) }
-/// Git changes tab (phase 1, read only). A refusal is a JSON `Problem` whose `code` is `git.<code>` for the UI.
+/// Git review/worktree endpoints. A refusal is a JSON `Problem` whose `code` is `git.<code>` for the UI.
 fn git_failure(problem:git_review::Problem) -> Failure {
-    let status = match problem.code { "repoNotFound"|"departmentNotFound" => StatusCode::NOT_FOUND, "notChanged" => StatusCode::CONFLICT, "unsafeDirectory"|"outside"|"localConfig" => StatusCode::FORBIDDEN, "timeout" => StatusCode::GATEWAY_TIMEOUT, "notInstalled"|"tooOld" => StatusCode::SERVICE_UNAVAILABLE, _ => StatusCode::BAD_REQUEST };
+    let status = match problem.code { "repoNotFound"|"departmentNotFound" => StatusCode::NOT_FOUND, "notChanged"|"worktreePathExists" => StatusCode::CONFLICT, "unsafeDirectory"|"outside"|"localConfig"|"worktreePathUnsafe" => StatusCode::FORBIDDEN, "timeout" => StatusCode::GATEWAY_TIMEOUT, "notInstalled"|"tooOld" => StatusCode::SERVICE_UNAVAILABLE, _ => StatusCode::BAD_REQUEST };
     failure(status, serde_json::to_string(&problem).unwrap_or_default())
 }
 fn git_roots(id:&str) -> Result<Vec<chat_refs::Root>,git_review::Problem> { chat_refs::department_roots(id).map_err(|_| git_review::Problem::department_missing()) }
@@ -655,6 +657,40 @@ fn git_roots(id:&str) -> Result<Vec<chat_refs::Root>,git_review::Problem> { chat
 struct GitQuery { #[serde(default)] repo:String, #[serde(default)] side:String, #[serde(default)] path:String }
 async fn git_overview_api(UrlPath(id):UrlPath<String>) -> Api<Json<git_review::Overview>> {
     tokio::task::spawn_blocking(move || git_roots(&id).map(|roots| git_review::overview(&roots))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
+}
+async fn git_active_worktree_api(UrlPath(id):UrlPath<String>) -> Api<Json<Value>> {
+    let selected=tokio::task::spawn_blocking(move||chat_storage::active_worktree_id(&id)).await.map_err(|_|disk())?.map_err(|_|disk())?;
+    Ok(Json(json!({"worktreeId":selected})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct GitWorktreeSelection { worktree_id:Option<String> }
+fn set_git_worktree_context(department:&str,selected:Option<&str>)->Result<(),git_review::Problem>{
+    let roots=git_roots(department)?;
+    if let Some(id)=selected {
+        if id.len()>chat_refs::MAX_REF_CHARS{return Err(git_review::Problem::new("worktreeContextInvalid"))}
+        let overview=git_review::overview(&roots);
+        if !overview.git.available{return Err(overview.git.problem.unwrap_or_else(||git_review::Problem::new("notInstalled")))}
+        let worktree=overview.worktrees.iter().find(|item|item.id==id).ok_or_else(||git_review::Problem::new("worktreeContextInvalid"))?;
+        if worktree.locked||worktree.prunable{return Err(git_review::Problem::new("worktreeContextInvalid"))}
+    }
+    let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
+    if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
+    chat_storage::set_active_worktree_id(department,selected).map_err(|_|git_review::Problem::new("failed"))
+}
+pub fn git_active_worktree(department_id:String)->Result<Value,String>{
+    chat_storage::active_worktree_id(&department_id).map(|worktree_id|json!({"worktreeId":worktree_id})).map_err(|e|e.to_string())
+}
+pub fn git_set_active_worktree(department_id:String,worktree_id:Option<String>)->Result<Value,String>{
+    set_git_worktree_context(&department_id,worktree_id.as_deref()).map_err(|problem|serde_json::to_string(&problem).unwrap_or_else(|_|"git.failed".into()))?;
+    Ok(json!({"worktreeId":worktree_id}))
+}
+async fn set_git_worktree_api(UrlPath(id):UrlPath<String>,headers:HeaderMap,Json(body):Json<GitWorktreeSelection>)->Api<Json<Value>>{
+    ui_write(&headers)?;
+    let selected=body.worktree_id;
+    let value=selected.clone();
+    tokio::task::spawn_blocking(move||set_git_worktree_context(&id,value.as_deref())).await.map_err(|_|disk())?.map_err(git_failure)?;
+    Ok(Json(json!({"worktreeId":selected})))
 }
 async fn git_status_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):axum::extract::Query<GitQuery>) -> Api<Json<git_review::Detail>> {
     if query.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
@@ -664,10 +700,41 @@ async fn git_diff_api(UrlPath(id):UrlPath<String>, axum::extract::Query(query):a
     if query.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
     tokio::task::spawn_blocking(move || git_roots(&id).and_then(|roots| git_review::diff(&roots,&query.repo,&query.side,&query.path))).await.map_err(|_| disk())?.map(Json).map_err(git_failure)
 }
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct NewGitWorktree { repo:String, name:String, branch:String, base_branch:String }
+async fn git_create_worktree_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<NewGitWorktree>) -> Api<Json<git_review::Worktree>> {
+    ui_write(&headers)?;
+    if body.repo.chars().count()>chat_refs::MAX_REF_CHARS { return Err(git_failure(git_review::Problem::new("repoNotFound"))); }
+    let result = tokio::task::spawn_blocking(move || {
+        let roots = git_roots(&id)?;
+        let department = chat_storage::department_folder(&id).map_err(|_|git_review::Problem::department_missing())?;
+        git_review::create_worktree(&roots, &department, &body.repo, &body.name, &body.branch, &body.base_branch)
+    }).await.map_err(|_| disk())?;
+    result.map(Json).map_err(git_failure)
+}
 /// Approvals the agents of a department are waiting for (file tools, phase C.1).
 async fn file_approvals_api(UrlPath(id): UrlPath<String>) -> Json<Vec<file_gate::ApprovalView>> { Json(file_gate::pending(&id)) }
 #[derive(Deserialize)]
 struct FileDecision { approve: bool }
+#[derive(Deserialize)]
+struct CommandDecision { decision: String }
+async fn decide_command_approval_api(UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(body): Json<CommandDecision>) -> Api<StatusCode> {
+    ui_write(&headers)?;
+    let decision = match body.decision.as_str() { "approve" => file_gate::Decision::Approve, "remember" => file_gate::Decision::Remember, "reject" => file_gate::Decision::Reject, _ => return Err(failure(StatusCode::BAD_REQUEST, "files.invalidDecision")) };
+    file_gate::decide_command(&id, decision).map_err(|code| failure(StatusCode::BAD_REQUEST, code))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn command_runs_api(UrlPath(id): UrlPath<String>) -> Api<Json<Vec<command_runner::RunView>>> { command_runner::persisted_list(&id).map(Json).map_err(|_| disk()) }
+async fn command_rules_api(UrlPath(id): UrlPath<String>) -> Api<Json<Vec<command_store::Rule>>> { command_store::list(&id).map(Json).map_err(|_| disk()) }
+async fn revoke_command_rule_api(UrlPath((department, id)): UrlPath<(String, String)>, headers: HeaderMap) -> Api<StatusCode> {
+    ui_write(&headers)?;
+    match command_store::revoke(&department, &id).map_err(|_| disk())? { true => Ok(StatusCode::NO_CONTENT), false => Err(failure(StatusCode::NOT_FOUND, "commands.ruleNotFound")) }
+}
+async fn cancel_command_api(UrlPath((department, id)): UrlPath<(String, String)>, headers: HeaderMap) -> Api<StatusCode> {
+    ui_write(&headers)?;
+    if command_runner::cancel(&department, &id) { Ok(StatusCode::NO_CONTENT) } else { Err(failure(StatusCode::NOT_FOUND, "commands.notRunning")) }
+}
 async fn decide_file_approval_api(UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(body): Json<FileDecision>) -> Api<StatusCode> {
     ui_write(&headers)?;
     file_gate::decide(&id, body.approve).map_err(|code| failure(StatusCode::NOT_FOUND, code))?;
@@ -791,6 +858,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "Ejecuta npm run build y luego cargo run desde la raíz de sheansuke-agents.".into(),
         );
     }
+    let _shared_engine_lock = chat_storage::lock_engine_in(&chat_storage::app_root()?)?;
     chat_storage::initialize()?;
     app_mcp_store::harden_existing_file();
     // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).
@@ -849,8 +917,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/explorer/delete", post(explorer_delete_api))
         .route("/api/explorer/editors", get(explorer_editors_api))
         .route("/api/departments/{id}/git", get(git_overview_api))
+        .route("/api/departments/{id}/git/worktree-selection", get(git_active_worktree_api).put(set_git_worktree_api))
         .route("/api/departments/{id}/git/status", get(git_status_api))
         .route("/api/departments/{id}/git/diff", get(git_diff_api))
+        .route("/api/departments/{id}/git/worktrees", post(git_create_worktree_api))
         .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
         .route("/api/departments/{id}/flow", get(flow_state_api))
         .route("/api/flow/{action}", post(flow_action_api))
@@ -859,6 +929,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/tasks", get(tasks_api))
         .route("/api/departments/{id}/tasks/{task}", get(task_api))
         .route("/api/file-approvals/{id}", post(decide_file_approval_api))
+        .route("/api/command-approvals/{id}", post(decide_command_approval_api))
+        .route("/api/departments/{id}/command-runs", get(command_runs_api))
+        .route("/api/departments/{id}/command-runs/{run}/cancel", post(cancel_command_api))
+        .route("/api/departments/{id}/command-rules", get(command_rules_api))
+        .route("/api/departments/{id}/command-rules/{rule}/revoke", post(revoke_command_rule_api))
         .route("/api/departments/{id}/file-activity", get(file_activity_api))
         .route("/api/departments/{id}/file-activity/{entry}/restore", post(restore_file_api))
         .route("/api/mcp", get(mcp_overview_api))

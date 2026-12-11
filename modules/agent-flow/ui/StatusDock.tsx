@@ -19,6 +19,7 @@ const copy={
     failed:(names:string)=>names?`${names} falló`:"detenido por un fallo",noFiles:(names:string)=>names?`${names} terminó sin archivos`:"terminó sin archivos",interrupted:"interrumpido",
     working:(names:string)=>names?`${names} trabajando`:"en curso",
     planning:"Coordinador planificando…",planError:"El coordinador no pudo responder",
+    consolidating:(name:string)=>`${name} consolidando entregas…`,
     finished:{done:"terminado",stopped:"detenido"},
     plan:{approved:"Plan aprobado",running:"Plan en curso",done:"Plan terminado",discarded:"Plan descartado",superseded:"Plan reemplazado"},stages:(n:number)=>n===1?"1 etapa":`${n} etapas`,
     tone:{urgent:"Requiere tu atención",busy:"En curso",calm:"Sin pendientes"},
@@ -30,6 +31,7 @@ const copy={
     failed:(names:string)=>names?`${names} failed`:"stopped by a failure",noFiles:(names:string)=>names?`${names} ended without files`:"ended without files",interrupted:"interrupted",
     working:(names:string)=>names?`${names} working`:"running",
     planning:"Coordinator planning…",planError:"The coordinator could not answer",
+    consolidating:(name:string)=>`${name} consolidating deliveries…`,
     finished:{done:"finished",stopped:"stopped"},
     plan:{approved:"Plan approved",running:"Plan running",done:"Plan done",discarded:"Plan discarded",superseded:"Plan superseded"},stages:(n:number)=>n===1?"1 stage":`${n} stages`,
     tone:{urgent:"Needs your attention",busy:"In progress",calm:"Nothing pending"},
@@ -44,6 +46,7 @@ export function dockText(item:DockItem,language:Language):string{
     case "failed":{const names=item.agents.join(", ");return `${c.flow(item.done,item.total)} · ${item.interrupted?c.interrupted:item.noFiles?c.noFiles(names):c.failed(names)}`}
     case "running":return `${c.flow(item.done,item.total)} · ${c.working(item.agents.join(", "))}`;
     case "planning":return c.planning;
+    case "consolidating":return c.consolidating(item.coordinator);
     case "planError":return c.planError;
     case "finished":return `${c.flow(item.done,item.total)} · ${c.finished[item.status]}`;
     case "plan":return `${c.plan[item.status]}${item.stages>0?` · ${c.stages(item.stages)}`:""}`;

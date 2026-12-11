@@ -433,6 +433,48 @@ fn a_linked_worktree_and_a_bare_repository_are_recognised() {
     assert_eq!((o.repos[0].state, o.repos[0].problem.as_ref().map(|p| p.code)), ("error", Some("bare")));
 }
 
+#[test]
+fn active_context_resolves_only_registered_worktrees_under_the_department_managed_folder(){
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");
+    write(&source.join("base.txt"),"base\n");commit_all(&t,&source,"base");
+    let target=department.join("worktrees").join("project-source").join("one");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    git_in(&t,&source,&["worktree","add","-q","-b","feature/one",target.to_str().unwrap(),"main"]);
+    let roots=roots_of(&[("department","",&department),("folder:source","source",&source)]);
+    let id=worktree_id(&target,&department).unwrap();
+    assert_eq!(managed_worktree_path_with(&c,&roots,&id).unwrap(),Some(refs::real(&target).unwrap()));
+    let outside=t.p("outside-worktree");
+    git_in(&t,&source,&["worktree","add","-q","-b","feature/outside",outside.to_str().unwrap(),"main"]);
+    assert!(worktree_id(&outside,&department).is_none());
+}
+
+#[test]
+fn worktree_creation_makes_a_new_branch_from_the_selected_local_base_without_touching_the_source(){
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");write(&source.join("base.txt"),"base\n");commit_all(&t,&source,"base");
+    let roots=roots_of(&[("department","",&department),("folder:source","source",&source)]);
+    let id=id_of(&c,&roots);
+    let head=git_in(&t,&source,&["rev-parse","HEAD"]);
+    let status=git_in(&t,&source,&["status","--porcelain"]);
+
+    let created=create_worktree_with(&c,&roots,&department,&id,"one","feature/one","main").unwrap();
+    let path=PathBuf::from(&created.path);
+    assert!(refs::within(&refs::real(&path).unwrap(),&refs::real(&department.join("worktrees")).unwrap()));
+    assert_eq!(git_in(&t,&path,&["branch","--show-current"]).trim(),"feature/one");
+    assert_eq!(git_in(&t,&path,&["rev-parse","HEAD"]).trim(),head.trim());
+    assert_eq!(git_in(&t,&source,&["rev-parse","HEAD"]).trim(),head.trim());
+    assert_eq!(git_in(&t,&source,&["status","--porcelain"]),status);
+    let second=create_worktree_with(&c,&roots,&department,&created.id,"two","feature/two","main").unwrap();
+    assert_eq!(Path::new(&created.path).parent(),Path::new(&second.path).parent());
+    assert_eq!(create_worktree_with(&c,&roots,&department,&id,"two","feature/one","main").unwrap_err().code,"branchExists");
+    assert_eq!(create_worktree_with(&c,&roots,&department,&id,"three","feature/three","missing").unwrap_err().code,"baseBranchNotFound");
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Errors
 
@@ -447,7 +489,7 @@ fn git_missing_too_old_unsafe_and_corrupt_cases() {
     assert_eq!(parse_version("git version 2.43.0.windows.1"), Some((2, 43)));
     assert!(parse_version("git version 1.9.5").unwrap() < MIN_GIT && parse_version("garbage").is_none());
     // Git's own messages become codes.
-    let run_with = |stderr: &str| Run { stdout: Vec::new(), cut: false, stderr: stderr.into(), ok: false };
+    let run_with = |stderr: &str| Run { stdout: Vec::new(), cut: false, stderr: stderr.into(), exit_code: None, ok: false };
     assert_eq!(failure(&run_with("fatal: detected dubious ownership in repository at '/x'\nTo add an exception run")).code, "unsafeDirectory");
     assert_eq!(failure(&run_with("fatal: not a git repository (or any of the parent directories): .git")).code, "notRepo");
     assert_eq!(failure(&run_with("fatal: something odd\nmore")).detail, "fatal: something odd");

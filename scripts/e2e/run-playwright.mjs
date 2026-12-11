@@ -14,7 +14,7 @@ const port=await new Promise((resolvePort,reject)=>{
   });
 });
 const cli=join(repo,"node_modules","@playwright","test","cli.js");
-const child=spawn(process.execPath,[cli,"test"],{
+const child=spawn(process.execPath,[cli,"test",...process.argv.slice(2)],{
   cwd:repo,
   env:{...process.env,SHEANSUKE_TEST_PORT:String(port)},
   stdio:"inherit",

@@ -36,7 +36,7 @@ La app nunca pide claves de API y quita las variables de API de los programas qu
 
 ## ¿Qué pueden hacer los agentes con mis archivos?
 
-Dentro de la carpeta del departamento y de las carpetas que asignaste pueden leer y escribir; todo lo que esté fuera, los archivos sensibles (claves, `.env`), los enlaces a otros lugares y, para Antigravity, los comandos de shell, piden tu aprobación en una tarjeta. Lo borrado va a una papelera de la que puedes restaurar. Las herramientas de archivos propias de Antigravity dentro de su espacio de trabajo no pasan por la papelera ni el registro de actividad de la app. Haz copias de seguridad.
+Dentro de la carpeta del departamento y de las carpetas que asignaste pueden leer y escribir; todo lo que esté fuera, los archivos sensibles (claves, `.env`) y los enlaces a otros lugares piden tu aprobación en una tarjeta. La ejecución de shell propia de Antigravity está bloqueada; para proponer un comando no interactivo, debe usar `run_command` de la app, que pide aprobación en una tarjeta. Lo borrado va a una papelera de la que puedes restaurar. Las herramientas de archivos propias de Antigravity dentro de su espacio de trabajo no pasan por la papelera ni el registro de actividad de la app. Haz copias de seguridad.
 
 ## ¿Cómo deshago lo que hizo un agente?
 

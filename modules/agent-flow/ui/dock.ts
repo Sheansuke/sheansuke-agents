@@ -8,6 +8,7 @@ export type DockItem=
   | {kind:"failed";done:number;total:number;agents:string[];noFiles:boolean;interrupted:boolean}
   | {kind:"running";done:number;total:number;agents:string[];stage:number|null;stages:number}
   | {kind:"planning"}
+  | {kind:"consolidating";coordinator:string}
   | {kind:"planError"}
   | {kind:"finished";done:number;total:number;status:"done"|"stopped"}
   | {kind:"plan";status:Exclude<Plan["status"],"draft">;stages:number};
@@ -41,6 +42,8 @@ export function dockItems({flow,progress,plan,coordinator,planError,approvals=0,
     const failed=flow.steps.filter(s=>s.status==="failed");
     items.push({kind:"failed",done:p.done,total:p.total,agents:failed.map(s=>s.agentName),
       noFiles:failed.length>0&&failed.every(s=>s.error==="flow.noFiles"),interrupted:flow.status==="interrupted"});
+  }else if(flow&&progress&&flow.status==="running"&&flow.consolidation&&["pending","running"].includes(flow.consolidation.status)){
+    items.push({kind:"consolidating",coordinator:flow.consolidation.coordinatorName});
   }else if(flow&&progress&&flow.status==="running"){
     const p=progress!;
     items.push({kind:"running",done:p.done,total:p.total,agents:p.working.filter(s=>s.status!=="failed").map(s=>s.agentName),stage:p.stage,stages:p.stages});
@@ -56,7 +59,7 @@ export function dockItems({flow,progress,plan,coordinator,planError,approvals=0,
   return items;
 }
 
-const TONE:Record<DockItem["kind"],DockTone>={approvals:"urgent",failed:"urgent",planError:"urgent",running:"busy",planning:"busy",finished:"calm",plan:"calm"};
+const TONE:Record<DockItem["kind"],DockTone>={approvals:"urgent",failed:"urgent",planError:"urgent",running:"busy",planning:"busy",consolidating:"busy",finished:"calm",plan:"calm"};
 
 export function dockSummary(input:DockInput):DockSummary|null{
   const items=dockItems(input);

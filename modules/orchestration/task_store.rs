@@ -152,7 +152,7 @@ pub(super) struct Item {
 pub(super) struct Lane { pub position: i64, pub stage: i64, pub agent_name: String, pub provider: String, pub model: Option<String>, pub status: String }
 
 struct PlanRow { id: String, status: String, goal: String, mode: String, direct: bool, flow_id: Option<String>, created_at: String, updated_at: String, order: i64 }
-struct FlowRow { id: String, plan_id: Option<String>, status: String, mode: String, request: String, created_at: String, updated_at: String, finished_at: Option<String>, order: i64 }
+struct FlowRow { id: String, plan_id: Option<String>, status: String, error: Option<String>, mode: String, request: String, created_at: String, updated_at: String, finished_at: Option<String>, order: i64 }
 #[derive(Default)]
 struct StepAgg { total: i64, done: i64, stages: i64, current_stage: Option<i64> }
 
@@ -195,8 +195,8 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
     let flows: Vec<FlowRow> = {
-        let mut q = db.prepare("SELECT id, plan_id, status, mode, substr(request, 1, 400), created_at, updated_at, finished_at, rowid FROM flows WHERE department_id=?1").map_err(db_err)?;
-        let rows = q.query_map([department], |r| Ok(FlowRow { id: r.get(0)?, plan_id: r.get(1)?, status: r.get(2)?, mode: r.get(3)?, request: r.get(4)?, created_at: r.get(5)?, updated_at: r.get(6)?, finished_at: r.get(7)?, order: r.get(8)? })).map_err(db_err)?;
+        let mut q = db.prepare("SELECT id, plan_id, status, error, mode, substr(request, 1, 400), created_at, updated_at, finished_at, rowid FROM flows WHERE department_id=?1").map_err(db_err)?;
+        let rows = q.query_map([department], |r| Ok(FlowRow { id: r.get(0)?, plan_id: r.get(1)?, status: r.get(2)?, error: r.get(3)?, mode: r.get(4)?, request: r.get(5)?, created_at: r.get(6)?, updated_at: r.get(7)?, finished_at: r.get(8)?, order: r.get(9)? })).map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
     };
     let mut aggregates: HashMap<String, StepAgg> = HashMap::new();
@@ -233,6 +233,11 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
         let rows = q.query_map([department], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db_err)?;
         for row in rows { let (flow, name) = row.map_err(db_err)?; working.entry(flow).or_default().push(name); }
     }
+    {
+        let mut q = db.prepare("SELECT c.flow_id, c.coordinator_name FROM flow_consolidations c JOIN flows f ON f.id=c.flow_id WHERE f.department_id=?1 AND f.status='running' AND c.status='running'").map_err(db_err)?;
+        let rows = q.query_map([department], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db_err)?;
+        for row in rows { let (flow, name) = row.map_err(db_err)?; working.entry(flow).or_default().push(name); }
+    }
     let by_plan: HashMap<&str, &FlowRow> = flows.iter().filter_map(|f| f.plan_id.as_deref().map(|p| (p, f))).collect();
     let by_id: HashMap<&str, &FlowRow> = flows.iter().map(|f| (f.id.as_str(), f)).collect();
 
@@ -247,7 +252,7 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
         let paused_steps = if matches!(flow_status, Some("failed" | "interrupted")) { flow_id.as_deref().and_then(|f| paused.get(f)).cloned().unwrap_or_default() } else { Vec::new() };
         let state = derive(plan.map(|p| p.1), flow_status, &paused_steps, &waits);
         let is_running = flow_status == Some("running");
-        Item { id: id.to_owned(), source, department_id: department.to_owned(), title, mode: mode.to_owned(), direct, attention: needs_attention(&state), detail: paused_steps.first().and_then(|p| p.error.clone()), state,
+        Item { id: id.to_owned(), source, department_id: department.to_owned(), title, mode: mode.to_owned(), direct, attention: needs_attention(&state), detail: paused_steps.first().and_then(|p| p.error.clone()).or_else(|| flow.filter(|f| matches!(f.status.as_str(), "failed" | "interrupted")).and_then(|f| f.error.clone())), state,
             plan_id: plan.map(|p| p.0.to_owned()), plan_status: plan.map(|p| p.1.to_owned()), flow_id: flow_id.clone(), flow_status: flow_status.map(str::to_owned),
             steps_total: steps.map_or(0, |s| s.total), steps_done: steps.map_or(0, |s| s.done), subtasks_total: subs.map_or(0, |s| s.0), subtasks_done: subs.map_or(0, |s| s.1), subtasks_failed: subs.map_or(0, |s| s.2), stages: steps.map_or(0, |s| s.stages), current_stage: steps.and_then(|s| s.current_stage),
             working: if is_running { flow_id.as_deref().and_then(|f| working.get(f)).cloned().unwrap_or_default() } else { Vec::new() },
@@ -585,6 +590,24 @@ mod tests {
     }
 
     #[test]
+    fn task_history_shows_the_coordinator_as_working_and_offers_retry_when_synthesis_fails() {
+        let mut db = database();
+        plan_store::set_coordinator_in(&mut db, "d1", Some("a")).unwrap();
+        plan_store::set_enabled_in(&mut db, "d1", true).unwrap();
+        flow_store::set_stages_in(&mut db, "d1", &stages(&[&["b", "c"]])).unwrap();
+        let flow = flow_store::create_in(&mut db, &new("d1", "g1", "compara los resultados")).unwrap();
+        for position in 1..=2 { flow_store::step_done_in(&mut db, &flow.id, position, "entrega", None).unwrap(); }
+        flow_store::consolidation_started_in(&db, &flow.id).unwrap();
+        let working = item(&all(&db), &flow.id).clone();
+        assert_eq!(working.working, ["ana"]);
+        flow_store::consolidation_failed_in(&db, &flow.id, "provider error").unwrap();
+        let paused = item(&all(&db), &flow.id).clone();
+        assert_eq!(paused.detail.as_deref(), Some("flow.consolidationFailed"));
+        assert_eq!(paused.state.status, "paused");
+        assert!(paused.state.actions.contains(&"retry") && paused.state.actions.contains(&"skip"));
+    }
+
+    #[test]
     fn a_step_without_files_and_a_restart_are_their_own_pauses_with_their_own_actions() {
         let mut db = database();
         flow_store::set_stages_in(&mut db, "d1", &stages(&[&["a"], &["b"]])).unwrap();
@@ -747,11 +770,11 @@ mod tests {
         // Back to a database written by the build before this column: no finished_at, same schema version.
         db.execute_batch("ALTER TABLE flows DROP COLUMN finished_at;").unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 18, "the column never needed a schema version");
+        assert_eq!(version, 20, "the additive column does not increment the latest schema version");
         super::super::chat_storage::prepare(&mut db).unwrap();
         super::super::chat_storage::prepare(&mut db).unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 20);
         let items = all(&db);
         assert_eq!(items.len(), 2, "existing flows and plans are listed");
         let old = item(&items, &ended.id);

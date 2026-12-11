@@ -5,6 +5,7 @@
 /src-tauri/gen/schemas/
 /dist/
 /dist-*/
+/docs/
 /node_modules/
 /playwright-report/
 /test-results/

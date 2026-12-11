@@ -73,7 +73,20 @@ pub(super) struct Flow {
     /// The approved plan this flow runs (see plan_store.rs) and its goal and summary; None when the user's message started it directly.
     pub plan_id: Option<String>,
     pub plan: Option<serde_json::Value>,
+    /// Optional text-only coordinator pass after a parallel final stage.
+    pub consolidation: Option<Consolidation>,
     pub steps: Vec<Step>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Consolidation {
+    pub coordinator_id: String,
+    pub coordinator_name: String,
+    /// pending, running, done, failed, stopped.
+    pub status: String,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub attempts: i64,
 }
 impl Flow {
     pub(super) fn unfinished(&self) -> bool { matches!(self.status.as_str(), "running" | "failed" | "interrupted") }
@@ -158,7 +171,7 @@ const FLOW_COLUMNS: &str = "id, department_id, conversation_id, mode, language, 
 fn flow_row(r: &rusqlite::Row) -> rusqlite::Result<Flow> {
     let refs: String = r.get(6)?;
     Ok(Flow { id: r.get(0)?, department_id: r.get(1)?, conversation_id: r.get(2)?, mode: r.get(3)?, language: r.get(4)?, request: r.get(5)?, references: serde_json::from_str(&refs).unwrap_or_default(),
-        status: r.get(7)?, error: r.get(8)?, revision: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?, plan_id: r.get(12)?, plan: None, steps: Vec::new() })
+        status: r.get(7)?, error: r.get(8)?, revision: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?, plan_id: r.get(12)?, plan: None, consolidation: None, steps: Vec::new() })
 }
 fn steps_in(db: &Connection, flow: &str) -> io::Result<Vec<Step>> {
     let mut q = db.prepare("SELECT position, agent_id, agent_name, provider, status, result, error, snapshot, steering, attempts, started_at, finished_at, stage, summary, task FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
@@ -173,6 +186,7 @@ fn steps_in(db: &Connection, flow: &str) -> io::Result<Vec<Step>> {
 pub(super) fn load_in(db: &Connection, id: &str) -> io::Result<Flow> {
     let mut flow = db.query_row(&format!("SELECT {FLOW_COLUMNS} FROM flows WHERE id=?1"), [id], flow_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))?;
     flow.steps = steps_in(db, id)?;
+    flow.consolidation = db.query_row("SELECT coordinator_id, coordinator_name, status, result, error, attempts FROM flow_consolidations WHERE flow_id=?1", [id], |r| Ok(Consolidation { coordinator_id: r.get(0)?, coordinator_name: r.get(1)?, status: r.get(2)?, result: r.get(3)?, error: r.get(4)?, attempts: r.get(5)? })).optional().map_err(db_err)?;
     if let Some(plan) = &flow.plan_id {
         flow.plan = db.query_row("SELECT goal, summary, revision FROM plans WHERE id=?1", [plan], |r| Ok(serde_json::json!({"goal": r.get::<_, String>(0)?, "summary": r.get::<_, String>(1)?, "revision": r.get::<_, i64>(2)?}))).optional().map_err(db_err)?;
     }
@@ -240,6 +254,13 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
     for s in &steps {
         let task = new.plan.and_then(|p| p.tasks.iter().find(|(agent, _)| *agent == s.agent_id)).map(|(_, task)| task.to_string());
         tx.execute("INSERT INTO flow_steps(flow_id, position, stage, agent_id, agent_name, provider, status, task) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7)", params![id, s.position, s.stage.unwrap_or(s.position.unwrap_or(1)), s.agent_id, s.name, s.provider, task]).map_err(db_err)?;
+    }
+    let last_stage = steps.iter().filter_map(|s| s.stage).max().unwrap_or(0);
+    let parallel_final = steps.iter().filter(|s| s.stage == Some(last_stage)).count() > 1;
+    if parallel_final && super::plan_store::coordinator_enabled_in(&tx, new.department)? {
+        if let Some(coordinator) = super::plan_store::coordinator_in(&tx, new.department)? {
+            tx.execute("INSERT INTO flow_consolidations(flow_id, coordinator_id, coordinator_name, status) VALUES(?1,?2,?3,'pending')", params![id, coordinator.id, coordinator.name]).map_err(db_err)?;
+        }
     }
     // The user's request (or, for a plan, the line that says it was approved), addressed to the flow. agent_id/agent_name are the first step's agent (columns are required).
     let line = new.plan.map(|p| p.message.as_str()).unwrap_or(new.request).trim();
@@ -324,11 +345,34 @@ pub(super) fn stop_in(db: &Connection, flow: &str) -> io::Result<()> {
     db.execute("UPDATE flow_steps SET status='stopped', finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status='running'", [flow]).map_err(db_err)?;
     db.execute("UPDATE flow_steps SET status='skipped' WHERE flow_id=?1 AND status='pending'", [flow]).map_err(db_err)?;
     db.execute(&format!("UPDATE flows SET status='stopped', finished_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN {UNFINISHED}"), [flow]).map_err(db_err)?;
+    db.execute("UPDATE flow_consolidations SET status='stopped', updated_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status IN ('pending','running','failed')", [flow]).map_err(db_err)?;
     touch(db, flow)
 }
 /// No pending step is left: the flow is done.
 pub(super) fn finish_in(db: &Connection, flow: &str) -> io::Result<()> {
+    let waiting: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM flow_consolidations WHERE flow_id=?1 AND status IN ('pending','running','failed') )", [flow], |r| r.get(0)).map_err(db_err)?;
+    if waiting { return Err(code("consolidation.notDone")); }
     db.execute("UPDATE flows SET status='done', error=NULL, finished_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'", [flow]).map_err(db_err)?;
+    touch(db, flow)
+}
+pub(super) fn consolidation_started_in(db: &Connection, flow: &str) -> io::Result<()> {
+    let changed = db.execute("UPDATE flow_consolidations SET status='running', attempts=attempts+1, error=NULL, updated_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status='pending'", [flow]).map_err(db_err)?;
+    if changed == 0 { return Err(code("consolidation.notPending")); }
+    touch(db, flow)
+}
+pub(super) fn consolidation_done_in(db: &mut Connection, flow: &str, result: &str) -> io::Result<()> {
+    let tx = db.transaction().map_err(db_err)?;
+    let f = load_in(&tx, flow)?;
+    let c = f.consolidation.as_ref().ok_or_else(|| code("consolidation.notFound"))?;
+    tx.execute("UPDATE flow_consolidations SET status='done', result=?2, error=NULL, updated_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status='running'", params![flow, result]).map_err(db_err)?;
+    tx.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode, flow_id) VALUES(?1,?2,'assistant',?3,?4,?5,?6,?7)",
+        params![uuid::Uuid::new_v4().to_string(), f.conversation_id, c.coordinator_id, c.coordinator_name, result, f.mode, flow]).map_err(db_err)?;
+    touch(&tx, flow)?;
+    tx.commit().map_err(db_err)
+}
+pub(super) fn consolidation_failed_in(db: &Connection, flow: &str, error: &str) -> io::Result<()> {
+    db.execute("UPDATE flow_consolidations SET status='failed', error=?2, updated_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status='running'", params![flow, error]).map_err(db_err)?;
+    db.execute("UPDATE flows SET status='failed', error='flow.consolidationFailed' WHERE id=?1 AND status='running'", [flow]).map_err(db_err)?;
     touch(db, flow)
 }
 /// A failed or interrupted step goes again (`skip` false), or is passed over so the next stage continues with what
@@ -337,6 +381,12 @@ pub(super) fn finish_in(db: &Connection, flow: &str) -> io::Result<()> {
 pub(super) fn resume_in(db: &Connection, flow: &str, position: Option<i64>, skip: bool) -> io::Result<Flow> {
     let f = load_in(db, flow)?;
     if !matches!(f.status.as_str(), "failed" | "interrupted") { return Err(code("notPaused")); }
+    if position.is_none() && f.steps.iter().all(|s| s.status != "failed") && f.consolidation.as_ref().is_some_and(|c| matches!(c.status.as_str(), "failed" | "running")) {
+        db.execute("UPDATE flow_consolidations SET status=?2, error=NULL, updated_at=CURRENT_TIMESTAMP WHERE flow_id=?1", params![flow, if skip { "skipped" } else { "pending" }]).map_err(db_err)?;
+        db.execute("UPDATE flows SET status='running', error=NULL WHERE id=?1", [flow]).map_err(db_err)?;
+        touch(db, flow)?;
+        return load_in(db, flow);
+    }
     let chosen: Vec<i64> = f.steps.iter().filter(|s| s.status == "failed" && position.is_none_or(|p| p == s.position)).map(|s| s.position).collect();
     if chosen.is_empty() { return Err(code("notPaused")); }
     for p in &chosen {
@@ -365,7 +415,7 @@ pub(super) fn busy_step_in(db: &Connection, agent: &str) -> io::Result<Option<(S
 }
 /// Whether an agent takes part in an unfinished flow (it cannot be moved out of its department meanwhile).
 pub(super) fn agent_in_unfinished_flow_in(db: &Connection, agent: &str) -> io::Result<bool> {
-    db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM flow_steps s JOIN flows f ON f.id=s.flow_id WHERE s.agent_id=?1 AND f.status IN {UNFINISHED})"), [agent], |r| r.get(0)).map_err(db_err)
+    db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM flow_steps s JOIN flows f ON f.id=s.flow_id WHERE s.agent_id=?1 AND f.status IN {UNFINISHED}) OR EXISTS(SELECT 1 FROM flow_consolidations c JOIN flows f ON f.id=c.flow_id WHERE c.coordinator_id=?1 AND c.status IN ('pending','running','failed') AND f.status IN {UNFINISHED})"), [agent], |r| r.get(0)).map_err(db_err)
 }
 pub(super) fn agent_in_unfinished_flow(agent: &str) -> io::Result<bool> { agent_in_unfinished_flow_in(&super::chat_storage::open_db()?, agent) }
 
@@ -389,7 +439,15 @@ pub(super) fn recover_in(db: &Connection) -> io::Result<usize> {
                 db.execute("UPDATE flow_steps SET status='failed', error='flow.interrupted', finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND stage=?2 AND status IN ('pending','running')", params![id, st]).map_err(db_err)?;
                 db.execute("UPDATE flows SET status='interrupted', error='flow.interrupted' WHERE id=?1", [id]).map_err(db_err)?;
             }
-            None => { db.execute("UPDATE flows SET status='done', finished_at=CURRENT_TIMESTAMP WHERE id=?1", [id]).map_err(db_err)?; }
+            None => {
+                let consolidation_open: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM flow_consolidations WHERE flow_id=?1 AND status IN ('pending','running') )", [id], |r| r.get(0)).map_err(db_err)?;
+                if consolidation_open {
+                    db.execute("UPDATE flow_consolidations SET status='failed', error='flow.interrupted', updated_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status IN ('pending','running')", [id]).map_err(db_err)?;
+                    db.execute("UPDATE flows SET status='interrupted', error='flow.consolidationInterrupted' WHERE id=?1", [id]).map_err(db_err)?;
+                } else {
+                    db.execute("UPDATE flows SET status='done', finished_at=CURRENT_TIMESTAMP WHERE id=?1", [id]).map_err(db_err)?;
+                }
+            }
         }
         touch(db, id)?;
     }
@@ -514,7 +572,7 @@ mod tests {
     fn migration_keeps_existing_agents_messages_and_runs_untouched() {
         let db = database();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 20);
         let (agents, positions): (i64, i64) = db.query_row("SELECT COUNT(*), COUNT(flow_position) + COUNT(flow_stage) FROM agents", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((agents, positions), (5, 0));
     }
@@ -609,6 +667,48 @@ mod tests {
         step_failed_in(&db2, &f2.id, 2, "y").unwrap();
         assert_eq!(resume_in(&db2, &f2.id, Some(2), false).unwrap().status, "failed");
         assert_eq!(resume_in(&db2, &f2.id, None, false).unwrap().status, "running");
+    }
+
+    #[test]
+    fn a_parallel_final_stage_persists_coordinator_consolidation_and_can_retry_it() {
+        let mut db = database();
+        super::super::plan_store::set_coordinator_in(&mut db, "d1", Some("a")).unwrap();
+        super::super::plan_store::set_enabled_in(&mut db, "d1", true).unwrap();
+        set_stages_in(&mut db, "d1", &[ids(&["b", "c"])]).unwrap();
+        let f = create_in(&mut db, &new("d1", "g1", "Haz un informe")).unwrap();
+        let c = f.consolidation.unwrap();
+        assert_eq!((c.coordinator_id.as_str(), c.coordinator_name.as_str(), c.status.as_str()), ("a", "ana", "pending"));
+        assert!(agent_in_unfinished_flow_in(&db, "a").unwrap(), "the coordinator cannot be moved or deleted while its synthesis is pending");
+
+        for p in [1, 2] { step_started_in(&db, &f.id, p, &serde_json::json!({})).unwrap(); step_done_in(&mut db, &f.id, p, &format!("result {p}"), None).unwrap(); }
+        consolidation_started_in(&db, &f.id).unwrap();
+        consolidation_failed_in(&db, &f.id, "provider unavailable").unwrap();
+        let paused = load_in(&db, &f.id).unwrap();
+        assert_eq!((paused.status.as_str(), paused.consolidation.as_ref().unwrap().status.as_str()), ("failed", "failed"));
+
+        let resumed = resume_in(&db, &f.id, None, false).unwrap();
+        assert_eq!((resumed.status.as_str(), resumed.consolidation.as_ref().unwrap().status.as_str()), ("running", "pending"));
+        consolidation_started_in(&db, &f.id).unwrap();
+        consolidation_done_in(&mut db, &f.id, "Síntesis sin integrar archivos").unwrap();
+        assert_eq!(load_in(&db, &f.id).unwrap().consolidation.unwrap().result.as_deref(), Some("Síntesis sin integrar archivos"));
+        finish_in(&db, &f.id).unwrap();
+        assert_eq!(load_in(&db, &f.id).unwrap().status, "done");
+        assert!(!agent_in_unfinished_flow_in(&db, "a").unwrap(), "the coordinator unlocks when the flow ends");
+        let messages: i64 = db.query_row("SELECT COUNT(*) FROM messages WHERE flow_id=?1 AND role='assistant' AND agent_id='a'", [&f.id], |r| r.get(0)).unwrap();
+        assert_eq!(messages, 1, "the coordinator delivery is persisted in the shared chat");
+
+        let mut restarted = database();
+        super::super::plan_store::set_coordinator_in(&mut restarted, "d1", Some("a")).unwrap();
+        super::super::plan_store::set_enabled_in(&mut restarted, "d1", true).unwrap();
+        set_stages_in(&mut restarted, "d1", &[ids(&["b", "c"])]).unwrap();
+        let interrupted = create_in(&mut restarted, &new("d1", "g1", "Otro informe")).unwrap();
+        restarted.execute("UPDATE flow_steps SET status='done' WHERE flow_id=?1", [&interrupted.id]).unwrap();
+        consolidation_started_in(&restarted, &interrupted.id).unwrap();
+        recover_in(&restarted).unwrap();
+        let recovered = load_in(&restarted, &interrupted.id).unwrap();
+        assert_eq!((recovered.status.as_str(), recovered.consolidation.as_ref().unwrap().status.as_str()), ("interrupted", "failed"));
+        let retried = resume_in(&restarted, &interrupted.id, None, false).unwrap();
+        assert_eq!((retried.status.as_str(), retried.consolidation.as_ref().unwrap().status.as_str()), ("running", "pending"));
     }
 
     #[test]

@@ -38,7 +38,17 @@ Solo la última versión publicada y la rama `main` reciben correcciones. No hay
 
 - **Puerta de archivos.** Los agentes llegan a los archivos solo por las herramientas de la app. Dentro de la carpeta del
   departamento y de las carpetas que asignaste pueden leer y escribir. Lo que queda fuera, los archivos sensibles (claves,
-  `.env`), los enlaces a otros sitios y, en Antigravity, los comandos de shell esperan tu aprobación en una tarjeta.
+  `.env`) y los enlaces a otros sitios esperan tu aprobación en una tarjeta. La ejecución de shell propia de Antigravity está
+  bloqueada; para proponer un comando debe usar `run_command` de la app, que sigue las reglas de aprobación de abajo.
+- **Comandos de shell de agentes (build de desarrollo).** Cada comando espera la aprobación de su texto completo y carpeta de
+  trabajo; los permisos recordados se limitan a ese comando, carpeta, shell, sistema operativo, agente, departamento y tarea.
+  Se ejecuta con los permisos de tu usuario y sin sandbox del sistema operativo: puede leer o modificar otros archivos a los que
+  tengas acceso y usar la red. Los scripts del proyecto (por ejemplo, `npm run test`) pueden ejecutar código arbitrario. El
+  proceso hijo recibe un entorno reducido con variables de runtime y carpetas temporales, sin credenciales de proveedores,
+  tokens de la app ni opciones arbitrarias del proceso motor. El comando y una salida limitada se guardan en la base de datos
+  local. Sus cambios no pasan por la puerta de archivos, el registro de actividad, la papelera ni Deshacer. La cancelación es
+  de mejor esfuerzo; un proceso puede escapar de la limpieza de descendientes. La integración con proveedores reales y la
+  ejecución en macOS aún no se han verificado para esta función.
 - **Papelera.** Lo que se borra va a una papelera desde donde puedes restaurar, y la versión anterior de un archivo reemplazado se
   conserva (el registro de actividad guarda hasta 50 MB).
 - **Deshacer.** Puedes ver y deshacer lo que un agente hizo con las herramientas de archivos de la app: una respuesta, un flujo
