@@ -97,7 +97,7 @@ test("creates managed worktrees outside the source and switches between them",as
   await worktreePanel.getByRole("button",{name:"Create worktree"}).click();
   const firstResponse=await firstCreate;
   expect(firstResponse.ok(),await firstResponse.text()).toBe(true);
-  await expect(worktreePanel.getByText("feature/one",{exact:true})).toBeVisible();
+  await expect(worktreePanel.locator(".gx-worktree-main .gx-muted",{hasText:"feature/one"})).toBeVisible();
 
   type Worktree={id:string;name:string;path:string;branch?:string};
   await expect.poll(async()=>{
@@ -121,7 +121,7 @@ test("creates managed worktrees outside the source and switches between them",as
   await worktreePanel.getByRole("button",{name:"Create worktree"}).click();
   const secondResponse=await secondCreate;
   expect(secondResponse.ok(),await secondResponse.text()).toBe(true);
-  await expect(worktreePanel.getByText("feature/from-main",{exact:true})).toBeVisible();
+  await expect(worktreePanel.locator(".gx-worktree-main .gx-muted",{hasText:"feature/from-main"})).toBeVisible();
   await expect.poll(async()=>{
     managed=await apiJson<{worktrees:Worktree[]}>(`/api/departments/${departmentId}/git`);
     return managed.worktrees.some(item=>item.name==="two"&&item.branch==="feature/from-main");
