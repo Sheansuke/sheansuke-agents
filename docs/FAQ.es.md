@@ -31,7 +31,7 @@ El proyecto no recopila nada: sin cuentas, análisis ni telemetría. Lo que sale
 
 La app nunca pide claves de API y quita las variables de API de los programas que lanza. Inicias sesión con los programas oficiales (o usas **Iniciar sesión** en Ajustes › Proveedores para Antigravity); la app no guarda contraseñas de proveedores. Dos detalles:
 
-- **Codex:** en el modo predeterminado la app copia tu `auth.json` de Codex a su propia carpeta de Codex y devuelve a la tuya el inicio de sesión renovado. Un modo de «sesión propia» mantiene un inicio de sesión aparte.
+- **Codex:** la app guarda su propio inicio de sesión de Codex en su propia carpeta de Codex (Ajustes › Proveedores › Codex › **Iniciar sesión**). Nunca lee, copia ni modifica el de tu terminal en `~/.codex`.
 - **Antigravity:** el código que pegas en el inicio de sesión de la app va directo a `agy` y la app no lo guarda ni lo registra.
 
 ## ¿Qué pueden hacer los agentes con mis archivos?

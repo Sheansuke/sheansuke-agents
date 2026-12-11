@@ -179,7 +179,7 @@ instalarlos). Compruébalos en una terminal:
 | Proveedor | Comprobar | Iniciar sesión |
 | --- | --- | --- |
 | Claude Code | `claude --version` | ejecuta `claude` una vez e inicia sesión |
-| Codex | `codex --version` | `codex login` |
+| Codex | `codex --version` | pulsa **Iniciar sesión** en Ajustes › Proveedores › Codex (la app guarda su propia sesión de Codex; nunca usa la de tu terminal en `~/.codex`) |
 | Antigravity | `agy --version` | ejecuta `agy` e inicia sesión, o pulsa **Iniciar sesión** en Ajustes › Proveedores › Antigravity |
 
 La app los necesita en el `PATH`; si no encuentra uno, indica su ruta completa en Ajustes › Proveedores.

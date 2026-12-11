@@ -203,18 +203,14 @@ export async function updateDepartmentAgent(agent:DepartmentAgent):Promise<Depar
 export type ProviderSettings={id:Provider;enabled:boolean;selectedModels:string[]|null;
   /** Codex and Antigravity: app agents use the user's personal config (Codex: global AGENTS.md, personal skills; Antigravity: ~/.gemini). Default false. */
   personalConfig?:boolean;
-  /** Codex only, with personalConfig off: the app's Codex folder keeps its own sign-in instead of sharing yours. */
-  ownLogin?:boolean;
   /** Codex/Claude: full path of the program set by the user; "" = found automatically. Omitted = unchanged. */
   executable?:string};
 export async function providerSettings():Promise<ProviderSettings[]> {
  const all:ProviderSettings[]=isTauri()?await invoke("provider_settings"):await (async()=>{const r=await fetch("/api/providers");if(!r.ok)throw Error("Cannot load providers");return r.json()})();
  return all.filter(p=>isProvider(p.id));
 }
-/** The app's own Codex login (used while "personal config" is off). */
-export type CodexLogin={loggedIn:boolean;personalLoginAvailable:boolean;
-  /** The user's Codex keeps its login in the OS keyring: sharing it cannot work. */
-  personalLoginKeyring?:boolean;home:string;loginRunning:boolean;loginUrl:string|null;loginError:string|null};
+/** The app's own Codex login: the only login mode (used while "personal config" is off). */
+export type CodexLogin={loggedIn:boolean;home:string;loginRunning:boolean;loginUrl:string|null;loginError:string|null};
 export async function codexLogin(action:"status"|"login"):Promise<CodexLogin>{
  if(isTauri())return invoke("codex_login",{action});
  const r=await fetch(`/api/codex-login/${action}`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!r.ok)throw Error(await r.text());return r.json();

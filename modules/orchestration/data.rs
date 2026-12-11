@@ -414,16 +414,14 @@ pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&
     let mut options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
     options.env.extend(env.iter().cloned());
     let status = child_with("codex", &["login", "status"], cwd, None, &ChildOptions { env, ..ChildOptions::default() }).await;
-    let status = match status { Ok(s) => s, Err(e) => { codex_home::after_run(home.as_deref()); return Err(e); } };
+    let status = status?;
     if !status.contains("Logged in using ChatGPT") {
-        codex_home::after_run(home.as_deref());
         return Err(
             "Codex no confirmó una sesión de ChatGPT. No usé una API como alternativa.".into(),
         );
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = child_with("codex", &args, cwd, Some(prompt), &options).await;
-    codex_home::after_run(home.as_deref());
     let result = result?;
     let mut completed = false;
     let mut message = None;

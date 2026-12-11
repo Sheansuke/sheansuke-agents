@@ -178,7 +178,7 @@ Check them in a terminal:
 | Provider | Check | Sign in |
 | --- | --- | --- |
 | Claude Code | `claude --version` | run `claude` once and sign in |
-| Codex | `codex --version` | `codex login` |
+| Codex | `codex --version` | press **Sign in** under Settings › Providers › Codex (the app keeps its own Codex sign-in; it never uses your terminal's `~/.codex` login) |
 | Antigravity | `agy --version` | run `agy` and sign in, or press **Sign in** under Settings › Providers › Antigravity |
 
 The app needs them on your `PATH`; if it cannot find one, set its full path under Settings › Providers.

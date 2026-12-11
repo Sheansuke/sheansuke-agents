@@ -623,10 +623,6 @@ pub(super) struct ProviderSettings {
     /// orchestration/agy_home.rs). Kept in app_state; false for other providers.
     #[serde(default)]
     pub personal_config: bool,
-    /// Codex only, with personal_config off: the app's Codex home keeps its own login instead of sharing the user's
-    /// (copied in, renewed copy written back). Kept in app_state.
-    #[serde(default)]
-    pub own_login: bool,
     /// Codex/Claude: full path of the program set by the user (Settings › Providers); "" = search the PATH. Missing
     /// in an update = keep the current value. Kept in app_state (see orchestration/exec_path.rs).
     #[serde(default)]
@@ -639,12 +635,11 @@ pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
     let rows = q.query_map([], |r| {
         let raw: Option<String> = r.get(2)?;
         let selected_models = raw.map(|json| serde_json::from_str(&json).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))).transpose()?;
-        Ok(ProviderSettings{id:r.get(0)?,enabled:r.get(1)?,selected_models,personal_config:false,own_login:false,executable:None})
+        Ok(ProviderSettings{id:r.get(0)?,enabled:r.get(1)?,selected_models,personal_config:false,executable:None})
     }).map_err(io::Error::other)?;
     let mut all = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
     let personal = app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY)?;
-    let own = app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY)?;
-    for p in all.iter_mut().filter(|p| p.id == "codex") { p.personal_config = personal; p.own_login = own; }
+    for p in all.iter_mut().filter(|p| p.id == "codex") { p.personal_config = personal; }
     let agy_personal = app_flag_in(&db, super::agy_home::PERSONAL_CONFIG_KEY)?;
     for p in all.iter_mut().filter(|p| p.id == "antigravity") { p.personal_config = agy_personal; }
     for p in all.iter_mut().filter(|p| matches!(p.id.as_str(), "codex" | "claude" | "antigravity")) {
@@ -794,7 +789,6 @@ pub(super) fn update_provider(settings: ProviderSettings) -> io::Result<()> {
     if settings.id == "codex" {
         let db = open()?;
         set_app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY, settings.personal_config)?;
-        set_app_flag_in(&db, super::codex_home::OWN_LOGIN_KEY, settings.own_login)?;
     }
     if settings.id == "antigravity" { set_app_flag_in(&open()?, super::agy_home::PERSONAL_CONFIG_KEY, settings.personal_config)?; }
     if let Some(path) = executable.filter(|_| matches!(settings.id.as_str(),"codex"|"claude"|"antigravity")) {

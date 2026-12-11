@@ -220,8 +220,7 @@ impl Client {
 }
 
 /// A live process with the thread it talks about; its tool calls run through the session `host`.
-struct Live { client: Arc<Client>, thread_id: String, fingerprint: u64, _guard: file_gate::SessionGuard, exec: ToolExec, used: StdMutex<Instant>, interrupting: StdMutex<Option<tokio::task::JoinHandle<()>>>, home: Option<PathBuf> }
-impl Drop for Live { fn drop(&mut self) { codex_home::after_run(self.home.as_deref()); } }
+struct Live { client: Arc<Client>, thread_id: String, fingerprint: u64, _guard: file_gate::SessionGuard, exec: ToolExec, used: StdMutex<Instant>, interrupting: StdMutex<Option<tokio::task::JoinHandle<()>>> }
 static LIVE: LazyLock<StdMutex<HashMap<(String, String), Arc<Live>>>> = LazyLock::new(StdMutex::default);
 fn live() -> std::sync::MutexGuard<'static, HashMap<(String, String), Arc<Live>>> { LIVE.lock().unwrap_or_else(|e| e.into_inner()) }
 /// Whether this chat and agent have a live process (a stopped turn is interrupted in it instead of discarding the session).
@@ -361,15 +360,15 @@ fn thread_params(cwd: &Path, instructions: Option<String>, model: Option<&str>, 
 }
 
 /// The process of a Codex turn with the app's settings and its login, or None when it cannot start (nothing ran).
-async fn start_process(cwd: &Path, gate_url: &str, servers: &[String]) -> Result<(Arc<Client>, Option<PathBuf>), String> {
+async fn start_process(cwd: &Path, gate_url: &str, servers: &[String]) -> Result<Arc<Client>, String> {
     let personal = codex_home::personal_config();
     let home = codex_home::prepare(personal).map_err(|e| format!("Codex home: {e}"))?;
     let env: Vec<(String, String)> = home.iter().map(|h| ("CODEX_HOME".to_owned(), h.to_string_lossy().into_owned())).collect();
     let status = child_with("codex", &["login", "status"], cwd, None, &ChildOptions { env: env.clone(), ..ChildOptions::default() }).await;
-    if !status.is_ok_and(|s| s.contains("Logged in using ChatGPT")) { codex_home::after_run(home.as_deref()); return Err("no ChatGPT sign-in confirmed".into()); }
+    if !status.is_ok_and(|s| s.contains("Logged in using ChatGPT")) { return Err("no ChatGPT sign-in confirmed".into()); }
     match tokio::time::timeout(START_TIMEOUT, Client::spawn(&server_args(personal, gate_url, servers), cwd, &env)).await {
-        Ok(Ok(client)) => Ok((Arc::new(client), home)),
-        other => { codex_home::after_run(home.as_deref()); Err(format!("app-server did not start: {}", match other { Ok(Err(e)) => short(&e), _ => "timeout".into() })) }
+        Ok(Ok(client)) => Ok(Arc::new(client)),
+        other => Err(format!("app-server did not start: {}", match other { Ok(Err(e)) => short(&e), _ => "timeout".into() })),
     }
 }
 
@@ -379,9 +378,8 @@ fn codex_failure(detail: &str) -> String { format!("codex terminó con un error.
 /// (or when the step's future is dropped by a restart or a stop). `prompt` is the whole task text, notes included.
 /// None: the app-server cannot be used (nothing ran), the caller runs the step with `codex exec`.
 pub(super) async fn flow_turn(t: &AgentTurn<'_>, host: file_gate::ToolHost, gate_url: &str, instructions: Option<String>, servers: &[String], prompt: &str) -> Option<Result<(String, Option<TokenUsage>), String>> {
-    let (client, home) = match start_process(t.cwd, gate_url, servers).await { Ok(started) => started, Err(reason) => { fallback(t.agent, &reason); return None; } };
+    let client = match start_process(t.cwd, gate_url, servers).await { Ok(started) => started, Err(reason) => { fallback(t.agent, &reason); return None; } };
     let result = flow_run(t, &client, host, instructions, prompt).await;
-    codex_home::after_run(home.as_deref());
     result
 }
 async fn flow_run(t: &AgentTurn<'_>, client: &Arc<Client>, host: file_gate::ToolHost, instructions: Option<String>, prompt: &str) -> Option<Result<(String, Option<TokenUsage>), String>> {
@@ -440,14 +438,14 @@ async fn prepare(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, promp
     let Ok(Some(files)) = file_gate::open_with(t.agent, mcp, &t.turn_id).await else { fallback(t.agent, "the file tools session could not be opened"); return Ok(None) };
     profile.skill_paths = Some(files.skill_paths(&profile.skills));
     let names = files.session.mcp.names();
-    let (client, home) = match start_process(t.cwd, &files.url, &names).await { Ok(started) => started, Err(reason) => { fallback(t.agent, &reason); return Ok(None); } };
+    let client = match start_process(t.cwd, &files.url, &names).await { Ok(started) => started, Err(reason) => { fallback(t.agent, &reason); return Ok(None); } };
     let host = files.host();
     let tools = host.dynamic_tools();
     report_tools(&watch_of(t.agent), &tools);
-    let started = match client.request("thread/start", thread_params(t.cwd, direct_instructions(instructions_text(Some(&profile))), t.model.as_deref(), tools, false), START_TIMEOUT).await { Ok(v) => v, Err(e) => { fallback(t.agent, &short(&e)); codex_home::after_run(home.as_deref()); return Ok(None); } };
+    let started = match client.request("thread/start", thread_params(t.cwd, direct_instructions(instructions_text(Some(&profile))), t.model.as_deref(), tools, false), START_TIMEOUT).await { Ok(v) => v, Err(e) => { fallback(t.agent, &short(&e)); return Ok(None); } };
     let Some(thread_id) = started["thread"]["id"].as_str().map(str::to_owned) else { fallback(t.agent, "thread/start answered without a thread id"); return Ok(None) };
     if let Some(model) = started["model"].as_str() { run_record::note_model(model); }
-    let entry = Arc::new(Live { client, thread_id, fingerprint, _guard: files, exec: exec_of(host, watch_of(t.agent)), used: StdMutex::new(Instant::now()), interrupting: StdMutex::default(), home });
+    let entry = Arc::new(Live { client, thread_id, fingerprint, _guard: files, exec: exec_of(host, watch_of(t.agent)), used: StdMutex::new(Instant::now()), interrupting: StdMutex::default() });
     live().insert(key, entry.clone());
     Ok(Some((entry, compose(prompt(true)), TokenUsage::default(), fingerprint)))
 }
@@ -474,7 +472,6 @@ async fn answer(t: &AgentTurn<'_>, session: &codex_sessions::ChatSession, inbox:
     codex_sessions::remember(session, live_entry.thread_id.clone(), fingerprint, Path::new(&t.cwd), total.clone().unwrap_or_default(), usage.as_ref());
     // A session that grew too big starts over next time (its process goes with it).
     if usage.as_ref().and_then(|u| u.input_tokens).is_some_and(|n| n > codex_sessions::MAX_TURN_INPUT_TOKENS) { live().remove(key); }
-    codex_home::after_run(live_entry.home.as_deref());
     let summary = app_mcp::turn_summary(&live_entry._guard.session.mcp, matches!(t.language, Language::Es));
     let reply = text.join("\n\n");
     output_text(&reply).map(|reply| (format!("{reply}{summary}"), usage)).map_err(|e| format!("{e}{summary}"))
