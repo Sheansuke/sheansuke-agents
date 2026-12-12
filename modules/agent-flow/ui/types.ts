@@ -39,6 +39,11 @@ export type AdviceChange={id:string;createdAt:number;agentName:string;deactivate
 export type AdviceState={groups:AdviceGroup[];changes:AdviceChange[];locked:boolean};
 export type AdvicePreview={signature:string;name:string;provider:string;model:string|null;effort:string|null;instructions:string;
   roleSkills:{from:string;name:string;description:string;chars:number}[];inheritedSkills:{from:string;name:string}[];deactivate:string[];stagesBefore:string[][];stagesAfter:string[][];locked:boolean};
+/** Batches of configuration changes (modules/orchestration/config_batch.rs). `text` is the FULL text that would be written; `before` is what it replaces. */
+export type ConfigChange={id:string;index:number;kind:string;label:string;dependsOn:number[];text:string|null;before:string|null};
+export type ConfigPending={id:string;createdAt:number;stale:boolean;changes:ConfigChange[]};
+export type ConfigApplied={id:string;appliedAt:number|null;labels:string[]};
+export type ConfigBatchesState={enabled:boolean;pending:ConfigPending|null;applied:ConfigApplied[];locked:boolean};
 /** What the engine says about planning in a department. */
 export type CoordinatorState={
   /** The coordinator agent (an agent of the department with the role), or null: the scene shows the empty slot. */
@@ -59,6 +64,8 @@ export type CoordinatorState={
   autoRun?:boolean;
   /** Notices about redundant agents (null when planning is off). */
   advice?:AdviceState|null;
+  /** The second switch (config_writes) and the batches of configuration changes (null when planning is off). */
+  configBatches?:ConfigBatchesState|null;
   /** Flows that may start by themselves per hour in this department. */
   autoCap?:number;
   /** Why the draft on screen was NOT started automatically (an engine code such as plan.autoCap), if it was not. */

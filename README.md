@@ -24,6 +24,8 @@
 <a href="README.es.md"><strong>Español</strong></a> &bull;
 <a href="#install"><strong>Install</strong></a> &bull;
 <a href="#features"><strong>Features</strong></a> &bull;
+<a href="FEATURES.md"><strong>Feature guide</strong></a> &bull;
+<a href="CHANGELOG.md"><strong>Changelog</strong></a> &bull;
 <a href="docs/FAQ.md"><strong>FAQ</strong></a> &bull;
 <a href="docs/TERMS.md"><strong>Terms</strong></a> &bull;
 <a href="#report-a-bug"><strong>Report a bug</strong></a>
@@ -72,6 +74,8 @@ they will not. The app never asks for API keys and removes API-key variables fro
 
 ## Features
 
+See the [feature guide](FEATURES.md) for a concise overview of capabilities and their boundaries.
+
 ### Departments as workspaces
 
 A **department** is a workspace with its own folder (`resources/`, `outputs/`, skills), its own agents, chats and
@@ -111,12 +115,13 @@ a plan (stages and tasks) and, once you edit and approve it, turns it into a flo
 
 - **File approvals:** agents can freely use the department's folders; anything outside them, sensitive files (keys, `.env`) and links wait for your approval on a card. Antigravity's native shell execution is blocked; to propose a non-interactive command, it must use the app's `run_command` tool, which asks for approval on a card. Deleted files go to a trash you can restore from, and the previous version of a replaced file is kept.
 - **Undo:** restore file changes per response, flow or flow step. This covers the app's file tools, not shell commands, MCP tools or Antigravity's own file tools.
-- **Git changes (read-only):** inspect repositories, branches, changed-file states and diffs from the app. Sheansuke Agents does not stage, commit, switch branches or create worktrees.
+- **Git changes:** inspect repository status and diffs. The Worktrees tab lets you manage and select project worktrees; it does not create a separate worktree automatically for every task or agent. Sheansuke Agents does not stage or commit changes.
+- **Agent commands:** an agent can request a non-interactive command through the app's approval flow. Approved commands run with your operating-system permissions and are not sandboxed; they are outside the file approval and Undo protections.
 - **File explorer** sidebar, a bottom **terminal and Output panel**, and the pixel-art office scene that shows who is working.
 - **Notifications** (off by default) when a reply, a flow result or an approval needs you, with a diagnostic in Settings.
 - English and Spanish interface.
 
-*Not built yet:* terminal access and command execution for agents. The integrated terminal is for you.
+The integrated terminal is for you; agent-requested commands use a separate approval flow.
 
 ### Let other tools hand work to a department (optional, off by default)
 

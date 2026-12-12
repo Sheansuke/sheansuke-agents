@@ -1,0 +1,669 @@
+//! Batches of configuration changes proposed to the user (phase 1 of docs/design/coordinator-config-writes.md).
+//!
+//! This is the BASE, with no model involved. A batch is a draft list of typed changes. The user sees every change with the full
+//! text that would be written, ticks the ones to keep and presses Apply once: the ticked changes run together (all or nothing,
+//! the earlier ones are compensated if a later one fails), ONE entry goes to the Output panel and the whole before/after is kept
+//! in `config_changes`. Undo works per batch and is refused when anything it touched changed after Apply (hash guard).
+//!
+//! What a change does lives in an [`Executor`]; this file knows nothing about agents, flows or Skills. Phase 2 (flow layout, new
+//! agents) and phase 3 (Skills) add an executor each and register it in [`executor`]; the pipeline does not change. In this phase
+//! the registry has NO production kind: the only one is `demo.setting`, compiled in tests and debug builds, so nothing can write
+//! the team's configuration yet. The batch tables, the second switch (`departments.config_writes`) and the actions exist and are
+//! tested, and a dev-only action creates a demo batch so the card can be seen.
+//!
+//! Rules (from the design): never deletes (no executor may remove user data; undo of a CREATION sends it to a trash), never
+//! automatic (Apply, Undo and Dismiss are user clicks that no auto mode or inbound MCP can reach), at most [`MAX_CHANGES`] changes
+//! and one pending batch per department, nothing while a flow of the department is unfinished, and the second switch is off by
+//! default and only exists under the coordinator switch.
+// Release builds have no producer of drafts until phase 2 plugs the coordinator's tool into `propose_in`; the pipeline is complete and tested.
+#![cfg_attr(not(debug_assertions), allow(dead_code))]
+use super::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io;
+use std::path::Path;
+
+fn code(c: &str) -> io::Error { io::Error::other(format!("config.{c}")) }
+fn db_err(e: rusqlite::Error) -> io::Error { io::Error::other(e) }
+
+/// Most changes one batch may hold.
+pub(super) const MAX_CHANGES: usize = 10;
+/// Longest JSON payload of one change (bytes). The design's largest text is a Skill body of 12,000 characters.
+const MAX_PAYLOAD_BYTES: usize = 60_000;
+const MAX_LABEL_CHARS: usize = 120;
+
+/// Plain tables and one guarded column, NOT a schema version (an older build opens the database and never reads them).
+pub(super) fn ensure_config_batches(db: &Connection) -> io::Result<()> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('departments') WHERE name='config_writes')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { db.execute_batch("ALTER TABLE departments ADD COLUMN config_writes INTEGER NOT NULL DEFAULT 0 CHECK(config_writes IN (0,1));").map_err(db_err)?; }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS config_batches (
+            id TEXT PRIMARY KEY,
+            department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
+            status TEXT NOT NULL CHECK(status IN ('pending','applied','undone','dismissed')),
+            source TEXT NOT NULL DEFAULT '',
+            revision TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            applied_at INTEGER,
+            undone_at INTEGER
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS config_batches_one_pending ON config_batches(department_id) WHERE status='pending';
+        CREATE INDEX IF NOT EXISTS config_batches_by_department ON config_batches(department_id, created_at);
+        CREATE TABLE IF NOT EXISTS config_changes (
+            id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES config_batches(id) ON DELETE CASCADE,
+            idx INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            depends_on TEXT NOT NULL DEFAULT '[]',
+            state_hash TEXT NOT NULL,
+            applied INTEGER NOT NULL DEFAULT 0 CHECK(applied IN (0,1)),
+            before TEXT,
+            after TEXT,
+            after_hash TEXT,
+            undo TEXT,
+            UNIQUE(batch_id, idx)
+        );").map_err(db_err)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The second switch: `departments.config_writes`
+
+/// Whether the coordinator may leave configuration batches in this department. Off by default; only meaningful with planning on.
+pub(super) fn config_writes_in(db: &Connection, department: &str) -> bool {
+    let on: i64 = db.query_row("SELECT config_writes FROM departments WHERE id=?1", [department], |r| r.get(0)).optional().ok().flatten().unwrap_or(0);
+    on == 1 && plan_store::coordinator_enabled_in(db, department).unwrap_or(false) && plan_store::coordinator_in(db, department).ok().flatten().is_some()
+}
+
+/// Turns the switch on or off. Needs planning on to switch it on ("plan.noCoordinator"). Not locked by a running flow: it only
+/// decides whether later proposals are accepted; applying anything is what the flow lock guards.
+pub(super) fn set_config_writes_in(db: &Connection, department: &str, enabled: bool) -> io::Result<()> {
+    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [department], |r| r.get(0)).map_err(db_err)?;
+    if !exists { return Err(io::Error::other("plan.departmentNotFound")); }
+    if enabled && !(plan_store::coordinator_enabled_in(db, department)? && plan_store::coordinator_in(db, department)?.is_some()) { return Err(io::Error::other("plan.noCoordinator")); }
+    db.execute("UPDATE departments SET config_writes=?2 WHERE id=?1", params![department, enabled as i64]).map_err(db_err)?;
+    if !enabled {
+        // A draft nobody can apply any more is dropped, like a dismissed one (nothing was written).
+        db.execute("UPDATE config_batches SET status='dismissed' WHERE department_id=?1 AND status='pending'", [department]).map_err(db_err)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Kinds of change
+
+/// What the user reads for one change: the FULL text that would be written (never truncated) and, when it replaces something,
+/// the text it replaces (the UI shows a before/after).
+pub(super) struct Preview { pub text: String, pub before: Option<String> }
+/// The result of applying one change: what it replaced, what it left, and what its own Undo needs.
+pub(super) struct Applied { pub before: Value, pub after: Value, pub undo: Value }
+
+/// One kind of change. Every method is a pure function of the database, the app folder and the payload, so the pipeline can
+/// check, preview, apply and undo any kind the same way. An executor never deletes user data: undoing a creation moves it to a
+/// trash, undoing an edit puts the previous content back.
+pub(super) trait Executor: Sync {
+    /// Rejects an unusable payload with a `config.*` code (the proposal fails and nothing is saved).
+    fn validate(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<()>;
+    /// A hash of the current state of everything this change touches (agents, stages, Skill files). It is saved when the batch is
+    /// proposed (Apply is refused as stale if it changed) and after Apply (Undo is refused if it changed).
+    fn state_hash(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<String>;
+    fn describe(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Preview>;
+    fn apply(&self, db: &mut Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Applied>;
+    fn undo(&self, db: &mut Connection, root: &Path, department: &str, applied: &Applied) -> io::Result<()>;
+}
+
+/// The kinds the batches support. EMPTY in production on purpose: phases 2 and 3 add `agent.create`, `flow.layout`, `skill.create`
+/// and `skill.edit` here. The demo kind exists only in tests and debug builds.
+fn executor(kind: &str) -> Option<&'static dyn Executor> {
+    match kind {
+        #[cfg(any(test, debug_assertions))]
+        demo::KIND => Some(&demo::DemoSetting),
+        _ => None,
+    }
+}
+
+pub(super) fn sha256_hex(text: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Proposing (the source of the draft is outside this file: a test, the dev action and, later, the coordinator's tool)
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ProposedChange {
+    pub kind: String,
+    /// One line for the row title (control characters are dropped).
+    pub label: String,
+    pub payload: Value,
+    /// Indexes (into the same list) of earlier changes this one belongs to: it cannot be applied without them.
+    #[serde(default)]
+    pub depends_on: Vec<usize>,
+}
+
+/// The stages of the flow as one string: a draft is stale when the flow changed, whatever its kinds touch.
+fn layout_signature(db: &Connection, department: &str) -> io::Result<String> {
+    Ok(flow_store::active_in(db, department)?.iter().map(|e| format!("{}:{}", e.agent_id, e.stage.unwrap_or(0))).collect::<Vec<_>>().join("|"))
+}
+
+/// The revision of a batch: the flow plus the state hash of each change, in order.
+fn revision_of(layout: &str, hashes: &[String]) -> String { sha256_hex(&format!("{layout}\u{1f}{}", hashes.join("\u{1f}"))) }
+
+/// Saves a draft batch. Applies nothing. Refused when the switch is off, when the batch is empty or too large, when one is
+/// already pending, and when a change is unknown, malformed or points at a later change.
+pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, source: &str, changes: &[ProposedChange], now: i64) -> io::Result<String> {
+    if !config_writes_in(db, department) { return Err(code("disabled")); }
+    if changes.is_empty() { return Err(code("empty")); }
+    if changes.len() > MAX_CHANGES { return Err(code("tooMany")); }
+    let pending: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM config_batches WHERE department_id=?1 AND status='pending')", [department], |r| r.get(0)).map_err(db_err)?;
+    if pending { return Err(code("pending")); }
+    let mut rows = Vec::new();
+    for (i, c) in changes.iter().enumerate() {
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        if c.payload.to_string().len() > MAX_PAYLOAD_BYTES { return Err(code("tooLarge")); }
+        if c.depends_on.iter().any(|&d| d >= i) { return Err(code("invalidDependency")); }
+        exec.validate(db, root, department, &c.payload)?;
+        let label: String = c.label.chars().filter(|ch| !ch.is_control()).take(MAX_LABEL_CHARS).collect();
+        rows.push((exec.state_hash(db, root, department, &c.payload)?, label));
+    }
+    let hashes: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let revision = revision_of(&layout_signature(db, department)?, &hashes);
+    let batch = uuid::Uuid::new_v4().to_string();
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute("INSERT INTO config_batches(id, department_id, status, source, revision, created_at) VALUES(?1,?2,'pending',?3,?4,?5)", params![batch, department, source, revision, now]).map_err(db_err)?;
+    for (i, (c, (hash, label))) in changes.iter().zip(rows).enumerate() {
+        tx.execute("INSERT INTO config_changes(id, batch_id, idx, kind, label, payload, depends_on, state_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![uuid::Uuid::new_v4().to_string(), batch, i as i64, c.kind, label, c.payload.to_string(), json!(c.depends_on).to_string(), hash]).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)?;
+    Ok(batch)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reading
+
+struct Change { id: String, idx: i64, kind: String, label: String, payload: Value, depends_on: Vec<usize>, state_hash: String, applied: bool,
+    before: Option<Value>, after: Option<Value>, after_hash: Option<String>, undo: Option<Value> }
+struct Batch { id: String, department: String, status: String, revision: String, created_at: i64, applied_at: Option<i64>, changes: Vec<Change> }
+
+fn load_in(db: &Connection, batch: &str) -> io::Result<Batch> {
+    let mut b = db.query_row("SELECT id, department_id, status, revision, created_at, applied_at FROM config_batches WHERE id=?1", [batch],
+        |r| Ok(Batch { id: r.get(0)?, department: r.get(1)?, status: r.get(2)?, revision: r.get(3)?, created_at: r.get(4)?, applied_at: r.get(5)?, changes: Vec::new() }))
+        .optional().map_err(db_err)?.ok_or_else(|| code("batchNotFound"))?;
+    let json_of = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let mut q = db.prepare("SELECT id, idx, kind, label, payload, depends_on, state_hash, applied, before, after, after_hash, undo FROM config_changes WHERE batch_id=?1 ORDER BY idx").map_err(db_err)?;
+    b.changes = q.query_map([batch], |r| Ok(Change {
+        id: r.get(0)?, idx: r.get(1)?, kind: r.get(2)?, label: r.get(3)?,
+        payload: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(Value::Null),
+        depends_on: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+        state_hash: r.get(6)?, applied: r.get::<_, i64>(7)? == 1, before: json_of(r.get(8)?), after: json_of(r.get(9)?), after_hash: r.get(10)?, undo: json_of(r.get(11)?),
+    })).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    Ok(b)
+}
+
+fn pending_id(db: &Connection, department: &str) -> io::Result<Option<String>> {
+    db.query_row("SELECT id FROM config_batches WHERE department_id=?1 AND status='pending'", [department], |r| r.get(0)).optional().map_err(db_err)
+}
+
+/// Whether the team is not what the draft was written against any more.
+fn is_stale(db: &Connection, root: &Path, b: &Batch) -> io::Result<bool> {
+    let mut hashes = Vec::new();
+    for c in &b.changes {
+        let Some(exec) = executor(&c.kind) else { return Ok(true) };
+        hashes.push(exec.state_hash(db, root, &b.department, &c.payload)?);
+    }
+    Ok(revision_of(&layout_signature(db, &b.department)?, &hashes) != b.revision)
+}
+
+/// What the UI needs: the pending draft with every change in full, and the batches the user can still undo (newest first, at most
+/// three). Null when the department has no coordinator switch on; the draft only shows while the second switch is on.
+pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
+    let enabled = config_writes_in(db, department);
+    let root = chat_storage::app_root()?;
+    let locked = flow_store::unfinished_in(db, department)?.is_some();
+    let pending = match (enabled, pending_id(db, department)?) {
+        (true, Some(id)) => {
+            let b = load_in(db, &id)?;
+            let stale = is_stale(db, &root, &b)?;
+            let mut changes = Vec::new();
+            for c in &b.changes {
+                let preview = executor(&c.kind).map(|e| e.describe(db, &root, department, &c.payload)).transpose()?;
+                changes.push(json!({"id": c.id, "index": c.idx, "kind": c.kind, "label": c.label, "dependsOn": c.depends_on,
+                    "text": preview.as_ref().map(|p| p.text.clone()), "before": preview.and_then(|p| p.before)}));
+            }
+            json!({"id": b.id, "createdAt": b.created_at, "stale": stale, "changes": changes})
+        }
+        _ => Value::Null,
+    };
+    let mut q = db.prepare("SELECT id FROM config_batches WHERE department_id=?1 AND status='applied' ORDER BY applied_at DESC, rowid DESC LIMIT 3").map_err(db_err)?;
+    let ids: Vec<String> = q.query_map([department], |r| r.get(0)).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    let mut applied = Vec::new();
+    for id in ids {
+        let b = load_in(db, &id)?;
+        applied.push(json!({"id": b.id, "appliedAt": b.applied_at, "labels": b.changes.iter().filter(|c| c.applied).map(|c| c.label.clone()).collect::<Vec<_>>()}));
+    }
+    Ok(json!({"enabled": enabled, "pending": pending, "applied": applied, "locked": locked}))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Apply, Undo, Dismiss (only the user's clicks reach these; see coordinator.rs)
+
+/// The selection with everything the ticked changes depend on checked: a ticked change whose parent is not ticked is refused.
+fn selection_in(b: &Batch, selected: &[String]) -> io::Result<Vec<usize>> {
+    let mut picked: Vec<usize> = Vec::new();
+    for id in selected {
+        let c = b.changes.iter().find(|c| &c.id == id).ok_or_else(|| code("invalidSelection"))?;
+        if !picked.contains(&(c.idx as usize)) { picked.push(c.idx as usize); }
+    }
+    if picked.is_empty() { return Err(code("nothingSelected")); }
+    picked.sort_unstable();
+    for &i in &picked {
+        let c = b.changes.iter().find(|c| c.idx as usize == i).ok_or_else(|| code("invalidSelection"))?;
+        if c.depends_on.iter().any(|d| !picked.contains(d)) { return Err(code("dependency")); }
+    }
+    Ok(picked)
+}
+
+/// Applies the ticked changes of a pending batch, all or nothing. Refused while a flow is unfinished (`flow.locked`), when the
+/// switch is off, and when the team changed since the draft was written (`config.stale`; nothing is applied from an old proposal).
+/// If a change fails, the ones already applied are undone in reverse order and the batch stays pending.
+pub(super) fn apply_in(db: &mut Connection, root: &Path, department: &str, batch: &str, selected: &[String], now: i64) -> io::Result<Value> {
+    let b = load_in(db, batch)?;
+    if b.department != department { return Err(code("batchNotFound")); }
+    if b.status != "pending" { return Err(code("notPending")); }
+    if !config_writes_in(db, department) { return Err(code("disabled")); }
+    if flow_store::unfinished_in(db, department)?.is_some() { return Err(io::Error::other("flow.locked")); }
+    let picked = selection_in(&b, selected)?;
+    if is_stale(db, root, &b)? { return Err(code("stale")); }
+    for &i in &picked {
+        let c = &b.changes[i];
+        executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?.validate(db, root, department, &c.payload)?;
+    }
+    let mut done: Vec<(usize, Applied)> = Vec::new();
+    for &i in &picked {
+        let c = &b.changes[i];
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        match exec.apply(db, root, department, &c.payload) {
+            Ok(a) => done.push((i, a)),
+            Err(e) => {
+                let mut clean = true;
+                for (j, a) in done.iter().rev() { clean &= executor(&b.changes[*j].kind).map(|x| x.undo(db, root, department, a).is_ok()).unwrap_or(false); }
+                return Err(if clean { e } else { code("rollbackIncomplete") });
+            }
+        }
+    }
+    let tx = db.transaction().map_err(db_err)?;
+    for (i, a) in &done {
+        let c = &b.changes[*i];
+        let after_hash = executor(&c.kind).map(|e| e.state_hash(&tx, root, department, &c.payload)).transpose()?.unwrap_or_default();
+        tx.execute("UPDATE config_changes SET applied=1, before=?2, after=?3, after_hash=?4, undo=?5 WHERE id=?1",
+            params![c.id, a.before.to_string(), a.after.to_string(), after_hash, a.undo.to_string()]).map_err(db_err)?;
+    }
+    tx.execute("UPDATE config_batches SET status='applied', applied_at=?2 WHERE id=?1", params![batch, now]).map_err(db_err)?;
+    tx.commit().map_err(db_err)?;
+    Ok(json!({"batchId": batch, "applied": done.len(), "skipped": b.changes.len() - done.len()}))
+}
+
+/// Undoes a whole applied batch in reverse order. Refused while a flow is unfinished and when anything it touched is not what Apply
+/// left (`config.undoChanged`): nothing is overwritten silently.
+pub(super) fn undo_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -> io::Result<Value> {
+    let b = load_in(db, batch)?;
+    if b.status == "undone" { return Err(code("alreadyUndone")); }
+    if b.status != "applied" { return Err(code("notApplied")); }
+    if flow_store::unfinished_in(db, &b.department)?.is_some() { return Err(io::Error::other("flow.locked")); }
+    let applied: Vec<&Change> = b.changes.iter().filter(|c| c.applied).collect();
+    for c in &applied {
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        if exec.state_hash(db, root, &b.department, &c.payload)? != c.after_hash.clone().unwrap_or_default() { return Err(code("undoChanged")); }
+    }
+    for c in applied.iter().rev() {
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        let a = Applied { before: c.before.clone().unwrap_or(Value::Null), after: c.after.clone().unwrap_or(Value::Null), undo: c.undo.clone().unwrap_or(Value::Null) };
+        exec.undo(db, root, &b.department, &a)?;
+    }
+    db.execute("UPDATE config_batches SET status='undone', undone_at=?2 WHERE id=?1", params![batch, now]).map_err(db_err)?;
+    Ok(json!({"departmentId": b.department, "undone": applied.len()}))
+}
+
+/// Discards the pending draft. Nothing was written.
+pub(super) fn dismiss_in(db: &Connection, department: &str, batch: &str) -> io::Result<()> {
+    let n = db.execute("UPDATE config_batches SET status='dismissed' WHERE id=?1 AND department_id=?2 AND status='pending'", params![batch, department]).map_err(db_err)?;
+    if n == 0 { return Err(code("notPending")); }
+    Ok(())
+}
+
+/// Entries of the Output panel: kind, department and counts only, never the written text.
+pub(super) fn report(department: &str, kind: &str, level: &'static str, detail: String) {
+    agent_output::push(agent_output::Event::new("plan", kind, level).department(department.to_owned()).detail(detail));
+}
+
+/// A demo batch for debug builds (the dev-only action): two harmless settings, the second belonging to the first. Release builds
+/// have no executor for it, so the action fails there with `config.unsupportedKind`.
+#[cfg(any(test, debug_assertions))]
+pub(super) fn demo_batch() -> Vec<ProposedChange> {
+    vec![
+        ProposedChange { kind: "demo.setting".into(), label: "Demo: set greeting".into(), payload: json!({"key": "greeting", "value": "Hello from a demo change."}), depends_on: vec![] },
+        ProposedChange { kind: "demo.setting".into(), label: "Demo: set farewell".into(), payload: json!({"key": "farewell", "value": "Goodbye from a demo change."}), depends_on: vec![0] },
+    ]
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The demo kind: a key/value in its own table. It proves the pipeline (preview, dependencies, hash guards, undo) without touching
+// the team's real configuration, and it is not compiled into release builds.
+
+#[cfg(any(test, debug_assertions))]
+mod demo {
+    use super::*;
+    pub(super) const KIND: &str = "demo.setting";
+    pub(super) struct DemoSetting;
+
+    fn parts(payload: &Value) -> io::Result<(String, String)> {
+        let key = payload.get("key").and_then(Value::as_str).unwrap_or_default();
+        let value = payload.get("value").and_then(Value::as_str).unwrap_or_default();
+        if key.is_empty() || key.chars().count() > 40 || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || value.chars().count() > 2000 { return Err(code("invalidChange")); }
+        Ok((key.to_owned(), value.to_owned()))
+    }
+    fn table(db: &Connection) -> io::Result<()> {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS config_demo (department_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(department_id, key));").map_err(db_err)
+    }
+    fn current(db: &Connection, department: &str, key: &str) -> io::Result<Option<String>> {
+        table(db)?;
+        db.query_row("SELECT value FROM config_demo WHERE department_id=?1 AND key=?2", params![department, key], |r| r.get(0)).optional().map_err(db_err)
+    }
+
+    impl Executor for DemoSetting {
+        fn validate(&self, _: &Connection, _: &Path, _: &str, payload: &Value) -> io::Result<()> { parts(payload).map(|_| ()) }
+        fn state_hash(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<String> {
+            let (key, _) = parts(payload)?;
+            Ok(sha256_hex(&format!("{key}={:?}", current(db, department, &key)?)))
+        }
+        fn describe(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Preview> {
+            let (key, value) = parts(payload)?;
+            Ok(Preview { text: format!("{key} = {value}"), before: current(db, department, &key)?.map(|v| format!("{key} = {v}")) })
+        }
+        fn apply(&self, db: &mut Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Applied> {
+            let (key, value) = parts(payload)?;
+            let before = current(db, department, &key)?;
+            db.execute("INSERT INTO config_demo(department_id, key, value) VALUES(?1,?2,?3) ON CONFLICT(department_id, key) DO UPDATE SET value=excluded.value", params![department, key, value]).map_err(db_err)?;
+            Ok(Applied { before: json!(before), after: json!(value), undo: json!({"key": key, "previous": before}) })
+        }
+        fn undo(&self, db: &mut Connection, _: &Path, department: &str, applied: &Applied) -> io::Result<()> {
+            let key = applied.undo["key"].as_str().unwrap_or_default();
+            match applied.undo["previous"].as_str() {
+                Some(previous) => db.execute("UPDATE config_demo SET value=?3 WHERE department_id=?1 AND key=?2", params![department, key, previous]),
+                // The setting did not exist before: it goes back to not existing (the demo's own row, never user data).
+                None => db.execute("DELETE FROM config_demo WHERE department_id=?1 AND key=?2", params![department, key]),
+            }.map(|_| ()).map_err(db_err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn database() -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        chat_storage::prepare(&mut db).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON;
+            INSERT INTO departments(id,name) VALUES('d1','Uno'),('d2','Dos');
+            INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g1','d1','general',NULL,'General'),('g2','d2','general',NULL,'General');
+            INSERT INTO agents(id,department_id,name,provider,default_model,instructions,flow_position,flow_stage) VALUES
+              ('a','d1','ana','claude','m1','x',1,1),('k','d1','coord','claude','m1','Planifica.',NULL,NULL);
+            UPDATE agents SET is_coordinator=1 WHERE id='k';
+            UPDATE departments SET coordinator_enabled=1 WHERE id='d1';").unwrap();
+        db
+    }
+    fn on(db: &Connection) { set_config_writes_in(db, "d1", true).unwrap(); }
+    fn root() -> std::path::PathBuf { std::env::temp_dir() }
+    fn setting(key: &str, value: &str, depends_on: Vec<usize>) -> ProposedChange {
+        ProposedChange { kind: "demo.setting".into(), label: format!("set {key}"), payload: json!({"key": key, "value": value}), depends_on }
+    }
+    fn value(db: &Connection, key: &str) -> Option<String> {
+        db.query_row("SELECT value FROM config_demo WHERE department_id='d1' AND key=?1", [key], |r| r.get(0)).optional().unwrap_or(None)
+    }
+    fn ids(db: &Connection, batch: &str) -> Vec<String> { load_in(db, batch).unwrap().changes.into_iter().map(|c| c.id).collect() }
+    fn err<T>(r: io::Result<T>) -> String { r.err().expect("an error").to_string() }
+
+    #[test]
+    fn the_switch_is_off_by_default_needs_the_coordinator_and_goes_off_with_it() {
+        let db = database();
+        assert!(!config_writes_in(&db, "d1"));
+        assert_eq!(err(set_config_writes_in(&db, "d2", true)), "plan.noCoordinator");
+        assert_eq!(err(set_config_writes_in(&db, "nope", true)), "plan.departmentNotFound");
+        on(&db);
+        assert!(config_writes_in(&db, "d1"));
+        plan_store::set_enabled_in(&db, "d1", false).unwrap();
+        assert!(!config_writes_in(&db, "d1"), "switching the coordinator off switches this off too");
+        assert_eq!(db.query_row("SELECT config_writes FROM departments WHERE id='d1'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn removing_the_coordinator_switches_it_off_and_turning_it_off_drops_the_draft() {
+        let mut db = database();
+        on(&db);
+        propose_in(&mut db, &root(), "d1", "test", &[setting("a", "1", vec![])], 1).unwrap();
+        set_config_writes_in(&db, "d1", false).unwrap();
+        assert!(pending_id(&db, "d1").unwrap().is_none(), "nobody can apply it, so it is dismissed");
+        assert_eq!(state_in(&db, "d1").unwrap()["pending"], Value::Null);
+        on(&db);
+        plan_store::set_coordinator_in(&mut db, "d1", None).unwrap();
+        assert!(!config_writes_in(&db, "d1"));
+        assert_eq!(db.query_row("SELECT config_writes FROM departments WHERE id='d1'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn with_the_switch_off_nothing_can_be_proposed_or_applied() {
+        let mut db = database();
+        assert_eq!(err(propose_in(&mut db, &root(), "d1", "test", &[setting("a", "1", vec![])], 1)), "config.disabled");
+        on(&db);
+        let b = propose_in(&mut db, &root(), "d1", "test", &[setting("a", "1", vec![])], 1).unwrap();
+        db.execute("UPDATE departments SET config_writes=0 WHERE id='d1'", []).unwrap();
+        let sel = ids(&db, &b);
+        assert_eq!(err(apply_in(&mut db, &root(), "d1", &b, &sel, 2)), "config.disabled");
+        assert_eq!(value(&db, "a"), None);
+    }
+
+    #[test]
+    fn proposing_validates_and_limits_and_applies_nothing() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[], 1)), "config.empty");
+        let many: Vec<ProposedChange> = (0..=MAX_CHANGES).map(|i| setting(&format!("k{i}"), "v", vec![])).collect();
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &many, 1)), "config.tooMany");
+        let unknown = ProposedChange { kind: "agent.delete".into(), label: "x".into(), payload: json!({}), depends_on: vec![] };
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[unknown], 1)), "config.unsupportedKind", "a kind outside the closed list cannot be expressed");
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[setting("bad key!", "v", vec![])], 1)), "config.invalidChange");
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[setting("a", "v", vec![0])], 1)), "config.invalidDependency", "a change cannot depend on itself or a later one");
+        let huge = ProposedChange { kind: "demo.setting".into(), label: "x".into(), payload: json!({"key": "a", "value": "x".repeat(70_000)}), depends_on: vec![] };
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[huge], 1)), "config.tooLarge");
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM config_batches", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "failed proposals leave nothing");
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("a", "1", vec![])], 1).unwrap();
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[setting("b", "1", vec![])], 2)), "config.pending", "one pending batch per department");
+        assert_eq!(value(&db, "a"), None, "a proposal writes nothing");
+        dismiss_in(&db, "d1", &b).unwrap();
+        propose_in(&mut db, &r, "d1", "t", &[setting("b", "1", vec![])], 3).unwrap();
+    }
+
+    #[test]
+    fn the_preview_shows_the_full_text_and_what_it_replaces_and_reads_only() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let long = "linea ".repeat(300);
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("a", &long, vec![])], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        let c = &s["pending"]["changes"][0];
+        assert_eq!(c["text"], format!("a = {long}"), "never truncated");
+        assert_eq!(c["before"], Value::Null);
+        assert_eq!(s["pending"]["stale"], false);
+        let sel = ids(&db, &b);
+        apply_in(&mut db, &r, "d1", &b, &sel, 2).unwrap();
+        propose_in(&mut db, &r, "d1", "t", &[setting("a", "new", vec![])], 3).unwrap();
+        assert_eq!(state_in(&db, "d1").unwrap()["pending"]["changes"][0]["before"], format!("a = {long}"), "an edit shows what it replaces");
+        let count = |t: &str| db.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        let (x, y) = (count("config_batches"), count("config_demo"));
+        state_in(&db, "d1").unwrap(); state_in(&db, "d1").unwrap();
+        assert_eq!((count("config_batches"), count("config_demo")), (x, y));
+    }
+
+    #[test]
+    fn apply_runs_only_the_ticked_changes_and_logs_before_and_after() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("one", "1", vec![]), setting("two", "2", vec![]), setting("three", "3", vec![])], 1).unwrap();
+        let all = ids(&db, &b);
+        let done = apply_in(&mut db, &r, "d1", &b, &[all[0].clone(), all[2].clone()], 5).unwrap();
+        assert_eq!((done["applied"].as_i64(), done["skipped"].as_i64()), (Some(2), Some(1)));
+        assert_eq!((value(&db, "one"), value(&db, "two"), value(&db, "three")), (Some("1".into()), None, Some("3".into())));
+        let loaded = load_in(&db, &b).unwrap();
+        assert_eq!(loaded.status, "applied");
+        assert_eq!(loaded.changes.iter().map(|c| c.applied).collect::<Vec<_>>(), vec![true, false, true]);
+        assert_eq!(loaded.changes[0].before, Some(Value::Null));
+        assert_eq!(loaded.changes[0].after, Some(json!("1")));
+        assert!(!loaded.changes[0].after_hash.clone().unwrap().is_empty());
+        let s = state_in(&db, "d1").unwrap();
+        assert_eq!(s["pending"], Value::Null);
+        assert_eq!(s["applied"][0]["labels"], json!(["set one", "set three"]));
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &all, 6)), "config.notPending", "a batch applies once");
+    }
+
+    #[test]
+    fn selection_rules_nothing_unknown_and_children_need_their_parent() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("parent", "p", vec![]), setting("child", "c", vec![0])], 1).unwrap();
+        let all = ids(&db, &b);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &[], 2)), "config.nothingSelected");
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &["nope".into()], 2)), "config.invalidSelection");
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &[all[1].clone()], 2)), "config.dependency", "unticking the parent unticks what depends on it");
+        assert_eq!(err(apply_in(&mut db, &r, "d2", &b, &all, 2)), "config.batchNotFound", "a batch of another department");
+        assert_eq!((value(&db, "parent"), value(&db, "child")), (None, None));
+        apply_in(&mut db, &r, "d1", &b, &[all[0].clone()], 3).unwrap();
+        assert_eq!(value(&db, "parent"), Some("p".into()));
+    }
+
+    #[test]
+    fn apply_is_refused_while_a_flow_is_unfinished_and_when_the_team_changed() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("a", "1", vec![])], 1).unwrap();
+        let sel = ids(&db, &b);
+        db.execute("INSERT INTO flows(id,department_id,conversation_id,mode,language,request,status) VALUES('f','d1','g1','simulated','es','x','running')", []).unwrap();
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 2)), "flow.locked");
+        db.execute("UPDATE flows SET status='done'", []).unwrap();
+        // The flow changed after the draft was written: the draft is stale and nothing is applied from it.
+        db.execute("INSERT INTO agents(id,department_id,name,provider,default_model,flow_position,flow_stage) VALUES('e','d1','eva','claude','m1',2,2)", []).unwrap();
+        assert_eq!(state_in(&db, "d1").unwrap()["pending"]["stale"], true);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 3)), "config.stale");
+        assert_eq!(value(&db, "a"), None);
+    }
+
+    #[test]
+    fn a_draft_is_stale_when_what_a_change_touches_changed() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("a", "1", vec![])], 1).unwrap();
+        // Something else wrote the same setting after the draft.
+        let other = propose_in(&mut db, &r, "d2", "t", &[setting("a", "x", vec![])], 1);
+        assert_eq!(err(other), "config.disabled", "other departments are separate");
+        db.execute("INSERT INTO config_demo(department_id,key,value) VALUES('d1','a','manual')", []).unwrap();
+        let sel = ids(&db, &b);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 2)), "config.stale");
+        assert_eq!(value(&db, "a"), Some("manual".into()), "the user's value is untouched");
+    }
+
+    #[test]
+    fn a_failing_change_compensates_the_earlier_ones_and_the_batch_stays_pending() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("one", "1", vec![]), setting("two", "2", vec![])], 1).unwrap();
+        let sel = ids(&db, &b);
+        // The second write fails at the database (as a failing step would): the first must not stay applied.
+        db.execute_batch("DROP TABLE config_demo; CREATE TABLE config_demo (department_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL CHECK(key<>'two'), PRIMARY KEY(department_id, key));").unwrap();
+        // The draft is "stale" only through hashes; rebuild the stored hashes against the new table so the failure is the write itself.
+        let loaded = load_in(&db, &b).unwrap();
+        let hashes: Vec<String> = loaded.changes.iter().map(|c| executor(&c.kind).unwrap().state_hash(&db, &r, "d1", &c.payload).unwrap()).collect();
+        for (c, h) in loaded.changes.iter().zip(&hashes) { db.execute("UPDATE config_changes SET state_hash=?2 WHERE id=?1", params![c.id, h]).unwrap(); }
+        db.execute("UPDATE config_batches SET revision=?2 WHERE id=?1", params![b, revision_of(&layout_signature(&db, "d1").unwrap(), &hashes)]).unwrap();
+        assert!(apply_in(&mut db, &r, "d1", &b, &sel, 2).is_err());
+        assert_eq!((value(&db, "one"), value(&db, "two")), (None, None), "all or nothing");
+        assert_eq!(load_in(&db, &b).unwrap().status, "pending");
+    }
+
+    #[test]
+    fn undo_restores_every_applied_change_and_keeps_the_log() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let first = propose_in(&mut db, &r, "d1", "t", &[setting("keep", "old", vec![])], 1).unwrap();
+        let sel = ids(&db, &first);
+        apply_in(&mut db, &r, "d1", &first, &sel, 2).unwrap();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("keep", "new", vec![]), setting("fresh", "f", vec![])], 3).unwrap();
+        let sel = ids(&db, &b);
+        apply_in(&mut db, &r, "d1", &b, &sel, 4).unwrap();
+        assert_eq!((value(&db, "keep"), value(&db, "fresh")), (Some("new".into()), Some("f".into())));
+        let out = undo_in(&mut db, &r, &b, 5).unwrap();
+        assert_eq!(out["undone"], 2);
+        assert_eq!((value(&db, "keep"), value(&db, "fresh")), (Some("old".into()), None));
+        assert_eq!(load_in(&db, &b).unwrap().status, "undone");
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM config_changes WHERE batch_id=?1 AND before IS NOT NULL AND after IS NOT NULL", [&b], |r| r.get::<_, i64>(0)).unwrap(), 2, "the log is kept after Undo");
+        assert_eq!(err(undo_in(&mut db, &r, &b, 6)), "config.alreadyUndone");
+        assert_eq!(state_in(&db, "d1").unwrap()["applied"].as_array().unwrap().len(), 1, "only the batch still applied can be undone");
+    }
+
+    #[test]
+    fn undo_is_refused_when_the_config_changed_after_apply_and_while_a_flow_is_unfinished() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("a", "1", vec![]), setting("b", "2", vec![])], 1).unwrap();
+        let sel = ids(&db, &b);
+        apply_in(&mut db, &r, "d1", &b, &sel, 2).unwrap();
+        db.execute("UPDATE config_demo SET value='edited by the user' WHERE key='b'", []).unwrap();
+        assert_eq!(err(undo_in(&mut db, &r, &b, 3)), "config.undoChanged");
+        assert_eq!((value(&db, "a"), value(&db, "b")), (Some("1".into()), Some("edited by the user".into())), "nothing was overwritten, not even the untouched half");
+        db.execute("UPDATE config_demo SET value='2' WHERE key='b'", []).unwrap();
+        db.execute("INSERT INTO flows(id,department_id,conversation_id,mode,language,request,status) VALUES('f','d1','g1','simulated','es','x','running')", []).unwrap();
+        assert_eq!(err(undo_in(&mut db, &r, &b, 4)), "flow.locked");
+        db.execute("UPDATE flows SET status='done'", []).unwrap();
+        undo_in(&mut db, &r, &b, 5).unwrap();
+        assert_eq!((value(&db, "a"), value(&db, "b")), (None, None));
+    }
+
+    #[test]
+    fn dismiss_discards_the_draft_once_and_only_a_pending_one() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("a", "1", vec![])], 1).unwrap();
+        assert_eq!(err(dismiss_in(&db, "d2", &b)), "config.notPending", "another department cannot dismiss it");
+        dismiss_in(&db, "d1", &b).unwrap();
+        assert_eq!(err(dismiss_in(&db, "d1", &b)), "config.notPending");
+        let sel = ids(&db, &b);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 2)), "config.notPending");
+        assert_eq!(value(&db, "a"), None);
+        assert_eq!(err(undo_in(&mut db, &r, &b, 3)), "config.notApplied");
+    }
+
+    #[test]
+    fn the_production_registry_has_no_kind_and_the_tables_are_created_twice_safely() {
+        let db = database();
+        ensure_config_batches(&db).unwrap();
+        ensure_config_batches(&db).unwrap();
+        assert!(executor("demo.setting").is_some(), "test builds only");
+        for kind in ["agent.create", "agent.delete", "agent.edit", "skill.create", "skill.edit", "flow.layout", "guardrail.set", "switch.set"] {
+            assert!(executor(kind).is_none(), "{kind} is a phase 2 or 3 kind or forbidden, not part of the base");
+        }
+    }
+}

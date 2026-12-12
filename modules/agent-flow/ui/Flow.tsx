@@ -4,7 +4,7 @@ import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
 import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanTaskEdit} from "./types";
-import {approvePlan,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setAutoRun,setFlowStages,startFlow} from "./api";
+import {approvePlan,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setAutoRun,setConfigWrites,setFlowStages,startFlow} from "./api";
 import {coordinatorKey} from "./plan";
 import {activateStage,allAtOnce,chain,deactivateStage,flatten,flowStages,joinStage,moveAgent,newStageAt,sameStages,stageIndexOf,stageOfStep,stagesOf,stagesText} from "./turns";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
@@ -66,6 +66,19 @@ export function flowErrorText(error:string,language:Language):string{
     "advice.invalidName":["Nombre no válido: 1 a 24 letras, números, espacios, _ o -.","Invalid name: 1 to 24 letters, numbers, spaces, _ or -."],
     "advice.undoChanged":["Cambiaste el flujo después de aplicar el aviso, así que no se puede deshacer sin pisar tus cambios. Ajusta el flujo a mano.","You changed the flow after applying the notice, so it cannot be undone without overwriting your changes. Adjust the flow by hand."],
     "advice.alreadyUndone":["Este cambio ya se deshizo.","This change was already undone."],
+    "config.stale":["El equipo cambió desde que se escribió la propuesta, así que no se aplicó nada. Pídela de nuevo.","The team changed since the proposal was written, so nothing was applied. Ask for it again."],
+    "config.undoChanged":["Algo cambió después de aplicar este lote, así que no se puede deshacer sin pisar tus cambios. Ajusta la configuración a mano.","Something changed after this batch was applied, so it cannot be undone without overwriting your changes. Adjust the configuration by hand."],
+    "config.alreadyUndone":["Este lote ya se deshizo.","This batch was already undone."],
+    "config.notPending":["Esta propuesta ya no está pendiente.","This proposal is no longer pending."],
+    "config.notApplied":["Este lote no está aplicado.","This batch is not applied."],
+    "config.pending":["Ya hay una propuesta pendiente en este departamento. Aplícala o descártala primero.","This department already has a pending proposal. Apply or dismiss it first."],
+    "config.disabled":["Las propuestas de configuración están apagadas en este departamento.","Configuration proposals are off in this department."],
+    "config.nothingSelected":["Marca al menos un cambio.","Tick at least one change."],
+    "config.dependency":["Un cambio marcado necesita otro que no está marcado.","A ticked change needs another one that is not ticked."],
+    "config.rollbackIncomplete":["Un cambio falló y no se pudo revertir del todo lo que ya se había aplicado. Revisa la configuración y el panel de salida.","A change failed and what had already been applied could not be fully reverted. Check the configuration and the output panel."],
+    "config.unsupportedKind":["Este tipo de cambio no está disponible.","This kind of change is not available."],
+    "config.invalidChange":["La propuesta contiene un cambio no válido.","The proposal contains an invalid change."],
+    "config.batchNotFound":["No se encontró esa propuesta.","That proposal was not found."],
     "advice.invalidRequest":["Solicitud no válida.","Invalid request."],
     "flow.locked":["Hay un flujo sin terminar: no se puede cambiar el orden ni mover a sus agentes hasta que termine o lo detengas.","A flow is unfinished: the order cannot change and its agents cannot move until it ends or you stop it."],
     "flow.noFiles":["Este paso terminó sin crear ni cambiar ningún archivo, pero el plan decía que debía producirlos. Reinténtalo, continúa igual con lo que entregó o detén el flujo.","This step ended without creating or changing any file, but the plan said it should produce files. Retry it, continue with what it delivered, or stop the flow."],
@@ -151,6 +164,8 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async designateCoordinator(agentId:string|null):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setCoordinatorRole(id,agentId);await refresh();return true}))??false},
     async setPlanning(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setCoordinatorEnabled(id,enabled);await refresh();return true}))??false},
     /** Autonomous mode 2: the coordinator's draft starts without the user's click (per department, off by default). */
+    /** The second switch: the coordinator may leave configuration proposals (per department, off by default, under the coordinator switch). */
+    async setConfigWrites(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setConfigWrites(id,enabled);await refresh();return true}))??false},
     async setAutoRun(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setAutoRun(id,enabled);await refresh();return true}))??false},
     /** Approves the draft: the normal flow starts with one task per agent. */
     async approvePlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId);apply(r.flow);await refresh();return true}))??false},

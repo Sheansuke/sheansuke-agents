@@ -6,7 +6,7 @@ import {expect,request as playwrightRequest,test,type APIRequestContext,type Pag
 // Flows run in simulated mode (no provider is called); "[sim:aprobar:<agent>]" asks for an approval, "[sim:fallo:<agent>]" fails once.
 const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const uiToken="playwright-fixture-token-not-a-secret";
-const evidence=join(fileURLToPath(new URL("../..",import.meta.url)),"evidencias");
+const evidence=process.env.SHEANSUKE_EVIDENCE_DIR??join(fileURLToPath(new URL("../..",import.meta.url)),"evidencias");
 let api:APIRequestContext;
 const made:{alpha:string;beta:string;alphaAgent:string;betaAgent:string;alphaChat:string;betaChat:string}={alpha:"",beta:"",alphaAgent:"",betaAgent:"",alphaChat:"",betaChat:""};
 

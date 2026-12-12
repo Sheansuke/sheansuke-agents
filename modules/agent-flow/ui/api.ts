@@ -40,4 +40,11 @@ export const discardPlan=(planId:string)=>action<{plan:Plan}>("planDiscard",{pla
 export const advicePreview=(departmentId:string,signature:string,language:"es"|"en")=>action<{preview:AdvicePreview}>("advicePreview",{departmentId,signature,language});
 export const adviceApply=(departmentId:string,signature:string,name:string,language:"es"|"en")=>action<{changeId:string;agentId:string;agentName:string;skippedSkills:string[]}>("adviceApply",{departmentId,signature,name,language});
 export const adviceUndo=(changeId:string)=>action<{agentTrashed:boolean}>("adviceUndo",{changeId});
+/** Configuration batches: only the user's clicks call these (see config_batch.rs). */
+export const setConfigWrites=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setConfigWrites",{departmentId,enabled});
+export const configApply=(departmentId:string,batchId:string,selected:string[])=>action<{batchId:string;applied:number;skipped:number}>("configApply",{departmentId,batchId,selected});
+export const configUndo=(batchId:string)=>action<{undone:number}>("configUndo",{batchId});
+export const configDismiss=(departmentId:string,batchId:string)=>action<{ok:boolean}>("configDismiss",{departmentId,batchId});
+/** Debug builds only: leaves a demo batch so the card can be seen. Release builds answer flow.unknownAction. */
+export const configDevPropose=(departmentId:string)=>action<{batchId:string}>("configDevPropose",{departmentId});
 export const adviceDismiss=(departmentId:string,signature:string)=>action<{ok:boolean}>("adviceDismiss",{departmentId,signature});

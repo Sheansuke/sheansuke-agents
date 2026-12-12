@@ -69,3 +69,24 @@ export function AutoRunToggle({state,language,variant}:{state:FlowState;language
     </dialog>}
   </>;
 }
+
+const configCopy={
+  es:{label:"Proponer cambios de configuración",on:"activado",off:"apagado",
+    hint:"Permite que el coordinador deje propuestas para cambiar la configuración del departamento. Nunca se aplica nada sin que marques los cambios y pulses Aplicar, y cada lote se puede deshacer. Nunca borra."},
+  en:{label:"Propose configuration changes",on:"on",off:"off",
+    hint:"Lets the coordinator leave proposals to change the department's configuration. Nothing is applied until you tick the changes and press Apply, and every batch can be undone. It never deletes."},
+};
+/** The second switch (design: docs/design/coordinator-config-writes.md): per department, off by default, only offered while planning is on.
+ * One press turns it on or off; turning it on allows proposals only, every change still needs the user's confirmation. */
+export function ConfigWritesToggle({state,language,variant}:{state:FlowState;language:Language;variant:"chat"|"scene"}){
+  const c=configCopy[language];
+  const co=state.coordinator;
+  const planning=!!co&&co.enabled&&!!co.agentId;
+  if(!planning)return null;
+  const on=!!co?.configBatches?.enabled;
+  const blocked=state.busy;
+  return <button type="button" role="switch" aria-checked={on} aria-disabled={blocked||undefined} title={c.hint}
+    className={`autorun-toggle autorun-toggle-${variant} configwrites-toggle`+(on?" is-on":"")} onClick={()=>{if(!blocked)void state.setConfigWrites(!on)}}>
+    <span aria-hidden="true">{on?"●":"○"}</span> {c.label} <small>{on?c.on:c.off}</small>
+  </button>;
+}

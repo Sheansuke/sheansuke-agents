@@ -1,0 +1,21 @@
+# Changelog
+
+## [Unreleased] — first beta notes for `v1.0.0-beta`
+
+### A team of agents you can shape around the work
+
+Bring agents with their own roles, instructions, and skills into departments you can adapt. Choose who takes part and how they collaborate, then keep the setup ready for the next task.
+
+- **Build and reuse your team:** move agents between departments or make independent copies for another role or project.
+- **Coordinate the work:** ask the coordinator for a plan, then review the flow and use a chain, stages, or parallel work.
+- **Start from another conversation:** use Sheansuke Agents' local MCP from Codex to create a department and agents, assign instructions and skills, and send work to that team. Codex is the external client verified by the owner.
+- **See work in context:** follow plans and flows in Tasks, review recorded activity in Output, and inspect project files, Git changes, and user-managed worktrees.
+- **Keep control of file changes:** review approvals and use Undo within its documented scope.
+
+### Beta notes
+
+- Windows and macOS have been tested; Linux has not. Not every provider and feature combination has been verified.
+- Sheansuke Agents runs on your computer and uses provider programs and accounts you configure. Provider limits and terms still apply.
+- The Windows installer is unsigned; see [Install](README.md#install) for the SmartScreen note and [Features](FEATURES.md) for capability boundaries.
+
+When the beta is published, replace **Unreleased** with the release version and publication date. This entry is a draft for the planned beta, not a published release.

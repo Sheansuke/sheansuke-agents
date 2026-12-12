@@ -6,7 +6,7 @@ import {expect,request as playwrightRequest,test,type APIRequestContext,type Pag
 const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const token="playwright-fixture-token-not-a-secret";
 const repo=fileURLToPath(new URL("../..",import.meta.url));
-const evidence=join(repo,"evidencias");
+const evidence=process.env.SHEANSUKE_EVIDENCE_DIR??join(repo,"evidencias");
 let api:APIRequestContext;
 const departments:string[]=[];
 const agents:string[]=[];
