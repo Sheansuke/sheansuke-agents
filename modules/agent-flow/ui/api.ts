@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,Plan,PlanTaskEdit} from "./types";
+import type {AdvicePreview,CoordinatorState,Flow,FlowOrderEntry,FlowStages,Plan,PlanTaskEdit} from "./types";
 
 /** Engine calls for the ordered flows (phase D.1). Errors carry a "flow.*" (or "refs.*") code. */
 const headers={"Content-Type":"application/json","X-Sheansuke-UI":"v1"};
@@ -35,3 +35,9 @@ export const setAutoRun=(departmentId:string,enabled:boolean)=>action<{ok:boolea
 export const approvePlan=(planId:string)=>action<{plan:Plan;flow:Flow}>("planApprove",{planId});
 export const editPlan=(planId:string,edits:PlanTaskEdit[])=>action<{plan:Plan}>("planEdit",{planId,edits});
 export const discardPlan=(planId:string)=>action<{plan:Plan}>("planDiscard",{planId});
+
+/** Advice about redundant agents: only the user's clicks call these (see advice.rs). */
+export const advicePreview=(departmentId:string,signature:string,language:"es"|"en")=>action<{preview:AdvicePreview}>("advicePreview",{departmentId,signature,language});
+export const adviceApply=(departmentId:string,signature:string,name:string,language:"es"|"en")=>action<{changeId:string;agentId:string;agentName:string;skippedSkills:string[]}>("adviceApply",{departmentId,signature,name,language});
+export const adviceUndo=(changeId:string)=>action<{agentTrashed:boolean}>("adviceUndo",{changeId});
+export const adviceDismiss=(departmentId:string,signature:string)=>action<{ok:boolean}>("adviceDismiss",{departmentId,signature});

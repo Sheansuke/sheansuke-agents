@@ -8,6 +8,7 @@ import {flowErrorText} from "./Flow";
 import {openReference} from "./api";
 import type {Plan,PlanStatus} from "./types";
 import {isStaleAutoPlanConflict} from "./dock";
+import {AdviceNotices} from "./Advice";
 import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
@@ -341,6 +342,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
         {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
       </div>}
       {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/><Notes title={c.risks} items={plan.risks}/><Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
+      {!editing&&plan.status==="draft"&&!settled&&<AdviceNotices state={state} language={language} departmentId={departmentId}/>}
       {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}
       </Fold>
       {state.coordinator?.planAuto&&plan.status!=="draft"&&<small role="status" className="plan-auto-note">⚡ {c.autoStarted}</small>}

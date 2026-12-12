@@ -61,6 +61,12 @@ export function flowErrorText(error:string,language:Language):string{
   const known:Record<string,[string,string]>={
     "flow.noAgents":["No hay agentes activos en este departamento. Actívalos en Configurar › Orden del flujo, o menciona a uno con @nombre.","There are no active agents in this department. Activate them in Configure › Flow order, or mention one with @name."],
     "flow.busy":["Ya hay un flujo sin terminar en este departamento. Usa @nombre para dar indicaciones, o espera a que termine.","This department already has an unfinished flow. Use @name to give indications, or wait for it to end."],
+    "advice.stale":["El grupo cambió desde que se mostró el aviso. Revisa el equipo y vuelve a intentarlo.","The group changed since the notice was shown. Check the team and try again."],
+    "advice.nameTaken":["Ese nombre ya lo usa otro agente. Elige otro.","That name is already used by another agent. Pick another."],
+    "advice.invalidName":["Nombre no válido: 1 a 24 letras, números, espacios, _ o -.","Invalid name: 1 to 24 letters, numbers, spaces, _ or -."],
+    "advice.undoChanged":["Cambiaste el flujo después de aplicar el aviso, así que no se puede deshacer sin pisar tus cambios. Ajusta el flujo a mano.","You changed the flow after applying the notice, so it cannot be undone without overwriting your changes. Adjust the flow by hand."],
+    "advice.alreadyUndone":["Este cambio ya se deshizo.","This change was already undone."],
+    "advice.invalidRequest":["Solicitud no válida.","Invalid request."],
     "flow.locked":["Hay un flujo sin terminar: no se puede cambiar el orden ni mover a sus agentes hasta que termine o lo detengas.","A flow is unfinished: the order cannot change and its agents cannot move until it ends or you stop it."],
     "flow.noFiles":["Este paso terminó sin crear ni cambiar ningún archivo, pero el plan decía que debía producirlos. Reinténtalo, continúa igual con lo que entregó o detén el flujo.","This step ended without creating or changing any file, but the plan said it should produce files. Retry it, continue with what it delivered, or stop the flow."],
     "flow.notPaused":["El flujo ya no está esperando esa decisión.","The flow is no longer waiting for that choice."],
