@@ -1,25 +1,21 @@
 # Changelog
 
-User-facing changes are summarized here from merged pull requests. This file is not a list of every commit. Changes stay under **Unreleased** until they are included in a published release.
+## [Unreleased] — first beta notes for `v1.0.0-beta`
 
-## Unreleased
+### A team of agents you can shape around the work
 
-### Added
+Bring agents with their own roles, instructions, and skills into departments you can adapt. Choose who takes part and how they collaborate, then keep the setup ready for the next task.
 
-- Department task history and a board view for following plans and flows ([#3](https://github.com/Sheansuke/sheansuke-agents/pull/3), [#24](https://github.com/Sheansuke/sheansuke-agents/pull/24)).
-- Editable plan subtasks assigned to agents ([#6](https://github.com/Sheansuke/sheansuke-agents/pull/6)).
-- Local inbound MCP for submitting department work, with optional token-scoped team inspection and configuration proposals ([#8](https://github.com/Sheansuke/sheansuke-agents/pull/8), [#12](https://github.com/Sheansuke/sheansuke-agents/pull/12), [#22](https://github.com/Sheansuke/sheansuke-agents/pull/22)).
-- Optional inbound-MCP auto-accept and coordinator auto-start settings, disabled by default ([#29](https://github.com/Sheansuke/sheansuke-agents/pull/29)).
-- Department and agent guardrails as model guidance ([#30](https://github.com/Sheansuke/sheansuke-agents/pull/30)).
-- Read-only Git status and diffs, plus user-managed worktree contexts ([#19](https://github.com/Sheansuke/sheansuke-agents/pull/19), [#33](https://github.com/Sheansuke/sheansuke-agents/pull/33), [#34](https://github.com/Sheansuke/sheansuke-agents/pull/34)).
-- Run details and paginated chat history for long conversations ([#16](https://github.com/Sheansuke/sheansuke-agents/pull/16), [#23](https://github.com/Sheansuke/sheansuke-agents/pull/23)).
-- Keeping the app available in the system tray after closing its window ([#37](https://github.com/Sheansuke/sheansuke-agents/pull/37)).
+- **Build and reuse your team:** move agents between departments or make independent copies for another role or project.
+- **Coordinate the work:** ask the coordinator for a plan, then review the flow and use a chain, stages, or parallel work.
+- **Start from another conversation:** use Sheansuke Agents' local MCP from Codex to create a department and agents, assign instructions and skills, and send work to that team. Codex is the external client verified by the owner.
+- **See work in context:** follow plans and flows in Tasks, review recorded activity in Output, and inspect project files, Git changes, and user-managed worktrees.
+- **Keep control of file changes:** review approvals and use Undo within its documented scope.
 
-### Improved
+### Beta notes
 
-- Codex sign-in is managed by the app instead of reusing the terminal's Codex login ([#38](https://github.com/Sheansuke/sheansuke-agents/pull/38)).
-- Local web and MCP security boundaries were strengthened and tested ([#40](https://github.com/Sheansuke/sheansuke-agents/pull/40), [#41](https://github.com/Sheansuke/sheansuke-agents/pull/41)).
+- Windows and macOS have been tested; Linux has not. Not every provider and feature combination has been verified.
+- Sheansuke Agents runs on your computer and uses provider programs and accounts you configure. Provider limits and terms still apply.
+- The Windows installer is unsigned; see [Install](README.md#install) for the SmartScreen note and [Features](FEATURES.md) for capability boundaries.
 
-## Release process
-
-When a release is published, move the relevant Unreleased entries into a version heading with its publication date. Draft releases and uploaded assets are not published releases.
+When the beta is published, replace **Unreleased** with the release version and publication date. This entry is a draft for the planned beta, not a published release.
