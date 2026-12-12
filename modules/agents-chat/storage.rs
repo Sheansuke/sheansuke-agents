@@ -200,6 +200,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_flow_consolidations(db)?;
     ensure_run_columns(db)?;
     super::plan_store::ensure_autonomy(db)?;
+    super::advice::ensure_advice(db)?;
     ensure_message_order_index(db)?;
     Ok(())
 }
@@ -1308,7 +1309,7 @@ pub(super) fn duplicate_agent(id:&str, department_id:Option<&str>, name:Option<&
 #[cfg(test)]
 fn duplicate_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>, name:Option<&str>) -> io::Result<DepartmentAgent> { duplicate_agent_with_skills_in(db, None, id, department_id, name) }
 /// `skills_root` None skips the skills copy (database-only tests).
-fn duplicate_agent_with_skills_in(db:&mut Connection, skills_root:Option<&Path>, id:&str, department_id:Option<&str>, name:Option<&str>) -> io::Result<DepartmentAgent> {
+pub(super) fn duplicate_agent_with_skills_in(db:&mut Connection, skills_root:Option<&Path>, id:&str, department_id:Option<&str>, name:Option<&str>) -> io::Result<DepartmentAgent> {
     let tx=db.transaction().map_err(io::Error::other)?;
     let source=find_agent(&tx,id)?;
     let name=clean_agent_name(name.unwrap_or(&source.name));
