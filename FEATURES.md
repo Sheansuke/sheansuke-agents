@@ -10,6 +10,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 - Organize agents, conversations, history, and project folders into departments.
 - Give agents roles, instructions, skills, providers, models, and thinking settings. Add department or agent guardrails; these guide the model and are not enforced controls.
+- Configure external MCP servers for compatible provider clients so agents can use the tools those servers expose. Support and setup depend on the provider/client; this is separate from Sheansuke Agents' own MCP server.
 - Move agents between departments or make independent copies to adapt a role without changing the original.
 
 ### Chat and shared context
@@ -23,11 +24,16 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 - Choose a chain, staged flow, or parallel work where supported. The department scene shows agents and their turns.
 - Review plan and flow activity in Tasks, including its board view. Tasks is an activity view, not a general-purpose project queue.
 
-### Local MCP connection
+### Connect agents to external MCP servers
 
-- Connect compatible tools to the MCP server running on your computer. A connected client can submit work to a department; optional token permissions can inspect or propose selected team configuration changes.
-- Access is local and token-scoped. By default, configuration proposals wait for review and Apply; enabling auto-accept for a token changes that behavior. Auto-start is optional and off by default. Codex is the externally tested client; do not assume every MCP client behaves identically.
-- MCP does not provide unrestricted file access or a remote service.
+- Configure MCP servers for compatible provider clients so agents can use the tools those servers expose. The provider/client determines which MCP features are available and how those servers are configured.
+- This connects agents outward to other services; it is separate from the inbound MCP server that lets another app connect to Sheansuke Agents.
+
+### Let external apps connect to Sheansuke Agents
+
+- Turn on the MCP server on your computer and connect a compatible client with a scoped token. It can submit a task to a department, check task/plan status, and—when that token has the matching optional permissions—inspect agents and flows, create empty departments or agents, or propose changes to instructions, skills, flow order, coordinator assignment, and department placement.
+- By default, proposed configuration changes wait for review and Apply. Auto-accept for a token and coordinator auto-start for a department are optional settings and off by default.
+- The server is local and token-scoped. It does not grant arbitrary file access or unrestricted remote control. Codex is the externally tested client; do not assume every MCP client behaves identically.
 
 ### Files, Git, and worktrees
 
@@ -51,6 +57,7 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 
 - Organiza agentes, conversaciones, historial y carpetas de proyectos por departamentos.
 - Configura roles, instrucciones, skills, proveedor, modelo y nivel de pensamiento por agente. Añade guardrails al departamento o al agente; orientan al modelo, pero no son controles impuestos por la app.
+- Configura servidores MCP externos para clientes de proveedores compatibles y permite que los agentes usen las herramientas que ofrecen. El soporte y la configuración dependen del proveedor/cliente; esto es distinto del servidor MCP propio de Sheansuke Agents.
 - Mueve agentes entre departamentos o crea copias independientes para adaptar un rol sin cambiar el original.
 
 ### Chat y contexto compartido
@@ -64,11 +71,16 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Elige una cadena, etapas o trabajo en paralelo cuando corresponda. La escena del departamento muestra agentes y sus turnos.
 - Consulta planes y actividad de flujos en Tasks, incluida la vista de tablero. Tasks muestra actividad; no es una cola de proyectos de propósito general.
 
-### Conexión MCP local
+### Conectar agentes a servidores MCP externos
 
-- Conecta herramientas compatibles al servidor MCP que se ejecuta en tu computadora. Un cliente puede enviar trabajo a un departamento; los permisos opcionales por token permiten consultar o proponer cambios seleccionados en la configuración del equipo.
-- El acceso es local y está limitado por token. De forma predeterminada, los cambios propuestos esperan revisión y Apply; activar la autoaceptación para un token cambia ese comportamiento. El auto-inicio es opcional y viene apagado. Codex es el cliente externo probado; no asumas que todos los clientes MCP se comportan igual.
-- MCP no ofrece acceso ilimitado a archivos ni un servicio remoto.
+- Configura servidores MCP para clientes de proveedores compatibles y permite que los agentes usen las herramientas que ofrecen. El proveedor/cliente determina qué funciones MCP están disponibles y cómo se configuran esos servidores.
+- Esto conecta a los agentes hacia servicios externos; es distinto del servidor MCP entrante que permite que otra app se conecte a Sheansuke Agents.
+
+### Permitir que otras apps se conecten a Sheansuke Agents
+
+- Enciende el servidor MCP en tu computadora y conecta un cliente compatible con un token limitado. Puede enviar tareas a un departamento y consultar estado/planes; con permisos opcionales, también puede consultar agentes y flujos, crear departamentos o agentes vacíos, y proponer cambios en instrucciones, skills, orden del flujo, coordinador o departamento.
+- De forma predeterminada, los cambios propuestos esperan revisión y Apply. La autoaceptación por token y el inicio automático de planes por departamento son opciones y vienen apagados.
+- El servidor es local y está limitado por token. No concede acceso arbitrario a archivos ni control remoto ilimitado. Codex es el cliente externo probado; no asumas que todos los clientes MCP se comportan igual.
 
 ### Archivos, Git y worktrees
 
