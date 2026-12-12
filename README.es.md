@@ -24,6 +24,8 @@
 <a href="README.md"><strong>English</strong></a> &bull;
 <a href="#instalar"><strong>Instalar</strong></a> &bull;
 <a href="#funciones"><strong>Funciones</strong></a> &bull;
+<a href="FEATURES.md"><strong>Guía de funciones (inglés y español)</strong></a> &bull;
+<a href="CHANGELOG.md"><strong>Historial de cambios</strong></a> &bull;
 <a href="docs/FAQ.es.md"><strong>Preguntas frecuentes</strong></a> &bull;
 <a href="docs/TERMS.es.md"><strong>Términos</strong></a> &bull;
 <a href="#informar-de-un-error"><strong>Informar de un error</strong></a>
@@ -72,6 +74,8 @@ API de los programas que lanza. Ver las [preguntas frecuentes](docs/FAQ.es.md) y
 
 ## Funciones
 
+Consulta la [guía de funciones](FEATURES.md) para ver un resumen de las capacidades y sus límites.
+
 ### Departamentos como espacios de trabajo
 
 Un **departamento** es un espacio de trabajo con su propia carpeta (`resources/`, `outputs/`, skills), sus agentes, chats
@@ -111,12 +115,13 @@ lee tu petición, propone un plan (etapas y tareas) y, cuando lo editas y aprueb
 
 - **Aprobaciones de archivos:** los agentes usan libremente las carpetas del departamento; lo que esté fuera, los archivos sensibles (claves, `.env`) y los enlaces esperan tu aprobación en una tarjeta. La ejecución de shell nativa de Antigravity está bloqueada; para proponer un comando no interactivo, debe usar `run_command` de la app, que pide aprobación en una tarjeta. Lo borrado va a una papelera de la que puedes restaurar, y se guarda la versión anterior de un archivo reemplazado.
 - **Deshacer:** restaura cambios por respuesta, flujo o paso. Solo cubre las herramientas de archivos de la app; no cubre comandos de shell, herramientas MCP ni las herramientas de archivos propias de Antigravity.
-- **Cambios de Git (solo lectura):** consulta repositorios, ramas, estados de archivos modificados y diferencias desde la app. Sheansuke Agents no hace stage, commits, cambios de rama ni crea worktrees.
+- **Cambios de Git:** consulta el estado de los repositorios y sus diferencias. La pestaña Worktrees permite administrar y seleccionar worktrees de proyecto; no crea uno aislado automáticamente para cada tarea o agente. Sheansuke Agents no prepara archivos para commit ni hace commits.
+- **Comandos solicitados por agentes:** un agente puede pedir un comando no interactivo mediante el flujo de aprobación de la app. Los comandos aprobados se ejecutan con los permisos del sistema operativo y no están aislados en un sandbox; quedan fuera de las protecciones de aprobación de archivos y Undo.
 - **Explorador de archivos** lateral, un **terminal y panel de salida** inferior, y la escena de oficina en pixel art que muestra quién trabaja.
 - **Notificaciones** (apagadas por defecto) cuando una respuesta, el resultado de un flujo o una aprobación te necesita, con un diagnóstico en Ajustes.
 - Interfaz en inglés y español.
 
-*Aún no está construido:* acceso al terminal y ejecución de comandos para agentes. El terminal integrado es para ti.
+El terminal integrado es para ti; los comandos solicitados por agentes usan un flujo de aprobación separado.
 
 ### Dejar que otras herramientas pasen trabajo a un departamento (opcional, apagado por defecto)
 
