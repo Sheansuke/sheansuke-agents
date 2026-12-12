@@ -75,6 +75,7 @@ pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
     let (none, inactive) = activation_in(db, department)?;
     Ok(json!({"agentId": coordinator.map(|a| a.id), "enabled": enabled, "noActiveAgents": none, "inactiveAgents": inactive.into_iter().map(|(id, name)| json!({"agentId": id, "name": name})).collect::<Vec<_>>(), "busy": now.busy, "error": now.error, "turns": now.turns, "plan": plan,
         "advice": if enabled { advice::state_in(db, department)? } else { Value::Null},
+        "configBatches": if enabled { config_batch::state_in(db, department)? } else { Value::Null},
         "autoRun": enabled && plan_store::auto_run_in(db, department), "autoCap": plan_store::AUTO_FLOWS_PER_HOUR,
         "autoNote": plan.as_ref().filter(|p| p.status == "draft").and_then(|p| plan_store::auto_refusal_in(db, &p.id)),
         "planAuto": plan.as_ref().map(|p| !plan_store::auto_refs_in(db, std::slice::from_ref(&p.id)).unwrap_or_default().is_empty()).unwrap_or(false)}))
@@ -440,7 +441,9 @@ fn plan_failure(e: io::Error) -> Failure {
         "plan.notFound" | "plan.departmentNotFound" | "flow.notFound" | "flow.departmentNotFound" => failure(StatusCode::NOT_FOUND, message),
         "plan.notDraft" | "plan.layoutChanged" | "plan.busy" | "flow.locked" | "flow.busy" | "plan.noCoordinator" => failure(StatusCode::CONFLICT, message),
         "advice.stale" | "advice.undoChanged" | "advice.alreadyUndone" | "advice.nameTaken" => failure(StatusCode::CONFLICT, message),
-        m if m.starts_with("plan.") || m.starts_with("flow.") || m.starts_with("refs.") || m.starts_with("advice.") || m.starts_with("skill.") => failure(StatusCode::BAD_REQUEST, message),
+        "config.stale" | "config.undoChanged" | "config.alreadyUndone" | "config.notPending" | "config.notApplied" | "config.pending" | "config.rollbackIncomplete" => failure(StatusCode::CONFLICT, message),
+        "config.batchNotFound" => failure(StatusCode::NOT_FOUND, message),
+        m if m.starts_with("plan.") || m.starts_with("flow.") || m.starts_with("refs.") || m.starts_with("advice.") || m.starts_with("config.") || m.starts_with("skill.") => failure(StatusCode::BAD_REQUEST, message),
         _ => { eprintln!("[sheansuke] Error del plan: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "plan.disk") }
     }
 }
@@ -473,6 +476,7 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
             Ok(json!({"ok": true}))
         }
         "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" => advice_action(action, body).await,
+        "setConfigWrites" | "configApply" | "configUndo" | "configDismiss" | "configDevPropose" => config_action(action, body).await,
         "planMessage" => message(body).await,
         "planApprove" => approve(text(&body, "planId")?.to_owned()).await,
         "planEdit" => {
@@ -532,6 +536,61 @@ async fn advice_action(action: &str, body: Value) -> Api<Value> {
             advice::report(&department, "advice.dismissed", "info", String::new());
             Ok(json!({"ok": true}))
         }
+    }
+}
+
+/// setConfigWrites {departmentId, enabled}: the second switch. configApply {departmentId, batchId, selected: [changeId]}: runs the ticked
+/// changes of the pending batch. configUndo {batchId}. configDismiss {departmentId, batchId}. configDevPropose {departmentId} (debug builds
+/// only) leaves a demo batch so the card can be seen. Only the user's clicks reach these actions: no automatic mode and no inbound MCP
+/// calls them (see config_batch.rs).
+async fn config_action(action: &str, body: Value) -> Api<Value> {
+    match action {
+        "setConfigWrites" => {
+            let department = text(&body, "departmentId")?.to_owned();
+            let enabled = body.get("enabled").and_then(Value::as_bool).ok_or_else(|| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
+            let d = department.clone();
+            blocking(move || config_batch::set_config_writes_in(&flow_store::db()?, &d, enabled)).await?;
+            config_batch::report(&department, if enabled { "config.switchOn" } else { "config.switchOff" }, "info", String::new());
+            Ok(json!({"ok": true}))
+        }
+        "configApply" => {
+            let (department, batch) = (text(&body, "departmentId")?.to_owned(), text(&body, "batchId")?.to_owned());
+            let selected: Vec<String> = serde_json::from_value(body.get("selected").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
+            let d = department.clone();
+            let done = blocking(move || {
+                let mut db = flow_store::db()?;
+                let done = config_batch::apply_in(&mut db, &chat_storage::app_root()?, &d, &batch, &selected, plan_store::unix_now())?;
+                chat_storage::finish_agent_changed(&db);
+                Ok(done)
+            }).await?;
+            config_batch::report(&department, "config.applied", "info", format!("{} applied, {} skipped", done["applied"], done["skipped"]));
+            Ok(done)
+        }
+        "configUndo" => {
+            let batch = text(&body, "batchId")?.to_owned();
+            let done = blocking(move || {
+                let mut db = flow_store::db()?;
+                let done = config_batch::undo_in(&mut db, &chat_storage::app_root()?, &batch, plan_store::unix_now())?;
+                chat_storage::finish_agent_changed(&db);
+                Ok(done)
+            }).await?;
+            config_batch::report(done["departmentId"].as_str().unwrap_or_default(), "config.undone", "info", format!("{} undone", done["undone"]));
+            Ok(done)
+        }
+        "configDismiss" => {
+            let (department, batch) = (text(&body, "departmentId")?.to_owned(), text(&body, "batchId")?.to_owned());
+            let d = department.clone();
+            blocking(move || config_batch::dismiss_in(&flow_store::db()?, &d, &batch)).await?;
+            config_batch::report(&department, "config.dismissed", "info", String::new());
+            Ok(json!({"ok": true}))
+        }
+        #[cfg(debug_assertions)]
+        "configDevPropose" => {
+            let department = text(&body, "departmentId")?.to_owned();
+            let batch = blocking(move || config_batch::propose_in(&mut flow_store::db()?, &chat_storage::app_root()?, &department, "dev", &config_batch::demo_batch(), plan_store::unix_now())).await?;
+            Ok(json!({"batchId": batch}))
+        }
+        _ => Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")),
     }
 }
 

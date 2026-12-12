@@ -201,6 +201,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_run_columns(db)?;
     super::plan_store::ensure_autonomy(db)?;
     super::advice::ensure_advice(db)?;
+    super::config_batch::ensure_config_batches(db)?;
     ensure_message_order_index(db)?;
     Ok(())
 }

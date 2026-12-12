@@ -119,7 +119,7 @@ pub(super) fn set_coordinator_in(db: &mut Connection, department: &str, agent: O
     tx.execute("UPDATE agents SET is_coordinator=0 WHERE department_id=?1", [department]).map_err(db_err)?;
     match agent {
         Some(id) => { tx.execute("UPDATE agents SET is_coordinator=1, flow_position=NULL, flow_stage=NULL WHERE id=?1", [id]).map_err(db_err)?; }
-        None => { tx.execute("UPDATE departments SET coordinator_enabled=0 WHERE id=?1", [department]).map_err(db_err)?; let _ = tx.execute("UPDATE departments SET auto_run=0 WHERE id=?1", [department]); }
+        None => { tx.execute("UPDATE departments SET coordinator_enabled=0 WHERE id=?1", [department]).map_err(db_err)?; let _ = tx.execute("UPDATE departments SET auto_run=0 WHERE id=?1", [department]); let _ = tx.execute("UPDATE departments SET config_writes=0 WHERE id=?1", [department]); let _ = tx.execute("UPDATE config_batches SET status='dismissed' WHERE department_id=?1 AND status='pending'", [department]); }
     }
     tx.commit().map_err(db_err)
 }
@@ -133,7 +133,12 @@ pub(super) fn set_enabled_in(db: &Connection, department: &str, enabled: bool) -
     if super::flow_store::unfinished_in(db, department)?.is_some() { return Err(io::Error::other("flow.locked")); }
     if enabled && coordinator_in(db, department)?.is_none() { return Err(code("noCoordinator")); }
     db.execute("UPDATE departments SET coordinator_enabled=?2 WHERE id=?1", params![department, enabled as i64]).map_err(db_err)?;
-    if !enabled { let _ = db.execute("UPDATE departments SET auto_run=0 WHERE id=?1", [department]); }
+    if !enabled {
+        let _ = db.execute("UPDATE departments SET auto_run=0 WHERE id=?1", [department]);
+        // The second switch (config_writes) sits under this one: it goes off too, and a draft nobody can apply any more is dropped.
+        let _ = db.execute("UPDATE departments SET config_writes=0 WHERE id=?1", [department]);
+        let _ = db.execute("UPDATE config_batches SET status='dismissed' WHERE department_id=?1 AND status='pending'", [department]);
+    }
     Ok(())
 }
 pub(super) fn set_enabled(department: &str, enabled: bool) -> io::Result<()> { set_enabled_in(&super::chat_storage::open_db()?, department, enabled) }

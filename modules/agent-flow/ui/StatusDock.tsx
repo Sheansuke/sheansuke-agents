@@ -4,6 +4,7 @@ import type {FlowState} from "./Flow";
 import {FlowPanel} from "./Flow";
 import {PlanCard} from "./Coordinator";
 import {AdviceUndo} from "./Advice";
+import {ConfigBatches,hasConfigBatches} from "./ConfigBatch";
 import {dockSummary,type DockItem,type DockSummary} from "./dock";
 import {flowProgress} from "./turns";
 import {visiblePlan} from "./plan";
@@ -77,9 +78,12 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
     document.addEventListener("pointerdown",outside);document.addEventListener("keydown",escape);
     return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape)};
   },[open]);
-  if(!summary)return null;
+  // A pending configuration proposal needs the user even when the flow has nothing to say: it keeps its own card.
+  if(!summary)return hasConfigBatches(state)?<div className="status-dock-config"><ConfigBatches state={state} language={language} departmentId={departmentId}/></div>:null;
   const text=dockText(summary.primary,language);
   const running=state.flow?.status==="running";
+  return <>
+  {hasConfigBatches(state)&&<div className="status-dock-config"><ConfigBatches state={state} language={language} departmentId={departmentId}/></div>}
   return <div ref={root} className={`status-dock is-${summary.tone}${open?" is-open":""}`}>
     {/* The panel stays mounted (only hidden) so a card keeps its own state, like an edit in progress or an open detail. */}
     <section id={panelId} className="status-dock-panel" aria-label={c.region} hidden={!open}>
@@ -102,5 +106,6 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
       <span className="visually-hidden" role="status" aria-live={summary.tone==="urgent"?"assertive":"polite"} aria-atomic="true">{text}</span>
       {running&&<button type="button" className="compact danger status-dock-stop" disabled={state.busy} title={c.stopTitle} onClick={()=>void state.command("stop")}>{c.stop}</button>}
     </div>
-  </div>;
+  </div>
+  </>;
 }

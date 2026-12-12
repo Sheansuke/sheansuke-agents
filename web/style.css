@@ -2672,3 +2672,11 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .advice-preview { display: grid; gap: 6px; padding: 6px 0; }
 .advice-preview ul { margin: 0; padding-left: 18px; }
 .advice-preview label { display: grid; gap: 2px; }
+
+/* Coordinator configuration proposals (modules/agent-flow/ui/ConfigBatch.tsx) */
+.status-dock-config { display: grid; gap: 6px; margin: 0 0 6px; }
+.config-changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.config-change { display: grid; gap: 3px; padding: 6px 8px; border: 1px solid var(--border, #cfdadd); border-radius: 8px; }
+.config-change-head { display: flex; align-items: center; gap: 6px; }
+.config-text { margin: 0; padding: 6px 8px; max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .82rem; background: var(--muted-surface, #f4f7f8); border-radius: 6px; }
+.config-text.is-before { opacity: .75; text-decoration: line-through; }
