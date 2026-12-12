@@ -26,7 +26,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 ### Local MCP connection
 
 - Connect compatible tools to the MCP server running on your computer. A connected client can submit work to a department; optional token permissions can inspect or propose selected team configuration changes.
-- Access is local and token-scoped. Configuration changes that require a proposal wait for review and Apply. Optional auto-accept and auto-start modes are off by default. Codex is the externally tested client; do not assume every MCP client behaves identically.
+- Access is local and token-scoped. By default, configuration proposals wait for review and Apply; enabling auto-accept for a token changes that behavior. Auto-start is optional and off by default. Codex is the externally tested client; do not assume every MCP client behaves identically.
 - MCP does not provide unrestricted file access or a remote service.
 
 ### Files, Git, and worktrees
@@ -67,7 +67,7 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 ### Conexión MCP local
 
 - Conecta herramientas compatibles al servidor MCP que se ejecuta en tu computadora. Un cliente puede enviar trabajo a un departamento; los permisos opcionales por token permiten consultar o proponer cambios seleccionados en la configuración del equipo.
-- El acceso es local y está limitado por token. Los cambios que requieren propuesta esperan revisión y Apply. Los modos opcionales de autoaceptación y auto-inicio vienen apagados. Codex es el cliente externo probado; no asumas que todos los clientes MCP se comportan igual.
+- El acceso es local y está limitado por token. De forma predeterminada, los cambios propuestos esperan revisión y Apply; activar la autoaceptación para un token cambia ese comportamiento. El auto-inicio es opcional y viene apagado. Codex es el cliente externo probado; no asumas que todos los clientes MCP se comportan igual.
 - MCP no ofrece acceso ilimitado a archivos ni un servicio remoto.
 
 ### Archivos, Git y worktrees
