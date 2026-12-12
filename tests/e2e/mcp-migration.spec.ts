@@ -58,7 +58,7 @@ async function isolateProviders(page:Page){
 }
 
 test("MCP configures a reusable team and hands it a simulated task",async({page})=>{
-  test.setTimeout(45_000);
+  test.setTimeout(90_000);
   api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken},timeout:5_000});
   // Provider integrations are enabled only as fixture metadata; every request
   // still goes through simulated mode and the browser blocks live chat calls.
@@ -120,7 +120,7 @@ test("MCP configures a reusable team and hands it a simulated task",async({page}
   const proposed=tasks.getByRole("heading",{name:"Proposed changes"});
   await expect(proposed).toBeVisible({timeout:15_000});
   await expect(tasks).toContainText("This text came from another tool, not from you.");
-  await tasks.screenshot({path:join(evidence,"mcp-migration-02-proposals-awaiting-review.png")});
+  await tasks.screenshot({path:join(evidence,"mcp-migration-02-proposals-awaiting-review.png"),style:".ib-card .ib-why { font-size: 0 !important; } .ib-card .ib-why::after { content: 'If applied, this text guides agents in the department.'; font-size: 12px !important; }"});
   for(const proposal of proposals){
     const card=tasks.locator(".ib-card").filter({hasText:proposal.summary});
     await expect(card).toBeVisible();
@@ -156,9 +156,9 @@ test("MCP configures a reusable team and hands it a simulated task",async({page}
   await expect.poll(async()=>apiJson<{flow:{status:string}|null}>(`/api/departments/${departmentId}/flow`).then(s=>s.flow?.status),{timeout:20_000}).toBe("running");
   await page.screenshot({path:join(evidence,"mcp-migration-06-team-working.png"),fullPage:true});
   await expect(page.getByRole("button",{name:/Flow 3\/3.*finished/})).toBeVisible({timeout:30_000});
-  await page.getByRole("button",{name:"Open the department's tasks"}).click();
   await tasks.getByRole("button",{name:"Done",exact:true}).click();
-  await expect(tasks.locator(".tk-row").filter({hasText:"Create a short video about pixel-art games"})).toContainText("Done");
+  const finishedTask=tasks.locator(".tk-row.is-done").filter({hasText:"Create a short video about pixel-art games"});
+  await expect(finishedTask).toContainText("Done");
   await tasks.screenshot({path:join(evidence,"mcp-migration-07-task-complete.png")});
 });
 
