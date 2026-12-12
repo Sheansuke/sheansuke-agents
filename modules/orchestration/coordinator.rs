@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn the_capabilities_note_is_small_and_part_of_the_prompt() {
         assert!(CAPABILITIES.len() <= 2048, "capabilities note is {} bytes; keep it under 2 KB so prompts do not bloat", CAPABILITIES.len());
-        for expected in ["WHAT YOU CAN DO TODAY", "never delete", "never apply", "WHEN YOU CANNOT DO SOMETHING"] { assert!(CAPABILITIES.contains(expected), "{expected}"); }
+        for expected in ["WHAT YOU CAN DO TODAY", "never delete", "You cannot create", "Department auto-start", "without waiting for approval", "user's Apply", "WHEN YOU CANNOT DO SOMETHING"] { assert!(CAPABILITIES.contains(expected), "{expected}"); }
         for files in [true, false] { assert!(planning_prompt("[]", "{}", files, Language::En, false).contains(CAPABILITIES.trim()), "files={files}"); }
     }
 
