@@ -103,13 +103,15 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
         let line = rules::status_line(&status, es);
         let _ = status_item.set_text(&line);
         if let Some(tray) = app.tray_by_id("main") { let _ = tray.set_tooltip(Some(format!("Sheansuke Agents · {line}"))); }
-        for notice in watcher.observe(snapshot, window_out_of_sight(&app)) {
+        // Every notice here (approval, Inbox request, flow end, start) follows the page's desktop-notifications switch.
+        let notify = rules::notify_enabled();
+        for notice in watcher.observe(snapshot, window_out_of_sight(&app), notify) {
             let (title, body) = rules::notice_text(notice, es);
             toast(&app, title, &body);
         }
         // One notice per request that began on its own (inbound MCP auto-accept + department auto-run), only with notifications on.
         let started = tauri::async_runtime::spawn_blocking(rules::read_auto_starts).await.unwrap_or_default();
-        for department in starts.observe(&started, window_out_of_sight(&app), rules::notify_enabled()) {
+        for department in starts.observe(&started, window_out_of_sight(&app), notify) {
             let (title, body) = rules::start_text(&department, es);
             toast(&app, title, &body);
         }
