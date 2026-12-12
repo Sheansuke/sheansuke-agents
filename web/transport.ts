@@ -210,8 +210,8 @@ export async function providerSettings():Promise<ProviderSettings[]> {
  return all.filter(p=>isProvider(p.id));
 }
 /** The app's own Codex login: the only login mode (used while "personal config" is off). */
-export type CodexLogin={loggedIn:boolean;home:string;loginRunning:boolean;loginUrl:string|null;loginError:string|null};
-export async function codexLogin(action:"status"|"login"):Promise<CodexLogin>{
+export type CodexLogin={loggedIn:boolean;home:string;loginRunning:boolean;loginUrl:string|null;loginError:string|null;legacyFiles?:string[]};
+export async function codexLogin(action:"status"|"login"|"cleanup"):Promise<CodexLogin>{
  if(isTauri())return invoke("codex_login",{action});
  const r=await fetch(`/api/codex-login/${action}`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!r.ok)throw Error(await r.text());return r.json();
 }

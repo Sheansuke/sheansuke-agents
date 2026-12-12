@@ -58,11 +58,16 @@ pub(super) async fn action(action: &str) -> Result<Value, String> {
     match action {
         "status" => {}
         "login" => start_login(&home)?,
+        // Only after the user confirmed in Settings; see legacy_codex_files.
+        "cleanup" => { if let Ok(root) = super::chat_storage::app_root() { super::legacy_codex_files::remove(&root); } }
         _ => return Err("Acción desconocida.".into()),
     }
     let state = login();
-    Ok(json!({"loggedIn": signed_in(&home), "home": home.to_string_lossy(), "loginRunning": state.running, "loginUrl": state.url, "loginError": state.error}))
+    Ok(json!({"loggedIn": signed_in(&home), "home": home.to_string_lossy(), "loginRunning": state.running, "loginUrl": state.url, "loginError": state.error, "legacyFiles": legacy_files()}))
 }
+
+/// Leftover files of the old shared-login mode in the app folder (names only; see legacy_codex_files).
+fn legacy_files() -> Vec<&'static str> { super::chat_storage::app_root().map(|r| super::legacy_codex_files::find(&r)).unwrap_or_default() }
 
 /// Runs `codex login` with the app home in the background; it opens the browser and ends when the user signs in.
 fn start_login(home: &Path) -> Result<(), String> {
