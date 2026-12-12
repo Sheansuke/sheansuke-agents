@@ -172,18 +172,23 @@ fn consolidated_instructions(names: &[String], skills: &[String], language: &str
     else { format!("Reúnes los roles de {n}. Las instrucciones de cada rol anterior están en una skill tuya ({s}): usa la skill que corresponda a la tarea y síguela.") }
 }
 
+/// The skills the agent has now (default budget; only names and origin are read).
+fn own_skills(root: &Path, agent: &str) -> io::Result<skill_store::AgentSkills> {
+    skill_store::agent_skills_planned(root, agent, &skill_store::SkillContext::default(), skill_catalog::SkillsBudget::default())
+}
+
 struct Role { agent: chat_storage::DepartmentAgent, skill: Option<(String, String, String)> }
 
 /// One skill per old agent that has instructions; names are unique and never clash with the skills the new agent inherits.
 fn roles_in(db: &Connection, root: &Path, group: &Group) -> io::Result<(Vec<Role>, Vec<(String, String)>)> {
     let first = &group.members[0].id;
-    let mut taken: Vec<String> = skill_store::agent_skills_in(root, first)?.skills.iter().map(|s| s.name.clone()).collect();
+    let mut taken: Vec<String> = own_skills(root, first)?.skills.iter().map(|s| s.name.clone()).collect();
     let mut own: Vec<(String, String)> = Vec::new(); // (from agent, skill) inherited from the others, best effort
     let mut roles = Vec::new();
     for (i, m) in group.members.iter().enumerate() {
         let agent = chat_storage::find_agent(db, &m.id)?;
         if i > 0 {
-            for s in skill_store::agent_skills_in(root, &agent.id)?.skills.into_iter().filter(|s| matches!(s.origin, skill_catalog::SkillOrigin::Agent)) {
+            for s in own_skills(root, &agent.id)?.skills.into_iter().filter(|s| matches!(s.origin, skill_catalog::SkillOrigin::Agent)) {
                 if !taken.contains(&s.name) { taken.push(s.name.clone()); own.push((agent.name.clone(), s.name)); }
             }
         }
@@ -403,7 +408,7 @@ mod tests {
         let agent = chat_storage::find_agent(&db, &new_id).unwrap();
         assert_eq!((agent.provider.as_str(), agent.default_model.as_deref(), agent.department_id.as_deref()), ("claude", Some("m1"), Some("d1")));
         assert!(agent.instructions.contains("ana, beto") && agent.instructions.contains("Reúnes"));
-        let skills: Vec<String> = skill_store::agent_skills_in(&root, &new_id).unwrap().skills.into_iter().map(|s| s.name).collect();
+        let skills: Vec<String> = own_skills(&root, &new_id).unwrap().skills.into_iter().map(|s| s.name).collect();
         assert!(skills.contains(&"ana".to_owned()) && skills.contains(&"beto".to_owned()), "{skills:?}");
         assert_eq!(stages_of(&db, "d1").unwrap(), vec![vec![new_id.clone()], vec!["c".to_owned()]]);
         for old in ["a", "b"] {
