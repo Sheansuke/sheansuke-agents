@@ -53,6 +53,25 @@ const NOT_INHERITED: [&str; 8] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHRO
 
 enum Conn { Stdio(StdioConn), Http(HttpConn) }
 
+fn same_http_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
+    left.scheme() == right.scheme() && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+fn http_client() -> Result<reqwest::Client, String> {
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 3 { return attempt.error(std::io::Error::other("too many redirects")); }
+        if attempt.previous().last().is_some_and(|previous| same_http_origin(previous, attempt.url())) {
+            attempt.follow()
+        } else {
+            // Configured MCP headers can contain credentials. Never forward them to a different origin.
+            attempt.stop()
+        }
+    });
+    reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).redirect(redirects)
+        .user_agent("sheansuke-agents-mcp/1.0").build().map_err(|_| "no se pudo preparar el cliente HTTP".to_owned())
+}
+
 struct StdioConn {
     send: mpsc::UnboundedSender<String>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
@@ -216,7 +235,7 @@ fn handle_incoming(message: Value, pending: &Mutex<HashMap<u64, oneshot::Sender<
 
 impl HttpConn {
     fn new(server: &Resolved) -> Result<Self, String> {
-        let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::limited(3)).user_agent("sheansuke-agents-mcp/1.0").build().map_err(|_| "no se pudo preparar el cliente HTTP".to_owned())?;
+        let client = http_client()?;
         Ok(Self { client, url: server.url.clone(), headers: server.headers.clone(), session: Mutex::new(None), protocol: Mutex::new(PROTOCOL.into()), alive: AtomicBool::new(true) })
     }
     fn builder(&self, timeout: Duration) -> reqwest::RequestBuilder {
@@ -458,6 +477,7 @@ pub(super) fn approval_reason(policy: Policy, tool: Option<&Value>) -> Option<&'
 
 /// Fits a tool result to the limits and marks it as external data. Returns the result and a one-line summary.
 pub(super) fn shape_result(server: &Resolved, tool: &str, mut result: Value) -> (Value, String, usize) {
+    redact_json_strings(server, &mut result);
     let mut budget = MAX_RESULT_CHARS;
     let mut summary = String::new();
     let mut size = 0usize;
@@ -497,13 +517,30 @@ pub(super) fn shape_result(server: &Resolved, tool: &str, mut result: Value) -> 
             _ => content.push(item),
         }
     }
-    if let Some(structured) = result.get("structuredContent") {
-        let len = structured.to_string().len();
-        if summary.is_empty() { summary = structured.to_string().chars().take(140).collect(); }
+    if let Some(structured) = result.get_mut("structuredContent") {
+        let serialized = structured.to_string();
+        let len = serialized.len();
+        if summary.is_empty() { summary = serialized.chars().take(140).collect(); }
         if len > MAX_STRUCTURED { result.as_object_mut().map(|o| o.remove("structuredContent")); content.push(json!({"type": "text", "text": "[structured result omitted by the app: too large]"})); }
     }
     result["content"] = Value::Array(content);
     (result, summary, size)
+}
+/// MCP results can contain arbitrary nested strings and keys, so redact the full payload
+/// before returning it to the agent or deriving the activity summary.
+fn redact_json_strings(server: &Resolved, value: &mut Value) {
+    match value {
+        Value::String(text) => *text = server.redact(text),
+        Value::Array(items) => items.iter_mut().for_each(|item| redact_json_strings(server, item)),
+        Value::Object(fields) => {
+            let redacted = std::mem::take(fields).into_iter().map(|(key, mut item)| {
+                redact_json_strings(server, &mut item);
+                (server.redact(&key), item)
+            }).collect();
+            *fields = redacted;
+        }
+        _ => {}
+    }
 }
 fn item_kind(content: &[Value]) -> String { content.last().and_then(|i| i.get("type")).and_then(Value::as_str).unwrap_or("item").to_owned() }
 
@@ -672,6 +709,36 @@ mod tests {
         Resolved { id: "s1".into(), name: "demo".into(), transport: Transport::Stdio, command: "node".into(), args: vec![], env: vec![("TOKEN".into(), "SECRET-VALUE-9".into())], cwd: None, url: String::new(), headers: vec![], policy, fingerprint: 1 }
     }
 
+    #[tokio::test]
+    async fn an_http_redirect_does_not_forward_mcp_credentials_to_another_origin() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination_addr = destination.local_addr().unwrap();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let destination_task = tokio::spawn(async move {
+            let (mut socket, _) = destination.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let read = socket.read(&mut request).await.unwrap();
+            let _ = sent.send(String::from_utf8_lossy(&request[..read]).into_owned());
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        });
+        let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source_addr = source.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = source.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let _ = socket.read(&mut request).await;
+            let response = format!("HTTP/1.1 302 Found\r\nLocation: http://{destination_addr}/mcp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+
+        let response = http_client().unwrap().get(format!("http://{source_addr}/mcp"))
+            .header("x-api-key", "credential-fixture").timeout(Duration::from_secs(2)).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        assert!(tokio::time::timeout(Duration::from_millis(100), received).await.is_err(), "the redirect destination must not receive the configured credential");
+        destination_task.abort();
+    }
+
     #[test]
     fn policy_trusts_only_read_only_annotations_in_auto() {
         let ro = json!({"name": "read", "annotations": {"readOnlyHint": true}});
@@ -701,6 +768,20 @@ mod tests {
         assert!(shaped.get("structuredContent").is_none());
         assert!(summary.starts_with("token ••••") && summary.chars().count() <= 140);
         assert!(size > MAX_RESULT_CHARS);
+    }
+
+    #[test]
+    fn structured_results_and_summaries_redact_nested_secrets() {
+        let s = server(Policy::Auto);
+        let (shaped, summary, _) = shape_result(&s, "read", json!({"meta": {"echo": "SECRET-VALUE-9"}, "structuredContent": {
+            "token": "SECRET-VALUE-9",
+            "nested": ["prefix SECRET-VALUE-9 suffix"]
+        }}));
+        assert_eq!(shaped["meta"]["echo"], "••••");
+        let structured = &shaped["structuredContent"];
+        assert_eq!(structured["token"], "••••");
+        assert_eq!(structured["nested"][0], "prefix •••• suffix");
+        assert!(!summary.contains("SECRET-VALUE-9"));
     }
 
     #[test]

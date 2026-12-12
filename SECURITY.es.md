@@ -66,7 +66,7 @@ Solo la última versión publicada y la rama `main` reciben correcciones. No hay
   archivos que adjuntas, el texto extraído de documentos y las rutas de archivos van a los servicios de esos proveedores, bajo sus
   términos. La app nunca pide claves de API y quita las variables de API de los programas que inicia. En Codex, la app guarda su propia
   sesión en su carpeta de Codex (Ajustes › Proveedores › Codex › Iniciar sesión); nunca lee, copia ni modifica tu `~/.codex/auth.json`.
-- **Servidores MCP HTTP** que configuras reciben las peticiones que los agentes les hacen, con las cabeceras que definiste.
+- **Servidores MCP HTTP** que configuras reciben las peticiones que los agentes les hacen, con las cabeceras que definiste. Los endpoints remotos requieren HTTPS; HTTP sin cifrar solo se acepta para localhost o una IP de loopback, para no enviar las cabeceras configuradas en texto claro por la red.
 - **La app nunca envía el informe de errores.** El botón prepara un texto (versión, sistema, versiones de los programas de agentes,
   últimos errores), te lo muestra **completo** y solo lo copia o abre el formulario público cuando pulsas los botones. La app
   intenta quitar claves, tokens, correos, tu nombre y rutas de carpetas, pero es un esfuerzo razonable, no una garantía: léelo antes

@@ -244,6 +244,22 @@ async fn loopback(req: axum::extract::Request, next: Next) -> Response {
     }
     next.run(req).await
 }
+/// The web build is served by Axum, so Tauri's webview CSP does not protect this origin.
+/// Keep the browser surface and sensitive API responses hardened independently.
+async fn web_security_headers(req: axum::extract::Request, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    let host = web_host();
+    let csp = format!("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' ws://{host}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+    headers.insert("content-security-policy", csp.parse().expect("loopback host produces a valid CSP header"));
+    headers.insert("x-content-type-options", "nosniff".parse().unwrap());
+    headers.insert("referrer-policy", "no-referrer".parse().unwrap());
+    headers.insert("x-frame-options", "DENY".parse().unwrap());
+    headers.insert("cross-origin-resource-policy", "same-origin".parse().unwrap());
+    if is_api { headers.insert("cache-control", "no-store".parse().unwrap()); }
+    response
+}
 /// Opens the link in the user's browser when the web server starts (best effort: the link is also printed).
 fn open_in_browser(url: &str) {
     if std::env::var_os("SHEANSUKE_NO_BROWSER").is_some() { return; }
@@ -1005,6 +1021,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/output", get(terminal_web::output_api))
         .fallback_service(ServeDir::new(root.join("dist")))
         .layer(middleware::from_fn(loopback))
+        .layer(middleware::from_fn(web_security_headers))
         .with_state(app);
     let host = web_host();
     let listener = tokio::net::TcpListener::bind(&host).await?;
@@ -1029,7 +1046,8 @@ mod tests {
     /// The real middleware on a real socket: what a browser tab, another program and a page of another site each get.
     #[tokio::test]
     async fn the_local_server_answers_only_to_its_own_page_with_the_run_token() {
-        let router = Router::new().route("/api/ping", get(|| async { "pong" })).route("/", get(|| async { "page" })).layer(middleware::from_fn(loopback));
+        let router = Router::new().route("/api/ping", get(|| async { "pong" })).route("/", get(|| async { "page" }))
+            .layer(middleware::from_fn(loopback)).layer(middleware::from_fn(web_security_headers));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1037,10 +1055,16 @@ mod tests {
         let get = |path: &str, host: &str| client.get(format!("http://{address}{path}")).header("Host", host.to_owned());
         let status = |response: Result<reqwest::Response, reqwest::Error>| response.unwrap().status().as_u16();
         let token = WEB_TOKEN.clone();
-        assert_eq!(status(get("/", HOST).send().await), 200, "the page itself loads without the token");
+        let page = get("/", HOST).send().await.unwrap();
+        assert_eq!(page.status().as_u16(), 200, "the page itself loads without the token");
+        let csp = page.headers().get("content-security-policy").unwrap().to_str().unwrap();
+        assert!(csp.contains("script-src 'self'") && csp.contains("object-src 'none'") && csp.contains("ws://127.0.0.1:4380"));
+        assert_eq!(page.headers().get("x-content-type-options").unwrap(), "nosniff");
         assert_eq!(status(get("/api/ping", HOST).send().await), 401, "another program without the link");
         assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", "v1").send().await), 401, "the old fixed header no longer works");
-        assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", token.clone()).send().await), 200, "the page with the token");
+        let api = get("/api/ping", HOST).header("X-Sheansuke-UI", token.clone()).send().await.unwrap();
+        assert_eq!(api.status().as_u16(), 200, "the page with the token");
+        assert_eq!(api.headers().get("cache-control").unwrap(), "no-store");
         assert_eq!(status(get("/api/ping", "evil.example:4380").header("X-Sheansuke-UI", token.clone()).send().await), 403, "DNS rebinding: wrong Host, even with the token");
         assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", token.clone()).header("Origin", "http://evil.example").send().await), 403, "a page of another site");
         assert_eq!(status(get("/api/ping", HOST).header("X-Sheansuke-UI", token.clone()).header("Sec-Fetch-Site", "cross-site").send().await), 403);

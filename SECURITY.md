@@ -63,7 +63,7 @@ Only the latest release and the `main` branch get fixes. There are no long-term 
   attach, text extracted from documents and file paths go to those providers' services, under their terms. The app never asks
   for API keys and removes API-key variables from the programs it starts. For Codex, the app keeps its own login in its own
   Codex folder (Settings › Providers › Codex › Sign in); it never reads, copies or changes your `~/.codex/auth.json`.
-- **HTTP MCP servers** you configure receive the requests the agents make to them, with the headers you set.
+- **HTTP MCP servers** you configure receive the requests the agents make to them, with the headers you set. Remote endpoints require HTTPS; unencrypted HTTP is accepted only for localhost or a loopback IP so configured headers are not sent in cleartext over the network.
 - **The bug report is never sent by the app.** The button prepares a text (version, system, agent program versions, latest
   errors), shows **all** of it, and only copies it or opens the public form when you press the buttons. The app tries to remove
   keys, tokens, e-mail addresses, your name and folder paths, but that is a best effort: read it before you paste it, and never
