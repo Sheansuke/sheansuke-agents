@@ -3,6 +3,7 @@ import type {Language} from "../../../web/types";
 import type {FlowState} from "./Flow";
 import {FlowPanel} from "./Flow";
 import {PlanCard} from "./Coordinator";
+import {AdviceUndo} from "./Advice";
 import {dockSummary,type DockItem,type DockSummary} from "./dock";
 import {flowProgress} from "./turns";
 import {visiblePlan} from "./plan";
@@ -87,6 +88,7 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
         {approvals}
         <FlowPanel state={state} language={language} isDeletedAgent={isDeletedAgent} closedId={closedFlow} onClose={setClosedFlow}/>
         <PlanCard state={state} language={language} departmentId={departmentId} view="settled" closedId={closedPlan} onClose={setClosedPlan}/>
+        <AdviceUndo state={state} language={language}/>
       </div>
     </section>
     <div className="status-dock-bar">

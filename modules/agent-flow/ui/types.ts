@@ -33,6 +33,12 @@ export type Plan={id:string;departmentId:string;conversationId:string;status:Pla
   request:string;goal:string;summary:string;layout:PlanLayout;tasks:PlanTask[];assumptions:string[];risks:string[];suggestions:string[];
   /** A trivial request: a one-line plan to approve with one click. */
   direct:boolean;mode:"simulated"|"live";language:"es"|"en";references:string[];flowId:string|null;file:string|null;createdAt:string;updatedAt:string};
+/** Advice about redundant agents (modules/orchestration/advice.rs). Always a judgment, never automatic. */
+export type AdviceGroup={rule:"R3";label:"judgment";signature:string;provider:string;model:string|null;effort:string|null;members:{id:string;name:string;stage:number}[];source:string};
+export type AdviceChange={id:string;createdAt:number;agentName:string;deactivated:{id:string;name:string}[]};
+export type AdviceState={groups:AdviceGroup[];changes:AdviceChange[];locked:boolean};
+export type AdvicePreview={signature:string;name:string;provider:string;model:string|null;effort:string|null;instructions:string;
+  roleSkills:{from:string;name:string;description:string;chars:number}[];inheritedSkills:{from:string;name:string}[];deactivate:string[];stagesBefore:string[][];stagesAfter:string[][];locked:boolean};
 /** What the engine says about planning in a department. */
 export type CoordinatorState={
   /** The coordinator agent (an agent of the department with the role), or null: the scene shows the empty slot. */
@@ -51,6 +57,8 @@ export type CoordinatorState={
   noActiveAgents?:boolean;inactiveAgents?:{agentId:string;name:string}[];
   /** Autonomous mode 2 (off by default): the coordinator's draft starts without the user's click. Needs planning on. */
   autoRun?:boolean;
+  /** Notices about redundant agents (null when planning is off). */
+  advice?:AdviceState|null;
   /** Flows that may start by themselves per hour in this department. */
   autoCap?:number;
   /** Why the draft on screen was NOT started automatically (an engine code such as plan.autoCap), if it was not. */
