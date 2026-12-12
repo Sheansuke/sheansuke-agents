@@ -84,15 +84,16 @@ pub enum NoticeKind { Approval, Inbox, FlowDone, FlowFailed }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Notice { pub kind: NoticeKind, pub count: usize }
 
-/// Compares looks and says what to tell the user while the window is hidden. It consumes events also while the
-/// window is visible (the page notifies those itself), so nothing is repeated when the window hides later.
+/// Compares looks and says what to tell the user while the window is hidden and the desktop-notifications switch is
+/// on. It consumes events also while the window is visible or the switch is off (the page notifies those itself, or
+/// the user wants none), so nothing old is announced when the window hides or the switch turns on later.
 #[derive(Default)]
 pub struct Watcher { prev: Option<Snapshot> }
 impl Watcher {
     /// The first look only sets the starting point: what was already waiting is not announced.
-    pub fn observe(&mut self, now: Snapshot, window_hidden: bool) -> Vec<Notice> {
+    pub fn observe(&mut self, now: Snapshot, window_hidden: bool, notifications_on: bool) -> Vec<Notice> {
         let Some(prev) = self.prev.replace(now.clone()) else { return Vec::new() };
-        if !window_hidden { return Vec::new(); }
+        if !window_hidden || !notifications_on { return Vec::new(); }
         let mut out = Vec::new();
         let approvals = now.approval_ids.difference(&prev.approval_ids).count();
         if approvals > 0 { out.push(Notice { kind: NoticeKind::Approval, count: approvals }); }
@@ -274,55 +275,67 @@ mod tests {
     #[test]
     fn first_look_announces_nothing() {
         let mut w = Watcher::default();
-        assert!(w.observe(snap(&["a1"], 2, &[("f1", "running")]), true).is_empty());
+        assert!(w.observe(snap(&["a1"], 2, &[("f1", "running")]), true, true).is_empty());
     }
 
     #[test]
     fn hidden_window_announces_new_approvals_once() {
         let mut w = Watcher::default();
-        w.observe(snap(&["old"], 0, &[]), true);
-        assert!(w.observe(snap(&["old"], 0, &[]), true).is_empty(), "the one already waiting is not announced again");
-        let n = w.observe(snap(&["old", "a", "b"], 0, &[]), true);
+        w.observe(snap(&["old"], 0, &[]), true, true);
+        assert!(w.observe(snap(&["old"], 0, &[]), true, true).is_empty(), "the one already waiting is not announced again");
+        let n = w.observe(snap(&["old", "a", "b"], 0, &[]), true, true);
         assert_eq!(n, vec![Notice { kind: NoticeKind::Approval, count: 2 }]);
-        assert!(w.observe(snap(&["old", "a", "b"], 0, &[]), true).is_empty(), "not repeated on the next look");
-        assert!(w.observe(snap(&[], 0, &[]), true).is_empty(), "an answered or expired approval says nothing");
+        assert!(w.observe(snap(&["old", "a", "b"], 0, &[]), true, true).is_empty(), "not repeated on the next look");
+        assert!(w.observe(snap(&[], 0, &[]), true, true).is_empty(), "an answered or expired approval says nothing");
     }
 
     #[test]
     fn visible_window_leaves_the_notices_to_the_page_and_does_not_replay_them_later() {
         let mut w = Watcher::default();
-        w.observe(snap(&[], 0, &[("f", "running")]), false);
-        assert!(w.observe(snap(&["a"], 1, &[("f", "done")]), false).is_empty(), "the visible page notifies these itself");
+        w.observe(snap(&[], 0, &[("f", "running")]), false, true);
+        assert!(w.observe(snap(&["a"], 1, &[("f", "done")]), false, true).is_empty(), "the visible page notifies these itself");
         // The window hides afterwards: the old events are not announced now.
-        assert!(w.observe(snap(&["a"], 1, &[("f", "done")]), true).is_empty());
+        assert!(w.observe(snap(&["a"], 1, &[("f", "done")]), true, true).is_empty());
+    }
+
+    #[test]
+    fn every_background_notice_respects_the_notifications_switch() {
+        let mut w = Watcher::default();
+        w.observe(snap(&[], 0, &[("f1", "running"), ("f2", "running")]), true, false);
+        // Switch off: approval, Inbox request, flow done and flow failed all stay silent.
+        assert!(w.observe(snap(&["a"], 1, &[("f1", "done"), ("f2", "failed")]), true, false).is_empty());
+        // Turning it on later does not replay what happened while it was off.
+        assert!(w.observe(snap(&["a"], 1, &[("f1", "done"), ("f2", "failed")]), true, true).is_empty());
+        // And new events are announced again once it is on.
+        assert_eq!(w.observe(snap(&["a", "b"], 1, &[("f1", "done"), ("f2", "failed")]), true, true), vec![Notice { kind: NoticeKind::Approval, count: 1 }]);
     }
 
     #[test]
     fn flow_end_is_announced_only_when_it_was_running() {
         let mut w = Watcher::default();
-        w.observe(snap(&[], 0, &[("f1", "running"), ("f2", "running"), ("f3", "done")]), true);
-        let n = w.observe(snap(&[], 0, &[("f1", "done"), ("f2", "failed"), ("f3", "done")]), true);
+        w.observe(snap(&[], 0, &[("f1", "running"), ("f2", "running"), ("f3", "done")]), true, true);
+        let n = w.observe(snap(&[], 0, &[("f1", "done"), ("f2", "failed"), ("f3", "done")]), true, true);
         assert_eq!(n, vec![Notice { kind: NoticeKind::FlowDone, count: 1 }, Notice { kind: NoticeKind::FlowFailed, count: 1 }]);
         // A flow the user stopped, or one cut by a restart, is not an event worth a toast.
         let mut w = Watcher::default();
-        w.observe(snap(&[], 0, &[("f", "running")]), true);
-        assert!(w.observe(snap(&[], 0, &[("f", "stopped")]), true).is_empty());
+        w.observe(snap(&[], 0, &[("f", "running")]), true, true);
+        assert!(w.observe(snap(&[], 0, &[("f", "stopped")]), true, true).is_empty());
     }
 
     #[test]
     fn a_new_flow_that_finished_between_looks_is_not_guessed() {
         let mut w = Watcher::default();
-        w.observe(snap(&[], 0, &[]), true);
+        w.observe(snap(&[], 0, &[]), true, true);
         // Never seen running: no notice (the engine cannot know it was not an old one).
-        assert!(w.observe(snap(&[], 0, &[("f", "done")]), true).is_empty());
+        assert!(w.observe(snap(&[], 0, &[("f", "done")]), true, true).is_empty());
     }
 
     #[test]
     fn inbox_requests_are_announced_when_they_grow() {
         let mut w = Watcher::default();
-        w.observe(snap(&[], 1, &[]), true);
-        assert_eq!(w.observe(snap(&[], 3, &[]), true), vec![Notice { kind: NoticeKind::Inbox, count: 2 }]);
-        assert!(w.observe(snap(&[], 2, &[]), true).is_empty());
+        w.observe(snap(&[], 1, &[]), true, true);
+        assert_eq!(w.observe(snap(&[], 3, &[]), true, true), vec![Notice { kind: NoticeKind::Inbox, count: 2 }]);
+        assert!(w.observe(snap(&[], 2, &[]), true, true).is_empty());
     }
 
     #[test]
