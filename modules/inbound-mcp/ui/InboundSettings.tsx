@@ -49,7 +49,8 @@ const copy={
     configLabel:"Acceso a agentes y departamentos",configNone:"Solo tareas",configRead:"Leer agentes, instrucciones y orden del flujo",configWrite:"Leer, crear agentes/departamentos vacíos y proponer cambios",
     configWarn:"Atención: con «escribir», la herramienta crea departamentos y agentes VACÍOS al instante (sin instrucciones, sin skills, fuera del flujo). Instrucciones, skills, orden del flujo y mover agentes solo son propuestas: nada cambia hasta que pulses Aplicar en Tareas. Nunca puede tocar carpetas, aprobaciones, MCPs, borrar ni elegir modelos.",
     cooldown:"Enfriamiento entre creaciones",burstDepartments:"Departamentos seguidos",burstAgents:"Agentes seguidos",
-    limitsHint:"Tras gastar el lote, la herramienta espera el enfriamiento antes de crear más (los lotes se recuperan tras un enfriamiento sin crear nada). Sin enfriamiento no hay espera ni tope de 100 agentes creados así por departamento. Máximo 20 propuestas pendientes por llave.",
+    callsPerMin:"Llamadas por minuto (0 = sin límite)",maxProposals:"Propuestas pendientes (0 = sin límite)",
+    limitsHint:"Todos los límites vienen apagados: sin enfriamiento no hay espera ni lotes. Si los activas, tras gastar el lote la herramienta espera el enfriamiento antes de crear más. Aun apagados, la app mantiene techos fijos solo contra bucles: 300 llamadas por minuto y 500 propuestas pendientes por llave, y 100 agentes por departamento y 100 departamentos creados así.",
     saveConfig:"Guardar acceso",configBadge:{none:"solo tareas",read:"lee configuración",write:"lee y propone"} as Record<string,string>,custom:"Otro",
     configToolInfo:{
       list_agents:["Lista los agentes de un departamento: id, nombre, proveedor, modelo, flujo y cuánto miden sus instrucciones.","No muestra carpetas ni archivos."],
@@ -110,7 +111,8 @@ const copy={
     configLabel:"Access to agents and departments",configNone:"Tasks only",configRead:"Read agents, instructions and the flow order",configWrite:"Read, create EMPTY agents/departments and propose changes",
     configWarn:"Heads up: with “write”, the tool creates EMPTY departments and agents at once (no instructions, no skills, out of the flow). Instructions, skills, flow order and moving agents are only proposals: nothing changes until you press Apply in Tasks. It can never touch folders, approvals, MCPs, delete things or choose models.",
     cooldown:"Cooldown between creations",burstDepartments:"Departments in a row",burstAgents:"Agents in a row",
-    limitsHint:"After the burst is spent, the tool waits the cooldown before creating more (bursts refill after one cooldown with nothing created). With the cooldown Off there is no wait and no cap of 100 agents created this way per department. At most 20 pending proposals per token.",
+    callsPerMin:"Calls per minute (0 = no limit)",maxProposals:"Pending proposals (0 = no limit)",
+    limitsHint:"Every limit starts Off: with no cooldown there is no wait and no bursts. If you turn them on, once the burst is spent the tool waits the cooldown before creating more. Even when Off, the app keeps fixed ceilings only against loops: 300 calls a minute and 500 pending proposals per token, and 100 agents per department and 100 departments created this way.",
     saveConfig:"Save access",configBadge:{none:"tasks only",read:"reads configuration",write:"reads and proposes"} as Record<string,string>,custom:"Other",
     configToolInfo:{
       list_agents:["Lists a department's agents: id, name, provider, model, flow position and how long their instructions are.","It shows no folders or files."],
@@ -158,18 +160,23 @@ function SecretCard({secret,c,language,onClose}:{secret:InboundSecret;c:typeof c
 function ConfigFields({c,language,idPrefix,config,limits,onConfig,onLimits}:{c:typeof copy.es;language:Language;idPrefix:string;config:InboundConfig;limits:InboundLimits;onConfig:(v:InboundConfig)=>void;onLimits:(l:InboundLimits)=>void}){
   const choices=COOLDOWN_CHOICES.includes(limits.cooldownSecs)?COOLDOWN_CHOICES:[...COOLDOWN_CHOICES,limits.cooldownSecs];
   const num=(v:string,keep:number)=>{const n=Math.round(Number(v));return Number.isFinite(n)?Math.min(500,Math.max(1,n)):keep};
+  const rate=(v:string,keep:number,max:number)=>{const n=Math.round(Number(v));return v!==""&&Number.isFinite(n)?Math.min(max,Math.max(0,n)):keep};
   return <fieldset className="ib-scope"><legend>{c.configLabel}</legend>
     {(["none","read","write"] as const).map(v=><label key={v}><input type="radio" name={`${idPrefix}-config`} value={v} checked={config===v} onChange={()=>onConfig(v)}/> {v==="none"?c.configNone:v==="read"?c.configRead:c.configWrite}</label>)}
+    <label htmlFor={`${idPrefix}-cpm`}>{c.callsPerMin}</label>
+    <input id={`${idPrefix}-cpm`} type="number" min={0} max={300} value={limits.callsPerMin} onChange={e=>onLimits({...limits,callsPerMin:rate(e.target.value,limits.callsPerMin,300)})}/>
     {config==="write"&&<>
       <p className="mcp-warning" role="note">⚠ {c.configWarn}</p>
+      <label htmlFor={`${idPrefix}-mp`}>{c.maxProposals}</label>
+      <input id={`${idPrefix}-mp`} type="number" min={0} max={500} value={limits.maxProposals} onChange={e=>onLimits({...limits,maxProposals:rate(e.target.value,limits.maxProposals,500)})}/>
       <label htmlFor={`${idPrefix}-cd`}>{c.cooldown}</label>
       <select id={`${idPrefix}-cd`} value={limits.cooldownSecs} onChange={e=>onLimits({...limits,cooldownSecs:Number(e.target.value)})}>{choices.map(n=><option key={n} value={n}>{cooldownLabel(n,language)}{COOLDOWN_CHOICES.includes(n)?"":` (${c.custom})`}</option>)}</select>
       <label htmlFor={`${idPrefix}-bd`}>{c.burstDepartments}</label>
       <input id={`${idPrefix}-bd`} type="number" min={1} max={500} value={limits.burstDepartments} onChange={e=>onLimits({...limits,burstDepartments:num(e.target.value,limits.burstDepartments)})}/>
       <label htmlFor={`${idPrefix}-ba`}>{c.burstAgents}</label>
       <input id={`${idPrefix}-ba`} type="number" min={1} max={500} value={limits.burstAgents} onChange={e=>onLimits({...limits,burstAgents:num(e.target.value,limits.burstAgents)})}/>
-      <small>{c.limitsHint}</small>
     </>}
+    <small>{c.limitsHint}</small>
   </fieldset>;
 }
 
@@ -198,8 +205,8 @@ function AutoAccept({token,c,busy,onSet}:{token:InboundToken;c:typeof copy.es;bu
 
 function TokenRow({token,url,c,language,busy,onRevoke,onRotate,onConfig,onAuto}:{token:InboundToken;url:string;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void;onAuto:(enabled:boolean,mode:InboundMode)=>void}){
   const [cfg,setCfg]=useState<InboundConfig>(token.config);
-  const [lim,setLim]=useState<InboundLimits>({cooldownSecs:token.cooldownSecs,burstDepartments:token.burstDepartments,burstAgents:token.burstAgents});
-  const changed=cfg!==token.config||lim.cooldownSecs!==token.cooldownSecs||lim.burstDepartments!==token.burstDepartments||lim.burstAgents!==token.burstAgents;
+  const [lim,setLim]=useState<InboundLimits>({cooldownSecs:token.cooldownSecs,burstDepartments:token.burstDepartments,burstAgents:token.burstAgents,callsPerMin:token.callsPerMin,maxProposals:token.maxProposals});
+  const changed=cfg!==token.config||lim.cooldownSecs!==token.cooldownSecs||lim.burstDepartments!==token.burstDepartments||lim.burstAgents!==token.burstAgents||lim.callsPerMin!==token.callsPerMin||lim.maxProposals!==token.maxProposals;
   const [asking,setAsking]=useState<""|"revoke"|"rotate">("");
   const cancel=useRef<HTMLButtonElement>(null);
   useEffect(()=>{if(asking)cancel.current?.focus()},[asking]);
@@ -229,7 +236,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
   const [department,setDepartment]=useState("");
   const [scope,setScope]=useState<InboundScope>("department");
   const [config,setConfig]=useState<InboundConfig>("none");
-  const [limits,setLimits]=useState<InboundLimits>({cooldownSecs:120,burstDepartments:10,burstAgents:30});
+  const [limits,setLimits]=useState<InboundLimits>({cooldownSecs:0,burstDepartments:10,burstAgents:30,callsPerMin:0,maxProposals:0});
   const [secret,setSecret]=useState<InboundSecret|null>(null);
   const [probe,setProbe]=useState("");
   const alive=useRef(true);

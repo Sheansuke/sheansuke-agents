@@ -328,7 +328,7 @@ mod tests {
     fn a_new_schema_keeps_old_tokens_tasks_only_and_the_migration_is_idempotent() {
         let mut db = database();
         let (view, _) = store::create_token_in(&db, "d1", "old").unwrap();
-        assert_eq!((view.config.as_str(), view.cooldown_secs, view.burst_departments, view.burst_agents), ("none", 120, 10, 30));
+        assert_eq!((view.config.as_str(), view.cooldown_secs, view.burst_departments, view.burst_agents), ("none", 0, 10, 30));
         store::migrate_config(&mut db).unwrap();
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert!(version >= 16);
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn the_burst_then_the_cooldown_apply_and_off_removes_them() {
         let mut db = database();
-        let limits = Limits { cooldown_secs: 600, burst_departments: 2, burst_agents: 3 };
+        let limits = Limits { cooldown_secs: 600, burst_departments: 2, burst_agents: 3, calls_per_min: 0, max_proposals: 0 };
         let me = who(&db, "*", Config::Write, limits);
         let make = |db: &mut Connection, n: usize, now: i64| create_agent(db, &me, &json!({"department": "d1", "name": format!("n{n}"), "provider": "claude"}), now);
         for n in 0..3 { make(&mut db, n, 1000 + n as i64).unwrap(); }
@@ -437,13 +437,16 @@ mod tests {
     }
 
     #[test]
-    fn a_department_holds_at_most_100_outside_created_agents_unless_the_cooldown_is_off() {
+    fn a_department_holds_at_most_100_outside_created_agents_whatever_the_cooldown() {
         let mut db = database();
-        let me = who(&db, "d1", Config::Write, Limits { cooldown_secs: 1, burst_departments: 500, burst_agents: 500 });
+        let me = who(&db, "d1", Config::Write, Limits { cooldown_secs: 1, burst_departments: 500, burst_agents: 500, ..Limits::default() });
         for n in 0..store::MAX_OUTSIDE_AGENTS { create_agent(&mut db, &me, &json!({"name": format!("a{n}"), "provider": "claude"}), 100 + n * 10).unwrap(); }
         assert_eq!(err(create_agent(&mut db, &me, &json!({"name": "one-more", "provider": "claude"}), 100_000)), "inbound.agentCeiling");
-        let off = who(&db, "*", Config::Write, Limits { cooldown_secs: 0, ..Limits::default() });
-        create_agent(&mut db, &off, &json!({"department": "d1", "name": "one-more", "provider": "claude"}), 100_000).unwrap();
+        // With every limit off (the default) the ceiling still holds.
+        let off = who(&db, "*", Config::Write, Limits::default());
+        assert_eq!(err(create_agent(&mut db, &off, &json!({"department": "d1", "name": "one-more", "provider": "claude"}), 100_000)), "inbound.agentCeiling");
+        for n in 0..store::MAX_OUTSIDE_DEPARTMENTS { create_department(&mut db, &off, &json!({"name": format!("dep{n}")}), 1).unwrap(); }
+        assert_eq!(err(create_department(&mut db, &off, &json!({"name": "dep-extra"}), 1)), "inbound.departmentCeiling");
     }
 
     #[test]
@@ -501,11 +504,13 @@ mod tests {
     }
 
     #[test]
-    fn a_token_holds_at_most_20_pending_proposals_and_bad_text_is_refused() {
+    fn pending_proposals_are_limited_by_the_tokens_own_limit_or_the_hard_ceiling_and_bad_text_is_refused() {
         let db = database();
-        let me = who(&db, "d1", Config::Write, Limits::default());
-        for n in 0..store::MAX_PENDING_PROPOSALS { propose_set_instructions(&db, &me, &json!({"agentId": "a", "instructions": format!("v{n}")})).unwrap(); }
+        let me = who(&db, "d1", Config::Write, Limits { max_proposals: 20, ..Limits::default() });
+        for n in 0..20 { propose_set_instructions(&db, &me, &json!({"agentId": "a", "instructions": format!("v{n}")})).unwrap(); }
         assert_eq!(err(propose_set_instructions(&db, &me, &json!({"agentId": "a", "instructions": "one more"}))), "inbound.proposalsFull");
+        let free = who(&db, "d1", Config::Write, Limits::default());
+        for n in 0..30 { propose_set_instructions(&db, &free, &json!({"agentId": "a", "instructions": format!("w{n}")})).unwrap(); }
         let other = who(&db, "d1", Config::Write, Limits::default());
         let long = "x".repeat(9000);
         assert!(propose_set_instructions(&db, &other, &json!({"agentId": "a", "instructions": long})).unwrap_err().contains("instructions.tooLong"));

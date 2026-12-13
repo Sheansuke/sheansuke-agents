@@ -25,8 +25,9 @@ pub(super) const MAX_TEXT_CHARS: usize = 8000;
 pub(super) const MAX_TITLE_CHARS: usize = 120;
 /// Pending items a department can hold at once.
 pub(super) const MAX_PENDING: i64 = 50;
-/// Submissions one token can make per `RATE_WINDOW`.
-pub(super) const RATE_LIMIT: usize = 10;
+/// Hard ceiling of calls (submissions and proposals) one token can make per `RATE_WINDOW`. Not editable: it only stops a client stuck in a
+/// loop. The user's own per-token limit (off by default) can be lower, never higher.
+pub(super) const HARD_CALLS_PER_MIN: usize = 300;
 pub(super) const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// A pending item nobody decided expires after this many days.
 const EXPIRE_DAYS: i64 = 7;
@@ -161,6 +162,9 @@ pub(super) struct TokenView {
     pub cooldown_secs: i64,
     pub burst_departments: i64,
     pub burst_agents: i64,
+    /// The user's own limits of this token; 0 = off (only the hard ceilings apply).
+    pub calls_per_min: i64,
+    pub max_proposals: i64,
     /// Autonomous mode 1 (off by default): what this tool sends is accepted/applied on arrival. `auto_mode` ("simulated" | "live") and
     /// `auto_language` are what an automatic accept uses where the user's Inbox card would ask.
     pub auto_accept: bool,
@@ -201,10 +205,10 @@ pub(super) fn clean_name(raw: &str) -> io::Result<String> {
     Ok(name)
 }
 
-const TOKEN_COLUMNS: &str = "t.id, t.scope, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at, t.config, t.cooldown_secs, t.burst_departments, t.burst_agents, t.auto_accept, t.auto_mode, t.auto_language";
+const TOKEN_COLUMNS: &str = "t.id, t.scope, t.department_id, d.name, t.name, t.created_at, t.last_used_at, t.revoked_at, t.config, t.cooldown_secs, t.burst_departments, t.burst_agents, t.auto_accept, t.auto_mode, t.auto_language, t.calls_per_min, t.max_proposals";
 const TOKEN_FROM: &str = "inbound_tokens t LEFT JOIN departments d ON d.id=t.department_id";
 fn token_row(r: &rusqlite::Row) -> rusqlite::Result<TokenView> {
-    Ok(TokenView { id: r.get(0)?, scope: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, name: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, revoked_at: r.get(7)?, config: r.get(8)?, cooldown_secs: r.get(9)?, burst_departments: r.get(10)?, burst_agents: r.get(11)?, auto_accept: r.get::<_, i64>(12)? == 1, auto_mode: r.get(13)?, auto_language: r.get(14)? })
+    Ok(TokenView { id: r.get(0)?, scope: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, name: r.get(4)?, created_at: r.get(5)?, last_used_at: r.get(6)?, revoked_at: r.get(7)?, config: r.get(8)?, cooldown_secs: r.get(9)?, burst_departments: r.get(10)?, burst_agents: r.get(11)?, auto_accept: r.get::<_, i64>(12)? == 1, auto_mode: r.get(13)?, auto_language: r.get(14)?, calls_per_min: r.get(15)?, max_proposals: r.get(16)? })
 }
 
 /// Creates a token for one department. Returns its view and the token text, which is not stored and cannot be shown again.
@@ -258,14 +262,14 @@ pub(super) fn rotate_token_in(db: &mut Connection, id: &str) -> io::Result<(Toke
 pub(super) fn authenticate_in(db: &Connection, presented: &str) -> io::Result<Option<Principal>> {
     if presented.is_empty() || presented.len() > 200 { return Ok(None); }
     let wanted = hash_token(presented);
-    let mut q = db.prepare("SELECT id, name, scope, department_id, token_hash, config, cooldown_secs, burst_departments, burst_agents, auto_accept, auto_mode, auto_language FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
-    let rows: Vec<(String, String, String, Option<String>, String, String, i64, i64, i64, i64, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, name, scope, department_id, token_hash, config, cooldown_secs, burst_departments, burst_agents, auto_accept, auto_mode, auto_language, calls_per_min, max_proposals FROM inbound_tokens WHERE revoked_at IS NULL").map_err(db_err)?;
+    let rows: Vec<(String, String, String, Option<String>, String, String, i64, i64, i64, i64, String, String, i64, i64)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
     let mut found = None;
-    for (token_id, name, scope, department, hash, config, cooldown_secs, burst_departments, burst_agents, auto_accept, auto_mode, auto_language) in rows {
+    for (token_id, name, scope, department, hash, config, cooldown_secs, burst_departments, burst_agents, auto_accept, auto_mode, auto_language, calls_per_min, max_proposals) in rows {
         if !constant_time_eq(hash.as_bytes(), wanted.as_bytes()) { continue; }
         // Only a row that says "all" gets every department; a damaged row is refused instead of guessed at.
         let scope = match (scope.as_str(), department) { ("all", None) => Scope::All, ("department", Some(d)) => Scope::Department(d), _ => continue };
-        found = Some(Principal { token_id, name, scope, config: Config::parse(&config).unwrap_or(Config::None), limits: Limits { cooldown_secs, burst_departments, burst_agents }, auto: (auto_accept == 1).then_some(Auto { mode: auto_mode, language: auto_language }) });
+        found = Some(Principal { token_id, name, scope, config: Config::parse(&config).unwrap_or(Config::None), limits: Limits { cooldown_secs, burst_departments, burst_agents, calls_per_min, max_proposals }, auto: (auto_accept == 1).then_some(Auto { mode: auto_mode, language: auto_language }) });
     }
     if let Some(p) = &found { db.execute("UPDATE inbound_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=?1", [&p.token_id]).map_err(db_err)?; }
     Ok(found)
@@ -315,10 +319,12 @@ pub(super) struct Limiter { seen: HashMap<String, VecDeque<Instant>> }
 impl Limiter {
     pub(super) fn new() -> Self { Self { seen: HashMap::new() } }
     /// Whether the token may submit now; counts the attempt when it may.
-    pub(super) fn allow(&mut self, token: &str, now: Instant) -> bool {
+    /// `own_limit` is the user's per-minute limit for the token (0 = off); the hard ceiling always applies.
+    pub(super) fn allow(&mut self, token: &str, now: Instant, own_limit: i64) -> bool {
+        let limit = if own_limit > 0 { (own_limit as usize).min(HARD_CALLS_PER_MIN) } else { HARD_CALLS_PER_MIN };
         let times = self.seen.entry(token.to_owned()).or_default();
         while times.front().is_some_and(|t| now.duration_since(*t) >= RATE_WINDOW) { times.pop_front(); }
-        if times.len() >= RATE_LIMIT { return false; }
+        if times.len() >= limit { return false; }
         times.push_back(now);
         true
     }
@@ -500,10 +506,13 @@ pub(super) fn log_list_in(db: &Connection, limit: i64) -> io::Result<Vec<LogRow>
 // ---------------------------------------------------------------------------------------------------------------
 // Schema 16: configuration access (read agents and flows, create departments and agents, propose changes)
 
-pub(super) const MAX_PENDING_PROPOSALS: i64 = 20;
-/// Agents one department may hold that outside tools created (lifted only by a token whose cooldown is Off).
+/// Hard ceiling of pending proposals one token can hold (the user's own limit, off by default, can be lower). Not editable.
+pub(super) const HARD_PENDING_PROPOSALS: i64 = 500;
+/// Agents one department, and departments in total, may hold that outside tools created. Always on, not editable: they only stop a loop.
 pub(super) const MAX_OUTSIDE_AGENTS: i64 = 100;
-pub(super) const DEFAULT_COOLDOWN_SECS: i64 = 120;
+pub(super) const MAX_OUTSIDE_DEPARTMENTS: i64 = 100;
+/// New tokens have no cooldown (and so no burst); the user can turn them on per token.
+pub(super) const DEFAULT_COOLDOWN_SECS: i64 = 0;
 pub(super) const DEFAULT_BURST_DEPARTMENTS: i64 = 10;
 pub(super) const DEFAULT_BURST_AGENTS: i64 = 30;
 pub(super) const MAX_COOLDOWN_SECS: i64 = 86_400;
@@ -522,9 +531,9 @@ impl Config {
 }
 /// Creation limits of one token: the cooldown (0 = off) and how many departments / agents may be created back to back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Limits { pub cooldown_secs: i64, pub burst_departments: i64, pub burst_agents: i64 }
+pub(super) struct Limits { pub cooldown_secs: i64, pub burst_departments: i64, pub burst_agents: i64, pub calls_per_min: i64, pub max_proposals: i64 }
 impl Default for Limits {
-    fn default() -> Self { Self { cooldown_secs: DEFAULT_COOLDOWN_SECS, burst_departments: DEFAULT_BURST_DEPARTMENTS, burst_agents: DEFAULT_BURST_AGENTS } }
+    fn default() -> Self { Self { cooldown_secs: DEFAULT_COOLDOWN_SECS, burst_departments: DEFAULT_BURST_DEPARTMENTS, burst_agents: DEFAULT_BURST_AGENTS, calls_per_min: 0, max_proposals: 0 } }
 }
 
 /// Autonomous mode 1 columns of a token: plain added columns guarded by their own existence, NOT a schema version. Off by default; a token
@@ -562,7 +571,7 @@ pub(super) fn next_auto_item_in(db: &Connection, department: &str) -> io::Result
 
 pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
-    if version >= 17 { return ensure_auto(db); }
+    if version >= 17 { ensure_auto(db)?; return ensure_limits(db); }
     let tx = db.transaction().map_err(db_err)?;
     let have: Vec<String> = { let mut q = tx.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
     for (name, definition) in [
@@ -597,7 +606,18 @@ pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
             CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);", PROPOSALS_DDL.replace("IF NOT EXISTS ", ""))).map_err(db_err)?;
     }
     tx.commit().map_err(db_err)?;
-    ensure_auto(db)
+    ensure_auto(db)?;
+    ensure_limits(db)
+}
+/// The per-token call rate and pending-proposal limits (0 = off): plain added columns guarded by their existence. A token that existed
+/// before keeps what it had (10 calls a minute, 20 pending proposals); new tokens start with both off.
+pub(super) fn ensure_limits(db: &Connection) -> io::Result<()> {
+    let have: Vec<String> = { let mut q = db.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
+    for (name, previous) in [("calls_per_min", 10), ("max_proposals", 20)] {
+        if have.iter().any(|h| h == name) { continue; }
+        db.execute_batch(&format!("ALTER TABLE inbound_tokens ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0; UPDATE inbound_tokens SET {name}={previous};")).map_err(db_err)?;
+    }
+    Ok(())
 }
 const PROPOSALS_DDL: &str = "CREATE TABLE IF NOT EXISTS inbound_proposals (
             id TEXT PRIMARY KEY,
@@ -617,30 +637,35 @@ const PROPOSALS_DDL: &str = "CREATE TABLE IF NOT EXISTS inbound_proposals (
         );";
 
 pub(super) fn validate_limits(l: &Limits) -> io::Result<()> {
-    if !(0..=MAX_COOLDOWN_SECS).contains(&l.cooldown_secs) || !(1..=MAX_BURST).contains(&l.burst_departments) || !(1..=MAX_BURST).contains(&l.burst_agents) { return Err(code("invalidLimits")); }
+    if !(0..=MAX_COOLDOWN_SECS).contains(&l.cooldown_secs) || !(1..=MAX_BURST).contains(&l.burst_departments) || !(1..=MAX_BURST).contains(&l.burst_agents)
+        || !(0..=HARD_CALLS_PER_MIN as i64).contains(&l.calls_per_min) || !(0..=HARD_PENDING_PROPOSALS).contains(&l.max_proposals) { return Err(code("invalidLimits")); }
     Ok(())
 }
 /// Sets what a token may do with the configuration and its creation limits (any time; takes effect on the next request).
 pub(super) fn set_token_config_in(db: &Connection, id: &str, config: Config, limits: Limits) -> io::Result<TokenView> {
     validate_limits(&limits)?;
     if token_in(db, id)?.revoked_at.is_some() { return Err(code("tokenRevoked")); }
-    db.execute("UPDATE inbound_tokens SET config=?2, cooldown_secs=?3, burst_departments=?4, burst_agents=?5 WHERE id=?1", params![id, config.as_str(), limits.cooldown_secs, limits.burst_departments, limits.burst_agents]).map_err(db_err)?;
+    db.execute("UPDATE inbound_tokens SET config=?2, cooldown_secs=?3, burst_departments=?4, burst_agents=?5, calls_per_min=?6, max_proposals=?7 WHERE id=?1", params![id, config.as_str(), limits.cooldown_secs, limits.burst_departments, limits.burst_agents, limits.calls_per_min, limits.max_proposals]).map_err(db_err)?;
     token_in(db, id)
 }
 pub(super) fn unix_now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
-/// Whether the token may create one more `kind` ("department" or "agent") now. "inbound.cooldown: <seconds>" when the burst is spent
-/// and the cooldown has not passed; "inbound.agentCeiling" when the department already holds `MAX_OUTSIDE_AGENTS` outside-created
-/// agents (not applied when the cooldown is Off). Does not change anything: call `record_creation_in` after the creation worked.
+/// Whether the token may create one more `kind` ("department" or "agent") now. "inbound.agentCeiling" / "inbound.departmentCeiling" when the
+/// department already holds `MAX_OUTSIDE_AGENTS` outside-created agents (or `MAX_OUTSIDE_DEPARTMENTS` departments exist): always on.
+/// "inbound.cooldown: <seconds>" when the token's own cooldown is on, the burst is spent and the cooldown has not passed. Does not change
+/// anything: call `record_creation_in` after the creation worked.
 pub(super) fn check_creation_in(db: &Connection, who: &Principal, kind: &str, department: Option<&str>, now: i64) -> io::Result<()> {
-    let cooldown = who.limits.cooldown_secs;
-    if cooldown <= 0 { return Ok(()); }
     if kind == "agent" {
         if let Some(department) = department {
             let n: i64 = db.query_row("SELECT COUNT(*) FROM inbound_created c JOIN agents a ON a.id=c.object_id WHERE c.kind='agent' AND a.department_id=?1", [department], |r| r.get(0)).map_err(db_err)?;
             if n >= MAX_OUTSIDE_AGENTS { return Err(code("agentCeiling")); }
         }
+    } else {
+        let n: i64 = db.query_row("SELECT COUNT(*) FROM inbound_created c JOIN departments d ON d.id=c.object_id WHERE c.kind='department'", [], |r| r.get(0)).map_err(db_err)?;
+        if n >= MAX_OUTSIDE_DEPARTMENTS { return Err(code("departmentCeiling")); }
     }
+    let cooldown = who.limits.cooldown_secs;
+    if cooldown <= 0 { return Ok(()); }
     let burst = if kind == "department" { who.limits.burst_departments } else { who.limits.burst_agents };
     let row: Option<(i64, i64)> = db.query_row("SELECT used, last_at FROM inbound_budget WHERE token_id=?1 AND kind=?2", params![who.token_id, kind], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
     let (used, last) = match row { Some((used, last)) if now - last < cooldown => (used, last), _ => (0, now) };
@@ -718,12 +743,13 @@ pub(super) fn hash_text(text: &str) -> String { hash_token(text) }
 pub(super) fn expire_proposals_in(db: &Connection) -> io::Result<usize> {
     db.execute(&format!("UPDATE inbound_proposals SET status='expired', decided_at=CURRENT_TIMESTAMP WHERE status='pending' AND created_at < datetime('now','-{EXPIRE_DAYS} days')"), []).map_err(db_err)
 }
-/// Stores a PENDING proposal. Refused ("inbound.proposalsFull") when the token already has `MAX_PENDING_PROPOSALS` pending ones.
+/// Stores a PENDING proposal. Refused ("inbound.proposalsFull") when the token already has the token's limit of pending ones (its own, or the hard ceiling).
 pub(super) fn insert_proposal_in(db: &Connection, who: &Principal, department: &str, kind: &str, target: Option<&str>, summary: &str, payload: &serde_json::Value, before: &serde_json::Value, base_hash: &str) -> io::Result<Proposal> {
     debug_assert!(PROPOSAL_KINDS.contains(&kind));
     expire_proposals_in(db)?;
     let pending: i64 = db.query_row("SELECT COUNT(*) FROM inbound_proposals WHERE token_id=?1 AND status='pending'", [&who.token_id], |r| r.get(0)).map_err(db_err)?;
-    if pending >= MAX_PENDING_PROPOSALS { return Err(code("proposalsFull")); }
+    let limit = if who.limits.max_proposals > 0 { who.limits.max_proposals.min(HARD_PENDING_PROPOSALS) } else { HARD_PENDING_PROPOSALS };
+    if pending >= limit { return Err(code("proposalsFull")); }
     let id = uuid::Uuid::new_v4().to_string();
     let summary: String = summary.chars().filter(|c| !c.is_control()).take(200).collect();
     db.execute("INSERT INTO inbound_proposals(id, department_id, token_id, token_name, kind, target_id, summary, payload_json, before_json, base_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -890,10 +916,15 @@ mod tests {
     fn the_rate_limit_is_per_token_and_slides() {
         let mut limiter = Limiter::new();
         let start = Instant::now();
-        for _ in 0..RATE_LIMIT { assert!(limiter.allow("a", start)); }
-        assert!(!limiter.allow("a", start), "the eleventh in a minute is refused");
-        assert!(limiter.allow("b", start), "another token has its own count");
-        assert!(limiter.allow("a", start + RATE_WINDOW), "a minute later it may submit again");
+        for _ in 0..10 { assert!(limiter.allow("a", start, 10)); }
+        assert!(!limiter.allow("a", start, 10), "the eleventh in a minute is refused by the token's own limit");
+        assert!(limiter.allow("b", start, 10), "another token has its own count");
+        assert!(limiter.allow("a", start + RATE_WINDOW, 10), "a minute later it may submit again");
+        // Off (0): only the hard ceiling applies, and the user's value can never raise it.
+        for _ in 0..HARD_CALLS_PER_MIN { assert!(limiter.allow("c", start, 0)); }
+        assert!(!limiter.allow("c", start, 0), "the hard ceiling stops a loop");
+        for _ in 0..HARD_CALLS_PER_MIN { assert!(limiter.allow("d", start, 100_000)); }
+        assert!(!limiter.allow("d", start, 100_000));
     }
 
     #[test]
@@ -971,6 +1002,23 @@ mod tests {
         assert_eq!(rows.len() as i64, LOG_KEEP);
         assert_eq!((rows[0].token_name.as_str(), rows[0].tool.as_str(), rows[0].detail.as_str()), ("codex-laptop", "submit_task", &format!("n{}", LOG_KEEP + 19)[..]));
         assert!(!serde_json::to_string(&rows).unwrap().contains(&secret), "never a token value");
+    }
+
+    #[test]
+    fn existing_tokens_keep_their_old_call_and_proposal_limits_while_new_ones_start_with_them_off() {
+        let mut db = database();
+        let (old, _) = create_token_in(&db, "d1", "old").unwrap();
+        // A database made before the limits were settings: the columns do not exist yet.
+        db.execute_batch("ALTER TABLE inbound_tokens DROP COLUMN calls_per_min; ALTER TABLE inbound_tokens DROP COLUMN max_proposals;").unwrap();
+        migrate_config(&mut db).unwrap();
+        migrate_config(&mut db).unwrap();
+        let (new, _) = create_token_in(&db, "d1", "new").unwrap();
+        let tokens = list_tokens_in(&db).unwrap();
+        let of = |id: &str| { let t = tokens.iter().find(|t| t.id == id).unwrap(); (t.calls_per_min, t.max_proposals) };
+        assert_eq!((of(&old.id), of(&new.id)), ((10, 20), (0, 0)));
+        let bad = Limits { calls_per_min: 301, ..Limits::default() };
+        assert_eq!(set_token_config_in(&db, &new.id, Config::None, bad).unwrap_err().to_string(), "inbound.invalidLimits");
+        assert!(set_token_config_in(&db, &new.id, Config::None, Limits { calls_per_min: 300, max_proposals: 500, ..Limits::default() }).is_ok());
     }
 
     #[test]
