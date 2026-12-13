@@ -8,6 +8,7 @@ import {ollamaErrorText} from "../../ollama";
 import claudeIcon from "../../../web/assets/claude.png";
 import openaiIcon from "../../../web/assets/openai.png";
 import antigravityIcon from "../../../web/assets/antigravity.png";
+import ollamaIcon from "../../ollama/ui/ollama-logo.svg";
 import {dashboardActivity} from "./api";
 import type {ActivityData} from "./types";
 import {ALL,NO_FILTERS,PERIODS,applyFilters,facetOptions,facetValue,summarize} from "./activity";
@@ -92,7 +93,8 @@ function ProviderCard({card,language,onRefresh,busy}:{card:Card;language:Languag
   const attention=card.state==="ready"&&card.rank<2;
   const chip=attention?c.state.attention:card.state==="ready"?c.state.ok:card.state==="local-on"?c.state.local:card.state==="local-off"?c.state.localOff:c.state[card.state];
   return <article className={`dash-card${attention?" needs-attention":""}`} style={{"--dash-accent":card.accent} as React.CSSProperties} aria-labelledby={`dash-card-${card.id}`}>
-    <header><h3 id={`dash-card-${card.id}`}>{card.name}</h3><span className={`dash-chip is-${attention?"attention":card.state}`}>{attention&&<span aria-hidden="true">! </span>}{chip}</span></header>
+    <header><div className="dash-card-identity"><img src={card.id==="ollama"?ollamaIcon:icons[card.id as Provider]} alt=""/><h3 id={`dash-card-${card.id}`}>{card.name}</h3></div><span className={`dash-chip is-${attention?"attention":card.state}`}>{attention&&<span aria-hidden="true">! </span>}{chip}</span></header>
+    {card.remaining!==null&&<div className="dash-gauge" role="meter" aria-label={`${Math.round(card.remaining)}% ${c.remaining}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(card.remaining)} style={{"--gauge-value":`${card.remaining}%`} as React.CSSProperties}><strong>{Math.round(card.remaining)}%</strong><small>{c.remaining}</small></div>}
     {card.render()}
     <footer><button type="button" className="alt compact" disabled={busy} aria-label={c.refresh(card.name)} onClick={onRefresh}>{busy?c.checking:c.refresh(card.name)}</button></footer>
   </article>;
@@ -117,7 +119,7 @@ export function DashboardView({language,open,providers,usage,ollama,ollamaLoadin
     const state=cardState(snap);
     const remaining=snap?tightest(snap.windows):null;
     const stale=!!snap&&snap.error&&snap.windows.length>0&&snap.okAt!==null;
-    return {id,name:PROVIDER_LABELS[id]??id,accent:id==="codex"?"#2f7f72":id==="claude"?"#b8614a":"#4c6fb8",state,remaining,rank:attentionRank(state,remaining),render:()=><>
+    return {id,name:PROVIDER_LABELS[id]??id,accent:id==="codex"?"#31d5df":id==="claude"?"#f57f70":"#aa89ec",state,remaining,rank:attentionRank(state,remaining),render:()=><>
       <div className="dash-mark" aria-hidden="true"><img src={icons[id]} alt=""/></div>
       {state==="loading"&&<p className="dash-note" role="status">{c.checking}</p>}
       {state==="ready"&&snap&&<div className="dash-windows">{snap.windows.map(w=><WindowRow key={w.kind} window={w} language={language} now={now}/>)}</div>}
@@ -130,7 +132,7 @@ export function DashboardView({language,open,providers,usage,ollama,ollamaLoadin
   if(ollama.enabled){
     const state:CardState=ollama.running?"local-on":"local-off";
     const shown=ollama.models.slice(0,8);
-    cards.push({id:"ollama",name:c.ollamaName,accent:"#6d4fa8",state,remaining:null,rank:attentionRank(state,null),render:()=><>
+    cards.push({id:"ollama",name:c.ollamaName,accent:"#3dc5b0",state,remaining:null,rank:attentionRank(state,null),render:()=><>
       <p className="dash-note">{c.ollamaNoQuota}</p>
       {ollama.running?<><p className="dash-local-count">{ollama.models.length?c.ollamaModels(ollama.models.length):c.ollamaNone}</p>
         {shown.length>0&&<ul className="dash-models" aria-label={c.ollamaModels(ollama.models.length)}>{shown.map(m=><li key={m.id}>{m.label}</li>)}{ollama.models.length>shown.length&&<li>{c.ollamaMore(ollama.models.length-shown.length)}</li>}</ul>}
@@ -144,7 +146,7 @@ export function DashboardView({language,open,providers,usage,ollama,ollamaLoadin
 
   return <section id="dashboard-view" className="dash" hidden={!open} aria-labelledby="dash-title">
     <header className="dash-top">
-      <div><h2 id="dash-title" ref={heading} tabIndex={-1}>{c.title}</h2><p>{c.backHint}</p></div>
+      <div><h2 id="dash-title" ref={heading} tabIndex={-1}>{c.title}</h2><p>{language==="es"?"Uso y actividad":"Usage and activity"}</p></div>
       <div className="dash-actions"><button type="button" className="alt" disabled={anyBusy} onClick={refreshAll}>{anyBusy?c.checking:c.refreshAll}</button><button type="button" onClick={onClose}>{c.back}</button></div>
     </header>
     <section aria-labelledby="dash-limits">
@@ -189,7 +191,7 @@ function Activity({language,open}:{language:Language;open:boolean}){
     <p className="dash-note">{c.activityScope}</p>
     {loading&&!data&&<p className="dash-note" role="status">{c.loading}</p>}
     {failed&&<p className="dash-note is-warning" role="alert">{c.error} <button type="button" className="link-button" onClick={load}>{c.retry}</button></p>}
-    {data&&cov&&<details className="dash-gaps" open>
+    {data&&cov&&<details className="dash-gaps">
       <summary>{c.gapsTitle}</summary>
       <ul>
         <li>{c.gaps.failedChat}</li><li>{c.gaps.latest}</li>
