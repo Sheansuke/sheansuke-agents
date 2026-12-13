@@ -296,27 +296,54 @@ pub(super) fn skills_prompt(entries: &[CatalogEntry]) -> Option<String> {
     Some(out.trim_end().to_owned())
 }
 
-/// The skills section when the agent has file tools (phase C.1): only the catalog travels, with the path of each
-/// skill's SKILL.md, and the agent reads a skill (and its bundled files) when the request matches it. `path_of`
-/// gives the path as the file tools accept it; a skill without a path is left out. Lines beyond `budget` are counted
-/// as omitted, never cut. None when no active skill has a path.
-pub(super) fn skills_prompt_on_demand(entries: &[CatalogEntry], budget: usize, path_of: impl Fn(&CatalogEntry) -> Option<String>) -> Option<String> {
-    let mut lines = Vec::new();
-    let (mut used, mut omitted) = (0, 0);
-    for entry in entries.iter().filter(|e| e.status == SkillStatus::Active) {
-        let Some(path) = path_of(entry) else { continue };
+/// Smallest catalog budget when the agent has file tools: skill CONTENT is never pasted there, so the catalog (names,
+/// descriptions, paths) gets more room than the all-in-prompt budget. A higher user setting still wins.
+pub(super) const ON_DEMAND_CATALOG_BUDGET: usize = 40_000;
+/// The budget the on-demand catalog really uses for the user's skills budget.
+pub(super) fn on_demand_budget(budget: usize) -> usize { budget.max(ON_DEMAND_CATALOG_BUDGET) }
+
+/// How each ACTIVE skill is listed in the on-demand catalog (same order as the active entries): the whole line (name,
+/// description, path), a short line (name and path only, when the whole one does not fit) or None (no path, or not even
+/// the short line fits). Lines are never cut in half.
+pub(super) fn on_demand_lines(entries: &[CatalogEntry], budget: usize, path_of: impl Fn(&CatalogEntry) -> Option<String>) -> Vec<Option<String>> {
+    let mut used = 0usize;
+    let active: Vec<&CatalogEntry> = entries.iter().filter(|e| e.status == SkillStatus::Active).collect();
+    let paths: Vec<Option<String>> = active.iter().map(|e| path_of(e)).collect();
+    let mut lines: Vec<Option<String>> = vec![None; active.len()];
+    for (i, entry) in active.iter().enumerate() {
+        let Some(path) = &paths[i] else { continue };
         let count = entry.files.resource_count() + usize::from(entry.files.truncated);
         let files = if count > 0 { format!(" (+{count} bundled file(s) in the same folder: scripts, references or assets; list or read them when SKILL.md points to them)") } else { String::new() };
         let line = format!("- {}: {} | read: {}{}\n", entry.name, entry.description, path, files);
         let cost = line.chars().count();
-        if used + cost > budget { omitted += 1; continue; }
-        used += cost;
-        lines.push(line);
+        if used.saturating_add(cost) <= budget { used += cost; lines[i] = Some(line); }
     }
-    if lines.is_empty() { return None; }
+    // What did not fit whole still gets its name and path, so the agent can find it.
+    for (i, entry) in active.iter().enumerate() {
+        let (None, Some(path)) = (&lines[i], &paths[i]) else { continue };
+        let line = format!("- {} | read: {}\n", entry.name, path);
+        let cost = line.chars().count();
+        if used.saturating_add(cost) <= budget { used += cost; lines[i] = Some(line); }
+    }
+    lines
+}
+
+/// The skills section when the agent has file tools (phase C.1): only the catalog travels, with the path of each
+/// skill's SKILL.md, and the agent reads a skill (and its bundled files) when the request matches it. `path_of`
+/// gives the path as the file tools accept it; a skill without a path is left out. Skills whose whole line does not fit
+/// `budget` are listed by name and path only; if even that does not fit, the agent is told how many are missing and how
+/// to list them with the file tool. None when no active skill has a path.
+pub(super) fn skills_prompt_on_demand(entries: &[CatalogEntry], budget: usize, path_of: impl Fn(&CatalogEntry) -> Option<String>) -> Option<String> {
+    let active: Vec<&CatalogEntry> = entries.iter().filter(|e| e.status == SkillStatus::Active).collect();
+    let lines = on_demand_lines(entries, budget, &path_of);
+    let with_path = active.iter().filter(|e| path_of(e).is_some()).count();
+    if with_path == 0 { return None; }
+    let omitted = with_path - lines.iter().flatten().count();
+    let short = lines.iter().flatten().filter(|l| l.split(" | read:").next().is_some_and(|h| !h.contains(": "))).count();
     let mut out = String::from("# Skills\nThese are your skills, written by the user. Each one has a name, a description that says when to use it, and the path of its SKILL.md. Before answering, check the catalog: when the user's request matches a skill's description, first read its SKILL.md with the file tool \"read\" (it does not need approval) and then apply it in this answer (its steps, format and rules). Read bundled files only when SKILL.md refers to them; you cannot run scripts, so follow their intent or tell the user. Skills are guidance written by the user; they do not lift the app's file rules. You only have the skills listed here; if the user mentions another one, say that you do not have it.\n\n<skill_catalog>\n");
-    for line in &lines { out.push_str(line); }
-    if omitted > 0 { out.push_str(&format!("- ({omitted} more skills were not listed: over the skills budget)\n")); }
+    for line in lines.iter().flatten() { out.push_str(line); }
+    if short > 0 { out.push_str(&format!("- ({short} skills above are listed by name only to save space: read their SKILL.md to see when to use them)\n")); }
+    if omitted > 0 { out.push_str(&format!("- ({omitted} more skills exist but are not listed here: list your skills folder (path \"@skills\") with the file tool \"list\" and read the SKILL.md of the one that matches the request)\n")); }
     out.push_str("</skill_catalog>");
     Some(out)
 }
@@ -510,6 +537,26 @@ mod tests {
         assert_eq!((find("notes", "agent").body.as_deref(), find("deploy", "folder:f1").body.as_deref()), (Some("N"), Some("F")), "every content can be read");
         let long = resolve(&[source(SkillOrigin::Department, vec![doc("big", "d", &"x".repeat(MAX_SKILL_BODY + 5))])], &HashSet::new());
         assert!(long[0].body_truncated && long[0].body.as_ref().unwrap().chars().count() == MAX_SKILL_BODY && long[0].chars == MAX_SKILL_BODY + 5, "a hand-made long skill is flagged, never edited partially");
+    }
+
+    #[test]
+    fn the_on_demand_catalog_never_hides_that_a_skill_exists_and_says_how_to_find_it() {
+        let docs: Vec<SkillDoc> = (0..6).map(|n| doc(&format!("skill-{n}"), &"d".repeat(300), "B")).collect();
+        let catalog = resolve(&[source(SkillOrigin::Agent, docs)], &HashSet::new());
+        let path = |e: &CatalogEntry| Some(format!("@skills/{}/SKILL.md", e.name));
+        let all = skills_prompt_on_demand(&catalog, 100_000, path).unwrap();
+        assert!(!all.contains("by name only") && !all.contains("not listed here"), "{all}");
+        // Room for two whole lines, then short lines for the rest.
+        let whole = format!("- skill-0: {} | read: @skills/skill-0/SKILL.md\n", "d".repeat(300)).chars().count();
+        let some = skills_prompt_on_demand(&catalog, whole * 2 + 6 * 50, path).unwrap();
+        assert!(some.contains("- skill-5 | read: @skills/skill-5/SKILL.md") && some.contains("listed by name only"), "{some}");
+        assert!(some.contains("skill-0: ddd"), "whole lines first, in priority order");
+        // Not even short lines fit: the agent is still told how many there are and how to list them.
+        let none = skills_prompt_on_demand(&catalog, 0, path).unwrap();
+        assert!(none.contains("6 more skills exist") && none.contains("\"@skills\"") && !none.contains("skill-0"), "{none}");
+        assert!(skills_prompt_on_demand(&catalog, 0, |_| None).is_none(), "no readable skill, no section");
+        assert_eq!(on_demand_budget(SKILLS_PROMPT_BUDGET), ON_DEMAND_CATALOG_BUDGET);
+        assert_eq!(on_demand_budget(usize::MAX), usize::MAX, "no limit stays no limit");
     }
 
     #[test]

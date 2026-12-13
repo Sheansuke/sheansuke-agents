@@ -199,7 +199,7 @@ fn tool_list() -> Vec<Value> {
     vec![
         tool("list_departments", &format!("Lists the departments this token may submit to (id and name only). A token limited to one department sees only that one; a token the user created for all departments sees every department. Call it BEFORE submit_task, then SUGGEST the target department to the user. {DATA_NOTE}"),
             schema(json!({}), &[]), true),
-        tool("submit_task", &format!("Puts a request in the Inbox of a department. FIRST call list_departments and SUGGEST the target department to the user; call this only after the user confirms. It only creates a PENDING item: nothing runs until the user accepts it in the app, and then the coordinator drafts a plan that the user must approve too. Refused when the coordinator is off in that department. A token limited to one department may leave `department` out (any other target is refused); a token for all departments must name the department when there is more than one. At most {} characters; {} pending items per department; {} submissions per minute.", store::MAX_TEXT_CHARS, store::MAX_PENDING, store::RATE_LIMIT),
+        tool("submit_task", &format!("Puts a request in the Inbox of a department. FIRST call list_departments and SUGGEST the target department to the user; call this only after the user confirms. It only creates a PENDING item: nothing runs until the user accepts it in the app, and then the coordinator drafts a plan that the user must approve too. Refused when the coordinator is off in that department. A token limited to one department may leave `department` out (any other target is refused); a token for all departments must name the department when there is more than one. At most {} characters; {} pending items per department.", store::MAX_TEXT_CHARS, store::MAX_PENDING),
             schema(json!({"department": {"type": "string", "description": "Optional. The target department: its id or its exact name, as list_departments returned it. Required for an all-departments token when there is more than one department."}, "title": {"type": "string", "description": "Optional short title."}, "text": {"type": "string", "description": "What the department should do."}, "references": {"type": "array", "items": {"type": "string"}, "description": "Optional paths inside the department's folders (the same \"#\" references the chat uses)."}}), &["text"]), false),
         tool("list_tasks", &format!("Lists this token's department's tasks (the same list as the app's Tasks drawer) and this token's own Inbox items. A token for all departments lists only its own Inbox items (with their department ids), not the departments' tasks. {DATA_NOTE}"),
             schema(json!({"filter": {"type": "string", "enum": ["all", "attention", "running", "done"]}, "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIST}}), &[]), true),
@@ -231,12 +231,12 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
         tools.push(tool("create_agent", &format!("Creates an agent with EMPTY instructions and no skills; it stays INACTIVE in the department's flow. Applied at once. {limits} Everything that steers the agent goes through the propose_* tools. To create the department's COORDINATOR, create the agent here (claude, codex or antigravity) and then call propose_set_coordinator with the agentId this returns."),
             schema(json!({"department": dept, "name": {"type": "string"}, "provider": {"type": "string", "description": "claude, codex, antigravity, grok or cursor (must be enabled in the app)."}}), &["name", "provider"]), false));
         let proposal = if who.auto.is_some() {
-            format!("Creates a proposal. This token has auto-accept enabled, so the app attempts to apply it immediately; if application fails, the proposal remains visible in the app. A proposal may be refused if its target changed meanwhile. Task submissions and configuration proposals share a limit of {} calls per rolling 60-second window per token.", store::RATE_LIMIT)
+            "Creates a proposal. This token has auto-accept enabled, so the app attempts to apply it immediately; if application fails, the proposal remains visible in the app. A proposal may be refused if its target changed meanwhile. A refusal for too many calls or pending proposals says to wait or to ask the user.".to_owned()
         } else {
-            format!("Creates a PROPOSAL: nothing changes until the user presses Apply in the app, where they see the full text. The text may be refused if the target changed meanwhile. Task submissions and configuration proposals share a limit of {} calls per rolling 60-second window per token.", store::RATE_LIMIT)
+            "Creates a PROPOSAL: nothing changes until the user presses Apply in the app, where they see the full text. The text may be refused if the target changed meanwhile. A refusal for too many calls or pending proposals says to wait or to ask the user.".to_owned()
         };
         tools.push(tool("propose_set_instructions", &format!("Proposes new instructions for an agent (replaces them entirely; at most {} Unicode characters; agentId is the id from list_agents, or the agent's exact name when it is unique). {proposal}", chat_storage::MAX_INSTRUCTIONS_CHARS), schema(json!({"agentId": {"type": "string"}, "instructions": {"type": "string"}}), &["agentId", "instructions"]), false));
-        tools.push(tool("propose_add_skill", &format!("Proposes one new textual skill for an agent, or for the whole department when agentId is left out. Sends only SKILL.md fields: lowercase name (1–{} characters), description (1–{} characters) and Markdown body (1–{} characters); other YAML front-matter fields are not supported. No supporting files, resources or scripts can be uploaded through this tool. Maximum {} skills in that agent's own skill folder or {} in the department's shared folder. Each skill is a separate proposal; this token can hold at most {} pending proposals. {proposal}", skill_catalog::MAX_SKILL_NAME, skill_catalog::MAX_SKILL_DESCRIPTION, skill_catalog::MAX_SKILL_BODY, skill_catalog::MAX_AGENT_SKILLS, skill_catalog::MAX_DEPARTMENT_SKILLS, store::MAX_PENDING_PROPOSALS),
+        tools.push(tool("propose_add_skill", &format!("Proposes one new textual skill for an agent, or for the whole department when agentId is left out. Sends only SKILL.md fields: lowercase name (1–{} characters), description (1–{} characters) and Markdown body (1–{} characters); other YAML front-matter fields are not supported. No supporting files, resources or scripts can be uploaded through this tool. Maximum {} skills in that agent's own skill folder or {} in the department's shared folder. Each skill is a separate proposal; this token may hold a limited number of pending proposals. {proposal}", skill_catalog::MAX_SKILL_NAME, skill_catalog::MAX_SKILL_DESCRIPTION, skill_catalog::MAX_SKILL_BODY, skill_catalog::MAX_AGENT_SKILLS, skill_catalog::MAX_DEPARTMENT_SKILLS),
             schema(json!({"agentId": {"type": "string", "description": "Optional: the agent that gets the skill. Without it the skill is the department's."}, "department": dept, "name": {"type": "string"}, "description": {"type": "string"}, "body": {"type": "string"}}), &["name", "description", "body"]), false));
         tools.push(tool("propose_set_flow", &format!("Proposes the flow order of a department: `stages` is a list of stages, each a list of agent ids (agents of one stage work at the same time). Agents not listed become inactive. {proposal}"),
             schema(json!({"department": dept, "stages": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}), &["stages"]), false));
@@ -261,7 +261,7 @@ fn explain(error: &str) -> String {
     let code = error.split(':').next().unwrap_or_default().trim();
     let sentence = match code {
         "inbound.coordinatorOff" => "The coordinator is off in this department, so it cannot take new work. The user must turn it on in the app.",
-        "inbound.rateLimited" => "Too many task submissions or configuration proposals: the token allows at most 10 calls in a rolling 60-second window. Wait and try again.",
+        "inbound.rateLimited" => "Too many task submissions or configuration proposals in the last minute for this token. Wait a minute and try again, and avoid repeating the same call in a loop.",
         "inbound.inboxFull" => "The department's Inbox already holds 50 pending items. The user must accept or reject some first.",
         "inbound.tooLong" => "The text is longer than 8000 characters (or the title longer than 120).",
         "inbound.emptyText" => "The text is empty.",
@@ -273,8 +273,9 @@ fn explain(error: &str) -> String {
         "inbound.invalidArguments" => "The arguments do not match the tool's input schema.",
         "inbound.configNotAllowed" => "This token has no configuration access for that. The user can allow it in Settings > MCP.",
         "inbound.cooldown" => return format!("inbound.cooldown: This token created things too quickly. Wait {} seconds and try again (the user can change the cooldown in Settings > MCP).", error.split(':').nth(1).unwrap_or("a few").trim()),
-        "inbound.agentCeiling" => "This department already holds 100 agents created by outside tools. The user must remove some or lift the limit.",
-        "inbound.proposalsFull" => "This token already has 20 pending proposals. The user must apply or reject some first.",
+        "inbound.agentCeiling" => "This department already holds 100 agents created by outside tools (a fixed safety ceiling). The user must remove some first."
+        , "inbound.departmentCeiling" => "100 departments created by outside tools already exist (a fixed safety ceiling). The user must remove some first.",
+        "inbound.proposalsFull" => "This token already has too many pending proposals. The user must apply or reject some first.",
         "instructions.tooLong" => "The instructions are longer than 8000 characters. Shorten them.",
         "instructions.invalid" => "The instructions have control characters other than line breaks and tabs.",
         "inbound.providerNotSupported" => "Only Claude, Codex or Antigravity agents can be the coordinator.",
@@ -323,8 +324,8 @@ fn app_context(who: &Principal) -> String {
             "skill_body_chars": skill_catalog::MAX_SKILL_BODY,
             "skills_per_agent_folder": skill_catalog::MAX_AGENT_SKILLS,
             "skills_per_department_folder": skill_catalog::MAX_DEPARTMENT_SKILLS,
-            "pending_proposals_per_token": store::MAX_PENDING_PROPOSALS,
-            "configuration_calls_per_minute_per_token": store::RATE_LIMIT,
+            "pending_proposals_per_token": if who.limits.max_proposals > 0 { who.limits.max_proposals.min(store::HARD_PENDING_PROPOSALS) } else { store::HARD_PENDING_PROPOSALS },
+            "configuration_calls_per_minute_per_token": if who.limits.calls_per_min > 0 { who.limits.calls_per_min.min(store::HARD_CALLS_PER_MIN as i64) } else { store::HARD_CALLS_PER_MIN as i64 },
             "call_rate_window_seconds": store::RATE_WINDOW.as_secs(),
             "flow_stages": 20,
             "agents_per_flow_stage": 20,
@@ -341,7 +342,8 @@ fn app_context(who: &Principal) -> String {
             "burst_departments": who.limits.burst_departments,
             "burst_agents": who.limits.burst_agents,
             "outside_created_agents_per_department": store::MAX_OUTSIDE_AGENTS,
-            "note": "Burst and cooldown apply to direct creation. The per-department agent ceiling applies only while cooldown is on."
+            "outside_created_departments": store::MAX_OUTSIDE_DEPARTMENTS,
+            "note": "Burst and cooldown (0 = off) apply to direct creation only when the user turned them on for this token. The agent and department ceilings are fixed safety limits and always apply."
         },
         "permissions": "Use tools/list as the authoritative list for this token. Empty agent and department creation is direct when allowed. Configuration changes use proposals; when token auto-accept is enabled, eligible proposals may be applied automatically. Task requests normally require acceptance and plans approval; per-department coordinator auto-run may start a plan automatically. Existing file and deletion gates still apply.",
         "migration": [
@@ -390,7 +392,7 @@ fn run_tool(ctx: &Ctx, who: &Principal, name: &str, args: &Value) -> Result<Stri
         "create_department" => config::create_department(&mut db, who, args, store::unix_now()).map(|(text, department)| { notify_config(who, "inbound.created", &department); text }),
         "create_agent" => config::create_agent(&mut db, who, args, store::unix_now()).map(|(text, department)| { notify_config(who, "inbound.created", &department); text }),
         "propose_set_instructions" | "propose_add_skill" | "propose_set_flow" | "propose_move_agent" | "propose_set_coordinator" => {
-            if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now()) { Err("inbound.rateLimited".into()) } else {
+            if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now(), who.limits.calls_per_min) { Err("inbound.rateLimited".into()) } else {
                 let made = match name {
                     "propose_set_instructions" => config::propose_set_instructions(&db, who, args),
                     "propose_add_skill" => config::propose_add_skill(&db, who, args),
@@ -540,7 +542,7 @@ fn departments(db: &Connection, who: &Principal) -> Result<String, String> {
 }
 
 fn submit(db: &Connection, who: &Principal, args: &Value) -> Result<String, String> {
-    if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now()) { return Err("inbound.rateLimited".into()); }
+    if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now(), who.limits.calls_per_min) { return Err("inbound.rateLimited".into()); }
     let text = args.get("text").and_then(Value::as_str).ok_or_else(bad_args)?;
     let title = match args.get("title") { None | Some(Value::Null) => None, Some(Value::String(t)) => Some(t.as_str()), _ => return Err(bad_args()) };
     let references: Vec<String> = match args.get("references") { None | Some(Value::Null) => vec![], Some(v) => serde_json::from_value(v.clone()).map_err(|_| bad_args())? };
@@ -654,7 +656,7 @@ fn overview_in(db: &Connection) -> io::Result<Value> {
     Ok(json!({"enabled": settings.enabled, "running": live.is_some(), "port": settings.port, "defaultPort": store::DEFAULT_PORT, "url": format!("http://127.0.0.1:{port}/mcp"), "error": *lock(last_error()),
         "tokens": store::list_tokens_in(db)?, "pending": store::pending_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
         "configRevision": store::config_revision_in(db)?, "dataFingerprint": store::data_fingerprint_in(db)?, "proposalsPending": store::pending_proposals_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
-        "defaults": {"cooldownSecs": store::DEFAULT_COOLDOWN_SECS, "burstDepartments": store::DEFAULT_BURST_DEPARTMENTS, "burstAgents": store::DEFAULT_BURST_AGENTS},
+        "defaults": {"cooldownSecs": store::DEFAULT_COOLDOWN_SECS, "burstDepartments": store::DEFAULT_BURST_DEPARTMENTS, "burstAgents": store::DEFAULT_BURST_AGENTS, "callsPerMin": 0, "maxProposals": 0},
         "log": store::log_list_in(db, 40)?}))
 }
 async fn overview() -> Result<Value, String> { blocking(|db| overview_in(db)).await }
@@ -663,7 +665,7 @@ async fn overview() -> Result<Value, String> { blocking(|db| overview_in(db)).aw
 fn config_fields(body: &Value, config: store::Config, limits: store::Limits) -> Result<(store::Config, store::Limits), String> {
     let config = match body.get("config").and_then(Value::as_str) { None => config, Some(c) => store::Config::parse(c).ok_or("inbound.invalidRequest")? };
     let num = |key: &str, keep: i64| -> Result<i64, String> { match body.get(key) { None | Some(Value::Null) => Ok(keep), Some(v) => v.as_i64().ok_or_else(|| "inbound.invalidRequest".to_owned()) } };
-    let limits = store::Limits { cooldown_secs: num("cooldownSecs", limits.cooldown_secs)?, burst_departments: num("burstDepartments", limits.burst_departments)?, burst_agents: num("burstAgents", limits.burst_agents)? };
+    let limits = store::Limits { cooldown_secs: num("cooldownSecs", limits.cooldown_secs)?, burst_departments: num("burstDepartments", limits.burst_departments)?, burst_agents: num("burstAgents", limits.burst_agents)?, calls_per_min: num("callsPerMin", limits.calls_per_min)?, max_proposals: num("maxProposals", limits.max_proposals)? };
     Ok((config, limits))
 }
 fn secret_reply(view: store::TokenView, secret: String, port: u16) -> Value {
@@ -706,14 +708,15 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             };
             let (config, limits) = config_fields(&body, store::Config::None, store::Limits::default())?;
             let id = view.id.clone();
-            let view = if config != store::Config::None || limits != store::Limits::default() { blocking(move |db| store::set_token_config_in(db, &id, config, limits)).await? } else { view };
+            // Always written: a database made before the limits were off by default still has the old column defaults.
+            let view = blocking(move |db| store::set_token_config_in(db, &id, config, limits)).await?;
             let port = blocking(|db| store::settings_in(db).map(|s| s.port)).await?;
             Ok(secret_reply(view, secret, running_port().unwrap_or(port)))
         }
         "setTokenConfig" => {
             let id = text(&body, "tokenId")?.to_owned();
             let current = { let i = id.clone(); blocking(move |db| store::list_tokens_in(db).map(|t| t.into_iter().find(|t| t.id == i))).await?.ok_or("inbound.tokenNotFound")? };
-            let (config, limits) = config_fields(&body, store::Config::parse(&current.config).unwrap_or(store::Config::None), store::Limits { cooldown_secs: current.cooldown_secs, burst_departments: current.burst_departments, burst_agents: current.burst_agents })?;
+            let (config, limits) = config_fields(&body, store::Config::parse(&current.config).unwrap_or(store::Config::None), store::Limits { cooldown_secs: current.cooldown_secs, burst_departments: current.burst_departments, burst_agents: current.burst_agents, calls_per_min: current.calls_per_min, max_proposals: current.max_proposals })?;
             blocking(move |db| store::set_token_config_in(db, &id, config, limits)).await?;
             overview().await
         }
@@ -1032,14 +1035,15 @@ mod tests {
     async fn submissions_are_logged_with_the_token_name_and_limited() {
         let open = open_for_tests();
         let (view, secret) = token(&open, "d1", "codex-laptop");
+        store::set_token_config_in(&open().unwrap(), &view.id, store::Config::None, store::Limits { calls_per_min: 10, ..store::Limits::default() }).unwrap();
         let server = spawn_server(0, open.clone()).await.unwrap();
-        for i in 0..store::RATE_LIMIT { let (error, text) = call(server.port, &secret, "submit_task", json!({"text": format!("tarea {i}")})).await; assert!(!error, "{text}"); }
+        for i in 0..10 { let (error, text) = call(server.port, &secret, "submit_task", json!({"text": format!("tarea {i}")})).await; assert!(!error, "{text}"); }
         let (error, text) = call(server.port, &secret, "submit_task", json!({"text": "una más"})).await;
         assert!(error && text.as_str().unwrap().starts_with("inbound.rateLimited:"), "{text}");
         let (error, text) = call(server.port, &secret, "submit_task", json!({"text": 5})).await;
         assert!(error, "bad arguments are refused: {text}");
         let log = store::log_list_in(&open().unwrap(), 100).unwrap();
-        assert_eq!(log.iter().filter(|r| r.tool == "submit_task" && r.outcome == "ok" && r.token_name == "codex-laptop").count(), store::RATE_LIMIT, "every submission is logged with the token's name");
+        assert_eq!(log.iter().filter(|r| r.tool == "submit_task" && r.outcome == "ok" && r.token_name == "codex-laptop").count(), 10, "every submission is logged with the token's name");
         assert!(log.iter().any(|r| r.outcome == "refused" && r.detail == "inbound.rateLimited"));
         assert!(!serde_json::to_string(&log).unwrap().contains(&secret) && !serde_json::to_string(&log).unwrap().contains("tarea 0"), "the log has no token and no text");
         let _ = view;

@@ -162,12 +162,13 @@ Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_
 `propose_set_coordinator` (assign, replace or remove the department's coordinator, and switch planning on or off) and `propose_move_agent` (write).
 
 - **Creating is direct but empty.** A new department or agent has no instructions, no skills and no extra folders, and a new
-  agent stays out of the flow. Creation is limited by a per-token **cooldown** (default 2 minutes, or Off) after a **burst**
-  (default 10 departments and 30 agents in a row, adjustable). A department also stops at 100 agents created by tools unless
-  the cooldown is Off.
+  agent stays out of the flow. Per-token limits are **Off by default** and you can turn them on in the token's settings: a
+  **cooldown** after a **burst** (departments and agents in a row), calls per minute and pending proposals. Only fixed safety
+  ceilings against runaway loops always apply: 300 calls a minute and 500 pending proposals per token, and 100 tool-created
+  agents per department and 100 tool-created departments.
 - **Anything that steers an agent is a proposal.** Instructions, skills (a `SKILL.md` only, no files or scripts), the flow
   order and moving an agent wait in **Tasks → Proposed changes**, where you see the full text and press Apply or Reject.
-  If the target changed since the proposal, Apply refuses it as stale. A token can hold 20 pending proposals.
+  If the target changed since the proposal, Apply refuses it as stale. Pending proposals per token are limited only if you set a limit (or by the safety ceiling).
 - **Never available:** folder assignment, approval or file rules, MCP servers and secrets, provider paths, deleting anything,
   the default model, tokens, starting or stopping flows.
 

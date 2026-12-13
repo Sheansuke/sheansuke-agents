@@ -14,7 +14,7 @@ const texts:Record<string,[string,string]>={
   "inbound.alreadyDecided":["Esta tarea ya se decidió (o venció).","This task was already decided (or expired)."],
   "inbound.notFound":["Esta tarea ya no está en la bandeja.","This task is no longer in the Inbox."],
   "inbound.noChat":["El departamento no tiene chat general.","The department has no general chat."],
-  "inbound.invalidLimits":["El enfriamiento debe estar entre 0 y 24 h y los lotes entre 1 y 500.","The cooldown must be 0 to 24 h and the bursts 1 to 500."],
+  "inbound.invalidLimits":["El enfriamiento debe estar entre 0 y 24 h, los lotes entre 1 y 500, las llamadas por minuto entre 0 y 300 y las propuestas entre 0 y 500.","The cooldown must be 0 to 24 h, the bursts 1 to 500, calls per minute 0 to 300 and proposals 0 to 500."],
   "inbound.stale":["Lo que cambiaba esta propuesta ya cambió desde que se hizo. Pide una nueva.","What this proposal was based on has changed since it was made. Ask for a new one."],
   "inbound.agentNotFound":["El agente de esta propuesta ya no existe.","The agent of this proposal no longer exists."],
   "flow.locked":["Hay un flujo sin terminar: el orden y los agentes no se pueden cambiar ahora.","A flow is unfinished: the order and the agents cannot change now."],
