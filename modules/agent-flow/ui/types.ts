@@ -40,7 +40,10 @@ export type AdviceState={groups:AdviceGroup[];changes:AdviceChange[];locked:bool
 export type AdvicePreview={signature:string;name:string;provider:string;model:string|null;effort:string|null;instructions:string;
   roleSkills:{from:string;name:string;description:string;chars:number}[];inheritedSkills:{from:string;name:string}[];deactivate:string[];stagesBefore:string[][];stagesAfter:string[][];locked:boolean};
 /** Batches of configuration changes (modules/orchestration/config_batch.rs). `text` is the FULL text that would be written; `before` is what it replaces. */
-export type ConfigChange={id:string;index:number;kind:string;label:string;dependsOn:number[];text:string|null;before:string|null};
+export type ConfigProviderChoice={id:string;models:string[]|null;efforts:string[]};
+/** Extra data of an agent.create change: what it would have and what the dropdowns offer (only providers the user enabled). */
+export type ConfigAgentMeta={name:string;copiesFrom:string;provider:string;model:string|null;effort:string|null;suggested:{provider:string|null;model:string|null;effort:string|null};available:ConfigProviderChoice[]};
+export type ConfigChange={id:string;index:number;kind:string;label:string;dependsOn:number[];text:string|null;before:string|null;meta?:unknown;problems:string[];editable:string[]};
 export type ConfigPending={id:string;createdAt:number;stale:boolean;changes:ConfigChange[]};
 export type ConfigApplied={id:string;appliedAt:number|null;labels:string[]};
 export type ConfigBatchesState={enabled:boolean;pending:ConfigPending|null;applied:ConfigApplied[];locked:boolean};

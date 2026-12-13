@@ -1,0 +1,401 @@
+//! The real change kinds of the configuration batches (phase 2 of docs/design/coordinator-config-writes.md).
+//!
+//! - `flow.layout`: which agents are active, in which order and which of them work in parallel (the stages), within ONE department.
+//! - `agent.create`: a new agent that is a COPY of an existing agent of the department (provider, model, effort, guardrails and the
+//!   source's own skills come from it). Optionally the provider, model and thinking level are chosen; the coordinator only suggests
+//!   them, the user edits them in the card, and only providers the user enabled (and models they selected) are accepted. A
+//!   suggestion that is not available is a PROBLEM: it is shown and blocks Apply, it does not reject the proposal.
+//!
+//! Neither kind deletes anything or touches an existing agent's instructions: undoing a creation sends the agent to the restorable
+//! trash (phase E) and undoing a layout puts the previous stages back.
+use super::*;
+
+pub(super) const LAYOUT: &str = "flow.layout";
+pub(super) const AGENT_CREATE: &str = "agent.create";
+const MAX_STAGES: usize = 12;
+const MAX_AGENTS: usize = 30;
+
+fn text_of<'a>(payload: &'a Value, key: &str) -> Option<&'a str> { payload.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) }
+
+// ---------------------------------------------------------------------------------------------------------------
+// flow.layout
+
+pub(super) struct FlowLayout;
+
+/// The stages of the payload as names: `{"stages": [["ana"], ["beto", "caro"]]}`.
+fn stage_names(payload: &Value) -> io::Result<Vec<Vec<String>>> {
+    let stages = payload.get("stages").and_then(Value::as_array).ok_or_else(|| code("invalidChange"))?;
+    let mut out = Vec::new();
+    for stage in stages {
+        let names: Vec<String> = stage.as_array().ok_or_else(|| code("invalidChange"))?.iter()
+            .map(|n| n.as_str().map(chat_storage::clean_agent_name).filter(|n| !n.is_empty()).ok_or_else(|| code("invalidChange"))).collect::<io::Result<_>>()?;
+        if names.is_empty() { return Err(code("invalidChange")); }
+        out.push(names);
+    }
+    Ok(out)
+}
+
+/// The active agents as stages of ids, in order.
+fn current_stages(db: &Connection, department: &str) -> io::Result<Vec<Vec<String>>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut last = None;
+    for e in flow_store::active_in(db, department)? {
+        if last != e.stage { out.push(Vec::new()); last = e.stage; }
+        out.last_mut().expect("just pushed").push(e.agent_id);
+    }
+    Ok(out)
+}
+
+/// The present agents of the department (never the coordinator) as (id, name), active or not.
+fn agents_of(db: &Connection, department: &str) -> io::Result<Vec<(String, String)>> {
+    Ok(flow_store::order_in(db, department)?.into_iter().map(|e| (e.agent_id, e.name)).collect())
+}
+
+fn show(stages: &[Vec<String>], all: &[String], is_new: impl Fn(&str) -> bool) -> String {
+    let mut lines: Vec<String> = stages.iter().enumerate().map(|(i, s)| {
+        let names: Vec<String> = s.iter().map(|n| if is_new(n) { format!("{n} (new)") } else { n.clone() }).collect();
+        format!("{}. {}{}", i + 1, names.join(" + "), if s.len() > 1 { "  (in parallel)" } else { "" })
+    }).collect();
+    let inactive: Vec<&String> = all.iter().filter(|n| !stages.iter().flatten().any(|s| handle(s) == handle(n))).collect();
+    if !inactive.is_empty() { lines.push(format!("Not in the flow: {}", inactive.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", "))); }
+    lines.join("\n")
+}
+
+impl Executor for FlowLayout {
+    fn validate(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<()> { self.validate_planned(db, root, department, payload, &[]) }
+    fn validate_planned(&self, db: &Connection, _: &Path, department: &str, payload: &Value, planned: &[String]) -> io::Result<()> {
+        let stages = stage_names(payload)?;
+        if stages.is_empty() || stages.len() > MAX_STAGES || stages.iter().map(Vec::len).sum::<usize>() > MAX_AGENTS { return Err(code("invalidChange")); }
+        let present = agents_of(db, department)?;
+        let mut seen: Vec<String> = Vec::new();
+        for name in stages.iter().flatten() {
+            let h = handle(name);
+            if seen.contains(&h) { return Err(code("duplicateAgent")); }
+            seen.push(h.clone());
+            if !present.iter().any(|(_, n)| handle(n) == h) && !planned.iter().any(|n| handle(n) == h) { return Err(code("unknownAgent")); }
+        }
+        Ok(())
+    }
+    fn references(&self, payload: &Value) -> Vec<String> { stage_names(payload).map(|s| s.into_iter().flatten().collect()).unwrap_or_default() }
+    /// The whole flow: a layout is stale when anything about the active agents changed.
+    fn state_hash(&self, db: &Connection, _: &Path, department: &str, _: &Value) -> io::Result<String> { Ok(sha256_hex(&layout_signature(db, department)?)) }
+    fn describe(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Preview> {
+        let stages = stage_names(payload)?;
+        let present = agents_of(db, department)?;
+        let all: Vec<String> = present.iter().map(|(_, n)| n.clone()).collect();
+        let is_new = |n: &str| !all.iter().any(|a| handle(a) == handle(n));
+        let name_of = |id: &String| present.iter().find(|(i, _)| i == id).map(|(_, n)| n.clone()).unwrap_or_default();
+        let before: Vec<Vec<String>> = current_stages(db, department)?.iter().map(|s| s.iter().map(name_of).collect()).collect();
+        Ok(Preview { text: show(&stages, &all, is_new), before: Some(show(&before, &all, |_| false)), meta: json!({"stages": stages, "stagesBefore": before}) })
+    }
+    fn apply(&self, db: &mut Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Applied> {
+        let present = agents_of(db, department)?;
+        let ids: Vec<Vec<String>> = stage_names(payload)?.into_iter().map(|s| s.iter()
+            .map(|n| present.iter().find(|(_, p)| handle(p) == handle(n)).map(|(i, _)| i.clone()).ok_or_else(|| code("unknownAgent"))).collect::<io::Result<Vec<_>>>()).collect::<io::Result<_>>()?;
+        let before = current_stages(db, department)?;
+        flow_store::set_stages_in(db, department, &ids)?;
+        Ok(Applied { before: json!(before), after: json!(ids), undo: json!({"stages": before}) })
+    }
+    fn undo(&self, db: &mut Connection, _: &Path, department: &str, applied: &Applied) -> io::Result<()> {
+        let stages: Vec<Vec<String>> = serde_json::from_value(applied.undo["stages"].clone()).map_err(io::Error::other)?;
+        flow_store::set_stages_in(db, department, &stages).map(|_| ())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// agent.create
+
+pub(super) struct AgentCreate;
+
+struct Resolved { source: chat_storage::DepartmentAgent, provider: String, model: Option<String>, effort: Option<String> }
+
+fn name_of(payload: &Value) -> io::Result<String> {
+    let name = chat_storage::clean_agent_name(text_of(payload, "name").ok_or_else(|| code("invalidChange"))?);
+    let valid = (1..=24).contains(&name.chars().count()) && name.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '_' || c == '-');
+    if valid { Ok(name) } else { Err(code("invalidName")) }
+}
+
+/// The agent to copy: the one named in `copyFrom`, or the first agent of the department.
+fn source_of(db: &Connection, department: &str, payload: &Value) -> io::Result<chat_storage::DepartmentAgent> {
+    let present = agents_of(db, department)?;
+    let id = match text_of(payload, "copyFrom") {
+        Some(wanted) => present.iter().find(|(_, n)| handle(n) == handle(wanted)).ok_or_else(|| code("unknownSource"))?.0.clone(),
+        None => present.first().ok_or_else(|| code("noSource"))?.0.clone(),
+    };
+    chat_storage::find_agent(db, &id)
+}
+
+/// What the new agent would have: the source's configuration, with the provider, model and thinking level the payload sets. A
+/// model is only meaningful for its provider, so choosing another provider does not carry the source's model or level over.
+fn resolve(db: &Connection, department: &str, payload: &Value) -> io::Result<Resolved> {
+    let source = source_of(db, department, payload)?;
+    let provider = text_of(payload, "provider").map(str::to_owned).unwrap_or_else(|| source.provider.clone());
+    let same = provider == source.provider;
+    let model = text_of(payload, "model").map(str::to_owned).or_else(|| if same { source.default_model.clone() } else { None });
+    let effort = text_of(payload, "effort").map(str::to_owned).or_else(|| if same && text_of(payload, "model").is_none() { source.default_effort.clone() } else { None });
+    Ok(Resolved { source, provider, model, effort })
+}
+
+/// The providers the user enabled, with the models they selected (`None`: no list, any valid model id).
+fn available(db: &Connection) -> io::Result<Vec<(String, Option<Vec<String>>)>> {
+    let mut q = db.prepare("SELECT id, selected_models FROM providers WHERE enabled=1 ORDER BY id").map_err(db_err)?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(db_err)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?.into_iter().map(|(id, m)| (id, m.and_then(|m| serde_json::from_str(&m).ok()))).collect())
+}
+
+const EFFORTS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+impl Executor for AgentCreate {
+    fn validate(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<()> {
+        let name = name_of(payload)?;
+        if chat_storage::name_taken(db, Some(department), &name)? { return Err(code("nameTaken")); }
+        if let Some(text) = payload.get("instructions").and_then(Value::as_str) { chat_storage::clean_instructions(text).map_err(|_| code("invalidInstructions"))?; }
+        for key in ["provider", "model", "effort"] {
+            if payload.get(key).is_some_and(|v| !v.is_string()) { return Err(code("invalidChange")); }
+        }
+        if text_of(payload, "model").is_some_and(|m| !valid_model(m)) { return Err(code("invalidChange")); }
+        source_of(db, department, payload).map(|_| ())
+    }
+    fn creates(&self, payload: &Value) -> Vec<String> { name_of(payload).map(|n| vec![n]).unwrap_or_default() }
+    /// Everything this change reads or writes: the source's configuration and the new agent, if it exists. Instructions of the new
+    /// agent are included so Undo notices an edit; its place in the flow is not (a layout change owns that).
+    fn state_hash(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<String> {
+        let name = name_of(payload)?;
+        let source = source_of(db, department, payload)?;
+        let created = agents_of(db, department)?.into_iter().find(|(_, n)| handle(n) == handle(&name))
+            .map(|(id, _)| chat_storage::find_agent(db, &id)).transpose()?
+            .map(|a| format!("{}|{}|{:?}|{:?}|{}", a.id, a.provider, a.default_model, a.default_effort, sha256_hex(&a.instructions)));
+        Ok(sha256_hex(&format!("{}|{}|{:?}|{:?}\u{1f}{created:?}", source.id, source.provider, source.default_model, source.default_effort)))
+    }
+    fn problems(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> Vec<String> {
+        let (Ok(r), Ok(av)) = (resolve(db, department, payload), available(db)) else { return vec!["providerUnavailable".into()] };
+        let mut out = Vec::new();
+        match av.iter().find(|(id, _)| *id == r.provider) {
+            None => out.push("providerUnavailable".to_owned()),
+            Some((_, models)) => {
+                if let (Some(model), Some(list)) = (&r.model, models) { if !list.contains(model) { out.push("modelUnavailable".into()); } }
+            }
+        }
+        if let Some(effort) = &r.effort {
+            if r.model.is_none() { out.push("effortNeedsModel".into()); }
+            else if !valid_effort(&r.provider, effort) { out.push("effortInvalid".into()); }
+        }
+        out
+    }
+    fn editable(&self) -> &'static [&'static str] { &["provider", "model", "effort"] }
+    fn describe(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Preview> {
+        let name = name_of(payload)?;
+        let r = resolve(db, department, payload)?;
+        let instructions = match payload.get("instructions").and_then(Value::as_str) {
+            Some(text) => chat_storage::clean_instructions(text).unwrap_or_default(),
+            None => r.source.instructions.clone(),
+        };
+        let own = if payload.get("instructions").and_then(Value::as_str).is_some() { "its own instructions" } else { "the instructions of the agent it copies" };
+        let text = format!("New agent: {name}\nCopies: {} (guardrails and its own skills too)\nProvider: {}\nModel: {}\nThinking level: {}\nInstructions ({own}):\n{instructions}",
+            r.source.name, r.provider, r.model.as_deref().unwrap_or("default"), r.effort.as_deref().unwrap_or("default"));
+        let providers: Vec<Value> = available(db)?.into_iter().map(|(id, models)| json!({"id": id, "models": models,
+            "efforts": EFFORTS.iter().filter(|e| valid_effort(&id, e)).collect::<Vec<_>>()})).collect();
+        Ok(Preview { text, before: None, meta: json!({"name": name, "copiesFrom": r.source.name, "provider": r.provider, "model": r.model, "effort": r.effort,
+            "suggested": {"provider": text_of(payload, "provider"), "model": text_of(payload, "model"), "effort": text_of(payload, "effort")}, "available": providers}) })
+    }
+    fn apply(&self, db: &mut Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Applied> {
+        let name = name_of(payload)?;
+        let r = resolve(db, department, payload)?;
+        let created = chat_storage::duplicate_agent_with_skills_in(db, Some(root), &r.source.id, Some(department), Some(&name)).map_err(|e| match e.to_string().as_str() {
+            "Agent name already exists there" => code("nameTaken"), "Invalid agent name" => code("invalidName"), _ => e })?;
+        let finish = (|| -> io::Result<()> {
+            if let Some(text) = payload.get("instructions").and_then(Value::as_str) { chat_storage::set_agent_instructions_in(db, &created.id, text)?; }
+            // The copy already has the source's values; only a choice that differs is written.
+            db.execute("UPDATE agents SET provider=?2, default_model=?3, default_effort=?4, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![created.id, r.provider, r.model, r.effort]).map_err(db_err)?;
+            Ok(())
+        })();
+        if let Err(e) = finish { let _ = agent_deletion::delete_in(db, root, &created.id, 0); return Err(e); }
+        Ok(Applied { before: Value::Null, after: json!({"agentId": created.id, "name": created.name, "provider": r.provider, "model": r.model, "effort": r.effort}), undo: json!({"agentId": created.id}) })
+    }
+    fn undo(&self, db: &mut Connection, root: &Path, _: &str, applied: &Applied) -> io::Result<()> {
+        // Never deleted for good: the agent goes to the restorable trash of phase E.
+        let id = applied.undo["agentId"].as_str().ok_or_else(|| code("invalidChange"))?;
+        agent_deletion::delete_in(db, root, id, 0).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{ProposedChange, apply_in, edit_in, propose_in, set_config_writes_in, state_in, undo_in};
+
+    fn database() -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        chat_storage::prepare(&mut db).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON;
+            INSERT INTO departments(id,name) VALUES('d1','Uno');
+            INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g1','d1','general',NULL,'General');
+            INSERT INTO agents(id,department_id,name,provider,default_model,default_effort,instructions,flow_position,flow_stage) VALUES
+              ('a','d1','ana','claude','m1','high','Investiga.',1,1),('b','d1','beto','claude','m1',NULL,'Escribe.',2,2),('c','d1','caro','claude','m1',NULL,'Revisa.',NULL,NULL),
+              ('k','d1','coord','claude','m1',NULL,'Planifica.',NULL,NULL);
+            UPDATE agents SET is_coordinator=1 WHERE id='k';
+            UPDATE departments SET coordinator_enabled=1 WHERE id='d1';
+            UPDATE providers SET enabled=1 WHERE id IN ('claude','codex');").unwrap();
+        set_config_writes_in(&db, "d1", true).unwrap();
+        db
+    }
+    fn root() -> std::path::PathBuf { let p = std::env::temp_dir().join(format!("kinds-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(&p).unwrap(); p }
+    fn change(kind: &str, payload: Value) -> ProposedChange { ProposedChange { kind: kind.into(), label: kind.into(), payload, depends_on: vec![] } }
+    fn layout(stages: Value) -> ProposedChange { change(LAYOUT, json!({"stages": stages})) }
+    fn create(payload: Value) -> ProposedChange { change(AGENT_CREATE, payload) }
+    fn err<T>(r: io::Result<T>) -> String { r.err().expect("an error").to_string() }
+    fn all(db: &Connection, state: &Value) -> Vec<String> { let _ = db; state["pending"]["changes"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect() }
+    fn names(db: &Connection) -> Vec<Vec<String>> {
+        let n = |id: &String| chat_storage::find_agent(db, id).unwrap().name;
+        current_stages(db, "d1").unwrap().iter().map(|s| s.iter().map(n).collect()).collect()
+    }
+    fn pick(db: &Connection) -> Vec<String> { all(db, &state_in(db, "d1").unwrap()) }
+
+    #[test]
+    fn a_layout_reorders_activates_and_sets_parallel_stages_and_undo_restores_it() {
+        let mut db = database();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[layout(json!([["caro"], ["beto", "ana"]]))], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        assert_eq!(s["pending"]["changes"][0]["text"], "1. caro\n2. beto + ana  (in parallel)");
+        assert_eq!(s["pending"]["changes"][0]["before"], "1. ana\n2. beto\nNot in the flow: caro");
+        assert_eq!(names(&db), vec![vec!["ana"], vec!["beto"]], "a proposal writes nothing");
+        { let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 2) }.unwrap();
+        assert_eq!(names(&db), vec![vec!["caro"], vec!["beto", "ana"]]);
+        undo_in(&mut db, &r, &b, 3).unwrap();
+        assert_eq!(names(&db), vec![vec!["ana"], vec!["beto"]]);
+    }
+
+    #[test]
+    fn a_layout_leaving_an_agent_out_deactivates_it_and_bad_layouts_are_rejected() {
+        let mut db = database();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[layout(json!([["beto"]]))], 1).unwrap();
+        { let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 2) }.unwrap();
+        assert_eq!(names(&db), vec![vec!["beto"]]);
+        assert_eq!(db.query_row("SELECT enabled FROM agents WHERE id='a'", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "inactive, never deleted");
+        for (stages, code) in [(json!([]), "invalidChange"), (json!([[]]), "invalidChange"), (json!([["beto", "Beto"]]), "duplicateAgent"), (json!([["coord"]]), "unknownAgent"), (json!([["nadie"]]), "unknownAgent"), (json!("x"), "invalidChange")] {
+            assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[layout(stages)], 3)), format!("config.{code}"));
+        }
+    }
+
+    #[test]
+    fn a_new_agent_copies_the_source_and_undo_sends_it_to_the_trash() {
+        let mut db = database();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani", "copyFrom": "ana", "instructions": "Revisas el codigo."}))], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        let text = s["pending"]["changes"][0]["text"].as_str().unwrap();
+        assert!(text.contains("New agent: Dani") && text.contains("Copies: ana") && text.contains("Revisas el codigo."), "{text}");
+        assert!(chat_storage::name_taken(&db, Some("d1"), "Dani").unwrap() == false, "a proposal creates nothing");
+        { let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 2) }.unwrap();
+        let created = agents_of(&db, "d1").unwrap().into_iter().find(|(_, n)| n == "Dani").expect("created").0;
+        let a = chat_storage::find_agent(&db, &created).unwrap();
+        assert_eq!((a.provider.as_str(), a.default_model.as_deref(), a.default_effort.as_deref(), a.instructions.as_str()), ("claude", Some("m1"), Some("high"), "Revisas el codigo."));
+        assert_eq!(names(&db), vec![vec!["ana"], vec!["beto"]], "a new agent is inactive until a layout places it");
+        undo_in(&mut db, &r, &b, 3).unwrap();
+        assert!(!agents_of(&db, "d1").unwrap().iter().any(|(_, n)| n == "Dani"), "the agent left the department (restorable trash)");
+    }
+
+    #[test]
+    fn an_agent_and_a_layout_that_uses_it_form_one_batch_with_an_automatic_dependency() {
+        let mut db = database();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani"})), layout(json!([["ana"], ["Dani"]]))], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        assert_eq!(s["pending"]["changes"][1]["dependsOn"], json!([0]), "the layout belongs to the agent it places");
+        assert!(s["pending"]["changes"][1]["text"].as_str().unwrap().contains("Dani (new)"));
+        let ids = pick(&db);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &[ids[1].clone()], 2)), "config.dependency");
+        apply_in(&mut db, &r, "d1", &b, &ids, 3).unwrap();
+        assert_eq!(names(&db), vec![vec!["ana"], vec!["Dani"]]);
+        undo_in(&mut db, &r, &b, 4).unwrap();
+        assert_eq!(names(&db), vec![vec!["ana"], vec!["beto"]]);
+        assert!(!agents_of(&db, "d1").unwrap().iter().any(|(_, n)| n == "Dani"));
+    }
+
+    #[test]
+    fn the_layout_may_not_name_an_agent_nobody_creates() {
+        let mut db = database();
+        assert_eq!(err(propose_in(&mut db, &root(), "d1", "t", &[layout(json!([["Dani"]]))], 1)), "config.unknownAgent");
+    }
+
+    #[test]
+    fn invalid_new_agents_are_rejected_and_the_default_source_is_the_first_agent() {
+        let mut db = database();
+        let r = root();
+        for (payload, code) in [(json!({"name": "ana"}), "nameTaken"), (json!({"name": ""}), "invalidChange"), (json!({"name": "x".repeat(25)}), "invalidName"), (json!({"name": "Dani", "copyFrom": "nadie"}), "unknownSource"),
+            (json!({"name": "Dani", "instructions": "a".repeat(9000)}), "invalidInstructions"), (json!({"name": "Dani", "model": "bad model!"}), "invalidChange"), (json!({"name": "Dani", "provider": 3}), "invalidChange")] {
+            assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[create(payload)], 1)), format!("config.{code}"));
+        }
+        let b = propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani"}))], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        assert_eq!(s["pending"]["changes"][0]["meta"]["copiesFrom"], "ana");
+        dismiss(&db, &b);
+    }
+    fn dismiss(db: &Connection, b: &str) { super::super::dismiss_in(db, "d1", b).unwrap(); }
+
+    #[test]
+    fn an_unavailable_provider_or_model_is_flagged_blocks_apply_and_the_user_can_fix_it() {
+        let mut db = database();
+        let r = root();
+        db.execute("UPDATE providers SET selected_models='[\"m1\",\"m2\"]' WHERE id='claude'", []).unwrap();
+        let b = propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani", "provider": "antigravity", "model": "gemini-x"}))], 1).unwrap();
+        let c = state_in(&db, "d1").unwrap()["pending"]["changes"][0].clone();
+        assert_eq!(c["problems"], json!(["providerUnavailable"]), "flagged, not rejected");
+        assert_eq!(c["editable"], json!(["provider", "model", "effort"]));
+        assert_eq!(c["meta"]["suggested"]["provider"], "antigravity");
+        assert!(c["meta"]["available"].as_array().unwrap().iter().all(|p| p["id"] != "antigravity"), "only enabled providers are offered");
+        let ids = pick(&db);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &ids, 2)), "config.hasProblems");
+        assert_eq!(err(edit_in(&mut db, &r, "d1", &b, &ids[0], &json!({"name": "Otro"}))), "config.notEditable", "only the dropdown fields can change");
+        edit_in(&mut db, &r, "d1", &b, &ids[0], &json!({"provider": "claude", "model": "m9"})).unwrap();
+        assert_eq!(state_in(&db, "d1").unwrap()["pending"]["changes"][0]["problems"], json!(["modelUnavailable"]));
+        edit_in(&mut db, &r, "d1", &b, &ids[0], &json!({"model": "m2", "effort": "low"})).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        assert_eq!(s["pending"]["changes"][0]["problems"], json!([]));
+        assert_eq!(s["pending"]["stale"], false, "editing keeps the draft current");
+        { let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 3) }.unwrap();
+        let id = agents_of(&db, "d1").unwrap().into_iter().find(|(_, n)| n == "Dani").unwrap().0;
+        let a = chat_storage::find_agent(&db, &id).unwrap();
+        assert_eq!((a.provider.as_str(), a.default_model.as_deref(), a.default_effort.as_deref()), ("claude", Some("m2"), Some("low")));
+    }
+
+    #[test]
+    fn another_provider_does_not_inherit_the_source_model_and_an_effort_needs_a_model() {
+        let mut db = database();
+        let r = root();
+        propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani", "provider": "codex"}))], 1).unwrap();
+        let c = state_in(&db, "d1").unwrap()["pending"]["changes"][0].clone();
+        assert_eq!((c["meta"]["provider"].clone(), c["meta"]["model"].clone(), c["meta"]["effort"].clone(), c["problems"].clone()), (json!("codex"), Value::Null, Value::Null, json!([])));
+        let b = state_in(&db, "d1").unwrap()["pending"]["id"].as_str().unwrap().to_owned();
+        let id = pick(&db)[0].clone();
+        edit_in(&mut db, &r, "d1", &b, &id, &json!({"effort": "high"})).unwrap();
+        assert_eq!(state_in(&db, "d1").unwrap()["pending"]["changes"][0]["problems"], json!(["effortNeedsModel"]));
+        edit_in(&mut db, &r, "d1", &b, &id, &json!({"effort": "bogus", "model": "gpt-x"})).unwrap();
+        assert_eq!(state_in(&db, "d1").unwrap()["pending"]["changes"][0]["problems"], json!(["effortInvalid"]));
+    }
+
+    #[test]
+    fn nothing_is_applied_while_a_flow_runs_or_when_the_team_changed() {
+        let mut db = database();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[layout(json!([["beto"], ["ana"]]))], 1).unwrap();
+        db.execute("INSERT INTO flows(id,department_id,conversation_id,mode,language,request,status) VALUES('f','d1','g1','simulated','es','x','running')", []).unwrap();
+        assert_eq!(err({ let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 2) }), "flow.locked");
+        db.execute("UPDATE flows SET status='done'", []).unwrap();
+        flow_store::set_stages_in(&mut db, "d1", &[vec!["a".into(), "b".into()]]).unwrap();
+        assert_eq!(err({ let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 3) }), "config.stale");
+    }
+
+    #[test]
+    fn undo_is_refused_when_the_flow_changed_after_apply() {
+        let mut db = database();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[layout(json!([["beto"], ["ana"]]))], 1).unwrap();
+        { let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 2) }.unwrap();
+        flow_store::set_stages_in(&mut db, "d1", &[vec!["a".into()]]).unwrap();
+        assert_eq!(err(undo_in(&mut db, &r, &b, 3)), "config.undoChanged");
+        assert_eq!(names(&db), vec![vec!["ana"]], "the user's later change is untouched");
+    }
+}
