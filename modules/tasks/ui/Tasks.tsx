@@ -6,6 +6,7 @@ import {backgroundPollAllowed} from "../../notifications";
 import {Inbox,Proposals} from "../../inbound-mcp";
 import {RunDetails} from "../../run-details";
 import {listTasks,taskDetail} from "./api";
+import {PanelResizeHandle} from "../../../web/PanelResizeHandle";
 import {Board} from "./Board";
 import {FILTERS,PAGE_SIZE,appendPage,isPlanDraft,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,loadView,mergeFirstPage,parseEngineTime,relativeTime,saveView,statusKey,type StatusKey} from "./logic";
 import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus,TasksView} from "./types";
@@ -14,7 +15,7 @@ import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,T
  *  reuses what already exists (flow retry / pass on / continue anyway / stop, the plan card, the approval card, Undo). */
 const copy={
   es:{
-    open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",back:"Volver a la lista",backBoard:"Volver al tablero",
+    open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",resizePanel:"Cambiar ancho del panel de tareas",back:"Volver a la lista",backBoard:"Volver al tablero",
     view:{label:"Vista de las tareas",list:"Tareas",board:"Tablero"},allDepartments:"Todos los departamentos",
     hint:"Historial de lo que pidió este departamento: cada pedido con su plan, sus pasos y los archivos que cambió. Solo lectura: no se crea nada aquí.",
     filters:"Filtrar tareas",filter:{all:"Todas",attention:"Necesitan atención",running:"En curso",done:"Hechas"} as Record<TaskFilter,string>,
@@ -52,7 +53,7 @@ const copy={
       note:"Solo se muestra lo que el agente informó: lo que no informó no se da por hecho.",row:(done:number,total:number)=>`${done} de ${total} subtareas informadas como hechas`},
   },
   en:{
-    open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",back:"Back to the list",backBoard:"Back to the board",
+    open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",resizePanel:"Resize tasks panel",back:"Back to the list",backBoard:"Back to the board",
     view:{label:"Tasks view",list:"Tasks",board:"Board"},allDepartments:"All departments",
     hint:"History of what this department was asked: each request with its plan, its steps and the files it changed. Read only: nothing is created here.",
     filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
@@ -335,6 +336,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
   /** Items waiting in this department's Inbox (from other tools), and the coordinator's state: accepting needs it on and idle. */
   inboxPending:number;coordinatorOn:boolean;coordinatorBusy:boolean}){
   const c=copy[language];
+  const panelRef=useRef<HTMLElement|null>(null);
   const [filter,setFilter]=useState<TaskFilter>("all");
   const [selected,setSelected]=useState<{id:string;departmentId:string}|null>(()=>initialTaskId?{id:initialTaskId,departmentId}:null);
   const [view,setViewState]=useState<TasksView>(()=>initialView??loadView(typeof localStorage==="undefined"?null:localStorage));
@@ -400,7 +402,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     if(card.departmentId!==departmentId){onReveal(card.departmentId,"inbox");return}
     setViewState("list");setNote("");
   };
-  return <aside id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")+(board?" is-board":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
+  return <aside ref={panelRef} id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")+(board?" is-board":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
     <header className="tk-header">
       {selected&&<button type="button" className="tk-icon-button" aria-label={board?c.backBoard:c.back} title={board?c.backBoard:c.back} onClick={back}><Icon d="M15 5l-7 7 7 7"/></button>}
       <div className="tk-heading"><h2 ref={title} tabIndex={-1}>{c.title}</h2><small title={board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}>{board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}</small></div>
@@ -430,5 +432,6 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
         <p className="tk-note">{c.directNote}</p>
       </>}
     </div>
+    <PanelResizeHandle panel={panelRef} panelId="tasks-drawer" minWidth={board?620:380} maxWidth={1440} label={c.resizePanel}/>
   </aside>;
 }

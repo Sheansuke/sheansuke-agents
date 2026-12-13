@@ -4,10 +4,11 @@ import {backgroundPollAllowed} from "../../notifications/ui/notify";
 import {fileActivity,restoreFile} from "../../agent-files/ui/api";
 import {explorerDelete,explorerEditors,explorerList,explorerOpen,explorerPreview,type EditorInfo,type ExplorerListing,type ExplorerNode,type ExplorerPreview,type OpenTarget} from "./api";
 import {changeFor,recentChanges,type Change} from "./changes";
+import {PanelResizeHandle} from "../../../web/PanelResizeHandle";
 
 const copy={
   es:{
-    open:"Abrir explorador de archivos",title:"Archivos",close:"Cerrar explorador",refresh:"Actualizar",
+    open:"Abrir explorador de archivos",title:"Archivos",close:"Cerrar explorador",refresh:"Actualizar",resizePanel:"Cambiar ancho del explorador de archivos",
     hint:"Carpeta del departamento y carpetas asignadas. Clic derecho (o «⋯») sobre un elemento: abrir ubicación, traer al chat o eliminar (va a la papelera).",
     moreActions:(name:string)=>`Más acciones de ${name}`,menu:"Acciones",openLocation:"Abrir ubicación en el Explorador",openFolderIn:"Abrir carpeta en el Explorador",bring:"Traer al chat",bringBlocked:"Los archivos sensibles no se traen al chat",deleteItem:"Eliminar…",deleteBlocked:"Las carpetas del departamento no se pueden eliminar",
     broughtToChat:(ref:string)=>`Referencia #${ref} agregada al chat.`,
@@ -27,7 +28,7 @@ const copy={
     failed:"No se pudo cargar.",retry:"Reintentar",
   },
   en:{
-    open:"Open file explorer",title:"Files",close:"Close file explorer",refresh:"Refresh",
+    open:"Open file explorer",title:"Files",close:"Close file explorer",refresh:"Refresh",resizePanel:"Resize file explorer",
     hint:"The department folder and its assigned folders. Right-click (or “⋯”) an item: open its location, bring it to the chat or delete it (it goes to the trash).",
     moreActions:(name:string)=>`More actions for ${name}`,menu:"Actions",openLocation:"Open location in Explorer",openFolderIn:"Open folder in Explorer",bring:"Bring to chat",bringBlocked:"Sensitive files are not brought to the chat",deleteItem:"Delete…",deleteBlocked:"Department folders cannot be deleted",
     broughtToChat:(ref:string)=>`Reference #${ref} added to the chat.`,
@@ -248,7 +249,8 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
 
   const tabOrder:ExplorerTabId[]=["files",...(changesTab?["changes" as const]:[]),...(worktreesTab?["worktrees" as const]:[]),...(sourcesTab?["sources" as const]:[])];
   const selectTab=(next:ExplorerTabId)=>{setTab(next);window.setTimeout(()=>document.getElementById("fx-tab-"+next)?.focus(),0)};
-  return <aside id="file-explorer" className={"fx-drawer"+(open?" is-open":"")+(tab!=="files"&&wide?" is-wide":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
+  const panelRef=useRef<HTMLElement|null>(null);
+  return <aside ref={panelRef} id="file-explorer" className={"fx-drawer"+(open?" is-open":"")+(tab!=="files"&&wide?" is-wide":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
     <header className="fx-header">
       <div className="fx-heading"><h2>{c.title}</h2><small title={departmentName}>{departmentName}</small></div>
       <button type="button" className="fx-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>void refresh()}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
@@ -285,6 +287,7 @@ export function FileExplorer({departmentId,departmentName,language,open,onClose,
       onReveal={()=>{closeMenu();void revealNode(menu.node)}} onBring={()=>{closeMenu(false);bring(menu.node)}} onDelete={()=>{closeMenu(false);setConfirmError("");setConfirm(menu.node)}}/>}
     {confirm&&<ConfirmDelete c={c} node={confirm} busy={deleting} error={confirmError} onConfirm={()=>void confirmDeletion()}
       onCancel={()=>{const node=confirm;setConfirm(null);setConfirmError("");window.setTimeout(()=>document.querySelector<HTMLElement>(`#file-explorer button[data-ref="${CSS.escape(node.ref)}"]`)?.focus(),0)}}/>}
+    <PanelResizeHandle panel={panelRef} panelId="file-explorer" minWidth={380} maxWidth={940} label={c.resizePanel} expanded={tab!=="files"&&wide} expandedWidth={940} collapsedWidth={520}/>
   </aside>;
 }
 

@@ -27,7 +27,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 - Ask the coordinator to propose a plan, review it, then approve it to start work. Automatic plan start is optional and configurable.
 - Choose a chain, staged flow, or parallel work where supported. The department scene shows agents and their turns.
 - Review plan and flow activity in Tasks, including its board view. Tasks is an activity view, not a general-purpose project queue.
-- Resize the Tasks panel horizontally to give the board more or less room.
+- Drag the centered vertical handle on the Tasks panel edge to resize it and give the board more or less room.
 
 ### Connect agents to external MCP servers
 
@@ -43,7 +43,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 ### Files, Git, and worktrees
 
 - Browse department files, assigned project folders, outputs, resources, and skills.
-- Resize the Files panel horizontally to fit your workspace.
+- Drag the centered vertical handle on the Files panel edge to resize it to fit your workspace.
 - Review Git status and diffs in the app. Worktrees are user-managed project contexts; they are not created automatically for every task or agent.
 - File approvals, trash, recovery, and Undo help review changes made through the app's file tools. Undo does not cover shell commands, MCP tools, or provider-native file tools.
 
