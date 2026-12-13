@@ -64,7 +64,7 @@ test("workspace panels fit the viewport and keep their controls in light and dar
   await settings.click();
   const dialog=page.getByRole("dialog",{name:"Settings"});
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("switch",{name:"Dark mode"}).check();
+  await dialog.getByLabel("Theme",{exact:true}).selectOption("dark");
   await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
   await dialog.getByLabel("Interface size").fill("115");
   await expect(dialog.getByLabel("Interface size")).toHaveValue("115");
