@@ -2700,3 +2700,8 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .config-details > summary { cursor: pointer; font-size: .8rem; opacity: .75; }
 .config-editor { display: grid; gap: 4px; }
 .config-editor label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .85rem; }
+.ollama-model{display:grid;gap:4px}
+.ollama-model-row{display:flex;gap:6px;align-items:center}
+.ollama-model-row select{flex:1;min-width:0}
+.ollama-model small.error{color:var(--danger,#b42318)}
+.add-agent-menu .ollama-model small.error{color:#9a1b0e}

@@ -54,6 +54,12 @@ export async function ollamaModels():Promise<OllamaModels>{
   if(isTauri())return invoke("ollama_models");
   const r=await fetch("/api/ollama/models");if(!r.ok)throw new Error(await r.text());return r.json();
 }
+/** Whether one installed Ollama model can call tools (`tools` is null, with an error code, when Ollama cannot say). */
+export type OllamaModelTools={tools:boolean|null;error:string|null};
+export async function ollamaModelTools(model:string):Promise<OllamaModelTools>{
+  if(isTauri())return invoke("ollama_model_tools",{model});
+  const r=await fetch(`/api/ollama/tools?model=${encodeURIComponent(model)}`);if(!r.ok)throw new Error(await r.text());return r.json();
+}
 /** Settings > Providers > Ollama: offer local models in the agent forms, and the platform new local agents start with. */
 export async function saveOllamaSettings(enabled:boolean,platform:Provider):Promise<void>{
   if(isTauri())return invoke("set_ollama_settings",{enabled,platform});
@@ -131,9 +137,9 @@ export async function listDepartmentAgents():Promise<DepartmentAgent[]> {
  if(isTauri())return invoke("department_agents");
  const r=await fetch("/api/agents");if(!r.ok)throw Error("Cannot load agents");return r.json();
 }
-export async function addDepartmentAgent(name:string,provider:Provider,departmentId:string|null,runtime?:Runtime):Promise<DepartmentAgent> {
- if(isTauri())return invoke("add_department_agent",{name,provider,departmentId,runtime:runtime??null});
- const r=await fetch("/api/agents",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({name,provider,departmentId,runtime:runtime??null})});if(!r.ok)throw Error(await r.text());return r.json();
+export async function addDepartmentAgent(name:string,provider:Provider,departmentId:string|null,runtime?:Runtime,model?:string):Promise<DepartmentAgent> {
+ if(isTauri())return invoke("add_department_agent",{name,provider,departmentId,runtime:runtime??null,model:model??null});
+ const r=await fetch("/api/agents",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({name,provider,departmentId,runtime:runtime??null,model:model??null})});if(!r.ok)throw Error(await r.text());return r.json();
 }
 /** Moves an agent to a department, or to the lobby with null. */
 export async function moveDepartmentAgent(id:AgentId,departmentId:string|null):Promise<DepartmentAgent> {

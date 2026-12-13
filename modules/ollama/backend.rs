@@ -84,6 +84,13 @@ pub fn parse_tags(value: &Value) -> Vec<LocalModel> {
 /// What a model can do, from `/api/show` capabilities (`completion`, `tools`, `thinking`, `vision`…).
 pub fn supports_tools(show: &Value) -> bool { show["capabilities"].as_array().is_some_and(|c| c.iter().any(|v| v == "tools")) }
 
+/// Whether an installed model can call tools, for the model picker (`check_model` turns the same answer into an error before a turn).
+pub async fn model_tools(base: &str, model: &str) -> Result<bool, String> {
+    if !valid_model(model) { return Err("ollama.invalidModel".into()); }
+    let show = post_json(base, "/api/show", &json!({"model": model}), TIMEOUT).await.map_err(|e| if e == "ollama.http404" { "ollama.modelMissing".to_owned() } else { e })?;
+    Ok(supports_tools(&show))
+}
+
 /// Checks that `model` is installed and can call tools (an agent that cannot call tools cannot use the file gate). Errors are
 /// codes the UI translates: `ollama.notRunning`, `ollama.modelMissing`, `ollama.noTools`, `ollama.invalidModel`.
 pub async fn check_model(base: &str, model: &str) -> Result<(), String> {
@@ -230,5 +237,7 @@ mod tests {
         assert_eq!(installed_models_at("http://127.0.0.1:9").await.unwrap_err(), "ollama.notRunning");
         assert_eq!(check_model("http://127.0.0.1:9", "m:1").await.unwrap_err(), "ollama.notRunning");
         assert_eq!(check_model("http://127.0.0.1:9", "bad model").await.unwrap_err(), "ollama.invalidModel");
+        assert_eq!(model_tools("http://127.0.0.1:9", "m:1").await.unwrap_err(), "ollama.notRunning");
+        assert_eq!(model_tools("http://127.0.0.1:9", "bad model").await.unwrap_err(), "ollama.invalidModel");
     }
 }

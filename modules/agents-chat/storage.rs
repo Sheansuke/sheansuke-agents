@@ -643,8 +643,8 @@ pub(super) struct ProviderSettings {
     pub executable: Option<String>,
 }
 
-pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
-    let db = open()?;
+pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> { list_providers_in(&open()?) }
+pub(super) fn list_providers_in(db:&Connection) -> io::Result<Vec<ProviderSettings>> {
     let mut q = db.prepare("SELECT id,enabled,selected_models FROM providers ORDER BY id").map_err(io::Error::other)?;
     let rows = q.query_map([], |r| {
         let raw: Option<String> = r.get(2)?;
@@ -652,12 +652,12 @@ pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
         Ok(ProviderSettings{id:r.get(0)?,enabled:r.get(1)?,selected_models,personal_config:false,executable:None})
     }).map_err(io::Error::other)?;
     let mut all = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?;
-    let personal = app_flag_in(&db, super::codex_home::PERSONAL_CONFIG_KEY)?;
+    let personal = app_flag_in(db, super::codex_home::PERSONAL_CONFIG_KEY)?;
     for p in all.iter_mut().filter(|p| p.id == "codex") { p.personal_config = personal; }
-    let agy_personal = app_flag_in(&db, super::agy_home::PERSONAL_CONFIG_KEY)?;
+    let agy_personal = app_flag_in(db, super::agy_home::PERSONAL_CONFIG_KEY)?;
     for p in all.iter_mut().filter(|p| p.id == "antigravity") { p.personal_config = agy_personal; }
     for p in all.iter_mut().filter(|p| matches!(p.id.as_str(), "codex" | "claude" | "antigravity")) {
-        p.executable = Some(app_value_in(&db, &super::exec_path::override_key(&p.id))?.unwrap_or_default());
+        p.executable = Some(app_value_in(db, &super::exec_path::override_key(&p.id))?.unwrap_or_default());
     }
     Ok(all)
 }
@@ -1273,20 +1273,22 @@ fn valid_destination(db:&Connection, department_id:Option<&str>) -> io::Result<b
 }
 /// `department_id` None creates the agent in the lobby; an agent never falls into the default department implicitly.
 pub(super) fn add_agent(name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_in(&db, name, provider, department_id)?; refresh_folder_labels(&db); Ok(a) }
-pub(super) fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { add_agent_runtime_in(db,name,provider,None,department_id) }
-/// Local-model agents: `runtime` Some("ollama") needs a platform CLI that can run Ollama (`claude` or `codex`).
-pub(super) fn add_agent_runtime(name:&str, provider:&str, runtime:Option<&str>, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_runtime_in(&db, name, provider, runtime, department_id)?; refresh_folder_labels(&db); Ok(a) }
-pub(super) fn add_agent_runtime_in(db:&Connection, name:&str, provider:&str, runtime:Option<&str>, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
+pub(super) fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { add_agent_runtime_in(db,name,provider,None,None,department_id) }
+/// Local-model agents: `runtime` Some("ollama") needs a platform CLI that can run Ollama (`claude` or `codex`). `model` is the
+/// agent's starting model and only exists for a local-model agent (any other agent picks its model later).
+pub(super) fn add_agent_runtime(name:&str, provider:&str, runtime:Option<&str>, model:Option<&str>, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_runtime_in(&db, name, provider, runtime, model, department_id)?; refresh_folder_labels(&db); Ok(a) }
+pub(super) fn add_agent_runtime_in(db:&Connection, name:&str, provider:&str, runtime:Option<&str>, model:Option<&str>, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
     let name=&clean_agent_name(name);
     if runtime.is_some_and(|r| r!="ollama" || !super::ollama::valid_platform(provider)) { return Err(io::Error::other("Invalid agent runtime")); }
+    if model.is_some_and(|m| runtime.is_none() || !super::ollama::valid_model(m)) { return Err(io::Error::other("Invalid agent model")); }
     if !matches!(provider,"codex"|"claude"|"antigravity"|"grok"|"cursor") || !valid_agent_name(name) {
         return Err(io::Error::other("Invalid agent name or provider"));
     }
     if !valid_destination(db,department_id)? { return Err(io::Error::other("Department not found")); }
     if name_taken(db,department_id,name)? { return Err(io::Error::other("Agent name already exists there")); }
-    let agent=DepartmentAgent{id:uuid::Uuid::new_v4().to_string(),department_id:department_id.map(str::to_owned),name:name.to_string(),provider:provider.to_string(),enabled:true,default_model:None,default_effort:None,instructions:String::new(),folder:String::new(),flow_position:None,is_coordinator:false,runtime:runtime.map(str::to_owned)};
+    let agent=DepartmentAgent{id:uuid::Uuid::new_v4().to_string(),department_id:department_id.map(str::to_owned),name:name.to_string(),provider:provider.to_string(),enabled:true,default_model:model.map(str::to_owned),default_effort:None,instructions:String::new(),folder:String::new(),flow_position:None,is_coordinator:false,runtime:runtime.map(str::to_owned)};
     let agent=DepartmentAgent{folder:agent_folder(&agent.id),..agent};
-    db.execute("INSERT INTO agents(id,department_id,name,provider,runtime) VALUES(?1,?2,?3,?4,?5)",rusqlite::params![agent.id,agent.department_id,agent.name,agent.provider,agent.runtime]).map_err(io::Error::other)?;
+    db.execute("INSERT INTO agents(id,department_id,name,provider,runtime,default_model) VALUES(?1,?2,?3,?4,?5,?6)",rusqlite::params![agent.id,agent.department_id,agent.name,agent.provider,agent.runtime,agent.default_model]).map_err(io::Error::other)?;
     // Its private chat; if this fails the agent still exists and the chat is created on the next load or startup.
     if let Some(department)=department_id {
         if let Err(e)=ensure_default_conversations_in(db,department) { eprintln!("[sheansuke] No se pudo crear el chat privado de {}: {e}", agent.name); }
@@ -1389,11 +1391,13 @@ pub(super) fn set_agent_instructions_in(db:&Connection, id:&str, instructions:&s
 }
 /// Whether the step of an agent may run: a local-model agent does not use its platform provider's service, so only the
 /// provider's switch does not apply to it; any other agent needs its provider enabled.
-pub(super) fn agent_provider_enabled(agent_id:&str, provider:&str) -> io::Result<bool> {
-    let local:Option<String>=open()?.query_row("SELECT runtime FROM agents WHERE id=?1",[agent_id],|r|r.get(0)).unwrap_or(None);
-    if local.is_some() { Ok(true) } else { provider_enabled(provider) }
+pub(super) fn agent_provider_enabled(agent_id:&str, provider:&str) -> io::Result<bool> { agent_provider_enabled_in(&open()?, agent_id, provider) }
+pub(super) fn agent_provider_enabled_in(db:&Connection, agent_id:&str, provider:&str) -> io::Result<bool> {
+    let local:Option<String>=db.query_row("SELECT runtime FROM agents WHERE id=?1",[agent_id],|r|r.get(0)).unwrap_or(None);
+    if local.is_some() { Ok(true) } else { Ok(provider_enabled_in(db, provider)?) }
 }
-pub(super) fn provider_enabled(id:&str) -> io::Result<bool> { Ok(list_providers()?.into_iter().find(|p|p.id==id).map(|p|p.enabled).unwrap_or(false)) }
+pub(super) fn provider_enabled(id:&str) -> io::Result<bool> { provider_enabled_in(&open()?, id) }
+fn provider_enabled_in(db:&Connection, id:&str) -> io::Result<bool> { Ok(list_providers_in(db)?.into_iter().find(|p|p.id==id).map(|p|p.enabled).unwrap_or(false)) }
 
 #[cfg(test)]
 mod migration_tests {
@@ -1586,13 +1590,34 @@ mod department_tests {
         assert!(db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('x','missing','general',NULL,'General')", []).is_err(), "the foreign key follows the renamed table");
     }
     #[test]
+    fn a_local_agent_does_not_need_its_platform_provider_to_be_enabled() {
+        let db = database();
+        db.execute_batch("CREATE TABLE providers (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, selected_models TEXT); INSERT INTO providers(id) VALUES('claude'),('codex');").unwrap();
+        assert!(!provider_enabled_in(&db, "claude").unwrap(), "providers start disabled");
+        let local = add_agent_runtime_in(&db, "gema", "claude", Some("ollama"), Some("gemma4:e4b"), Some("default")).unwrap();
+        let plain = add_agent_in(&db, "plain", "claude", Some("default")).unwrap();
+        assert!(agent_provider_enabled_in(&db, &local.id, "claude").unwrap(), "Ollama's own switch is enough");
+        assert!(!agent_provider_enabled_in(&db, &plain.id, "claude").unwrap(), "a provider's own agent still needs its provider");
+    }
+    #[test]
+    fn a_local_agent_can_start_with_its_model_and_nothing_else_can() {
+        let db = database();
+        let local = add_agent_runtime_in(&db, "gema", "claude", Some("ollama"), Some("gemma4:e4b"), Some("default")).unwrap();
+        assert_eq!(local.default_model.as_deref(), Some("gemma4:e4b"));
+        assert_eq!(find_agent(&db, &local.id).unwrap().default_model.as_deref(), Some("gemma4:e4b"), "stored and read back");
+        assert!(add_agent_runtime_in(&db, "x1", "claude", None, Some("gemma4:e4b"), None).is_err(), "a provider's own agent does not start with an Ollama model");
+        assert!(add_agent_runtime_in(&db, "x2", "claude", Some("ollama"), Some("bad model"), None).is_err(), "the tag is validated");
+        assert!(add_agent_runtime_in(&db, "x3", "claude", Some("ollama"), Some("../x"), None).is_err());
+        assert!(add_agent_runtime_in(&db, "x4", "codex", Some("ollama"), None, None).unwrap().default_model.is_none(), "the model stays optional at the engine");
+    }
+    #[test]
     fn local_model_agents_keep_the_platform_as_provider_and_only_accept_ollama_names() {
         let db = database();
-        let local = add_agent_runtime_in(&db, "gema", "claude", Some("ollama"), Some("default")).unwrap();
+        let local = add_agent_runtime_in(&db, "gema", "claude", Some("ollama"), None, Some("default")).unwrap();
         assert_eq!((local.provider.as_str(), local.runtime.as_deref()), ("claude", Some("ollama")));
         assert_eq!(find_agent(&db, &local.id).unwrap().runtime.as_deref(), Some("ollama"), "stored and read back");
-        assert!(add_agent_runtime_in(&db, "x1", "antigravity", Some("ollama"), None).is_err(), "only Claude Code and Codex can run a local model");
-        assert!(add_agent_runtime_in(&db, "x2", "claude", Some("lmstudio"), None).is_err());
+        assert!(add_agent_runtime_in(&db, "x1", "antigravity", Some("ollama"), None, None).is_err(), "only Claude Code and Codex can run a local model");
+        assert!(add_agent_runtime_in(&db, "x2", "claude", Some("lmstudio"), None, None).is_err());
         assert!(add_agent_in(&db, "plain", "claude", None).unwrap().runtime.is_none());
         // Ollama tags carry a colon; the same text is not a model of the provider's own service, and the thinking level is not offered.
         let model = AgentUpdate { name: "gema".into(), enabled: true, default_model: Some("gemma4:e4b".into()), default_effort: None };
@@ -1605,7 +1630,7 @@ mod department_tests {
     #[test]
     fn a_duplicate_of_a_local_model_agent_stays_local() {
         let mut db = database();
-        let local = add_agent_runtime_in(&db, "gema", "codex", Some("ollama"), Some("default")).unwrap();
+        let local = add_agent_runtime_in(&db, "gema", "codex", Some("ollama"), None, Some("default")).unwrap();
         let copy = duplicate_agent_in(&mut db, &local.id, Some("default"), Some("gema dos")).unwrap();
         assert_eq!((copy.provider.as_str(), copy.runtime.as_deref()), ("codex", Some("ollama")));
     }

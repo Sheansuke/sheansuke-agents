@@ -314,6 +314,16 @@ async fn ollama_models_json() -> Value {
     }
 }
 #[derive(Deserialize)]
+struct OllamaToolsQuery { model:String }
+/// Whether one installed model can call tools (the file gate needs it); `tools` is null when Ollama cannot say (`error` is the code).
+async fn ollama_tools_api(axum::extract::Query(q):axum::extract::Query<OllamaToolsQuery>) -> Json<Value> { Json(ollama_tools_json(&q.model).await) }
+async fn ollama_tools_json(model:&str) -> Value {
+    match ollama::model_tools(&ollama::base_url(), model).await {
+        Ok(tools) => json!({"tools": tools, "error": null}),
+        Err(code) => json!({"tools": null, "error": code}),
+    }
+}
+#[derive(Deserialize)]
 struct OllamaSettingsBody { enabled:bool, platform:String }
 async fn ollama_settings_api(headers:HeaderMap, Json(body):Json<OllamaSettingsBody>) -> Api<StatusCode> {
     ui_write(&headers)?;
@@ -326,7 +336,7 @@ async fn usage_api(UrlPath(agent): UrlPath<String>, headers: HeaderMap) -> Api<J
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
-struct NewDepartmentAgent { name:String, provider:String, #[serde(default)] department_id:Option<String>, #[serde(default)] runtime:Option<String> }
+struct NewDepartmentAgent { name:String, provider:String, #[serde(default)] department_id:Option<String>, #[serde(default)] runtime:Option<String>, #[serde(default)] model:Option<String> }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
 struct AgentDestination { department_id:Option<String>, #[serde(default)] name:Option<String> }
@@ -455,7 +465,7 @@ async fn open_agent_folder_api(UrlPath(id):UrlPath<String>, headers:HeaderMap) -
 async fn list_agents_api() -> Api<Json<Vec<chat_storage::DepartmentAgent>>> { chat_storage::list_agents().map(Json).map_err(|_| disk()) }
 async fn add_agent_api(headers:HeaderMap, Json(body):Json<NewDepartmentAgent>) -> Api<Json<chat_storage::DepartmentAgent>> {
     ui_write(&headers)?;
-    chat_storage::add_agent_runtime(&body.name,&body.provider,body.runtime.as_deref(),body.department_id.as_deref()).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo agregar el agente."))
+    chat_storage::add_agent_runtime(&body.name,&body.provider,body.runtime.as_deref(),body.model.as_deref(),body.department_id.as_deref()).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo agregar el agente."))
 }
 async fn move_agent_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<AgentDestination>) -> Api<Json<chat_storage::DepartmentAgent>> {
     ui_write(&headers)?;
@@ -1032,6 +1042,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/deleted-chats/{id}/restore", post(restore_deleted_chat_api))
         .route("/api/models/{agent}", get(models_api))
         .route("/api/ollama/models", get(ollama_models_api))
+        .route("/api/ollama/tools", get(ollama_tools_api))
         .route("/api/ollama/settings", axum::routing::put(ollama_settings_api))
         .route("/api/usage/{agent}", post(usage_api))
         .route("/api/runs/{id}/events", get(events))
