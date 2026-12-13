@@ -307,10 +307,17 @@ async fn models_api(UrlPath(agent): UrlPath<String>) -> Api<Json<Vec<ModelChoice
 /// Always answers 200 so the UI can show the state in words instead of a failed request.
 async fn ollama_models_api() -> Json<Value> { Json(ollama_models_json().await) }
 async fn ollama_models_json() -> Value {
+    let (enabled, platform) = chat_storage::ollama_settings().unwrap_or((false, "claude".to_owned()));
     match ollama::installed_models().await {
-        Ok(models) => json!({"models": models, "error": null, "platforms": ollama::PLATFORMS}),
-        Err(code) => json!({"models": [], "error": code, "platforms": ollama::PLATFORMS}),
+        Ok(models) => json!({"models": models, "error": null, "platforms": ollama::PLATFORMS, "enabled": enabled, "platform": platform}),
+        Err(code) => json!({"models": [], "error": code, "platforms": ollama::PLATFORMS, "enabled": enabled, "platform": platform}),
     }
+}
+#[derive(Deserialize)]
+struct OllamaSettingsBody { enabled:bool, platform:String }
+async fn ollama_settings_api(headers:HeaderMap, Json(body):Json<OllamaSettingsBody>) -> Api<StatusCode> {
+    ui_write(&headers)?;
+    chat_storage::set_ollama_settings(body.enabled,&body.platform).map(|_|StatusCode::NO_CONTENT).map_err(|_|failure(StatusCode::BAD_REQUEST,"No se pudo guardar la configuración de Ollama."))
 }
 async fn usage_api(UrlPath(agent): UrlPath<String>, headers: HeaderMap) -> Api<Json<Vec<UsageWindow>>> {
     ui_write(&headers)?;
@@ -1025,6 +1032,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/deleted-chats/{id}/restore", post(restore_deleted_chat_api))
         .route("/api/models/{agent}", get(models_api))
         .route("/api/ollama/models", get(ollama_models_api))
+        .route("/api/ollama/settings", axum::routing::put(ollama_settings_api))
         .route("/api/usage/{agent}", post(usage_api))
         .route("/api/runs/{id}/events", get(events))
         .route("/api/terminals", get(terminal_web::list_api).post(terminal_web::create_api))

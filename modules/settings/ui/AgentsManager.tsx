@@ -18,6 +18,8 @@ const LOBBY="__lobby__";
 export type AgentsManagerProps={
   agents:DepartmentAgent[];departments:DepartmentInfo[];activeDepartmentId:string;
   onAddAgent:(name:string,provider:Provider,departmentId:string|null,runtime?:Runtime)=>Promise<boolean>;
+  /** Settings > Providers > Ollama: the local-model option is offered only when it is on; the platform is the starting choice. */
+  ollamaEnabled?:boolean;ollamaPlatform?:Provider;
   onMoveAgent:(id:string,departmentId:string|null)=>Promise<boolean>;
   onDuplicateAgent:(id:string,departmentId:string|null)=>Promise<boolean>;
   onRestoreAgent:(id:string)=>Promise<boolean>;
@@ -102,7 +104,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   </li>;
 }
 
-export function AgentsManager({language,t,busy,agents,departments,activeDepartmentId,onAddAgent,onMoveAgent,onDuplicateAgent,onRestoreAgent,onRenameAgent,onSaveInstructions,onCreateDepartment,onRenameDepartment,onActivateDepartment,flowOrder,onAgentDeleted,onAgentRestored,onChatRestored,chatTrashVersion}:AgentsManagerProps&{language:Language;t:UIStrings;busy:boolean}){
+export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agents,departments,activeDepartmentId,onAddAgent,onMoveAgent,onDuplicateAgent,onRestoreAgent,onRenameAgent,onSaveInstructions,onCreateDepartment,onRenameDepartment,onActivateDepartment,flowOrder,onAgentDeleted,onAgentRestored,onChatRestored,chatTrashVersion}:AgentsManagerProps&{language:Language;t:UIStrings;busy:boolean}){
   const c=copy[language];
   const [pending,setPending]=useState(false);
   // Bumped after a deletion so the list of deleted agents reloads.
@@ -131,12 +133,12 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
   const [name,setName]=useState("");
   const [provider,setProvider]=useState<Provider>("codex");
   const [local,setLocal]=useState(false);
-  const [platform,setPlatform]=useState<Provider>("claude");
+  const [platform,setPlatform]=useState<Provider>(ollamaPlatform??"claude");
   const [invalid,setInvalid]=useState(false);
   async function submitAgent(e:React.FormEvent){
     e.preventDefault();
     if(!validAgentName(name)){setInvalid(true);return}
-    if(await run(()=>(local?onAddAgent(name,platform,space===LOBBY?null:space,"ollama"):onAddAgent(name,provider,space===LOBBY?null:space)))){setName("");setInvalid(false)}
+    if(await run(()=>(local&&ollamaEnabled?onAddAgent(name,platform,space===LOBBY?null:space,"ollama"):onAddAgent(name,provider,space===LOBBY?null:space)))){setName("");setInvalid(false)}
   }
   const title=space===LOBBY?c.lobbyFull:department?departmentDisplayName(department,language):"";
   return <div className="settings-section agents-manager-section">
@@ -181,8 +183,8 @@ export function AgentsManager({language,t,busy,agents,departments,activeDepartme
         <form className="agent-create" onSubmit={e=>void submitAgent(e)} aria-labelledby="agent-create-title">
           <strong id="agent-create-title">{c.addTitle}</strong>
           <label className="agent-create-name">{c.name}<input value={name} maxLength={24} disabled={disabled} placeholder="director visual" onChange={e=>{setName(e.target.value);setInvalid(false)}} aria-invalid={invalid||takenHere(name)} aria-describedby="new-agent-hint"/></label>
-          <fieldset className="provider-choice"><legend>{c.provider}</legend>{PROVIDERS.map(id=><label key={id} className={`provider-pill provider-${id}`}><input type="radio" name="new-agent-provider" value={id} checked={!local&&provider===id} disabled={disabled} onChange={()=>{setLocal(false);setProvider(id)}}/><span>{providerNames[id]}</span></label>)}<label className="provider-pill provider-ollama"><input type="radio" name="new-agent-provider" value="ollama" checked={local} disabled={disabled} onChange={()=>setLocal(true)}/><span>Ollama</span></label></fieldset>
-          {local&&<OllamaChoice language={language} platform={platform} onPlatform={setPlatform} disabled={disabled}/>}
+          <fieldset className="provider-choice"><legend>{c.provider}</legend>{PROVIDERS.map(id=><label key={id} className={`provider-pill provider-${id}`}><input type="radio" name="new-agent-provider" value={id} checked={!local&&provider===id} disabled={disabled} onChange={()=>{setLocal(false);setProvider(id)}}/><span>{providerNames[id]}</span></label>)}{ollamaEnabled&&<label className="provider-pill provider-ollama"><input type="radio" name="new-agent-provider" value="ollama" checked={local} disabled={disabled} onChange={()=>setLocal(true)}/><span>Ollama</span></label>}</fieldset>
+          {local&&ollamaEnabled&&<OllamaChoice language={language} platform={platform} onPlatform={setPlatform} disabled={disabled}/>}
           <button type="submit" disabled={disabled||!name.trim()||takenHere(name)}>{c.add}</button>
           <small id="new-agent-hint" className={invalid||takenHere(name)?"error":undefined}>{invalid||takenHere(name)?t.agentNameError:t.agentNameHint}</small>
         </form>

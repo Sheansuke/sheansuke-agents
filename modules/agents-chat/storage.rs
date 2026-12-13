@@ -662,6 +662,18 @@ pub(super) fn list_providers() -> io::Result<Vec<ProviderSettings>> {
     Ok(all)
 }
 
+/// Settings > Providers > Ollama: whether the local-model option is offered (off by default, like the providers) and the platform
+/// new local agents start with. Kept in app_state; they never switch an existing agent.
+pub(super) fn ollama_settings() -> io::Result<(bool, String)> {
+    let platform = app_value("ollama.platform")?.filter(|p| super::ollama::valid_platform(p)).unwrap_or_else(|| "claude".to_owned());
+    Ok((app_flag("ollama.enabled")?, platform))
+}
+pub(super) fn set_ollama_settings(enabled:bool, platform:&str) -> io::Result<()> {
+    if !super::ollama::valid_platform(platform) { return Err(io::Error::other("Invalid platform")); }
+    set_app_flag_in(&open()?, "ollama.enabled", enabled)?;
+    set_app_value("ollama.platform", platform)
+}
+
 /// A yes/no app setting kept in app_state ("true"/"false"); false when missing.
 pub(super) fn app_flag(key:&str) -> io::Result<bool> { app_flag_in(&open()?, key) }
 fn app_flag_in(db:&Connection, key:&str) -> io::Result<bool> {

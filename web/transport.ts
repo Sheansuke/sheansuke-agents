@@ -49,10 +49,15 @@ export async function stopChat(conversation:string,agent:AgentId):Promise<boolea
 }
 
 /** Local Ollama models: the installed ones, or `error` (`ollama.notRunning`…) saying why there are none. */
-export type OllamaModels={models:{id:string;label:string;size?:number}[];error:string|null;platforms:Provider[]};
+export type OllamaModels={models:{id:string;label:string;size?:number}[];error:string|null;platforms:Provider[];enabled:boolean;platform:Provider};
 export async function ollamaModels():Promise<OllamaModels>{
   if(isTauri())return invoke("ollama_models");
   const r=await fetch("/api/ollama/models");if(!r.ok)throw new Error(await r.text());return r.json();
+}
+/** Settings > Providers > Ollama: offer local models in the agent forms, and the platform new local agents start with. */
+export async function saveOllamaSettings(enabled:boolean,platform:Provider):Promise<void>{
+  if(isTauri())return invoke("set_ollama_settings",{enabled,platform});
+  const r=await fetch("/api/ollama/settings",{method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({enabled,platform})});if(!r.ok)throw new Error(await r.text());
 }
 export async function models(agent:Provider):Promise<ModelChoice[]>{
   if(isTauri()) return invoke("models_for_agent",{agent});
