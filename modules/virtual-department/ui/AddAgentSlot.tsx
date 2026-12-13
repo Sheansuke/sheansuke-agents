@@ -41,13 +41,13 @@ export function AddAgentSlot({ollamaEnabled,ollamaPlatform,language,disabled,loc
       const left=Math.max(8,Math.min(box.left,window.innerWidth-338));
       const bottom=Math.max(8,window.innerHeight-box.top+4);
       const maxHeight=Math.max(0,Math.min(440,window.innerHeight-bottom-8));
-      setPlace(maxHeight<120
+      setPlace(maxHeight<(local?320:200)
         ?{position:"fixed",left,top:8,bottom:"auto",maxHeight:Math.max(0,Math.min(440,window.innerHeight-16))}
         :{position:"fixed",left,top:"auto",bottom,maxHeight});
     }
     position();window.addEventListener("resize",position);window.addEventListener("scroll",position,true);
     return()=>{window.removeEventListener("resize",position);window.removeEventListener("scroll",position,true)};
-  },[menu.open]);
+  },[menu.open,local]);
   useEffect(()=>{if(!menu.open){setInvalid(false);setTab("new");setSearch("")}},[menu.open]);
   const existing=existingAgents(agents,departmentId);
   const totalExisting=existing.lobby.length+existing.elsewhere.length;

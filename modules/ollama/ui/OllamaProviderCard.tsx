@@ -55,7 +55,7 @@ export function OllamaProviderCard({language,ollama}:{language:Language;ollama:R
       <p>{c.needs}</p>
       {!status.running&&<p role="alert" className="provider-error">{ollamaErrorText(status.error,language)??status.error}</p>}
       <div className="provider-config-heading"><div><strong>{c.installed}</strong></div><button type="button" className="alt compact" disabled={loading} onClick={()=>void refresh()}>{loading?c.checking:c.refresh}</button></div>
-      {status.models.map(m=><p className="provider-model" key={m.id}>{m.label}</p>)}
+      {status.models.length>0&&<ul className="ollama-models" aria-label={c.installed}>{status.models.map(m=><li key={m.id}>{m.label}</li>)}</ul>}
       {error&&<p role="alert" className="provider-error">{error}</p>}
     </div></details>
     <label className="provider-switch"><input type="checkbox" role="switch" checked={status.enabled} aria-label={c.switchLabel} onChange={e=>run(e.target.checked,status.platform)}/><span aria-hidden="true"/></label>
