@@ -42,6 +42,9 @@
   .dashboard-grid { grid-template-columns: minmax(0, 1.12fr) minmax(380px, .98fr); column-gap: clamp(18px, 1.6vw, 28px); min-height: calc(100vh - 54px); min-height: calc(100dvh - 54px); align-items: stretch; }
   .dashboard-grid > .department-column { min-height: 0; }
   .dashboard-grid > .department-column > .department { flex: 1 1 auto; min-height: 0; }
+  .dashboard-grid > .department-column > .department { display: flex; flex-direction: column; }
+  .dashboard-grid > .department-column .department-scene { display: flex; flex-direction: column; flex: 1 0 auto; }
+  .dashboard-grid > .department-column .department-floor { flex: 1 0 auto; }
   .dashboard-grid:not(.focus-chat) > .chat-panel { height: auto; min-height: 0; align-self: stretch; }
 }
 
