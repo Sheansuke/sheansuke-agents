@@ -72,7 +72,7 @@ function UsageDisplay({t,language,name,snapshot,onRefresh,onOpen,scene}:{t:UIStr
     {open&&scene&&createPortal(<div ref={panel} className="usage-popover" role="group" aria-label={`${t.planUsage}: ${name}`}>
       <strong>{t.planUsage} · {name}</strong><small>{t.usageShared}</small>
       {snapshot?.loading?<p>{t.usageLoading}</p>:snapshot?.windows.length?snapshot.windows.map(window=><div className="usage-detail" key={window.kind}><strong>{label(window)} · {Math.round(Math.max(0,Math.min(100,100-window.used_percent)))}% {t.usageRemaining}</strong>{reset(window)&&<small>{t.usageReset}: {reset(window)}</small>}</div>):<p>{t.usageNotAvailable}</p>}
-      {snapshot?.checkedAt&&<small>{t.usageChecked}: {new Date(snapshot.checkedAt).toLocaleTimeString(language,{hour:"2-digit",minute:"2-digit"})}</small>}
+      {snapshot?.okAt&&<small>{t.usageChecked}: {new Date(snapshot.okAt).toLocaleTimeString(language,{hour:"2-digit",minute:"2-digit"})}</small>}
       <button type="button" className="alt compact" disabled={snapshot?.loading} onClick={onRefresh}>{t.usageCheck}</button>
     </div>,scene)}
   </div>;

@@ -79,6 +79,7 @@ use uuid::Uuid;
 #[path = "../modules/agent-output/log.rs"] mod agent_output;
 #[path = "../modules/agent-output/activity.rs"] mod agent_activity;
 #[path = "../modules/ollama/backend.rs"] mod ollama;
+#[path = "../modules/dashboard/activity.rs"] mod dashboard_activity;
 // Used by the desktop shell only (src-tauri); the web server never hides anything.
 #[allow(dead_code)]
 #[path = "../modules/background/state.rs"] pub mod background;
@@ -913,6 +914,8 @@ struct BoardQuery { #[serde(default, rename = "perColumn")] per_column: Option<u
 async fn tasks_board_api(axum::extract::Query(query): axum::extract::Query<BoardQuery>) -> Api<Json<Value>> {
     flow_action("board", json!({"perColumn": query.per_column, "doneLimit": query.done_limit})).await.map(Json)
 }
+/// Dashboard: the saved run details as rows (read only, see dashboard_activity).
+async fn dashboard_activity_api() -> Api<Json<Value>> { dashboard_activity::activity().map(Json).map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "No pude leer la actividad.")) }
 async fn task_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("task", json!({"departmentId": id, "taskId": task})).await.map(Json) }
 async fn flow_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
@@ -1015,6 +1018,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/flow/{action}", post(flow_action_api))
         .route("/api/flows/summary", get(flow_summary_api))
         .route("/api/tasks/board", get(tasks_board_api))
+        .route("/api/dashboard/activity", get(dashboard_activity_api))
         .route("/api/departments/{id}/tasks", get(tasks_api))
         .route("/api/departments/{id}/tasks/{task}", get(task_api))
         .route("/api/file-approvals/{id}", post(decide_file_approval_api))
