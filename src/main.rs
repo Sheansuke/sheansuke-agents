@@ -78,6 +78,7 @@ use uuid::Uuid;
 #[path = "../modules/terminal/web.rs"] mod terminal_web;
 #[path = "../modules/agent-output/log.rs"] mod agent_output;
 #[path = "../modules/agent-output/activity.rs"] mod agent_activity;
+#[path = "../modules/ollama/backend.rs"] mod ollama;
 // Used by the desktop shell only (src-tauri); the web server never hides anything.
 #[allow(dead_code)]
 #[path = "../modules/background/state.rs"] pub mod background;
