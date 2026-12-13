@@ -13,12 +13,22 @@ The base is the mechanism of PR 45 (`modules/orchestration/advice.rs`): preview,
 | # | Question | Decided |
 |---|---|---|
 | 1 | Ceiling of what it may change | **B**: flow order/stages/activation, new agents, and Skills (create or edit). It does **not** rewrite the instructions of existing agents. |
-| 2 | Configuration of a new agent | **Copied from an existing agent** (revised 2026-12-12, replaces the earlier "may propose provider/model"). The coordinator picks which agent to copy; provider, model, effort and guardrails come from that agent. It only chooses name, instructions and Skills. |
+| 2 | Configuration of a new agent | **Copied from an existing agent** (revised 2026-12-12, replaces the earlier "may propose provider/model"). The coordinator picks which agent to copy; provider, model, effort and guardrails come from that agent. It only chooses name, instructions and Skills. **Revised again 2026-12-13: see "Revision 2026-12-13" below.** |
 | 3 | How permission is requested | **One batch card with a checkbox per change**. The user unticks what they don't want; one Apply executes the ticked changes, all or nothing. |
 | 4 | Undo and log | **Undo per batch**, refused if something changed afterwards (as in PR 45). Log in the Output panel plus a table with full before/after. |
 | 5 | Switch | **A second switch**, per department, under the coordinator switch, **off by default**: "Allow the coordinator to propose configuration". The planner keeps working exactly as today with it off. |
 
 Also fixed by earlier decisions: never deletes, never automatic, explicit confirmation every time, the app must work well without it, guardrails are edited only in the app (never by an inbound MCP), and the coordinator's quality is measured before more is piled on it.
+
+**Revision 2026-12-13: new agents may also be created fresh, with provider, model and thinking level.** This amends decision 2 and the matching bullets in sections 3, 7 and 8 (Phase 4). Rules agreed by the owner:
+
+- The preview card shows provider, model and thinking level as **editable dropdowns** for each new agent.
+- The coordinator only **suggests** values. If nothing is chosen, the default is the original behaviour: copy an existing agent of the department (or the app default).
+- Only providers and models **actually available on the user's PC** (installed and logged in) are offered. A suggestion that is not available is flagged and **blocks Apply** until the user picks another.
+- The final choice is always the user's.
+- Ollama models show the same quality warning as elsewhere ("quality depends on the local model"), plus a warning when the model does not support tools.
+- Risks this guards against: the coordinator picking only the most expensive model, or a local model without tool support leaving the agent unable to work. Both are why the choice stays visible and editable.
+- Not urgent: it lands with the first real change kind (flow and new agents, Phase 2).
 
 **Triggers (revised 2026-12-12).** Changing configuration is the coordinator's main function; the triggers are only the occasions on which it is used. There are three, and all of them end in the same preview and explicit confirmation:
 
@@ -40,7 +50,7 @@ Allowed, as *proposed changes* in a batch:
 Always forbidden (the tool has no way to express them, and the validator rejects them anyway):
 
 - Deleting anything: agents, Skills, chats, files, folders.
-- Editing instructions of an **existing** agent, or its provider/model/effort/name, and choosing provider/model/effort for a new agent.
+- Editing instructions of an **existing** agent, or its provider/model/effort/name. (Choosing provider/model/thinking for a **new** agent is allowed as a suggestion the user can edit, per the 2026-12-13 revision above.)
 - Guardrails of any scope, assigned folders, file permissions and approvals, app MCP servers and their secrets, the coordinator's own role, any switch (including this one and auto-run), notification settings.
 - Skills with extra files or executable resources (only a plain SKILL.md).
 - Doing anything while a flow of that department is unfinished (`flow.locked`).
@@ -73,7 +83,7 @@ Always forbidden (the tool has no way to express them, and the validator rejects
 ## 7. Security and risks
 
 - **Prompt injection**: the coordinator reads agent names, 160 chars of instructions and Skill text, which may come from imported zips or folders. All of that is data. The safeguard is structural: it can only propose typed changes from a closed list, the user sees full written text, and Apply is a click.
-- **Cost**: the coordinator cannot choose a model, so a new agent costs what its source agent costs. The preview says which agent is copied.
+- **Cost**: by default a new agent costs what its source agent costs, and the preview says which agent is copied. *(Revised 2026-12-13)* If the coordinator suggests another provider or model, the preview shows it in an editable dropdown, offers only what is available on the PC, and the user decides.
 - **Unprompted proposals**: since the coordinator may propose during planning, a user could get batch cards they did not ask for. Limit: one pending batch per department, and a dismissed proposal is not repeated for the same request.
 - **Confusing the user's own work**: edits touch Skills only through a diff the user accepted, with stored previous text. Existing agent instructions are untouchable in this ceiling.
 - **Volume**: at most 10 changes per batch and one batch pending per department.
@@ -88,7 +98,7 @@ Always forbidden (the tool has no way to express them, and the validator rejects
 
 **Phase 3: Skills.** Create and edit Skills, diff in the preview, hash guard on Undo.
 
-**Phase 4 (not planned, needs a new decision):** editing instructions of existing agents; per-change Undo; choosing provider/model for new agents; more app-side detectors beyond redundancy.
+**Phase 4 (not planned, needs a new decision):** editing instructions of existing agents; per-change Undo; ~~choosing provider/model for new agents~~ (moved into the new-agent flow on 2026-12-13); more app-side detectors beyond redundancy.
 
 Each phase is its own branch and PR, with tests and with the test steps for the user to verify live.
 

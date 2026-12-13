@@ -1,8 +1,8 @@
 import React,{useEffect,useState} from "react";
 import type {Language} from "../../../web/types";
-import {configApply,configDismiss,configUndo} from "./api";
+import {configApply,configDismiss,configEdit,configUndo} from "./api";
 import {dependentsOf,toggleChange} from "./batchTicks";
-import type {ConfigPending} from "./types";
+import type {ConfigAgentMeta,ConfigPending} from "./types";
 import type {FlowState} from "./Flow";
 import {flowErrorText} from "./Flow";
 
@@ -18,6 +18,9 @@ const copy={
     count:(n:number,t:number)=>`${n} de ${t} marcados`,apply:"Aplicar los marcados",working:"Aplicando…",dismiss:"Descartar",
     stale:"El equipo cambió desde que se escribió esta propuesta: no se puede aplicar. Descártala y pídela de nuevo.",
     locked:"Hay un flujo sin terminar: espera a que termine para aplicar.",
+    provider:"Proveedor",model:"Modelo",effort:"Pensamiento",byDefault:"Por defecto",copies:(n:string)=>`Copia la configuración de ${n}.`,suggested:"Sugerido por el coordinador:",
+    blocked:"No se puede aplicar mientras haya un problema.",
+    problem:(p:string)=>({providerUnavailable:"Este proveedor no está disponible en tu equipo.",modelUnavailable:"Este modelo no está entre los que elegiste para el proveedor.",effortNeedsModel:"El nivel de pensamiento necesita un modelo.",effortInvalid:"Ese nivel de pensamiento no existe para este proveedor."} as Record<string,string>)[p]??p,
     appliedTitle:"Lote de configuración aplicado",undo:"Deshacer",undoNote:"Deshace todo el lote. Se rechaza si algo cambió después de aplicarlo, para no pisar tus cambios.",
   },
   en:{
@@ -28,10 +31,41 @@ const copy={
     count:(n:number,t:number)=>`${n} of ${t} ticked`,apply:"Apply ticked changes",working:"Applying…",dismiss:"Dismiss",
     stale:"The team changed since this proposal was written: it cannot be applied. Dismiss it and ask again.",
     locked:"A flow is unfinished: wait for it to end before applying.",
+    provider:"Provider",model:"Model",effort:"Thinking level",byDefault:"Default",copies:(n:string)=>`Copies the configuration of ${n}.`,suggested:"Suggested by the coordinator:",
+    blocked:"It cannot be applied while there is a problem.",
+    problem:(p:string)=>({providerUnavailable:"This provider is not available on your PC.",modelUnavailable:"This model is not among the ones you selected for the provider.",effortNeedsModel:"The thinking level needs a model.",effortInvalid:"That thinking level does not exist for this provider."} as Record<string,string>)[p]??p,
     appliedTitle:"Configuration batch applied",undo:"Undo",undoNote:"Undoes the whole batch. Refused if anything changed after it was applied, so your changes are not overwritten.",
   },
 };
 const errorText=(e:unknown,language:Language)=>flowErrorText(e instanceof Error?e.message:String(e),language);
+
+/** Editable provider, model and thinking level of a new agent. The coordinator only suggests; the options are what the user enabled. */
+function AgentEditor({meta,disabled,language,onPatch}:{meta:ConfigAgentMeta;disabled:boolean;language:Language;onPatch:(p:Record<string,string|null>)=>void}){
+  const c=copy[language];
+  const current=meta.available.find(p=>p.id===meta.provider);
+  const models=current?.models??null;
+  const asked=meta.suggested;
+  return <div className="config-editor">
+    <small className="advice-small">{c.copies(meta.copiesFrom)}</small>
+    {(asked.provider||asked.model||asked.effort)&&<small className="advice-small">{c.suggested} {[asked.provider,asked.model,asked.effort].filter(Boolean).join(" · ")}</small>}
+    <label>{c.provider} <select value={meta.provider} disabled={disabled} onChange={e=>onPatch({provider:e.target.value,model:null,effort:null})}>
+      {!current&&<option value={meta.provider}>{meta.provider} ⚠</option>}
+      {meta.available.map(p=><option key={p.id} value={p.id}>{p.id}</option>)}
+    </select></label>
+    <label>{c.model} {models?
+      <select value={meta.model??""} disabled={disabled} onChange={e=>onPatch({model:e.target.value||null,effort:null})}>
+        <option value="">{c.byDefault}</option>
+        {meta.model&&!models.includes(meta.model)&&<option value={meta.model}>{meta.model} ⚠</option>}
+        {models.map(m=><option key={m} value={m}>{m}</option>)}
+      </select>:
+      <input type="text" defaultValue={meta.model??""} disabled={disabled} maxLength={100} aria-label={c.model} onBlur={e=>{const v=e.target.value.trim();if(v!==(meta.model??""))onPatch({model:v||null,effort:null})}}/>}
+    </label>
+    <label>{c.effort} <select value={meta.effort??""} disabled={disabled||!meta.model} onChange={e=>onPatch({effort:e.target.value||null})}>
+      <option value="">{c.byDefault}</option>
+      {(current?.efforts??[]).map(x=><option key={x} value={x}>{x}</option>)}
+    </select></label>
+  </div>;
+}
 
 function Pending({pending,state,language,departmentId}:{pending:ConfigPending;state:FlowState;language:Language;departmentId:string}){
   const c=copy[language];
@@ -42,6 +76,8 @@ function Pending({pending,state,language,departmentId}:{pending:ConfigPending;st
   // A new draft (a different batch) starts with everything ticked.
   useEffect(()=>{setTicked(new Set(pending.changes.map(ch=>ch.id)));setError("")},[pending.id]);
   const locked=state.unfinished||!!state.coordinator?.configBatches?.locked;
+  // A ticked change with a problem (an unavailable provider or model) blocks Apply until the user picks another.
+  const blocked=pending.changes.some(ch=>ticked.has(ch.id)&&ch.problems.length>0);
   const run=async(f:()=>Promise<unknown>)=>{setBusy(true);setError("");try{await f();await state.refresh()}catch(e){setError(errorText(e,language))}finally{setBusy(false)}};
   return <section className="advice-notice config-batch" aria-label={c.title}>
     <p className="advice-head"><strong>{c.title}</strong></p>
@@ -51,20 +87,26 @@ function Pending({pending,state,language,departmentId}:{pending:ConfigPending;st
         const downstream=dependentsOf(pending.changes,ch.id).length;
         return <li key={ch.id} className="config-change">
           <label className="config-change-head"><input type="checkbox" checked={ticked.has(ch.id)} disabled={busy} aria-label={`${c.keep}: ${ch.label}`}
-            onChange={()=>setTicked(t=>toggleChange(pending.changes,t,ch.id))}/> <strong>{ch.label}</strong></label>
+            onChange={()=>setTicked(t=>toggleChange(pending.changes,t,ch.id))}/> <strong>{ch.label}</strong>{ch.problems.length>0&&<span role="img" aria-label={c.problem(ch.problems[0])}> ⚠</span>}</label>
+          {ch.problems.map(p=><small key={p} role="alert" className="error">{c.problem(p)}</small>)}
           {ch.dependsOn.length>0&&<small className="advice-small">{c.belongs}</small>}
           {downstream>0&&<small className="advice-small">{c.needs(downstream)}</small>}
-          {ch.text===null?<small className="advice-small">{c.noText}</small>:<>
-            {ch.before!==null&&<><small className="advice-small">{c.replaces}</small><pre className="config-text is-before" tabIndex={0}>{ch.before}</pre></>}
-            <small className="advice-small">{c.writes}</small><pre className="config-text" tabIndex={0}>{ch.text}</pre></>}
+          <details className="config-details" open={ch.problems.length>0}>
+            <summary>{ch.kind}</summary>
+            {ch.kind==="agent.create"&&!!ch.meta&&<AgentEditor meta={ch.meta as ConfigAgentMeta} disabled={busy} language={language} onPatch={patch=>void run(()=>configEdit(departmentId,pending.id,ch.id,patch))}/>}
+            {ch.text===null?<small className="advice-small">{c.noText}</small>:<>
+              {ch.before!==null&&<><small className="advice-small">{c.replaces}</small><pre className="config-text is-before" tabIndex={0}>{ch.before}</pre></>}
+              <small className="advice-small">{c.writes}</small><pre className="config-text" tabIndex={0}>{ch.text}</pre></>}
+          </details>
         </li>;
       })}
     </ul>
     {pending.stale&&<small role="status">{c.stale}</small>}
     {locked&&<small role="status">{c.locked}</small>}
+    {blocked&&<small role="status">{c.blocked}</small>}
     <small className="advice-small">{c.count(ticked.size,pending.changes.length)}</small>
     <span className="inline-actions">
-      <button type="button" className="compact" disabled={busy||locked||pending.stale||ticked.size===0} onClick={()=>void run(()=>configApply(departmentId,pending.id,pending.changes.filter(ch=>ticked.has(ch.id)).map(ch=>ch.id)))}>{busy?c.working:c.apply}</button>
+      <button type="button" className="compact" disabled={busy||locked||pending.stale||ticked.size===0||blocked} onClick={()=>void run(()=>configApply(departmentId,pending.id,pending.changes.filter(ch=>ticked.has(ch.id)).map(ch=>ch.id)))}>{busy?c.working:c.apply}</button>
       <button type="button" className="alt compact" disabled={busy} onClick={()=>void run(()=>configDismiss(departmentId,pending.id))}>{c.dismiss}</button>
     </span>
     {error&&<small role="alert" className="error">{error}</small>}

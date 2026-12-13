@@ -510,9 +510,22 @@ fn tools_for(session: &Session) -> Vec<Value> {
     if let Some(link) = &session.planning {
         tools.retain(|t| t["name"].as_str().is_some_and(|n| READ_TOOLS.contains(&n)));
         if link.consolidating_flow.is_some() { tools.push(consolidation_results_tool()); }
-        else { tools.extend(planning_tool_list()); }
+        else {
+            tools.extend(planning_tool_list());
+            // The second switch of the department decides whether this tool exists at all.
+            if super::flow_store::db().is_ok_and(|db| super::config_batch::config_writes_in(&db, &session.department)) { tools.push(config_tool()); }
+        }
     }
     tools
+}
+
+fn config_tool() -> Value {
+    let change = json!({"type": "object", "properties": {
+        "kind": {"type": "string", "enum": ["flow.layout", "agent.create"], "description": "flow.layout: {\"stages\": [[agent names of stage 1], [stage 2], ...]}, the agents that must be active, in order, parallel inside a stage. agent.create: {\"name\", \"copyFrom\", \"instructions\"?, \"provider\"?, \"model\"?, \"effort\"?}."},
+        "label": {"type": "string", "description": "One short line for the card row."},
+        "payload": {"type": "object"},
+        "dependsOn": {"type": "array", "items": {"type": "integer"}, "description": "Indexes of earlier changes this one needs."}}, "required": ["kind", "label", "payload"], "additionalProperties": false});
+    tool("propose_config", "Saves a DRAFT of team changes (flow layout, new agents) for the user to review, edit and apply; it changes nothing by itself. Use it only when the user asked you to change the team. At most 10 changes.", schema(json!({"changes": {"type": "array", "items": change, "maxItems": 10}}), &["changes"]), false, false)
 }
 
 /// The file tools a planning session keeps.
@@ -567,7 +580,7 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
             }
             return Err(format!("files.readOnly: only flow_results is available during consolidation, not {name}"));
         }
-        if matches!(name, "team_roster" | "agent_info" | "flow_layout" | "propose_plan") { return super::coordinator::tool(&session.department, link, name, args).await; }
+        if matches!(name, "team_roster" | "agent_info" | "flow_layout" | "propose_plan" | "propose_config") { return super::coordinator::tool(&session.department, link, name, args).await; }
     }
     let (agent, department) = (session.agent_id.clone(), session.department.clone());
     let scope = blocking(move || Scope::for_agent(&agent, &department)).await?.map_err(|_| "files.departmentNotFound: the department is no longer available".to_owned())?;

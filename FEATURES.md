@@ -28,6 +28,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 - Ask the coordinator to propose a plan, review it, then approve it to start work. Automatic plan start is optional and configurable.
 - Choose a chain, staged flow, or parallel work where supported. The department scene shows agents and their turns.
 - Review plan and flow activity in Tasks, including its board view. Tasks is an activity view, not a general-purpose project queue.
+- Optional, off by default per department: let the coordinator propose team changes when you ask it in chat (activate, deactivate or reorder agents, parallel stages or a chain, and new agents copied from an existing one). You review one card with a checkbox per change, can edit a new agent's provider, model and thinking level (only providers and models you enabled are offered; an unavailable one blocks Apply), and Apply is all or nothing. Undo per batch is refused if something changed afterwards. It never deletes anything or edits an existing agent's instructions; Skills are not included yet. The coordinator sees only the first 160 characters of the first line of each agent's instructions.
 - Drag the centered vertical handle on the Tasks panel edge to resize it and give the board more or less room.
 
 ### Connect agents to external MCP servers

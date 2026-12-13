@@ -2689,3 +2689,8 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .ollama-choice .ollama-platform{display:grid;gap:4px}
 .ollama-warning{display:block;color:var(--warn, #b45309)}
 .provider-ollama span::after{content:" (local)";opacity:.7}
+
+.config-details { display: grid; gap: 4px; }
+.config-details > summary { cursor: pointer; font-size: .8rem; opacity: .75; }
+.config-editor { display: grid; gap: 4px; }
+.config-editor label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .85rem; }
