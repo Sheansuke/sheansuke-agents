@@ -39,9 +39,10 @@
 .dashboard-grid > .bottom-panel { grid-column: 1 / -1; margin-top: 0; }
 .dashboard-grid.focus-chat > .bottom-panel { display: none; }
 @media (min-width: 761px) {
-  .dashboard-grid { grid-template-columns: minmax(0, 1.12fr) minmax(380px, .98fr); column-gap: clamp(18px, 1.6vw, 28px); }
+  .dashboard-grid { grid-template-columns: minmax(0, 1.12fr) minmax(380px, .98fr); column-gap: clamp(18px, 1.6vw, 28px); min-height: calc(100vh - 54px); min-height: calc(100dvh - 54px); align-items: stretch; }
   .dashboard-grid > .department-column { min-height: 0; }
-  .dashboard-grid:not(.focus-chat) > .chat-panel:not(.messages-sized) { height: auto; min-height: 520px; align-self: stretch; }
+  .dashboard-grid > .department-column > .department { flex: 1 1 auto; min-height: 0; }
+  .dashboard-grid:not(.focus-chat) > .chat-panel { height: auto; min-height: 0; align-self: stretch; }
 }
 
 .dashboard-grid > .department-column > .department,
