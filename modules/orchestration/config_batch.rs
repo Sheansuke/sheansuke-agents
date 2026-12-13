@@ -6,9 +6,8 @@
 //! in `config_changes`. Undo works per batch and is refused when anything it touched changed after Apply (hash guard).
 //!
 //! What a change does lives in an [`Executor`]; this file knows nothing about agents, flows or Skills. Phase 2 (flow layout, new
-//! agents) and phase 3 (Skills) add an executor each and register it in [`executor`]; the pipeline does not change. In this phase
-//! the registry has NO production kind: the only one is `demo.setting`, compiled in tests and debug builds, so nothing can write
-//! the team's configuration yet. The batch tables, the second switch (`departments.config_writes`) and the actions exist and are
+//! agents) and phase 3 (Skills) add an executor each and register it in [`executor`]; the pipeline does not change. Phase 2 registers `flow.layout` and
+//! `agent.create` (config_kinds.rs); the demo kind is compiled in tests and debug builds only. The batch tables, the second switch (`departments.config_writes`) and the actions exist and are
 //! tested, and a dev-only action creates a demo batch so the card can be seen.
 //!
 //! Rules (from the design): never deletes (no executor may remove user data; undo of a CREATION sends it to a trash), never
