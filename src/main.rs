@@ -29,6 +29,7 @@ use tokio::{
 use tower_http::services::ServeDir;
 use uuid::Uuid;
 
+#[path = "../lib/database/connection.rs"] mod database;
 #[path = "../modules/monitor/backend.rs"] mod monitor;
 #[path = "../modules/orchestration/core.rs"] mod orchestration;
 #[path = "../modules/orchestration/data.rs"] mod agent_clients;
