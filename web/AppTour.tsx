@@ -3,7 +3,29 @@ import {useJoyride,type Step} from "react-joyride";
 import type {Language} from "./types";
 
 const DISMISSED_KEY="app-tour-dismissed-v1";
-export type AppTourStep="departments"|"add-agent"|"coordinator"|"chats"|"tasks"|"files"|"mcp";
+export type AppTourStep="departments"|"providers"|"add-agent"|"coordinator"|"chats"|"tasks"|"files"|"mcp";
+
+function positionTourAnchor(id:string,target:HTMLElement|null){
+  if(!target)return null;
+  let anchor=document.getElementById(id);
+  if(!anchor){anchor=document.createElement("span");anchor.id=id;anchor.setAttribute("aria-hidden","true");document.body.append(anchor)}
+  const rect=target.getBoundingClientRect();
+  Object.assign((anchor as HTMLElement).style,{position:"fixed",left:`${rect.left}px`,top:`${rect.top}px`,width:`${rect.width}px`,height:`${rect.height}px`,opacity:"0",pointerEvents:"none",zIndex:"-1"});
+  return anchor as HTMLElement;
+}
+
+async function prepareProviderTourAnchor(){
+  const deadline=Date.now()+2500;
+  let list=document.querySelector<HTMLElement>('[data-tour="provider-list"]');
+  while(list&&!list.querySelector(".provider-card")&&Date.now()<deadline){
+    await new Promise<void>(resolve=>window.setTimeout(resolve,100));
+    list=document.querySelector<HTMLElement>('[data-tour="provider-list"]');
+  }
+  const target=list?.querySelector(".provider-card")?list:document.querySelector<HTMLElement>('[data-tour="providers-heading"]');
+  target?.scrollIntoView({block:"center",inline:"nearest",behavior:"auto"});
+  await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+  return positionTourAnchor("app-tour-provider-anchor",target);
+}
 
 async function prepareMcpTourAnchor(){
   const deadline=Date.now()+2500;
@@ -15,18 +37,14 @@ async function prepareMcpTourAnchor(){
   const target=control??document.querySelector<HTMLElement>("#ib-title");
   target?.scrollIntoView({block:"center",inline:"nearest",behavior:"auto"});
   await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
-  if(!target)return null;
-  let anchor=document.getElementById("app-tour-mcp-anchor");
-  if(!anchor){anchor=document.createElement("span");anchor.id="app-tour-mcp-anchor";anchor.setAttribute("aria-hidden","true");document.body.append(anchor)}
-  const rect=target.getBoundingClientRect();
-  Object.assign((anchor as HTMLElement).style,{position:"fixed",left:`${rect.left}px`,top:`${rect.top}px`,width:`${rect.width}px`,height:`${rect.height}px`,opacity:"0",pointerEvents:"none",zIndex:"-1"});
-  return anchor as HTMLElement;
+  return positionTourAnchor("app-tour-mcp-anchor",target);
 }
 
 const copy={
   es:{
     steps:[
       ["Departamentos","Cambia de departamento para organizar equipos y proyectos distintos."],
+      ["Activa un proveedor","Antes de ejecutar agentes, activa aquí un proveedor que ya uses y tengas configurado. La app utiliza su programa y sesión local; el tour no cambia tu configuración."],
       ["Agentes flexibles","Pulsa este espacio para agregar un agente al departamento: puedes crear uno o traerlo desde el lobby y elegir proveedor. Luego configuras modelo y nivel de pensamiento en sus opciones o en el chat."],
       ["Coordinador","El coordinador entiende tu petición, propone quién participa y cómo trabajar. Tú revisas el plan antes de empezar, salvo que el modo automático esté activado."],
       ["Chat general y privado","Habla con el coordinador en el chat general o menciona a un agente. También puedes abrir su conversación privada y elegir modelo y nivel de pensamiento."],
@@ -39,6 +57,7 @@ const copy={
   en:{
     steps:[
       ["Departments","Switch departments to organize different teams and projects."],
+      ["Enable a provider","Before running agents, enable a provider you already use and have set up here. The app uses its local program and session; the tour does not change your setup."],
       ["Flexible agents","Use this space to add an agent to the department: create one or bring one from the lobby, then choose its provider. Set its model and thinking level later in its options or in chat."],
       ["Coordinator","The coordinator reads your request and proposes who should take part and how to work. You review the plan before it starts, unless automatic mode is on."],
       ["General and private chats","Talk to the coordinator in general chat or mention an agent. You can also open a private conversation and choose the model and thinking level."],
@@ -60,17 +79,17 @@ export function AppTour({language,ready,replaySignal,settingsDialog,onPrepareSte
   const replayedSignal=useRef(0);
   const [portalToSettings,setPortalToSettings]=useState(false);
   const steps=useMemo<Step[]>(()=>{
-    const ids:AppTourStep[]=["departments","add-agent","coordinator","chats","tasks","files","mcp"];
-    return ids.map((id,index)=>({id,target:id==="add-agent"?()=>document.querySelector<HTMLElement>('[data-tour="add-agent-slot"]')??document.querySelector<HTMLElement>('[data-tour="add-agent"]'):id==="mcp"?()=>document.getElementById("app-tour-mcp-anchor") as HTMLElement|null:`[data-tour="${id === "tasks" ? "tasks-board" : id === "files" ? "files-tabs" : id}"]`,title:text.steps[index][0],content:text.steps[index][1],placement:id==="mcp"?"left":"bottom",skipBeacon:true,skipScroll:id==="mcp",targetWaitTimeout:2500,before:async()=>{await prepare.current(id);if(id==="mcp")await prepareMcpTourAnchor()}}));
+    const ids:AppTourStep[]=["departments","providers","add-agent","coordinator","chats","tasks","files","mcp"];
+    return ids.map((id,index)=>({id,target:id==="add-agent"?()=>document.querySelector<HTMLElement>('[data-tour="add-agent-slot"]')??document.querySelector<HTMLElement>('[data-tour="add-agent"]'):id==="providers"?()=>document.getElementById("app-tour-provider-anchor") as HTMLElement|null:id==="mcp"?()=>document.getElementById("app-tour-mcp-anchor") as HTMLElement|null:`[data-tour="${id === "tasks" ? "tasks-board" : id === "files" ? "files-tabs" : id}"]`,title:text.steps[index][0],content:text.steps[index][1],placement:id==="mcp"||id==="providers"?"left":"bottom",skipBeacon:true,skipScroll:id==="mcp"||id==="providers",targetWaitTimeout:2500,before:async()=>{await prepare.current(id);if(id==="providers")await prepareProviderTourAnchor();if(id==="mcp")await prepareMcpTourAnchor()}}));
   },[text]);
   const {controls,on,Tour}=useJoyride({
     steps,continuous:true,scrollToFirstStep:false,
     portalElement:portalToSettings?settingsDialog?.querySelector<HTMLElement>("[data-tour-portal]")??undefined:undefined,
-    onEvent:data=>setPortalToSettings(data.step?.id==="mcp"&&data.status==="running"),
+    onEvent:data=>setPortalToSettings((data.step?.id==="mcp"||data.step?.id==="providers")&&data.status==="running"),
     locale:{next:text.next,back:text.back,skip:text.skip,close:text.close,last:text.last,nextWithProgress:text.progress},
     options:{primaryColor:"#087b7b",backgroundColor:"var(--surface, #fffdf7)",textColor:"var(--text, #263548)",overlayColor:"#18242b80",spotlightRadius:7,spotlightPadding:7,zIndex:6000,showProgress:true,skipBeacon:true,buttons:["back","skip","primary"],closeButtonAction:"skip",overlayClickAction:false,dismissKeyAction:"close"},
   });
-  useEffect(()=>on("tour:end",()=>{document.getElementById("app-tour-mcp-anchor")?.remove();try{localStorage.setItem(DISMISSED_KEY,"1")}catch{/* The tour still works when storage is unavailable. */}if(active.current){active.current=false;tourActive.current(false)}}),[on]);
+  useEffect(()=>on("tour:end",()=>{document.getElementById("app-tour-mcp-anchor")?.remove();document.getElementById("app-tour-provider-anchor")?.remove();try{localStorage.setItem(DISMISSED_KEY,"1")}catch{/* The tour still works when storage is unavailable. */}if(active.current){active.current=false;tourActive.current(false)}}),[on]);
   useEffect(()=>{
     if(!ready||import.meta.env.MODE==="test"||active.current||autoAttempted.current)return;
     let dismissed=false;try{dismissed=localStorage.getItem(DISMISSED_KEY)==="1"}catch{/* Start once per app session if storage is unavailable. */}

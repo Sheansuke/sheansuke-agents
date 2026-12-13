@@ -209,10 +209,8 @@ function App(){
     setTourBoard(false);setTasksOpen(panelsBeforeTour.current?.tasks??false);setExplorerOpen(panelsBeforeTour.current?.explorer??false);setFocus(focusBeforeTour.current??"split");focusBeforeTour.current=null;panelsBeforeTour.current=null;
   },[focus,tasksOpen,explorerOpen,settingsSection,setFocus]);
   const prepareTourStep=useCallback(async(step:AppTourStep)=>{
-    if(step==="chats"){setTourBoard(false);setExplorerOpen(false);setTasksOpen(false);setFocus("split")}
-    else if(step==="tasks"){setExplorerOpen(false);setTasksIntent("list");setTasksOpen(true);setTourBoard(true)}
-    else if(step==="files"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(true)}
-    else if(step==="mcp"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(false);setSettingsSection("mcps");if(!settingsDialog.current?.open)settingsDialog.current?.showModal();setFocus("split")}
+    if(step==="providers"||step==="mcp"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(false);setSettingsSection(step==="providers"?"providers":"mcps");if(!settingsDialog.current?.open)settingsDialog.current?.showModal();setFocus("split")}
+    else{if(settingsDialog.current?.open)settingsDialog.current.close();if(step==="chats"){setTourBoard(false);setExplorerOpen(false);setTasksOpen(false);setFocus("split")}else if(step==="tasks"){setExplorerOpen(false);setTasksIntent("list");setTasksOpen(true);setTourBoard(true)}else if(step==="files"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(true)}}
     await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
   },[setFocus]);
   // Chat messages that arrived while only the department is shown (badge on the "Show chat" tab).
