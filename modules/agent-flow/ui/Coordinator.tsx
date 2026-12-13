@@ -1,6 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {createPortal} from "react-dom";
-import {PROVIDERS,type DepartmentAgent,type DepartmentInfo,type Language,type Provider} from "../../../web/types";
+import {PROVIDERS,providerLabel,type DepartmentAgent,type DepartmentInfo,type Language,type Provider} from "../../../web/types";
 import {departmentDisplayName} from "../../../web/i18n";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
 import type {FlowState} from "./Flow";
@@ -171,7 +171,7 @@ export function CoordinatorSlot({state,language,agents,departmentId,departments,
   async function create(e:React.FormEvent){e.preventDefault();if(blocked)return;const clean=name.trim();if(!validName(clean)||nameTaken(clean)){setInvalid(true);nameInput.current?.focus();return}await run(()=>actions.onCreate(clean,provider))}
   const row=(candidate:Candidate<DepartmentAgent>,moving:boolean)=>{
     const a=candidate.agent;
-    const detail=[providerNames[a.provider],a.isCoordinator?c.wasCoordinator:"",candidate.losesTurn?c.losesTurn:"",moving&&a.departmentId?c.moves(departmentName(a.departmentId)):""].filter(Boolean).join(" · ");
+    const detail=[providerLabel(a),a.isCoordinator?c.wasCoordinator:"",candidate.losesTurn?c.losesTurn:"",moving&&a.departmentId?c.moves(departmentName(a.departmentId)):""].filter(Boolean).join(" · ");
     return <button key={a.id} type="button" role="menuitem" disabled={blocked||candidate.nameTaken} onClick={()=>choose(candidate,moving)}>
       <span className="menu-text">{a.name}</span><small>{candidate.nameTaken?c.nameTaken:detail}</small>
     </button>;

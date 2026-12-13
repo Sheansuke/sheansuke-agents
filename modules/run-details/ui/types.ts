@@ -6,7 +6,7 @@ export type RunUsage={input:number|null;output:number|null;cacheRead:number|null
   inputCounts:"excludesCache"|"includesCache"|null};
 export type SkillDelivery="full"|"catalogOnly"|"onDemand"|"omitted";
 export type RunSkill={name:string;origin:string;delivery:SkillDelivery};
-export type RunRecord={provider:string;requestedModel:string|null;requestedEffort:string|null;reportedModel:string|null;
+export type RunRecord={provider:string;runtime?:string|null;requestedModel:string|null;requestedEffort:string|null;reportedModel:string|null;
   elapsedMs:number;ok:boolean;usage:RunUsage|null;instructionsChars:number;
   /** Characters; null = no limit. */
   skillsBudget:number|null;skills:RunSkill[];

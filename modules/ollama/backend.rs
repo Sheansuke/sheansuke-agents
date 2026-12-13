@@ -56,6 +56,9 @@ pub fn derived_name(model: &str) -> String {
     if last.contains(':') { format!("{model}{DERIVED_SUFFIX}") } else { format!("{model}:latest{DERIVED_SUFFIX}") }
 }
 
+/// The model as the user knows it: without the `-ctx32k` suffix of the copy the app runs (`gemma4:e4b-ctx32k` → `gemma4:e4b`).
+pub fn display_model(model: &str) -> &str { model.strip_suffix(DERIVED_SUFFIX).unwrap_or(model) }
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct LocalModel {
     pub id: String,
@@ -226,6 +229,13 @@ mod tests {
         assert_eq!(derived_name("hf.co/u/m:Q4"), "hf.co/u/m:Q4-ctx32k");
         assert_eq!(derived_name("gemma4:e4b-ctx32k"), "gemma4:e4b-ctx32k");
         assert!(valid_model(&derived_name("llama3")));
+    }
+    #[test]
+    fn the_derived_copy_is_shown_under_the_users_model_name() {
+        assert_eq!(display_model("gemma4:e4b-ctx32k"), "gemma4:e4b");
+        assert_eq!(display_model("gemma4:e4b"), "gemma4:e4b");
+        assert_eq!(display_model("llama3:latest-ctx32k"), "llama3:latest");
+        assert_eq!(display_model(&derived_name("hf.co/u/m:Q4")), "hf.co/u/m:Q4");
     }
     #[test]
     fn installed_models_hide_the_apps_derived_copies() {

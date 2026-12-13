@@ -110,7 +110,7 @@ mod tests {
         db.execute("UPDATE flow_steps SET attempts=2 WHERE position=1", []).unwrap();
         let counted: i64 = db.query_row("SELECT COUNT(*) FROM subtask_reports r JOIN flow_steps s ON s.flow_id=r.flow_id AND s.position=r.position AND s.attempts=r.attempt", [], |r| r.get(0)).unwrap();
         assert_eq!(counted, 0, "the first attempt's report no longer counts");
-        let step = |status: &str| Step { position: 1, stage: 1, agent_id: "a".into(), agent_name: "a".into(), provider: "claude".into(), status: status.into(), result: None, summary: None, error: None, snapshot: None, steering: String::new(), task: Some(task()), attempts: 1, started_at: None, finished_at: None };
+        let step = |status: &str| Step { position: 1, stage: 1, agent_id: "a".into(), agent_name: "a".into(), provider: "claude".into(), runtime: None, status: status.into(), result: None, summary: None, error: None, snapshot: None, steering: String::new(), task: Some(task()), attempts: 1, started_at: None, finished_at: None };
         let reports = HashMap::from([(1, ("done".to_owned(), None, "t".to_owned()))]);
         let state = |v: &[Value], i: usize| v[i]["state"].as_str().unwrap().to_owned();
         let working = views(&step("running"), &reports);

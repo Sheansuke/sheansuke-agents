@@ -1,6 +1,6 @@
 import React from "react";
 import type {Language} from "../../../web/types";
-import {elapsed,modelShown,providerName,skillCounts,tokens,usageSource} from "./logic";
+import {elapsed,modelShown,platformName,providerName,skillCounts,tokens,usageSource} from "./logic";
 import type {RunRecord,SkillDelivery,Source} from "./types";
 
 /** "Run details" of one agent turn (a chat reply or a flow step): provider, model, time, tokens, instructions and skills, each
@@ -51,7 +51,8 @@ export function RunDetails({run,simulated,language,className}:{run?:RunRecord|nu
   const source=usageSource(run);
   const u=run.usage;
   const counts=skillCounts(run.skills);
-  const summary=[providerName(run.provider),shown.model??c.clientDefault,elapsed(run.elapsedMs)];
+  const platform=platformName(run.provider,run.runtime);
+  const summary=[providerName(run.provider,run.runtime),shown.model??c.clientDefault,elapsed(run.elapsedMs)];
   return <details className={`run-details ${className??""}`}>
     <summary>
       <span className="rd-title">{c.title}</span>
@@ -62,7 +63,7 @@ export function RunDetails({run,simulated,language,className}:{run?:RunRecord|nu
       </span>
     </summary>
     <dl className="rd-grid">
-      <dt>{c.provider}</dt><dd>{providerName(run.provider)}</dd>
+      <dt>{c.provider}</dt><dd>{providerName(run.provider,run.runtime)}{platform&&<small> · {language==="es"?"vía":"via"} {platform}</small>}</dd>
       <dt>{c.model}</dt><dd>{shown.model??c.clientDefault} <Tag source={shown.source} c={c}/>
         {run.reportedModel&&run.requestedModel&&run.requestedModel!==run.reportedModel&&<small> · {c.requested}: {run.requestedModel}</small>}
         {run.requestedEffort&&<small> · {c.effort}: {run.requestedEffort}</small>}</dd>

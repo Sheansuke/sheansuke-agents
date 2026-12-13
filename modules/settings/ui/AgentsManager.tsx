@@ -1,5 +1,5 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
-import {PROVIDERS,type Language,type Provider,type Runtime,type DepartmentAgent,type DepartmentInfo} from "../../../web/types";
+import {PROVIDERS,providerKey,providerLabel,type Language,type Provider,type Runtime,type DepartmentAgent,type DepartmentInfo} from "../../../web/types";
 import {OllamaChoice,newAgentDraft,canCreateLocal,rememberOllamaModel} from "../../ollama";
 import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
 import type {ChatRestored} from "../../../web/transport";
@@ -73,12 +73,12 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   const run=(action:()=>void,restoreFocus=true)=>{menu.close(restoreFocus);action()};
   async function saveName(e:React.FormEvent){e.preventDefault();const clean=cleanAgentName(draft);if(clean===agent.name){setEditing(false);return}if(!validAgentName(clean)||!await onRename(clean)){setInvalid(true);return}setEditing(false)}
   return <li className={"agent-card"+(agent.enabled?"":" is-hidden")+(instructionsOpen||skillsOpen||guardrailsOpen||folderOpen?" is-editing-instructions":"")}>
-    <span className={`agent-avatar provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>
+    <span className={`agent-avatar provider-${providerKey(agent)}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>
     {editing?<form className="agent-card-rename" onSubmit={e=>void saveName(e)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setEditing(false);menu.trigger.current?.focus()}}}>
       <input ref={input} value={draft} maxLength={24} aria-label={`${c.agentNameFor} ${agent.name}`} aria-invalid={invalid} aria-describedby={`rename-hint-${agent.id}`} onChange={e=>{setDraft(e.target.value);setInvalid(false)}}/>
       <small id={`rename-hint-${agent.id}`} className={invalid?"error":undefined}>{invalid?t.agentNameError:t.agentNameHint}</small>
       <span className="agent-card-rename-actions"><button type="submit" className="compact" disabled={busy}>{c.save}</button><button type="button" className="alt compact" onClick={()=>setEditing(false)}>{c.cancel}</button></span>
-    </form>:<span className="agent-card-identity"><strong>{agent.name}</strong><small>{providerNames[agent.provider]??agent.provider}{!agent.enabled&&<span className="agent-card-badge">{c.hidden}</span>}{agent.instructions&&<span className="agent-card-badge is-instructions">📝 {c.hasInstructions}</span>}</small></span>}
+    </form>:<span className="agent-card-identity"><strong>{agent.name}</strong><small>{providerLabel(agent)}{!agent.enabled&&<span className="agent-card-badge">{c.hidden}</span>}{agent.instructions&&<span className="agent-card-badge is-instructions">📝 {c.hasInstructions}</span>}</small></span>}
     {!editing&&<div className="agent-card-menu">
       <button ref={menu.trigger} type="button" className="icon-button" aria-label={`${c.actionsFor} ${agent.name}`} aria-haspopup="menu" aria-expanded={menu.open} disabled={busy} onClick={()=>menu.setOpen(!menu.open)}>⋯</button>
       {menu.open&&<div ref={menu.panel} className={"popover-menu"+(up?" opens-up":"")} role="menu" aria-label={`${c.actionsFor} ${agent.name}`} onKeyDown={e=>{menu.onPanelKeyDown(e);moveMenuFocus(e)}}>

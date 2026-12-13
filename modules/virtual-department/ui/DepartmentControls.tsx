@@ -1,5 +1,5 @@
 import React,{useLayoutEffect,useRef,useState} from "react";
-import {PROVIDERS,type Language,type DepartmentAgent,type DepartmentInfo,type Provider} from "../../../web/types";
+import {PROVIDERS,providerKey,providerLabel,type Language,type DepartmentAgent,type DepartmentInfo,type Provider} from "../../../web/types";
 import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
 import {validAgentName,sameAgentName} from "../../agents-chat";
@@ -77,24 +77,24 @@ export function DepartmentTeam({language,t,agents,departments,activeDepartmentId
   async function act(action:()=>Promise<boolean>){await action();panel.keepFocus()}
   // Stays open after creating: the name is cleared, the provider kept and focus returns to the name, so Enter creates the next one right away.
   async function create(e:React.FormEvent){e.preventDefault();if(disabled)return;if(!validAgentName(name)||taken(name)){setInvalid(true);nameInput.current?.focus();return}if(await onAdd(name,provider,activeDepartmentId)){setName("");setInvalid(false)}requestAnimationFrame(()=>nameInput.current?.focus())}
-  const row=(agent:DepartmentAgent,detail:string,action:React.ReactNode)=><li key={agent.id}><span className={`agent-avatar small provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span><span className="team-identity"><strong>{agent.name}</strong><small>{detail}</small></span>{action}</li>;
+  const row=(agent:DepartmentAgent,detail:string,action:React.ReactNode)=><li key={agent.id}><span className={`agent-avatar small provider-${providerKey(agent)}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span><span className="team-identity"><strong>{agent.name}</strong><small>{detail}</small></span>{action}</li>;
   return <div className="add-agents department-team">
-    <span className="department-team-summary">{loading?c.loading:present.length===0?c.empty:<>{present.map(agent=><span key={agent.id} className="team-chip"><span className={`agent-avatar tiny provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>{agent.name}</span>)}</>}</span>
+    <span className="department-team-summary">{loading?c.loading:present.length===0?c.empty:<>{present.map(agent=><span key={agent.id} className="team-chip"><span className={`agent-avatar tiny provider-${providerKey(agent)}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>{agent.name}</span>)}</>}</span>
     <div className="department-team-control">
       <button ref={panel.trigger} data-tour="add-agent" type="button" className="compact" aria-haspopup="dialog" aria-expanded={panel.open} disabled={loading} onClick={()=>panel.setOpen(!panel.open)}>+ {c.addAgent}</button>
       {panel.open&&<div ref={panel.panel} tabIndex={-1} className={"team-panel"+(placement.up?"":" opens-down")} style={{maxHeight:placement.maxHeight}} role="dialog" aria-label={`${c.teamOf} ${departmentName}`} onKeyDown={panel.onPanelKeyDown}>
         <div className="team-panel-header panel-head"><strong>{c.teamOf} {departmentName}</strong><button type="button" className="icon-button" aria-label={c.close} onClick={()=>panel.close()}>×</button></div>
         {error&&<p className="error" role="alert">{error}</p>}
         <section aria-label={c.here}><h3>{c.here}</h3>
-          {here.length?<ul className="team-list">{here.map(agent=>row(agent,providerNames[agent.provider]+(agent.enabled?"":` · ${c.hidden}`),agent.enabled
+          {here.length?<ul className="team-list">{here.map(agent=>row(agent,providerLabel(agent)+(agent.enabled?"":` · ${c.hidden}`),agent.enabled
             ?<button type="button" className="alt compact" disabled={disabled} onClick={()=>void act(()=>onMove(agent.id,null))} aria-label={`${c.sendToLobby}: ${agent.name}`}>{c.sendToLobby}</button>
             :<button type="button" className="compact" disabled={disabled} onClick={()=>void act(()=>onRestore(agent.id))} aria-label={`${c.showAgain}: ${agent.name}`}>{c.showAgain}</button>))}</ul>:<p>{c.hereEmpty}</p>}
         </section>
         <section aria-label={c.lobby}><h3>{c.lobby}</h3>
-          {lobby.length?<ul className="team-list">{lobby.map(agent=>row(agent,taken(agent.name)?c.nameTaken:providerNames[agent.provider],<button type="button" className="compact" disabled={disabled||taken(agent.name)} onClick={()=>void act(()=>onMove(agent.id,activeDepartmentId))} aria-label={`${c.bring}: ${agent.name}`}>{c.bring}</button>))}</ul>:<p>{c.lobbyEmpty}</p>}
+          {lobby.length?<ul className="team-list">{lobby.map(agent=>row(agent,taken(agent.name)?c.nameTaken:providerLabel(agent),<button type="button" className="compact" disabled={disabled||taken(agent.name)} onClick={()=>void act(()=>onMove(agent.id,activeDepartmentId))} aria-label={`${c.bring}: ${agent.name}`}>{c.bring}</button>))}</ul>:<p>{c.lobbyEmpty}</p>}
         </section>
         {elsewhere.length>0&&<section aria-label={c.elsewhere}><h3>{c.elsewhere}</h3>
-          <ul className="team-list">{elsewhere.map(agent=>row(agent,taken(agent.name)?c.nameTaken:`${providerNames[agent.provider]} · ${departmentOf(agent.departmentId)}`,<button type="button" className="alt compact" disabled={disabled||taken(agent.name)} onClick={()=>void act(()=>onMove(agent.id,activeDepartmentId))} aria-label={`${c.bring}: ${agent.name}`}>{c.bring}</button>))}</ul>
+          <ul className="team-list">{elsewhere.map(agent=>row(agent,taken(agent.name)?c.nameTaken:`${providerLabel(agent)} · ${departmentOf(agent.departmentId)}`,<button type="button" className="alt compact" disabled={disabled||taken(agent.name)} onClick={()=>void act(()=>onMove(agent.id,activeDepartmentId))} aria-label={`${c.bring}: ${agent.name}`}>{c.bring}</button>))}</ul>
         </section>}
         <form className="team-create" onSubmit={e=>void create(e)}>
           <h3>{c.createNew}</h3>

@@ -149,7 +149,7 @@ pub(super) struct Item {
 /// One step of a task as a board card shows it: no instruction, no result, no error text.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Lane { pub position: i64, pub stage: i64, pub agent_name: String, pub provider: String, pub model: Option<String>, pub status: String }
+pub(super) struct Lane { pub position: i64, pub stage: i64, pub agent_name: String, pub provider: String, #[serde(skip_serializing_if = "Option::is_none")] pub runtime: Option<String>, pub model: Option<String>, pub status: String }
 
 struct PlanRow { id: String, status: String, goal: String, mode: String, direct: bool, flow_id: Option<String>, created_at: String, updated_at: String, order: i64 }
 struct FlowRow { id: String, plan_id: Option<String>, status: String, error: Option<String>, mode: String, request: String, created_at: String, updated_at: String, finished_at: Option<String>, order: i64 }
@@ -309,14 +309,14 @@ pub(super) struct BoardDepartment { pub id: String, pub name: String, pub waitin
 
 /// The steps of a flow as cards show them; a working step whose agent waits for an approval is "waitingApproval".
 fn lanes_in(db: &Connection, flow: &str, waiting: &[Waiting]) -> io::Result<Vec<Lane>> {
-    let mut q = db.prepare_cached("SELECT position, stage, agent_id, agent_name, provider, snapshot, status FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
-    let rows = q.query_map([flow], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, String>(6)?))).map_err(db_err)?;
+    let mut q = db.prepare_cached("SELECT position, stage, agent_id, agent_name, provider, snapshot, status, (SELECT runtime FROM agents WHERE agents.id=flow_steps.agent_id) FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
+    let rows = q.query_map([flow], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, String>(6)?, r.get::<_, Option<String>>(7)?))).map_err(db_err)?;
     let mut out = Vec::new();
     for row in rows {
-        let (position, stage, agent_id, agent_name, provider, snapshot, status) = row.map_err(db_err)?;
+        let (position, stage, agent_id, agent_name, provider, snapshot, status, runtime) = row.map_err(db_err)?;
         let model = snapshot.and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["model"].as_str().map(str::to_owned)).filter(|m| !m.is_empty());
         let waits = status == "running" && waiting.iter().any(|w| w.flow_id == flow && w.agent_id == agent_id);
-        out.push(Lane { position, stage, agent_name, provider, model, status: if waits { "waitingApproval".into() } else { status } });
+        out.push(Lane { position, stage, agent_name, provider, runtime, model, status: if waits { "waitingApproval".into() } else { status } });
     }
     Ok(out)
 }
@@ -384,7 +384,7 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
     let steps: Vec<Value> = flow.as_ref().map(|f| f.steps.iter().map(|s| {
         // The engine's view marks a working step whose agent waits for an approval.
         let waits = s.status == "running" && waiting.iter().any(|w| flow.as_ref().is_some_and(|f| w.flow_id == f.id) && w.agent_id == s.agent_id);
-        json!({"position": s.position, "stage": s.stage, "agentId": s.agent_id, "agentName": s.agent_name, "provider": s.provider, "status": if waits { "waitingApproval" } else { s.status.as_str() },
+        json!({"position": s.position, "stage": s.stage, "agentId": s.agent_id, "agentName": s.agent_name, "provider": s.provider, "runtime": s.runtime, "status": if waits { "waitingApproval" } else { s.status.as_str() },
             "summary": s.summary, "error": s.error, "attempts": s.attempts, "startedAt": s.started_at, "finishedAt": s.finished_at,
             "model": s.snapshot.as_ref().and_then(|x| x["model"].as_str()), "effort": s.snapshot.as_ref().and_then(|x| x["effort"].as_str()),
             "task": s.task, "steering": s.steering, "result": s.result, "run": runs.get(&s.position), "subtasks": subtasks::views(s, reports.get(&s.position).unwrap_or(&HashMap::new()))})

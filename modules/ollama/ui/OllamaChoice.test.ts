@@ -40,3 +40,23 @@ test("Create waits for a model only when the agent is local",()=>{
   assert.equal(canCreateLocal({local:false,ollamaEnabled:true,model:""}),true);
   assert.equal(canCreateLocal({local:true,ollamaEnabled:false,model:""}),true);
 });
+
+import {providerLabel,providerKey,viaPlatform,modelDisplay} from "../../../web/types.ts";
+
+test("a local-model agent is labelled Ollama, with its platform as secondary text, and keeps its own style key",()=>{
+  const local={provider:"claude",runtime:"ollama"};
+  assert.equal(providerLabel(local),"Ollama");
+  assert.equal(providerKey(local),"ollama");
+  assert.equal(viaPlatform(local,"en"),"via Claude Code");
+  assert.equal(viaPlatform({provider:"codex",runtime:"ollama"},"es"),"vía Codex CLI");
+  assert.equal(providerLabel({provider:"claude"}),"Claude");
+  assert.equal(providerKey({provider:"codex",runtime:null}),"codex");
+  assert.equal(viaPlatform({provider:"claude"},"en"),null);
+});
+
+test("the app's 32k copy is shown under the model the user picked",()=>{
+  assert.equal(modelDisplay("gemma4:e4b-ctx32k"),"gemma4:e4b");
+  assert.equal(modelDisplay("gemma4:e4b"),"gemma4:e4b");
+  assert.equal(modelDisplay(null),null);
+  assert.equal(modelDisplay(undefined),undefined);
+});

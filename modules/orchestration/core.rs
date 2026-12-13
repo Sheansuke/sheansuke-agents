@@ -829,7 +829,7 @@ mod flow_tests {
     use super::*;
     fn flow_in_stages(statuses: &[(&str, Option<&str>, &str, i64)]) -> Flow {
         Flow { id: "f0123456-aaaa".into(), department_id: "d".into(), conversation_id: "c".into(), mode: "live".into(), language: "es".into(), request: "Haz un informe".into(), references: vec![], status: "running".into(), error: None, revision: 1, created_at: String::new(), updated_at: String::new(), plan_id: None, plan: None, consolidation: None,
-            steps: statuses.iter().enumerate().map(|(i, (name, result, status, stage))| flow_store::Step { position: i as i64 + 1, stage: *stage, agent_id: format!("id-{name}"), agent_name: (*name).into(), provider: "claude".into(), status: (*status).into(), result: result.map(str::to_owned), summary: result.map(|r| format!("sum {r}")), error: None, snapshot: None, steering: String::new(), task: None, attempts: 0, started_at: None, finished_at: None }).collect() }
+            steps: statuses.iter().enumerate().map(|(i, (name, result, status, stage))| flow_store::Step { position: i as i64 + 1, stage: *stage, agent_id: format!("id-{name}"), agent_name: (*name).into(), provider: "claude".into(), runtime: None, status: (*status).into(), result: result.map(str::to_owned), summary: result.map(|r| format!("sum {r}")), error: None, snapshot: None, steering: String::new(), task: None, attempts: 0, started_at: None, finished_at: None }).collect() }
     }
     fn flow(statuses: &[(&str, Option<&str>, &str)]) -> Flow {
         flow_in_stages(&statuses.iter().enumerate().map(|(i, (a, b, c))| (*a, *b, *c, i as i64 + 1)).collect::<Vec<_>>())
