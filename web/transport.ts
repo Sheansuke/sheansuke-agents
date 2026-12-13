@@ -1,6 +1,6 @@
 import {invoke, isTauri} from "@tauri-apps/api/core";
 import type {RunRecord} from "../modules/run-details";
-import type {Run,AgentId,Provider,DepartmentAgent,DepartmentInfo,DepartmentFolder,AddedDepartmentFolder,ChatMode,ChatTurn,ModelChoice,AgentModels,Language,ChatReply,UsageWindow} from "./types";
+import type {Run,AgentId,Provider,DepartmentAgent,DepartmentInfo,DepartmentFolder,AddedDepartmentFolder,ChatMode,ChatTurn,ModelChoice,AgentModels,Language,ChatReply,UsageWindow,Runtime} from "./types";
 import {isProvider} from "./types";
 import {webTokenQuery} from "./session";
 const endpoint="/api/runs";
@@ -48,6 +48,12 @@ export async function stopChat(conversation:string,agent:AgentId):Promise<boolea
   return (await r.json()).stopped;
 }
 
+/** Local Ollama models: the installed ones, or `error` (`ollama.notRunning`…) saying why there are none. */
+export type OllamaModels={models:{id:string;label:string;size?:number}[];error:string|null;platforms:Provider[]};
+export async function ollamaModels():Promise<OllamaModels>{
+  if(isTauri())return invoke("ollama_models");
+  const r=await fetch("/api/ollama/models");if(!r.ok)throw new Error(await r.text());return r.json();
+}
 export async function models(agent:Provider):Promise<ModelChoice[]>{
   if(isTauri()) return invoke("models_for_agent",{agent});
   const r=await fetch(`/api/models/${agent}`);if(!r.ok)throw new Error(await r.text());return r.json();
@@ -120,9 +126,9 @@ export async function listDepartmentAgents():Promise<DepartmentAgent[]> {
  if(isTauri())return invoke("department_agents");
  const r=await fetch("/api/agents");if(!r.ok)throw Error("Cannot load agents");return r.json();
 }
-export async function addDepartmentAgent(name:string,provider:Provider,departmentId:string|null):Promise<DepartmentAgent> {
- if(isTauri())return invoke("add_department_agent",{name,provider,departmentId});
- const r=await fetch("/api/agents",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({name,provider,departmentId})});if(!r.ok)throw Error(await r.text());return r.json();
+export async function addDepartmentAgent(name:string,provider:Provider,departmentId:string|null,runtime?:Runtime):Promise<DepartmentAgent> {
+ if(isTauri())return invoke("add_department_agent",{name,provider,departmentId,runtime:runtime??null});
+ const r=await fetch("/api/agents",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({name,provider,departmentId,runtime:runtime??null})});if(!r.ok)throw Error(await r.text());return r.json();
 }
 /** Moves an agent to a department, or to the lobby with null. */
 export async function moveDepartmentAgent(id:AgentId,departmentId:string|null):Promise<DepartmentAgent> {

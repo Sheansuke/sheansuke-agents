@@ -4,9 +4,10 @@ import {invoke,isTauri} from "@tauri-apps/api/core";
 import {startWebSession} from "./session";
 import {UndoButton} from "../modules/agent-files/ui/UndoDialog";
 import {ReportBugToggle} from "../modules/settings/ui/ReportBug";
-import {DEFAULT_DEPARTMENT,PROVIDERS,type DepartmentAgent,type DepartmentInfo,type Language,type Provider,type ModelChoice} from "./types";
+import {DEFAULT_DEPARTMENT,PROVIDERS,type CatalogKey,type Runtime,type DepartmentAgent,type DepartmentInfo,type Language,type Provider,type ModelChoice} from "./types";
 import * as transport from "./transport";
 import {messages as translations,departmentDisplayName} from "./i18n";
+import {ollamaErrorText} from "../modules/ollama";
 import {AddAgentSlot,Department,DepartmentQuickSettings,DepartmentSwitcher,DepartmentTeam,useDepartmentMenu,useProviderUsage} from "../modules/virtual-department";
 import {insertReference} from "../modules/agents-chat/ui/composer";
 import {AgentsChat,useAgentChat,cleanAgentName,validAgentName,sameAgentName} from "../modules/agents-chat";
@@ -68,14 +69,24 @@ function App(){
   useEffect(()=>{void transport.providerSettings().then(setProviders).catch(e=>setAgentError(String(e)))},[]);
   const enabledProviders=providers.filter(p=>p.enabled).map(p=>p.id);
   const {usage,refreshUsage}=useProviderUsage(Array.from(new Set(agents.map(agent=>agent.provider).filter(provider=>enabledProviders.includes(provider)))));
-  const [catalog,setCatalog]=useState<Record<Provider,ModelChoice[]>>({codex:[],claude:[],antigravity:[]});
-  const [catalogLoading,setCatalogLoading]=useState<Partial<Record<Provider,boolean>>>({});
-  const [catalogError,setCatalogError]=useState<Partial<Record<Provider,string>>>({});
-  async function refreshModels(provider:Provider){setCatalogLoading(c=>({...c,[provider]:true}));try{const models=await transport.models(provider);setCatalog(c=>({...c,[provider]:models}));setCatalogError(c=>({...c,[provider]:undefined}))}catch(e){setCatalogError(c=>({...c,[provider]:e instanceof Error?e.message:String(e)}))}finally{setCatalogLoading(c=>({...c,[provider]:false}))}}
+  const [catalog,setCatalog]=useState<Record<CatalogKey,ModelChoice[]>>({codex:[],claude:[],antigravity:[],ollama:[]});
+  const [catalogLoading,setCatalogLoading]=useState<Partial<Record<CatalogKey,boolean>>>({});
+  const [catalogError,setCatalogError]=useState<Partial<Record<CatalogKey,string>>>({});
+  async function refreshModels(provider:CatalogKey){setCatalogLoading(c=>({...c,[provider]:true}));try{const models=provider==="ollama"?await localModels():await transport.models(provider);setCatalog(c=>({...c,[provider]:models}));setCatalogError(c=>({...c,[provider]:undefined}))}catch(e){setCatalogError(c=>({...c,[provider]:e instanceof Error?e.message:String(e)}))}finally{setCatalogLoading(c=>({...c,[provider]:false}))}}
+  /** Installed local Ollama models as picker choices; a failure carries the sentence that says what to do (not running, none installed). */
+  async function localModels():Promise<ModelChoice[]>{
+    const result=await transport.ollamaModels();
+    if(result.error)throw new Error(ollamaErrorText(result.error,language)??result.error);
+    if(!result.models.length)throw new Error(ollamaErrorText("ollama.noModels",language)??"");
+    return result.models.map(m=>({id:m.id,label:m.label,efforts:[]}));
+  }
+  const hasLocalAgents=allAgents.some(agent=>agent.runtime==="ollama");
+  useEffect(()=>{if(hasLocalAgents)void refreshModels("ollama")},[hasLocalAgents]);
   const loadedProviders=useRef(new Set<Provider>());
   useEffect(()=>{for(const provider of enabledProviders){if(!loadedProviders.current.has(provider)){loadedProviders.current.add(provider);void refreshModels(provider)}}for(const provider of Array.from(loadedProviders.current)){if(!enabledProviders.includes(provider))loadedProviders.current.delete(provider)}},[providers]);
   async function saveProvider(settings:transport.ProviderSettings){try{await transport.updateProviderSettings(settings);setProviders(current=>current.map(p=>p.id===settings.id?settings:p));setAgentError("")}catch(e){setAgentError(String(e))}}
-  const visibleCatalog=Object.fromEntries(PROVIDERS.map(id=>{const settings=providers.find(p=>p.id===id);return [id,settings?.enabled?catalog[id].filter(model=>settings.selectedModels===null||settings.selectedModels.includes(model.id)):[]]})) as Record<Provider,ModelChoice[]>;
+  const visibleCatalog=Object.fromEntries(PROVIDERS.map(id=>{const settings=providers.find(p=>p.id===id);return [id,settings?.enabled?catalog[id].filter(model=>settings.selectedModels===null||settings.selectedModels.includes(model.id)):[]]})) as Record<CatalogKey,ModelChoice[]>;
+  visibleCatalog.ollama=catalog.ollama;
   async function saveAgents(action:()=>Promise<void>):Promise<boolean>{
     if(savingRef.current)return false;
     savingRef.current=true;setSavingAgent(true);
@@ -83,10 +94,10 @@ function App(){
     catch(error){setAgentError(error instanceof Error?error.message:String(error));return false}
     finally{savingRef.current=false;setSavingAgent(false)}
   }
-  async function addAgent(name:string,provider:Provider,departmentId:string|null){
+  async function addAgent(name:string,provider:Provider,departmentId:string|null,runtime?:Runtime){
     name=cleanAgentName(name);
     if(nameTaken(departmentId,name)){setAgentError(t.agentNameError);return false}
-    return saveAgents(async()=>{const agent=await transport.addDepartmentAgent(name,provider,departmentId);setAllAgents(current=>[...current,agent])});
+    return saveAgents(async()=>{const agent=await transport.addDepartmentAgent(name,provider,departmentId,runtime);setAllAgents(current=>[...current,agent])});
   }
   async function moveAgent(id:string,departmentId:string|null){
     const agent=allAgents.find(item=>item.id===id);

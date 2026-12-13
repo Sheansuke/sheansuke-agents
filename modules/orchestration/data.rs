@@ -394,8 +394,12 @@ pub(super) fn codex_profile_args(personal: bool) -> Vec<String> {
 pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: Option<&AgentProfile>, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, thread: CodexThread<'_>, images: &[chat_refs::ImageFile]) -> Result<CodexReply, String> {
     let mut args = codex_exec_args(model, effort, profile)?;
     let at = args.iter().position(|a| a == "exec").map_or(0, |i| i + 1);
-    let personal = codex_home::personal_config();
+    // A turn on a local Ollama model (see modules/ollama): no ChatGPT login, no personal config, and the provider is given to this one
+    // process with `-c` overrides, with its own empty CODEX_HOME so nothing of the user's or the app's Codex home is read or written.
+    let local = ollama::active();
+    let personal = codex_home::personal_config() && local.is_none();
     let mut extra = codex_profile_args(personal);
+    if let Some(local) = &local { extra.extend(ollama::codex_args(&local.base)); }
     if let Some(url) = files {
         extra.extend(codex_file_args(url));
         extra.extend(app_mcp::codex_args(url, servers, file_gate::TOOL_TIMEOUT_SECS));
@@ -409,16 +413,22 @@ pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&
         let last = args.len() - 1;
         args.splice(last..last, ["resume".to_owned(), id.to_owned()]);
     }
-    let home = codex_home::prepare(personal)?;
+    let home = if local.is_some() {
+        let folder = ollama::codex_home(&chat_storage::app_root().map_err(|e| e.to_string())?);
+        fs::create_dir_all(&folder).map_err(|e| format!("No pude crear la carpeta de Codex para Ollama ({}): {e}", folder.display()))?;
+        Some(folder)
+    } else { codex_home::prepare(personal)? };
     let env: Vec<(String, String)> = home.iter().map(|h| ("CODEX_HOME".to_owned(), h.to_string_lossy().into_owned())).collect();
     let mut options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
     options.env.extend(env.iter().cloned());
-    let status = child_with("codex", &["login", "status"], cwd, None, &ChildOptions { env, ..ChildOptions::default() }).await;
-    let status = status?;
-    if !status.contains("Logged in using ChatGPT") {
-        return Err(
-            "Codex no confirmó una sesión de ChatGPT. No usé una API como alternativa.".into(),
-        );
+    if local.is_none() {
+        let status = child_with("codex", &["login", "status"], cwd, None, &ChildOptions { env, ..ChildOptions::default() }).await;
+        let status = status?;
+        if !status.contains("Logged in using ChatGPT") {
+            return Err(
+                "Codex no confirmó una sesión de ChatGPT. No usé una API como alternativa.".into(),
+            );
+        }
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = child_with("codex", &args, cwd, Some(prompt), &options).await;

@@ -200,6 +200,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_finished_column(db)?;
     ensure_flow_consolidations(db)?;
     ensure_run_columns(db)?;
+    ensure_runtime_column(db)?;
     super::plan_store::ensure_autonomy(db)?;
     super::advice::ensure_advice(db)?;
     super::config_batch::ensure_config_batches(db)?;
@@ -483,6 +484,16 @@ fn ensure_run_columns(db: &mut Connection) -> io::Result<()> {
         if !has { db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN run TEXT;")).map_err(io::Error::other)?; }
     }
     Ok(())
+}
+
+/// Where an agent's platform CLI gets its model: NULL = the provider's own service (as always), `ollama` = a local Ollama model
+/// (see modules/ollama). `agents.provider` stays the platform (`claude` or `codex`), so every rule that depends on the CLI keeps
+/// working. Like `steer`, a plain added column guarded by its own existence, NOT a schema version: an older build still opens the
+/// database and would run the agent against the provider's service, which is why the app only offers this on versions that know it.
+fn ensure_runtime_column(db: &mut Connection) -> io::Result<()> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name='runtime')", [], |r| r.get(0)).map_err(io::Error::other)?;
+    if has { return Ok(()); }
+    db.execute_batch("ALTER TABLE agents ADD COLUMN runtime TEXT CHECK(runtime IS NULL OR runtime='ollama');").map_err(io::Error::other)
 }
 
 /// Messages are paged by `rowid` inside one chat (`messages_page_in`). An index on `conversation_id` alone is stored in
@@ -1204,10 +1215,12 @@ pub(super) struct DepartmentAgent {
     #[serde(default)] pub flow_position:Option<i64>,
     /// The department's planning coordinator (at most one per department; it never has a turn in the flow).
     #[serde(default)] pub is_coordinator:bool,
+    /// `Some("ollama")` when the agent's platform CLI runs a local Ollama model; None for the provider's own service.
+    #[serde(default)] pub runtime:Option<String>,
 }
-const AGENT_COLUMNS: &str = "id,department_id,name,provider,enabled,default_model,default_effort,instructions,flow_position,is_coordinator";
+const AGENT_COLUMNS: &str = "id,department_id,name,provider,enabled,default_model,default_effort,instructions,flow_position,is_coordinator,runtime";
 fn agent_row(r:&rusqlite::Row) -> rusqlite::Result<DepartmentAgent> {
-    Ok(DepartmentAgent{id:r.get(0)?,department_id:r.get(1)?,name:r.get(2)?,provider:r.get(3)?,enabled:r.get(4)?,default_model:r.get(5)?,default_effort:r.get(6)?,instructions:r.get(7)?,folder:String::new(),flow_position:r.get(8)?,is_coordinator:r.get(9)?}).map(|mut a| { a.folder = agent_folder(&a.id); a })
+    Ok(DepartmentAgent{id:r.get(0)?,department_id:r.get(1)?,name:r.get(2)?,provider:r.get(3)?,enabled:r.get(4)?,default_model:r.get(5)?,default_effort:r.get(6)?,instructions:r.get(7)?,folder:String::new(),flow_position:r.get(8)?,is_coordinator:r.get(9)?,runtime:r.get(10)?}).map(|mut a| { a.folder = agent_folder(&a.id); a })
 }
 /// Agent names are display labels: 1-24 characters of letters (accents included), numbers, single spaces, "_" or "-",
 /// without spaces at the ends. Callers pass the name through `clean_agent_name` first.
@@ -1248,16 +1261,20 @@ fn valid_destination(db:&Connection, department_id:Option<&str>) -> io::Result<b
 }
 /// `department_id` None creates the agent in the lobby; an agent never falls into the default department implicitly.
 pub(super) fn add_agent(name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_in(&db, name, provider, department_id)?; refresh_folder_labels(&db); Ok(a) }
-pub(super) fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
+pub(super) fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { add_agent_runtime_in(db,name,provider,None,department_id) }
+/// Local-model agents: `runtime` Some("ollama") needs a platform CLI that can run Ollama (`claude` or `codex`).
+pub(super) fn add_agent_runtime(name:&str, provider:&str, runtime:Option<&str>, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_runtime_in(&db, name, provider, runtime, department_id)?; refresh_folder_labels(&db); Ok(a) }
+pub(super) fn add_agent_runtime_in(db:&Connection, name:&str, provider:&str, runtime:Option<&str>, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
     let name=&clean_agent_name(name);
+    if runtime.is_some_and(|r| r!="ollama" || !super::ollama::valid_platform(provider)) { return Err(io::Error::other("Invalid agent runtime")); }
     if !matches!(provider,"codex"|"claude"|"antigravity"|"grok"|"cursor") || !valid_agent_name(name) {
         return Err(io::Error::other("Invalid agent name or provider"));
     }
     if !valid_destination(db,department_id)? { return Err(io::Error::other("Department not found")); }
     if name_taken(db,department_id,name)? { return Err(io::Error::other("Agent name already exists there")); }
-    let agent=DepartmentAgent{id:uuid::Uuid::new_v4().to_string(),department_id:department_id.map(str::to_owned),name:name.to_string(),provider:provider.to_string(),enabled:true,default_model:None,default_effort:None,instructions:String::new(),folder:String::new(),flow_position:None,is_coordinator:false};
+    let agent=DepartmentAgent{id:uuid::Uuid::new_v4().to_string(),department_id:department_id.map(str::to_owned),name:name.to_string(),provider:provider.to_string(),enabled:true,default_model:None,default_effort:None,instructions:String::new(),folder:String::new(),flow_position:None,is_coordinator:false,runtime:runtime.map(str::to_owned)};
     let agent=DepartmentAgent{folder:agent_folder(&agent.id),..agent};
-    db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES(?1,?2,?3,?4)",rusqlite::params![agent.id,agent.department_id,agent.name,agent.provider]).map_err(io::Error::other)?;
+    db.execute("INSERT INTO agents(id,department_id,name,provider,runtime) VALUES(?1,?2,?3,?4,?5)",rusqlite::params![agent.id,agent.department_id,agent.name,agent.provider,agent.runtime]).map_err(io::Error::other)?;
     // Its private chat; if this fails the agent still exists and the chat is created on the next load or startup.
     if let Some(department)=department_id {
         if let Err(e)=ensure_default_conversations_in(db,department) { eprintln!("[sheansuke] No se pudo crear el chat privado de {}: {e}", agent.name); }
@@ -1308,7 +1325,7 @@ pub(super) fn duplicate_agent_with_skills_in(db:&mut Connection, skills_root:Opt
     let (source_id, same_department) = (source.id.clone(), source.department_id.as_deref()==department_id);
     let copy_id=uuid::Uuid::new_v4().to_string();
     let copy=DepartmentAgent{folder:agent_folder(&copy_id),id:copy_id,department_id:department_id.map(str::to_owned),enabled:true,name,flow_position:None,is_coordinator:false,..source};
-    tx.execute("INSERT INTO agents(id,department_id,name,provider,enabled,default_model,default_effort,instructions) VALUES(?1,?2,?3,?4,1,?5,?6,?7)",rusqlite::params![copy.id,copy.department_id,copy.name,copy.provider,copy.default_model,copy.default_effort,copy.instructions]).map_err(io::Error::other)?;
+    tx.execute("INSERT INTO agents(id,department_id,name,provider,enabled,default_model,default_effort,instructions,runtime) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8)",rusqlite::params![copy.id,copy.department_id,copy.name,copy.provider,copy.default_model,copy.default_effort,copy.instructions,copy.runtime]).map_err(io::Error::other)?;
     // Guardrails (v18) are the agent's own rules: the copy keeps them as independent rows.
     super::guardrail_store::copy_agent_in(&tx,&source_id,&copy.id)?;
     // The copy gets its own, empty private chat; the source's chats and messages are not copied.
@@ -1339,8 +1356,8 @@ fn update_agent_in(db:&Connection, id:&str, update:AgentUpdate) -> io::Result<De
     let update=AgentUpdate{name:clean_agent_name(&update.name),..update};
     if name_taken_except(db,agent.department_id.as_deref(),&update.name,Some(id))? { return Err(io::Error::other("Agent name already exists there")); }
     if !valid_agent_name(&update.name) ||
-        update.default_model.as_deref().is_some_and(|m|!super::valid_model(m)) ||
-        update.default_effort.as_deref().is_some_and(|e|update.default_model.is_none()||!super::valid_effort(&agent.provider,e)) {
+        update.default_model.as_deref().is_some_and(|m| if agent.runtime.is_some() { !super::ollama::valid_model(m) } else { !super::valid_model(m) }) ||
+        update.default_effort.as_deref().is_some_and(|e| agent.runtime.is_some() || update.default_model.is_none()||!super::valid_effort(&agent.provider,e)) {
         return Err(io::Error::other("Invalid agent configuration"));
     }
     let changed=db.execute("UPDATE agents SET name=?1,enabled=?2,default_model=?3,default_effort=?4,updated_at=CURRENT_TIMESTAMP WHERE id=?5",rusqlite::params![update.name,update.enabled,update.default_model,update.default_effort,id]).map_err(io::Error::other)?;
@@ -1357,6 +1374,12 @@ pub(super) fn set_agent_instructions_in(db:&Connection, id:&str, instructions:&s
     let changed=db.execute("UPDATE agents SET instructions=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2",rusqlite::params![text,id]).map_err(io::Error::other)?;
     if changed!=1 { return Err(io::Error::other("Agent not found")); }
     find_agent(db,id)
+}
+/// Whether the step of an agent may run: a local-model agent does not use its platform provider's service, so only the
+/// provider's switch does not apply to it; any other agent needs its provider enabled.
+pub(super) fn agent_provider_enabled(agent_id:&str, provider:&str) -> io::Result<bool> {
+    let local:Option<String>=open()?.query_row("SELECT runtime FROM agents WHERE id=?1",[agent_id],|r|r.get(0)).unwrap_or(None);
+    if local.is_some() { Ok(true) } else { provider_enabled(provider) }
 }
 pub(super) fn provider_enabled(id:&str) -> io::Result<bool> { Ok(list_providers()?.into_iter().find(|p|p.id==id).map(|p|p.enabled).unwrap_or(false)) }
 
@@ -1456,6 +1479,8 @@ mod department_tests {
         migrate_lobby(&mut db).unwrap();
         migrate_departments(&mut db).unwrap();
         migrate_departments(&mut db).unwrap();
+        ensure_runtime_column(&mut db).unwrap();
+        ensure_runtime_column(&mut db).unwrap();
         migrate_department_folders(&mut db).unwrap();
         migrate_agent_instructions(&mut db).unwrap();
         migrate_flows(&mut db).unwrap();
@@ -1547,6 +1572,30 @@ mod department_tests {
         assert_eq!(leftovers, 0, "no table, column or index keeps the old name");
         db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g','default','general',NULL,'General')", []).unwrap();
         assert!(db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('x','missing','general',NULL,'General')", []).is_err(), "the foreign key follows the renamed table");
+    }
+    #[test]
+    fn local_model_agents_keep_the_platform_as_provider_and_only_accept_ollama_names() {
+        let db = database();
+        let local = add_agent_runtime_in(&db, "gema", "claude", Some("ollama"), Some("default")).unwrap();
+        assert_eq!((local.provider.as_str(), local.runtime.as_deref()), ("claude", Some("ollama")));
+        assert_eq!(find_agent(&db, &local.id).unwrap().runtime.as_deref(), Some("ollama"), "stored and read back");
+        assert!(add_agent_runtime_in(&db, "x1", "antigravity", Some("ollama"), None).is_err(), "only Claude Code and Codex can run a local model");
+        assert!(add_agent_runtime_in(&db, "x2", "claude", Some("lmstudio"), None).is_err());
+        assert!(add_agent_in(&db, "plain", "claude", None).unwrap().runtime.is_none());
+        // Ollama tags carry a colon; the same text is not a model of the provider's own service, and the thinking level is not offered.
+        let model = AgentUpdate { name: "gema".into(), enabled: true, default_model: Some("gemma4:e4b".into()), default_effort: None };
+        assert_eq!(update_agent_in(&db, &local.id, model).unwrap().default_model.as_deref(), Some("gemma4:e4b"));
+        let with_effort = AgentUpdate { name: "gema".into(), enabled: true, default_model: Some("gemma4:e4b".into()), default_effort: Some("high".into()) };
+        assert!(update_agent_in(&db, &local.id, with_effort).is_err());
+        let own = add_agent_in(&db, "own", "claude", None).unwrap();
+        assert!(update_agent_in(&db, &own.id, AgentUpdate { name: "own".into(), enabled: true, default_model: Some("gemma4:e4b".into()), default_effort: None }).is_err());
+    }
+    #[test]
+    fn a_duplicate_of_a_local_model_agent_stays_local() {
+        let mut db = database();
+        let local = add_agent_runtime_in(&db, "gema", "codex", Some("ollama"), Some("default")).unwrap();
+        let copy = duplicate_agent_in(&mut db, &local.id, Some("default"), Some("gema dos")).unwrap();
+        assert_eq!((copy.provider.as_str(), copy.runtime.as_deref()), ("codex", Some("ollama")));
     }
     #[test]
     fn lobby_migration_keeps_existing_agents_in_their_department() {

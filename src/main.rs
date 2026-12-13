@@ -303,6 +303,15 @@ async fn models_api(UrlPath(agent): UrlPath<String>) -> Api<Json<Vec<ModelChoice
     require_provider(&agent)?;
     list_models(&agent).await.map(Json).map_err(|m| failure(StatusCode::BAD_GATEWAY, m))
 }
+/// Local Ollama models for the agent form and the model pickers: the installed models, or why there are none (`ollama.notRunning`).
+/// Always answers 200 so the UI can show the state in words instead of a failed request.
+async fn ollama_models_api() -> Json<Value> { Json(ollama_models_json().await) }
+async fn ollama_models_json() -> Value {
+    match ollama::installed_models().await {
+        Ok(models) => json!({"models": models, "error": null, "platforms": ollama::PLATFORMS}),
+        Err(code) => json!({"models": [], "error": code, "platforms": ollama::PLATFORMS}),
+    }
+}
 async fn usage_api(UrlPath(agent): UrlPath<String>, headers: HeaderMap) -> Api<Json<Vec<UsageWindow>>> {
     ui_write(&headers)?;
     require_provider(&agent)?;
@@ -310,7 +319,7 @@ async fn usage_api(UrlPath(agent): UrlPath<String>, headers: HeaderMap) -> Api<J
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
-struct NewDepartmentAgent { name:String, provider:String, #[serde(default)] department_id:Option<String> }
+struct NewDepartmentAgent { name:String, provider:String, #[serde(default)] department_id:Option<String>, #[serde(default)] runtime:Option<String> }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
 struct AgentDestination { department_id:Option<String>, #[serde(default)] name:Option<String> }
@@ -439,7 +448,7 @@ async fn open_agent_folder_api(UrlPath(id):UrlPath<String>, headers:HeaderMap) -
 async fn list_agents_api() -> Api<Json<Vec<chat_storage::DepartmentAgent>>> { chat_storage::list_agents().map(Json).map_err(|_| disk()) }
 async fn add_agent_api(headers:HeaderMap, Json(body):Json<NewDepartmentAgent>) -> Api<Json<chat_storage::DepartmentAgent>> {
     ui_write(&headers)?;
-    chat_storage::add_agent(&body.name,&body.provider,body.department_id.as_deref()).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo agregar el agente."))
+    chat_storage::add_agent_runtime(&body.name,&body.provider,body.runtime.as_deref(),body.department_id.as_deref()).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo agregar el agente."))
 }
 async fn move_agent_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<AgentDestination>) -> Api<Json<chat_storage::DepartmentAgent>> {
     ui_write(&headers)?;
@@ -1015,6 +1024,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/deleted-chats", get(deleted_chats_api))
         .route("/api/deleted-chats/{id}/restore", post(restore_deleted_chat_api))
         .route("/api/models/{agent}", get(models_api))
+        .route("/api/ollama/models", get(ollama_models_api))
         .route("/api/usage/{agent}", post(usage_api))
         .route("/api/runs/{id}/events", get(events))
         .route("/api/terminals", get(terminal_web::list_api).post(terminal_web::create_api))
@@ -1126,7 +1136,7 @@ mod tests {
     async fn a_busy_simulated_chat_can_be_queued_against_and_stopped() {
         let app = make_app();
         fn find(id: &str) -> io::Result<chat_storage::DepartmentAgent> {
-            Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false })
+            Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false, runtime: None })
         }
         let body = ChatRequest { references: Vec::new(), conversation: Some("c-busy".into()), agent: "codex".into(), mode: Mode::Simulated, language: Language::En, turns: vec![ChatTurn { role: "user".into(), text: "work [sim:slow]".into() }], effort: None, model: None };
         let message = |text: &str| chat_storage::StoredMessage { agent: "codex".into(), agent_name: "codex".into(), thread: "c-busy".into(), mode: "simulated".into(), role: "user".into(), text: text.into(), model: None, effort: None, flow_id: None, flow_step: None, created_at: None, steer: false, turn_id: None, seq: None, run: None };
@@ -1153,7 +1163,7 @@ mod tests {
         // Enabled lobby agents named after their provider stand in for the app database (no department: no flow or folders).
         fn find(id: &str) -> io::Result<chat_storage::DepartmentAgent> {
             match id {
-                "codex" | "claude" => Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: id.into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false }),
+                "codex" | "claude" => Ok(chat_storage::DepartmentAgent { id: id.into(), department_id: None, name: id.into(), provider: id.into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false, runtime: None }),
                 _ => Err(io::Error::other("Agent not found")),
             }
         }

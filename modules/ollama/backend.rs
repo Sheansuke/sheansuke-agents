@@ -129,6 +129,22 @@ pub fn codex_args(base: &str) -> Vec<String> {
     ].into_iter().flat_map(|s| ["-c".to_owned(), s]).collect()
 }
 
+/// A turn that runs on a local model: where the server is and which (derived, 32k) model the CLI is given. Set around the
+/// turn by `scope`, so the spawn sites (Claude and Codex) read it without every function in between growing a parameter. It
+/// only lives in the turn's own task: a CLI started for anything else (model lists, usage, login checks) never sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Active { pub base: String, pub model: String }
+tokio::task_local! { static ACTIVE: Active; }
+/// Runs `turn` with `active` visible to `active()`; None runs it untouched (the provider's own service).
+pub async fn scope<F: std::future::Future>(active: Option<Active>, turn: F) -> F::Output {
+    match active { Some(a) => ACTIVE.scope(a, turn).await, None => turn.await }
+}
+pub fn active() -> Option<Active> { ACTIVE.try_with(Clone::clone).ok() }
+
+/// Folder used as `CODEX_HOME` for Codex turns on a local model. It has no login and no config of its own, so it never
+/// reads or touches the user's `~/.codex` nor the app's signed-in Codex home; the provider is given with `-c` overrides.
+pub fn codex_home(app_root: &std::path::Path) -> std::path::PathBuf { app_root.join("codex-home-ollama") }
+
 async fn get_json(base: &str, path: &str) -> Result<Value, String> { request(base, path, None, TIMEOUT).await }
 async fn post_json(base: &str, path: &str, body: &Value, timeout: Duration) -> Result<Value, String> { request(base, path, Some(body), timeout).await }
 async fn request(base: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, String> {
@@ -199,6 +215,15 @@ mod tests {
         assert_eq!(table["model_provider"].as_str(), Some("app_ollama"));
         assert_eq!(table["model_providers"]["app_ollama"]["base_url"].as_str(), Some("http://127.0.0.1:11434/v1/"));
         assert_eq!(table["model_providers"]["app_ollama"]["wire_api"].as_str(), Some("responses"));
+    }
+    #[tokio::test]
+    async fn the_active_run_is_only_visible_inside_its_scope() {
+        assert!(active().is_none());
+        let a = Active { base: "http://127.0.0.1:11434".into(), model: "m:1-ctx32k".into() };
+        let seen = scope(Some(a.clone()), async { tokio::task::yield_now().await; active() }).await;
+        assert_eq!(seen, Some(a));
+        assert!(scope(None, async { active() }).await.is_none());
+        assert!(active().is_none());
     }
     #[tokio::test]
     async fn a_server_that_is_not_running_gives_a_clear_code() {
