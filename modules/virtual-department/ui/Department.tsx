@@ -171,7 +171,7 @@ export function Department({coordinatorBadge,coordinatorSlot,addAgentSlot,header
       </div>
       <div ref={floorRef} className={"department-floor"+(floorHeight?" is-sized":"")} style={floorHeight?{minHeight:floorHeight}:undefined}>
         <div className="floor-decorations" aria-hidden="true"><span className="department-rug"/><span className="floor-plant plant-left"><i/><i/><i/><b/></span><span className="floor-plant plant-right"><i/><i/><i/><b/></span></div>
-        {coordinator||coordinatorSlot?<div className="department-desks coordinator-desks">{coordinator?station(coordinator):coordinatorSlot}</div>:null}
+        {coordinator||coordinatorSlot?<div data-tour="coordinator" className="department-desks coordinator-desks">{coordinator?station(coordinator):coordinatorSlot}</div>:null}
         <div className="department-desks">
           {desks.map(station)}
           {addAgentSlot}

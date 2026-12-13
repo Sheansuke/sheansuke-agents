@@ -101,7 +101,7 @@ const Icon=({d}:{d:string})=><svg aria-hidden="true" width="18" height="18" view
 /** The button under the explorer's and the bug report's: a checklist. `attention` puts a dot on it (a plan to approve, a pause). */
 export function TasksToggle({language,open,attention,disabled,onClick,buttonRef}:{language:Language;open:boolean;attention:boolean;disabled:boolean;onClick:()=>void;buttonRef:React.RefObject<HTMLButtonElement|null>}){
   const c=copy[language];
-  return <button ref={buttonRef} className="sidebar-toggle tasks-toggle" type="button" aria-label={c.open} title={c.open} aria-expanded={open} aria-controls="tasks-drawer" disabled={disabled} onClick={onClick}>
+  return <button ref={buttonRef} data-tour="tasks-toggle" className="sidebar-toggle tasks-toggle" type="button" aria-label={c.open} title={c.open} aria-expanded={open} aria-controls="tasks-drawer" disabled={disabled} onClick={onClick}>
     <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.2 1.2L6.8 5M3.5 12l1.2 1.2L6.8 11M3.5 18l1.2 1.2L6.8 17"/></svg>
     {attention&&<span className="tasks-toggle-dot" role="img" aria-label={language==="es"?"Hay tareas que te necesitan":"Some tasks need you"}/>}
   </button>;
@@ -317,7 +317,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
 
 /** Sidebar with the department's task history. Mount with key={departmentId}; it keeps its state while closed.
  *  `onChanged` runs after an action so the flow state and the status of all departments refresh at once. */
-export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,onAskChanges,renderPlan,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
+export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,onAskChanges,renderPlan,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId,tourBoard}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
   /** Closes the drawer and puts the cursor in the chat's message box: changes to a plan are asked there, to the coordinator. */
   onAskChanges:()=>void;
   /** The plan card of a drafted plan of THIS department (null when its state is not loaded): the one the chat shows, so the Tasks never copies the plan's logic. */
@@ -330,12 +330,17 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
   initialView?:TasksView;
   /** One-off task detail to open in (after a switch from "Review and approve" on another department's card). */
   initialTaskId?:string;
+  /** Temporarily show the Board during the intro tour without overwriting the user's saved view. */
+  tourBoard?:boolean;
   /** Items waiting in this department's Inbox (from other tools), and the coordinator's state: accepting needs it on and idle. */
   inboxPending:number;coordinatorOn:boolean;coordinatorBusy:boolean}){
   const c=copy[language];
   const [filter,setFilter]=useState<TaskFilter>("all");
   const [selected,setSelected]=useState<{id:string;departmentId:string}|null>(()=>initialTaskId?{id:initialTaskId,departmentId}:null);
   const [view,setViewState]=useState<TasksView>(()=>initialView??loadView(typeof localStorage==="undefined"?null:localStorage));
+  const viewBeforeTour=useRef<TasksView|null>(null);
+  const selectedBeforeTour=useRef<typeof selected>(null);
+  useEffect(()=>{if(tourBoard){if(viewBeforeTour.current===null){viewBeforeTour.current=view;selectedBeforeTour.current=selected}setSelected(null);setViewState("board")}else if(viewBeforeTour.current!==null){setViewState(viewBeforeTour.current);setSelected(selectedBeforeTour.current);viewBeforeTour.current=null;selectedBeforeTour.current=null}},[tourBoard]);
   /** The user's own choice is saved; a view opened for them (the Inbox after a switch) is not. */
   const chooseView=(next:TasksView)=>{setViewState(next);saveView(typeof localStorage==="undefined"?null:localStorage,next)};
   const [refreshSignal,setRefreshSignal]=useState(0);
@@ -402,7 +407,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
       <button type="button" className="tk-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>{list.reset();setRefreshSignal(n=>n+1)}}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
       <button type="button" className="tk-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
-    {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board"] as const).map(v=><button key={v} type="button" className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}</button>)}</div>}
+    {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board"] as const).map(v=><button key={v} type="button" data-tour={v==="board"?"tasks-board":undefined} className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}</button>)}</div>}
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
       {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges}/>:board?<>

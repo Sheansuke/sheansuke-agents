@@ -6,6 +6,10 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ## English
 
+### Getting started
+
+- Follow the optional first-run tour to find departments, agents, the coordinator, chats, Tasks, files, and MCP. Replay it from Settings → General → Help.
+
 ### Departments and reusable agents
 
 - Organize agents, conversations, history, and project folders into departments.
@@ -52,6 +56,10 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 Esta guía describe las capacidades del producto y sus límites prácticos. Es un resumen para usuarios, no un informe de pruebas: que una función aparezca aquí no significa que se hayan verificado todos los proveedores, plataformas o flujos.
 
 Windows y macOS se han probado; Linux no. No se han verificado todas las combinaciones de proveedor y función.
+
+### Primeros pasos
+
+- Recorre la guía opcional del primer inicio para conocer departamentos, agentes, coordinador, chats, Tasks, archivos y MCP. Puedes volver a abrirla desde Ajustes → General → Ayuda.
 
 ### Departamentos y agentes reutilizables
 

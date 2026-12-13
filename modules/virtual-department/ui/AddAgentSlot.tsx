@@ -74,7 +74,7 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
       </span>
     </div>;
   };
-  return <div className="coordinator-slot add-agent-slot">
+  return <div data-tour="add-agent-slot" className="coordinator-slot add-agent-slot">
     <button ref={menu.trigger} type="button" className="coordinator-slot-button" aria-haspopup="dialog" aria-expanded={menu.open} disabled={locked} title={locked?c.busy:c.title} onClick={()=>menu.setOpen(!menu.open)}>
       <span className="coordinator-slot-plus" aria-hidden="true">+</span>
       <strong>{c.add}</strong>

@@ -11,6 +11,7 @@ Bring agents with their own roles, instructions, and skills into departments you
 - **Start from another conversation:** use Sheansuke Agents' local MCP from Codex to create a department and agents, assign instructions and skills, and send work to that team. Codex is the external client verified by the owner.
 - **See work in context:** follow plans and flows in Tasks, review recorded activity in Output, and inspect project files, Git changes, and user-managed worktrees.
 - **Keep control of file changes:** review approvals and use Undo within its documented scope.
+- **Find your way around:** follow the optional first-run tour and replay it from Settings → General → Help.
 
 ### Beta notes
 
