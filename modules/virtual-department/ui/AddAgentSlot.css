@@ -5,3 +5,7 @@
 :root .add-agent-menu .coordinator-slot-form :is(input,select),:root[data-theme="dark"] .add-agent-menu .coordinator-slot-form :is(input,select) { min-height:30px;padding:4px 7px; }
 :root .add-agent-menu .coordinator-slot-form .add-agent-provider,:root[data-theme="dark"] .add-agent-menu .coordinator-slot-form .add-agent-provider { gap:5px; }
 :root .add-agent-menu .coordinator-slot-form .inline-actions,:root[data-theme="dark"] .add-agent-menu .coordinator-slot-form .inline-actions { margin-top:1px; }
+:root .add-agent-menu .ollama-model-row button,:root[data-theme="dark"] .add-agent-menu .ollama-model-row button { flex:none;min-height:30px;padding:4px 9px;color:#382f40;background:#f5e2bb;border:2px solid #79616a;border-radius:0;box-shadow:2px 2px 0 #c9ad86;font-size:.78rem;font-weight:700; }
+:root .add-agent-menu .ollama-model-row button:not(:disabled):hover,:root[data-theme="dark"] .add-agent-menu .ollama-model-row button:not(:disabled):hover { color:#382f40;background:#ead5af; }
+:root .add-agent-menu .ollama-model-row button:focus-visible { outline:3px solid #17656a;outline-offset:2px; }
+:root .add-agent-menu .ollama-model-row button:disabled { opacity:.55;cursor:not-allowed; }
