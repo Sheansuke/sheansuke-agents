@@ -145,6 +145,7 @@ test("Spanish and dark theme are applied across the settings interface",async({p
   await page.getByRole("button",{name:"Configuración",exact:true}).click();
   const settings=page.getByRole("dialog",{name:"Configuración"});
   await expect(settings.getByText("Idioma",{exact:true})).toBeVisible();
-  await expect(settings.getByText("Modo oscuro",{exact:true})).toBeVisible();
+  await expect(settings.getByLabel("Tema",{exact:true})).toHaveValue("dark");
+  await expect(settings.getByRole("option",{name:"Oscuro"})).toHaveCount(1);
   await page.screenshot({path:join(evidence,"settings-spanish-dark.png"),fullPage:true});
 });
