@@ -33,7 +33,7 @@ export function DepartmentSwitcher({language,departments,agents,activeDepartment
   async function choose(id:string){if(id!==activeDepartmentId&&!await onSwitch(id))return;menu.close()}
   async function create(e:React.FormEvent){e.preventDefault();const clean=name.trim();if(!clean||clean.length>40)return;const department=await onCreate(clean);if(department&&await onSwitch(department.id)){setName("");setCreating(false);menu.close()}}
   return <div className="department-switcher">
-    <button ref={menu.trigger} type="button" className="department-switcher-toggle" aria-haspopup="menu" aria-expanded={menu.open} aria-label={`${c.switchDepartment}. ${c.current}: ${active?departmentDisplayName(active,language):""}`} disabled={disabled} onClick={toggle}>
+    <button ref={menu.trigger} data-tour="departments" type="button" className="department-switcher-toggle" aria-haspopup="menu" aria-expanded={menu.open} aria-label={`${c.switchDepartment}. ${c.current}: ${active?departmentDisplayName(active,language):""}`} disabled={disabled} onClick={toggle}>
       <span className="department-switcher-icon" aria-hidden="true">▦</span><span className="department-switcher-name">{active?departmentDisplayName(active,language):"…"}</span><span className="department-switcher-caret" aria-hidden="true">▾</span>{attention}
     </button>
     {menu.open&&<div ref={menu.panel} className="popover-menu department-switcher-menu" role="menu" aria-label={c.departments} onKeyDown={e=>{menu.onPanelKeyDown(e);if(!creating)moveMenuFocus(e)}}>
@@ -81,7 +81,7 @@ export function DepartmentTeam({language,t,agents,departments,activeDepartmentId
   return <div className="add-agents department-team">
     <span className="department-team-summary">{loading?c.loading:present.length===0?c.empty:<>{present.map(agent=><span key={agent.id} className="team-chip"><span className={`agent-avatar tiny provider-${agent.provider}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>{agent.name}</span>)}</>}</span>
     <div className="department-team-control">
-      <button ref={panel.trigger} type="button" className="compact" aria-haspopup="dialog" aria-expanded={panel.open} disabled={loading} onClick={()=>panel.setOpen(!panel.open)}>+ {c.addAgent}</button>
+      <button ref={panel.trigger} data-tour="add-agent" type="button" className="compact" aria-haspopup="dialog" aria-expanded={panel.open} disabled={loading} onClick={()=>panel.setOpen(!panel.open)}>+ {c.addAgent}</button>
       {panel.open&&<div ref={panel.panel} tabIndex={-1} className={"team-panel"+(placement.up?"":" opens-down")} style={{maxHeight:placement.maxHeight}} role="dialog" aria-label={`${c.teamOf} ${departmentName}`} onKeyDown={panel.onPanelKeyDown}>
         <div className="team-panel-header panel-head"><strong>{c.teamOf} {departmentName}</strong><button type="button" className="icon-button" aria-label={c.close} onClick={()=>panel.close()}>×</button></div>
         {error&&<p className="error" role="alert">{error}</p>}

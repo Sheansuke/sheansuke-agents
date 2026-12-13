@@ -1,4 +1,5 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
+import "./AddAgentSlot.css";
 import {PROVIDERS,type DepartmentAgent,type Language,type Provider} from "../../../web/types";
 import {existingAgents,type Existing} from "./existing";
 import {createPortal} from "react-dom";
@@ -33,7 +34,7 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
     if(!menu.open)return;
     function position(){
       const box=menu.trigger.current?.getBoundingClientRect();if(!box)return;
-      const left=Math.max(8,Math.min(box.left,window.innerWidth-330));
+      const left=Math.max(8,Math.min(box.left,window.innerWidth-338));
       const bottom=Math.max(8,window.innerHeight-box.top+4);
       const maxHeight=Math.max(0,Math.min(440,window.innerHeight-bottom-8));
       setPlace(maxHeight<120
@@ -74,7 +75,7 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
       </span>
     </div>;
   };
-  return <div className="coordinator-slot add-agent-slot">
+  return <div data-tour="add-agent-slot" className="coordinator-slot add-agent-slot">
     <button ref={menu.trigger} type="button" className="coordinator-slot-button" aria-haspopup="dialog" aria-expanded={menu.open} disabled={locked} title={locked?c.busy:c.title} onClick={()=>menu.setOpen(!menu.open)}>
       <span className="coordinator-slot-plus" aria-hidden="true">+</span>
       <strong>{c.add}</strong>

@@ -352,6 +352,8 @@ button:focus-visible, summary:focus-visible, select:focus-visible, textarea:focu
 /* Settings dialog */
 .settings-dialog{position:fixed;inset:0;width:min(1120px,calc(100vw - 40px));height:min(760px,calc(100vh - 40px));max-width:none;max-height:none;padding:0;border:0;border-radius:18px;background:var(--surface);color:var(--text);box-shadow:0 24px 70px #08151f55;overflow:hidden}
 .settings-dialog::backdrop{background:#09172399;backdrop-filter:blur(3px)}
+.app-tour-portal-host{position:fixed;inset:0;width:100vw;height:100vh;z-index:6000;pointer-events:none;overflow:visible}
+.app-tour-portal-host .react-joyride__tooltip{pointer-events:auto}
 .settings-layout{display:grid;grid-template-columns:210px minmax(0,1fr);height:100%}
 .settings-nav{display:flex;flex-direction:column;gap:6px;padding:24px 12px;background:var(--muted-surface)}
 .settings-nav>strong{padding:0 12px 18px;font-size:1rem}
@@ -1996,6 +1998,7 @@ a.button{display:inline-block;text-decoration:none}
   .report-toggle-note { top: min(174px, 30vh); max-height: calc(100vh - min(174px, 30vh) - 12px); }
 }
 .settings-help { margin-top: 18px; }
+.settings-help-actions{display:grid;justify-items:start;gap:10px}
 .settings-about { margin-top: 18px; display: grid; gap: 6px; }
 .settings-about ul { margin: 0; padding-left: 18px; }
 .about-draft { margin: 0; font-size: .78rem; color: var(--muted, #6b7785); max-width: 60ch; }
