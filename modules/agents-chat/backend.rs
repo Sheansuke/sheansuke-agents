@@ -217,6 +217,8 @@ async fn local_run(t: &AgentTurn<'_>) -> Result<Option<ollama::Active>, String> 
     let Some(model) = t.model.as_deref().or(t.agent.default_model.as_deref()) else { return Err(ollama_message("ollama.noModel", es)) };
     let base = ollama::base_url();
     let derived = ollama::ensure_context_model(&base, model).await.map_err(|code| ollama_message(&code, es))?;
+    // Load it now: a cold load can outlast the CLI's wait for a first answer.
+    ollama::warm_up(&base, &derived).await;
     Ok(Some(ollama::Active { base, model: derived }))
 }
 fn ollama_message(code: &str, es: bool) -> String {
@@ -385,7 +387,10 @@ async fn live_turn(provider: &str, cwd: &Path, prompt: &str, model: Option<&str>
     let config = files.map(|url| (app_mcp::claude_config(file_gate::SERVER_NAME, url, servers), app_mcp::claude_allowed(file_gate::SERVER_NAME, servers)));
     let args = claude_chat_args(model, effort, &extra, config.as_ref().map(|(c, a)| (c.as_str(), a.as_str())));
     let mut options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
-    if let Some(local) = &local { options.env.extend(ollama::claude_env(&local.base, &local.model)); }
+    if let Some(local) = &local {
+        options.env.extend(ollama::claude_env(&local.base, &local.model));
+        options.timeout = ollama::TURN_TIMEOUT;
+    }
     // A private chat keeps the process open so messages sent meanwhile reach the same turn (see chat_steering); a turn with
     // images also goes through the stream-json input, which is the way Claude takes image blocks.
     let blocks = agy_acp::encode_images(images);
@@ -396,7 +401,7 @@ async fn live_turn(provider: &str, cwd: &Path, prompt: &str, model: Option<&str>
     }
     let data = child_with("claude", &args, cwd, Some(prompt), &options).await;
     discard_instructions_file(cwd);
-    let data = data?;
+    let data = data.map_err(|e| if local.is_some() && e.contains("no respondió antes del límite") { local_timeout_message(&e) } else { e })?;
     let events: Vec<Value> = data.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect();
     if let Some(model) = events.iter().find_map(claude_init_model) { run_record::note_model(model); }
     let result = events.into_iter().find(|v| v["type"] == "result" && v["is_error"] == false);

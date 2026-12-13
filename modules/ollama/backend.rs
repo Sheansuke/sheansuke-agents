@@ -123,18 +123,54 @@ pub fn claude_env(base: &str, model: &str) -> Vec<(String, String)> {
     env
 }
 
+/// Tokens of the 32k context at which Codex compacts the conversation (75%, leaving room for the answer and tool results).
+pub const CODEX_COMPACT_TOKENS: u64 = CONTEXT_TOKENS / 4 * 3;
+
 /// `-c` overrides for one Codex process: a custom provider on the local server (no login, `wire_api = "responses"`). The id
 /// `app_ollama` avoids Codex's reserved built-in `ollama`. The model itself is passed with `-m`/`model` as always.
-pub fn codex_args(base: &str) -> Vec<String> {
+/// Codex does not know a local model's context, so it is told: the window of the derived model and when to compact. `catalog`
+/// is a model catalog file that describes the model (see `catalog_for`); without it Codex warns that it has no metadata for
+/// the model and uses generic values.
+pub fn codex_args(base: &str, catalog: Option<&str>) -> Vec<String> {
     let url = format!("{}/v1/", base.trim_end_matches('/'));
-    [
+    let mut settings = vec![
         "model_provider=\"app_ollama\"".to_owned(),
         "model_providers.app_ollama.name=\"Ollama\"".to_owned(),
         format!("model_providers.app_ollama.base_url=\"{url}\""),
         "model_providers.app_ollama.wire_api=\"responses\"".to_owned(),
         "analytics.enabled=false".to_owned(),
-    ].into_iter().flat_map(|s| ["-c".to_owned(), s]).collect()
+        format!("model_context_window={CONTEXT_TOKENS}"),
+        format!("model_auto_compact_token_limit={CODEX_COMPACT_TOKENS}"),
+    ];
+    // A TOML literal string, so Windows backslashes need no escaping; a path with a quote is not used.
+    if let Some(path) = catalog.filter(|p| !p.contains('\'') && !p.contains('\n')) { settings.push(format!("model_catalog_json='{path}'")); }
+    settings.into_iter().flat_map(|s| ["-c".to_owned(), s]).collect()
 }
+
+/// A Codex model catalog (`codex debug models` format) that describes one local model: a copy of a bundled GPT entry, because
+/// the schema belongs to the installed Codex, with the local slug and the 32k window. None when `bundled` has no usable entry.
+pub fn catalog_for(bundled: &Value, model: &str) -> Option<Value> {
+    let models = bundled["models"].as_array()?;
+    let template = models.iter().find(|m| m["visibility"] == "list" && m["use_responses_lite"] == false)
+        .or_else(|| models.iter().find(|m| m["visibility"] == "list"))?;
+    let mut entry = template.as_object()?.clone();
+    for (key, value) in [
+        ("slug", json!(model)), ("display_name", json!(model)), ("description", json!("Local Ollama model")), ("visibility", json!("hide")),
+        ("context_window", json!(CONTEXT_TOKENS)), ("max_context_window", json!(CONTEXT_TOKENS)), ("upgrade", Value::Null),
+        ("additional_speed_tiers", json!([])), ("service_tiers", json!([])), ("input_modalities", json!(["text"])), ("supports_search_tool", json!(false)),
+    ] { if entry.contains_key(key) { entry.insert(key.to_owned(), value); } }
+    Some(json!({"models": [entry]}))
+}
+
+/// Loads `model` into memory and keeps it there for a while, before the CLI starts. A cold load can take more than a minute
+/// (62 s measured for gemma4:e4b), longer than the CLIs wait for the first byte of an answer, so the first request would fail
+/// and be retried. Best effort: a failure here is reported by the turn itself.
+pub async fn warm_up(base: &str, model: &str) {
+    let _ = post_json(base, "/api/generate", &json!({"model": model, "keep_alive": "30m", "stream": false}), CREATE_TIMEOUT).await;
+}
+
+/// Longest a turn on a local model may run: a stuck server or model must end in a clear error, not an agent that stays "working".
+pub const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// A turn that runs on a local model: where the server is and which (derived, 32k) model the CLI is given. Set around the
 /// turn by `scope`, so the spawn sites (Claude and Codex) read it without every function in between growing a parameter. It
@@ -216,12 +252,33 @@ mod tests {
     }
     #[test]
     fn codex_overrides_are_valid_toml_pairs_that_avoid_the_reserved_provider_id() {
-        let args = codex_args("http://127.0.0.1:11434/");
+        let args = codex_args("http://127.0.0.1:11434/", Some(r"C:\Users\me\codex-home-ollama\catalog.json"));
         assert!(args.chunks(2).all(|p| p[0] == "-c"));
         let table: toml::Table = args.chunks(2).map(|p| p[1].as_str()).collect::<Vec<_>>().join("\n").parse().unwrap();
         assert_eq!(table["model_provider"].as_str(), Some("app_ollama"));
         assert_eq!(table["model_providers"]["app_ollama"]["base_url"].as_str(), Some("http://127.0.0.1:11434/v1/"));
         assert_eq!(table["model_providers"]["app_ollama"]["wire_api"].as_str(), Some("responses"));
+        assert_eq!(table["model_context_window"].as_integer(), Some(32768), "the window of the derived model");
+        assert_eq!(table["model_auto_compact_token_limit"].as_integer(), Some(24576));
+        assert_eq!(table["model_catalog_json"].as_str(), Some(r"C:\Users\me\codex-home-ollama\catalog.json"), "a Windows path survives as a literal string");
+        assert!(!codex_args("http://127.0.0.1:11434", None).iter().any(|a| a.starts_with("model_catalog_json")));
+        assert!(!codex_args("http://127.0.0.1:11434", Some("it's.json")).iter().any(|a| a.starts_with("model_catalog_json")), "a path that cannot be quoted is left out");
+    }
+    #[test]
+    fn the_local_models_catalog_copies_a_bundled_entry_with_the_local_slug_and_window() {
+        let bundled = json!({"models":[
+            {"slug":"hidden","visibility":"hide","use_responses_lite":false,"context_window":1},
+            {"slug":"gpt-lite","visibility":"list","use_responses_lite":true,"context_window":500000},
+            {"slug":"gpt-5.5","visibility":"list","use_responses_lite":false,"context_window":272000,"max_context_window":272000,"upgrade":{"model":"x"},"service_tiers":[1],"shell_type":"unified_exec"}]});
+        let catalog = catalog_for(&bundled, "gemma4:e4b-ctx32k").unwrap();
+        let models = catalog["models"].as_array().unwrap();
+        assert_eq!(models.len(), 1);
+        let m = &models[0];
+        assert_eq!((m["slug"].as_str(), m["context_window"].as_u64(), m["max_context_window"].as_u64()), (Some("gemma4:e4b-ctx32k"), Some(32768), Some(32768)));
+        assert!(m["upgrade"].is_null() && m["service_tiers"] == json!([]), "no migration prompt or speed tiers");
+        assert_eq!(m["shell_type"], "unified_exec", "the rest of the schema stays the installed Codex's own");
+        assert!(catalog_for(&json!({"models":[{"slug":"h","visibility":"hide"}]}), "m:1").is_none());
+        assert!(catalog_for(&json!({}), "m:1").is_none());
     }
     #[tokio::test]
     async fn the_active_run_is_only_visible_inside_its_scope() {

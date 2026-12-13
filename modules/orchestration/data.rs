@@ -399,7 +399,18 @@ pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&
     let local = ollama::active();
     let personal = codex_home::personal_config() && local.is_none();
     let mut extra = codex_profile_args(personal);
-    if let Some(local) = &local { extra.extend(ollama::codex_args(&local.base)); }
+    let local_home = match &local {
+        Some(_) => {
+            let folder = ollama::codex_home(&chat_storage::app_root().map_err(|e| e.to_string())?);
+            fs::create_dir_all(&folder).map_err(|e| format!("No pude crear la carpeta de Codex para Ollama ({}): {e}", folder.display()))?;
+            Some(folder)
+        }
+        None => None,
+    };
+    if let (Some(local), Some(folder)) = (&local, &local_home) {
+        let catalog = local_model_catalog(cwd, folder, &local.model).await;
+        extra.extend(ollama::codex_args(&local.base, catalog.as_deref()));
+    }
     if let Some(url) = files {
         extra.extend(codex_file_args(url));
         extra.extend(app_mcp::codex_args(url, servers, file_gate::TOOL_TIMEOUT_SECS));
@@ -413,14 +424,11 @@ pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&
         let last = args.len() - 1;
         args.splice(last..last, ["resume".to_owned(), id.to_owned()]);
     }
-    let home = if local.is_some() {
-        let folder = ollama::codex_home(&chat_storage::app_root().map_err(|e| e.to_string())?);
-        fs::create_dir_all(&folder).map_err(|e| format!("No pude crear la carpeta de Codex para Ollama ({}): {e}", folder.display()))?;
-        Some(folder)
-    } else { codex_home::prepare(personal)? };
+    let home = if local.is_some() { local_home } else { codex_home::prepare(personal)? };
     let env: Vec<(String, String)> = home.iter().map(|h| ("CODEX_HOME".to_owned(), h.to_string_lossy().into_owned())).collect();
     let mut options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
     options.env.extend(env.iter().cloned());
+    if local.is_some() { options.timeout = ollama::TURN_TIMEOUT; }
     if local.is_none() {
         let status = child_with("codex", &["login", "status"], cwd, None, &ChildOptions { env, ..ChildOptions::default() }).await;
         let status = status?;
@@ -432,7 +440,7 @@ pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = child_with("codex", &args, cwd, Some(prompt), &options).await;
-    let result = result?;
+    let result = result.map_err(|e| if local.is_some() && e.contains("no respondió antes del límite") { local_timeout_message(&e) } else { e })?;
     let mut completed = false;
     let mut message = None;
     let mut usage = None;
@@ -455,6 +463,28 @@ pub(super) async fn codex_reply_thread(cwd: &Path, prompt: &str, model: Option<&
     }
     output_text(message.as_deref().unwrap_or_default()).map(|text| CodexReply { text, usage, thread_id })
 }
+/// The error of a local-model turn that hit the time limit: says what to check instead of a bare timeout.
+pub(super) fn local_timeout_message(error: &str) -> String {
+    format!("{error} El modelo local no contestó a tiempo: comprueba que Ollama sigue en marcha (`ollama ps`) y que el equipo tiene memoria libre, o prueba un modelo más pequeño. / The local model did not answer in time: check that Ollama is still running (`ollama ps`) and that the computer has free memory, or try a smaller model.")
+}
+
+/// Codex has no metadata for a local model and warns about it on every turn. This writes (once per Codex version and model)
+/// a model catalog that describes it, copied from the installed Codex's own bundled one, and returns its path. None when it
+/// cannot be made: the turn then runs as before, with the context flags only.
+async fn local_model_catalog(cwd: &Path, home: &Path, model: &str) -> Option<String> {
+    let env = vec![("CODEX_HOME".to_owned(), home.to_string_lossy().into_owned())];
+    let options = ChildOptions { env, ..ChildOptions::default() };
+    let version = child_with("codex", &["--version"], cwd, None, &options).await.ok()?;
+    let clean = |text: &str| -> String { text.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect() };
+    let path = home.join(format!("catalog-{}-{}.json", clean(&version), clean(model)));
+    if !path.is_file() {
+        let bundled = child_with("codex", &["debug", "models"], cwd, None, &options).await.ok()?;
+        let catalog = ollama::catalog_for(&serde_json::from_str::<Value>(&bundled).ok()?, model)?;
+        fs::write(&path, serde_json::to_vec(&catalog).ok()?).ok()?;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
 pub(super) async fn check_claude_auth(cwd: &Path) -> Result<(), String> {
     let auth = child("claude", &["auth", "status", "--json"], cwd, None).await?;
     let auth: Value =
