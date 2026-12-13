@@ -1,6 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {PROVIDERS,type Language,type Provider,type Runtime,type DepartmentAgent,type DepartmentInfo} from "../../../web/types";
-import {OllamaChoice} from "../../ollama";
+import {OllamaChoice,newAgentDraft,canCreateLocal,rememberOllamaModel} from "../../ollama";
 import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
 import type {ChatRestored} from "../../../web/transport";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
@@ -17,7 +17,7 @@ const LOBBY="__lobby__";
 
 export type AgentsManagerProps={
   agents:DepartmentAgent[];departments:DepartmentInfo[];activeDepartmentId:string;
-  onAddAgent:(name:string,provider:Provider,departmentId:string|null,runtime?:Runtime)=>Promise<boolean>;
+  onAddAgent:(name:string,provider:Provider,departmentId:string|null,runtime?:Runtime,model?:string)=>Promise<boolean>;
   /** Settings > Providers > Ollama: the local-model option is offered only when it is on; the platform is the starting choice. */
   ollamaEnabled?:boolean;ollamaPlatform?:Provider;
   onMoveAgent:(id:string,departmentId:string|null)=>Promise<boolean>;
@@ -134,11 +134,13 @@ export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agen
   const [provider,setProvider]=useState<Provider>("codex");
   const [local,setLocal]=useState(false);
   const [platform,setPlatform]=useState<Provider>(ollamaPlatform??"claude");
+  const [model,setModel]=useState("");
   const [invalid,setInvalid]=useState(false);
   async function submitAgent(e:React.FormEvent){
     e.preventDefault();
     if(!validAgentName(name)){setInvalid(true);return}
-    if(await run(()=>(local&&ollamaEnabled?onAddAgent(name,platform,space===LOBBY?null:space,"ollama"):onAddAgent(name,provider,space===LOBBY?null:space)))){setName("");setInvalid(false)}
+    const draft=newAgentDraft({local,ollamaEnabled,provider,platform,model});
+    if(await run(()=>onAddAgent(name,draft.provider as Provider,space===LOBBY?null:space,draft.runtime,draft.model))){if(draft.model)rememberOllamaModel(draft.model);setName("");setInvalid(false)}
   }
   const title=space===LOBBY?c.lobbyFull:department?departmentDisplayName(department,language):"";
   return <div className="settings-section agents-manager-section">
@@ -184,8 +186,8 @@ export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agen
           <strong id="agent-create-title">{c.addTitle}</strong>
           <label className="agent-create-name">{c.name}<input value={name} maxLength={24} disabled={disabled} placeholder="director visual" onChange={e=>{setName(e.target.value);setInvalid(false)}} aria-invalid={invalid||takenHere(name)} aria-describedby="new-agent-hint"/></label>
           <fieldset className="provider-choice"><legend>{c.provider}</legend>{PROVIDERS.map(id=><label key={id} className={`provider-pill provider-${id}`}><input type="radio" name="new-agent-provider" value={id} checked={!local&&provider===id} disabled={disabled} onChange={()=>{setLocal(false);setProvider(id)}}/><span>{providerNames[id]}</span></label>)}{ollamaEnabled&&<label className="provider-pill provider-ollama"><input type="radio" name="new-agent-provider" value="ollama" checked={local} disabled={disabled} onChange={()=>setLocal(true)}/><span>Ollama</span></label>}</fieldset>
-          {local&&ollamaEnabled&&<OllamaChoice language={language} platform={platform} onPlatform={setPlatform} disabled={disabled}/>}
-          <button type="submit" disabled={disabled||!name.trim()||takenHere(name)}>{c.add}</button>
+          {local&&ollamaEnabled&&<OllamaChoice language={language} platform={platform} onPlatform={setPlatform} model={model} onModel={setModel} disabled={disabled}/>}
+          <button type="submit" disabled={disabled||!name.trim()||takenHere(name)||!canCreateLocal({local,ollamaEnabled,model})}>{c.add}</button>
           <small id="new-agent-hint" className={invalid||takenHere(name)?"error":undefined}>{invalid||takenHere(name)?t.agentNameError:t.agentNameHint}</small>
         </form>
         {space!==LOBBY&&lobby.length>0&&<div className="lobby-shelf" role="group" aria-label={c.fromLobby}>
