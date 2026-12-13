@@ -26,6 +26,8 @@ const MAX_MODEL_CHARS: usize = 120;
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct RunRecord {
     pub provider: String,
+    /// "ollama" when the turn ran a local model through `provider`'s CLI (then `provider` is the platform).
+    #[serde(skip_serializing_if = "Option::is_none")] pub runtime: Option<String>,
     /// Requested by the app (None: the client's default).
     pub requested_model: Option<String>,
     pub requested_effort: Option<String>,
@@ -105,8 +107,10 @@ pub(super) async fn record<T, F: Future<Output = Result<(T, Option<TokenUsage>),
     let facts = std::mem::take(&mut *facts.lock().unwrap_or_else(|e| e.into_inner()));
     let usage = result.as_ref().ok().and_then(|(_, u)| u.as_ref()).map(|u| usage_record(provider, u, facts.derived));
     let record = RunRecord {
-        provider: provider.to_owned(), requested_model: model.map(str::to_owned), requested_effort: effort.map(str::to_owned),
-        reported_model: facts.reported_model, elapsed_ms, ok: result.is_ok(), usage,
+        provider: provider.to_owned(), runtime: super::ollama::active().map(|_| "ollama".to_owned()),
+        // A local model is shown under the name the user picked, not the app's 32k copy of it.
+        requested_model: model.map(|m| super::ollama::display_model(m).to_owned()), requested_effort: effort.map(str::to_owned),
+        reported_model: facts.reported_model.map(|m| super::ollama::display_model(&m).to_owned()), elapsed_ms, ok: result.is_ok(), usage,
         instructions_chars: profile.instructions.chars().count(), skills_budget: profile.skills_budget.chars(),
         skills: facts.skills.unwrap_or_else(|| skills_of(profile)),
         guardrails_department: profile.department_guardrails.len(), guardrails_agent: profile.agent_guardrails.len(), guardrails_chars: profile.guardrails_chars(),
@@ -228,6 +232,19 @@ mod tests {
         for i in 0..MAX_PENDING + 5 { finish(&format!("{id}-{i}"), "ana", RunRecord::default()); }
         assert!(take(&format!("{id}-0")).is_none(), "the oldest leftovers are dropped");
         assert!(take(&format!("{id}-{}", MAX_PENDING + 4)).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_run_on_a_local_model_records_ollama_and_the_users_model_name() {
+        let profile = AgentProfile::default();
+        let turn = || async { Ok::<_, String>(((), None)) };
+        let (_, plain) = record("claude", Some("sonnet"), None, &profile, turn()).await;
+        assert_eq!(plain.runtime, None);
+        assert!(!to_json(&plain).unwrap().contains("runtime"), "records of other providers keep their shape");
+        let local = super::super::ollama::Active { base: "http://127.0.0.1:11434".into(), model: "gemma4:e4b-ctx32k".into() };
+        let (_, rec) = super::super::ollama::scope(Some(local), record("claude", Some("gemma4:e4b-ctx32k"), None, &profile, turn())).await;
+        assert_eq!((rec.provider.as_str(), rec.runtime.as_deref()), ("claude", Some("ollama")), "the platform stays the provider, the runtime says Ollama");
+        assert_eq!(rec.requested_model.as_deref(), Some("gemma4:e4b"));
     }
 
     #[test]

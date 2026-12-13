@@ -441,7 +441,7 @@ button:focus-visible, summary:focus-visible, select:focus-visible, textarea:focu
 .agent-avatar{display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:12px;color:#fff;font-weight:800;font-size:.95rem;box-shadow:inset 0 -3px 0 #0002}
 .agent-avatar.small{width:30px;height:30px;border-radius:9px;font-size:.8rem}
 .agent-avatar.tiny{width:18px;height:18px;border-radius:5px;font-size:.64rem;box-shadow:none}
-.agent-avatar.provider-codex{background:#2f7f72}.agent-avatar.provider-claude{background:#b8614a}
+.agent-avatar.provider-codex{background:#2f7f72}.agent-avatar.provider-claude{background:#b8614a}.agent-avatar.provider-ollama{background:#6d4fa8}
 
 /* Settings > Agents: spaces on the left, the chosen space on the right. */
 .agents-manager-section{max-width:none;padding:22px 24px}
@@ -523,7 +523,7 @@ button.danger:not(:disabled):hover{background:#912018}
 .provider-pill input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
 .provider-pill span{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border:1px solid var(--border,#c9d5d9);border-radius:10px;background:var(--surface);font-size:.84rem;font-weight:600}
 .provider-pill span::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor;opacity:.35}
-.provider-pill.provider-codex span::before{background:#2f7f72;opacity:1}.provider-pill.provider-claude span::before{background:#b8614a;opacity:1}
+.provider-pill.provider-codex span::before{background:#2f7f72;opacity:1}.provider-pill.provider-claude span::before{background:#b8614a;opacity:1}.provider-pill.provider-ollama span::before{background:#6d4fa8;opacity:1}
 .provider-pill input:checked+span{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
 .provider-pill input:focus-visible+span{outline:3px solid var(--focus);outline-offset:2px}
 .lobby-shelf{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:10px 12px;border:1px dashed var(--border,#c9d5d9);border-radius:12px;font-size:.8rem;color:var(--muted)}
@@ -755,6 +755,7 @@ button.danger:not(:disabled):hover{background:#912018}
 .suggestions .suggestion-provider::before { content: ""; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; align-self: center; background: currentColor; }
 .suggestions .suggestion-provider.provider-codex::before { background: #10a37f; }
 .suggestions .suggestion-provider.provider-claude::before { background: #d97757; }
+.suggestions .suggestion-provider.provider-ollama::before { background: #8a6bc4; }
 .suggestions .suggestion-model { opacity: .85; }
 
 /* Agent skills (phase B.2): list, editor and budget. Shares the instructions editor's header, buttons and confirmations. */
@@ -874,11 +875,13 @@ button.danger:not(:disabled):hover{background:#912018}
 .command-agent { --kw-bg: #ccebe7; --kw-fg: #075d68; }
 .command-agent.provider-codex { --kw-bg: #d3f1e7; --kw-fg: #0b6b52; }
 .command-agent.provider-claude { --kw-bg: #f9e0d5; --kw-fg: #8a3b1d; }
+.command-agent.provider-ollama { --kw-bg: #e8def8; --kw-fg: #4b2f84; }
 .command-invalid { --kw-bg: #fde2e0; --kw-fg: #a3261d; text-decoration: underline wavy #d0453a; text-underline-offset: 3px; }
 .command-ref { --kw-bg: #e3e7fb; --kw-fg: #3343b5; }
 :root[data-theme="dark"] .command-agent { --kw-bg: var(--cyan-900); --kw-fg: var(--cyan-200); }
 :root[data-theme="dark"] .command-agent.provider-codex { --kw-bg: #064e3b; --kw-fg: #a7f3d0; }
 :root[data-theme="dark"] .command-agent.provider-claude { --kw-bg: #7c2d12; --kw-fg: #fed7aa; }
+:root[data-theme="dark"] .command-agent.provider-ollama { --kw-bg: #3b2a66; --kw-fg: #e0d4fb; }
 :root[data-theme="dark"] .command-invalid { --kw-bg: #5c1a17; --kw-fg: #fecaca; text-decoration-color: #f87171; }
 :root[data-theme="dark"] .command-ref { --kw-bg: #312e81; --kw-fg: #c7d2fe; }
 
@@ -2688,6 +2691,7 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .ollama-choice{display:grid;gap:6px;padding:8px 10px;border:1px dashed var(--line, currentColor);border-radius:8px;font-size:.85em}
 .ollama-choice .ollama-platform{display:grid;gap:4px}
 .ollama-warning{display:block;color:var(--warn, #b45309)}
+:root[data-theme="dark"] .provider-mark .ollama-logo{filter:invert(1)}
 :root[data-theme="dark"] .provider-config .ollama-warning{color:#ffc978}
 .provider-config .ollama-platform{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin:12px 0;font-size:.85rem;font-weight:600}
 .ollama-models{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;list-style:none;padding:0;margin:12px 0 0}
@@ -2705,3 +2709,9 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .ollama-model-row select{flex:1;min-width:0}
 .ollama-model small.error{color:var(--danger,#b42318)}
 .add-agent-menu .ollama-model small.error{color:#9a1b0e}
+
+/* Local-model agents: the provider is Ollama; the platform that runs the model stays as secondary text. */
+.chat-message .provider-via,.run-details dd small{opacity:.75;font-weight:400}
+.flow-step-name small.provider-ollama,.tk-step-head small{color:inherit}
+.flow-step-name small.provider-ollama{color:#6d4fa8}
+:root[data-theme="dark"] .flow-step-name small.provider-ollama{color:#c9b3f2}

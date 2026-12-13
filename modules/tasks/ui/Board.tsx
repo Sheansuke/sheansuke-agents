@@ -1,4 +1,5 @@
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
+import {modelDisplay,providerLabel} from "../../../web/types";
 import type {Language} from "../../../web/types";
 import {backgroundPollAllowed} from "../../notifications";
 import {taskBoard} from "./api";
@@ -131,11 +132,11 @@ function Lanes({lanes,c}:{lanes:Lane[]|undefined;c:Copy}){
     const visible=stage.filter(()=>shown++<MAX_LANES);
     if(!visible.length)return null;
     return <span key={index} className="tkb-stage">{index>0&&<span className="tkb-arrow" aria-hidden="true">→</span>}{visible.map(lane=>{
-      const label=`${lane.agentName}: ${c.lane[lane.status]}${lane.model?` · ${lane.model}`:` · ${lane.provider}`}`;
+      const label=`${lane.agentName}: ${c.lane[lane.status]}${lane.runtime==="ollama"?` · ${providerLabel(lane)}${lane.model?` · ${modelDisplay(lane.model)}`:""}`:lane.model?` · ${lane.model}`:` · ${lane.provider}`}`;
       return <span key={lane.position} className={`tkb-lane is-${lane.status}`} title={label} aria-label={label}>
         <span className="tkb-lane-dot" aria-hidden="true">{STATUS_DOT[lane.status]}</span>
         <span className="tkb-lane-name">{lane.agentName}</span>
-        <small className="tkb-lane-model">{lane.model??lane.provider}</small>
+        <small className="tkb-lane-model">{lane.runtime==="ollama"?`${providerLabel(lane)}${lane.model?` · ${modelDisplay(lane.model)}`:""}`:(lane.model??lane.provider)}</small>
       </span>})}</span>})}
     {hidden>0&&<span className="tkb-lane is-more">{c.more_agents(hidden)}</span>}
   </span>;

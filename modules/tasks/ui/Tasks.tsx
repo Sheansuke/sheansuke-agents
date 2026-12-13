@@ -1,4 +1,5 @@
 import React,{useCallback,useEffect,useRef,useState} from "react";
+import {modelDisplay,providerLabel} from "../../../web/types";
 import type {Language} from "../../../web/types";
 import {flowCommand,flowErrorText,openReference} from "../../agent-flow";
 import {UndoButton,shortPath} from "../../agent-files";
@@ -231,7 +232,7 @@ function StepCard({step,c,language,now}:{step:TaskStep;c:Copy;language:Language;
   const startedAt=parseEngineTime(step.startedAt);
   const summary=step.summary||firstLine(step.result);
   return <li className={`tk-step is-${step.status}`}>
-    <div className="tk-step-head"><b>{step.agentName}</b><small>{step.provider}{step.model?` · ${step.model}`:""}{step.effort?` · ${step.effort}`:""}</small>
+    <div className="tk-step-head"><b>{step.agentName}</b><small>{step.runtime==="ollama"?providerLabel(step):step.provider}{step.model?` · ${modelDisplay(step.model)}`:""}{step.effort?` · ${step.effort}`:""}</small>
       <span className="tk-step-state">{c.stepStatus[step.status]}{took!==null?` · ${formatDuration(took)}`:running&&startedAt!==null?` · ${formatDuration(Math.max(0,now-startedAt))}`:""}</span></div>
     {step.error&&step.status==="failed"&&<p className="tk-error" role="note">{errorText(step.error,language)}</p>}
     {summary&&<p className="tk-step-summary">{summary}</p>}

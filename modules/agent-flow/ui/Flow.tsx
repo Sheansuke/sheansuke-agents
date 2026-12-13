@@ -1,5 +1,6 @@
 import {useDataChanged} from "../../../web/dataChanged";
 import React,{useCallback,useEffect,useRef,useState} from "react";
+import {providerKey,providerLabel} from "../../../web/types";
 import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
@@ -209,7 +210,7 @@ export function FlowPanel({state,language,isDeletedAgent,closedId,onClose}:{stat
     <div className="flow-panel-head panel-head"><strong>{c.title(done,flow.steps.length)}</strong><span className={`flow-badge is-${flow.status}`}>{c.flowStatus[flow.status]} · {flow.mode==="live"?c.live:c.simulated}</span></div>
     <ol className="flow-steps">{groups.map(group=>group.map((s,i)=><li key={s.position} className={`flow-step is-${s.status}${group.length>1?" is-parallel":""}${group.length>1&&i>0?" is-parallel-next":""}`} aria-current={s.status==="running"||s.status==="waitingApproval"?"step":undefined}>
       <span className="flow-step-number" aria-hidden="true">{stageOfStep(s)}</span>
-      <span className="flow-step-name"><b>{s.agentName}</b> <small className={`provider-${s.provider}`}>{PROVIDERS[s.provider]??s.provider}</small>{group.length>1&&<small className="flow-step-parallel"> · ‖ {c.parallelTag}</small>}{!chainOnly&&<span className="visually-hidden"> · {c.stageOf(stageOfStep(s),stages)}</span>}{isDeletedAgent?.(s.agentId)&&<small className="deleted-agent-tag"> · {language==="es"?"agente eliminado":"deleted agent"}</small>}
+      <span className="flow-step-name"><b>{s.agentName}</b> <small className={`provider-${providerKey(s)}`}>{s.runtime==="ollama"?providerLabel(s):(PROVIDERS[s.provider]??s.provider)}</small>{group.length>1&&<small className="flow-step-parallel"> · ‖ {c.parallelTag}</small>}{!chainOnly&&<span className="visually-hidden"> · {c.stageOf(stageOfStep(s),stages)}</span>}{isDeletedAgent?.(s.agentId)&&<small className="deleted-agent-tag"> · {language==="es"?"agente eliminado":"deleted agent"}</small>}
         {s.status==="done"&&s.error==="flow.noFiles"&&<small className="flow-step-nofiles" title={flowErrorText("flow.noFiles",language)}>⚠ {c.noFilesTag}</small>}{s.status==="done"&&s.summary&&<small className="flow-step-summary">{s.summary}</small>}</span>
       <span className="flow-step-status"><span aria-hidden="true">{stepIcon(s.status)}</span> {c.stepStatus[s.status]}</span>
     </li>))}</ol>
@@ -316,7 +317,7 @@ export function FlowOrder({state,language,disabled,sceneOrder}:{state:FlowState;
             onDragEnd={()=>{setDragging(null);setOver(null)}}>
             <button type="button" className="flow-order-handle" data-flow-handle={id} aria-disabled={blocked||undefined} aria-label={o.handle(e.name,i+1)} title={blocked&&state.unfinished?o.lockedTitle:o.handle(e.name,i+1)}
               onKeyDown={ev=>{if(blocked)return;if(ev.key==="ArrowUp"){ev.preventDefault();save(moveAgent(stages,id,-1),id,true)}else if(ev.key==="ArrowDown"){ev.preventDefault();save(moveAgent(stages,id,1),id,true)}else if(ev.key==="Home"){ev.preventDefault();save(newStageAt(stages,id,0),id,true)}else if(ev.key==="End"){ev.preventDefault();save(newStageAt(stages,id,stages.length),id,true)}}}><span aria-hidden="true">⠿</span></button>
-            <span className="flow-order-name"><b>{e.name}</b> <small>{PROVIDERS[e.provider]??e.provider}</small></span>
+            <span className="flow-order-name"><b>{e.name}</b> <small>{e.runtime==="ollama"?providerLabel(e):(PROVIDERS[e.provider]??e.provider)}</small></span>
             <span className="flow-order-actions">
               <button type="button" className="alt compact" disabled={blocked||sameStages(moveAgent(stages,id,-1),stages)} aria-label={o.earlier(e.name)} title={o.earlier(e.name)} onClick={()=>save(moveAgent(stages,id,-1),id)}>↑</button>
               <button type="button" className="alt compact" disabled={blocked||sameStages(moveAgent(stages,id,1),stages)} aria-label={o.later(e.name)} title={o.later(e.name)} onClick={()=>save(moveAgent(stages,id,1),id)}>↓</button>
@@ -328,7 +329,7 @@ export function FlowOrder({state,language,disabled,sceneOrder}:{state:FlowState;
       {inactive.length>0&&<><small className="flow-order-label">{c.inactive}</small>
       <ul className="flow-order-list">{inactive.map(e=><li key={e.agentId} className="flow-order-row is-inactive">
         <span className="flow-order-handle is-empty" aria-hidden="true"/>
-        <span className="flow-order-name"><b>{e.name}</b> <small>{PROVIDERS[e.provider]??e.provider}</small></span>
+        <span className="flow-order-name"><b>{e.name}</b> <small>{e.runtime==="ollama"?providerLabel(e):(PROVIDERS[e.provider]??e.provider)}</small></span>
         <span className="flow-order-actions"><button type="button" className="compact" disabled={blocked} aria-label={`${c.activate}: ${e.name}`} onClick={()=>save(activateStage(stages,e.agentId))}>{c.activate}</button></span>
       </li>)}</ul>
       {inactive.length>1&&sceneOrder&&<button type="button" className="alt compact flow-order-all" disabled={blocked} onClick={()=>save(sceneOrder.filter(id=>inactive.some(e=>e.agentId===id)).reduce((acc,id)=>activateStage(acc,id),stages))}>{o.activateAll}</button>}</>}

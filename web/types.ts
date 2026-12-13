@@ -11,6 +11,16 @@ export type Runtime="ollama";
 /** Key of the model catalog an agent uses: its provider's, or "ollama" for a local-model agent. */
 export type CatalogKey=Provider|"ollama";
 export const catalogKey=(agent:{provider:Provider;runtime?:Runtime|null}):CatalogKey=>agent.runtime==="ollama"?"ollama":agent.provider;
+/** What the UI calls an agent's provider: "Ollama" for a local-model agent (its `provider` is only the platform CLI that runs it). */
+export const PROVIDER_LABELS:Record<string,string>={codex:"Codex",claude:"Claude",antigravity:"Antigravity",grok:"Grok",cursor:"Cursor",ollama:"Ollama"};
+export const providerLabel=(agent:{provider:string;runtime?:string|null})=>agent.runtime==="ollama"?PROVIDER_LABELS.ollama:(PROVIDER_LABELS[agent.provider]??agent.provider);
+/** Style key (`provider-<key>` classes): "ollama" for a local-model agent, else its provider. */
+export const providerKey=(agent:{provider:string;runtime?:string|null})=>agent.runtime==="ollama"?"ollama":agent.provider;
+const PLATFORM_LABELS:Record<string,string>={claude:"Claude Code",codex:"Codex CLI"};
+/** "via Claude Code" for a local-model agent (the platform that runs the model); null for any other agent. */
+export const viaPlatform=(agent:{provider:string;runtime?:string|null},language:"es"|"en")=>agent.runtime==="ollama"?`${language==="es"?"vía":"via"} ${PLATFORM_LABELS[agent.provider]??agent.provider}`:null;
+/** A local model under the name the user picked, not the app's 32k copy of it (`gemma4:e4b-ctx32k` → `gemma4:e4b`). */
+export const modelDisplay=<T extends string|null|undefined>(model:T):T=>(typeof model==="string"?model.replace(/-ctx32k$/,""):model) as T;
 export const isProvider=(id:string):id is Provider=>(PROVIDERS as readonly string[]).includes(id);
 /** departmentId null means the agent is in the lobby, outside every department. */
 /** instructions: what the user wants the agent to be and do (role, goal, responsibilities, way of working); "" when none. */

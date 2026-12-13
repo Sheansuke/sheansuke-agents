@@ -1,6 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import "./AddAgentSlot.css";
-import {PROVIDERS,type DepartmentAgent,type Language,type Provider,type Runtime} from "../../../web/types";
+import {PROVIDERS,providerLabel,type DepartmentAgent,type Language,type Provider,type Runtime} from "../../../web/types";
 import {OllamaChoice,newAgentDraft,canCreateLocal,rememberOllamaModel} from "../../ollama";
 import {existingAgents,type Existing} from "./existing";
 import {createPortal} from "react-dom";
@@ -52,7 +52,7 @@ export function AddAgentSlot({ollamaEnabled,ollamaPlatform,language,disabled,loc
   useEffect(()=>{if(!menu.open){setInvalid(false);setTab("new");setSearch("")}},[menu.open]);
   const existing=existingAgents(agents,departmentId);
   const totalExisting=existing.lobby.length+existing.elsewhere.length;
-  const matches=(x:Existing<DepartmentAgent>)=>[x.agent.name,providerNames[x.agent.provider],x.agent.departmentId?departmentName(x.agent.departmentId):""].some(value=>value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const matches=(x:Existing<DepartmentAgent>)=>[x.agent.name,providerLabel(x.agent),x.agent.departmentId?departmentName(x.agent.departmentId):""].some(value=>value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const lobby=existing.lobby.filter(matches),elsewhere=existing.elsewhere.filter(matches);
   useEffect(()=>{if(locked&&menu.open)menu.close(false)},[locked]);
   async function submit(e:React.FormEvent){
@@ -70,7 +70,7 @@ export function AddAgentSlot({ollamaEnabled,ollamaPlatform,language,disabled,loc
     const a=x.agent,off=blocked||x.nameTaken;
     return <div key={a.id} className="add-agent-existing-row">
       <span className="menu-text">{a.name}</span>
-      <small>{[providerNames[a.provider],a.departmentId?c.inDepartment(departmentName(a.departmentId)):""].filter(Boolean).join(" · ")}</small>
+      <small>{[providerLabel(a),a.departmentId?c.inDepartment(departmentName(a.departmentId)):""].filter(Boolean).join(" · ")}</small>
       {x.nameTaken&&<small className="error">{c.taken}</small>}
       <span className="inline-actions">
         {inLobby

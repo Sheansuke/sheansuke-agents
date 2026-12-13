@@ -25,7 +25,7 @@ fn db_err(e: rusqlite::Error) -> io::Error { io::Error::other(e) }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct OrderEntry { pub agent_id: String, pub name: String, pub provider: String, pub position: Option<i64>,
+pub(super) struct OrderEntry { pub agent_id: String, pub name: String, pub provider: String, #[serde(skip_serializing_if = "Option::is_none")] pub runtime: Option<String>, pub position: Option<i64>,
     /// Stage of an active agent (1..k; agents with the same stage work at the same time). None when inactive.
     pub stage: Option<i64> }
 
@@ -38,6 +38,8 @@ pub(super) struct Step {
     pub agent_id: String,
     pub agent_name: String,
     pub provider: String,
+    /// "ollama" when the agent runs a local model through `provider`'s CLI (read from the agent, not stored with the step).
+    #[serde(skip_serializing_if = "Option::is_none")] pub runtime: Option<String>,
     /// pending, running, done, failed, skipped, stopped. "waitingApproval" is added by the engine view while the
     /// step's agent waits for an approval (that state lives in memory with the approval itself).
     pub status: String,
@@ -105,8 +107,8 @@ impl Flow {
 
 /// The present agents of a department: the active ones first in their order (1, 2, 3…), then the inactive ones.
 pub(super) fn order_in(db: &Connection, department: &str) -> io::Result<Vec<OrderEntry>> {
-    let mut q = db.prepare("SELECT id, name, provider, flow_position, flow_stage FROM agents WHERE department_id=?1 AND enabled=1 AND is_coordinator=0 ORDER BY flow_position IS NULL, rowid").map_err(db_err)?;
-    let rows = q.query_map([department], |r| Ok(OrderEntry { agent_id: r.get(0)?, name: r.get(1)?, provider: r.get(2)?, position: r.get(3)?, stage: r.get(4)? })).map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, name, provider, flow_position, flow_stage, runtime FROM agents WHERE department_id=?1 AND enabled=1 AND is_coordinator=0 ORDER BY flow_position IS NULL, rowid").map_err(db_err)?;
+    let rows = q.query_map([department], |r| Ok(OrderEntry { agent_id: r.get(0)?, name: r.get(1)?, provider: r.get(2)?, position: r.get(3)?, stage: r.get(4)?, runtime: r.get(5)? })).map_err(db_err)?;
     let mut out = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
     // Active agents by stage, then by position; an active agent without a stage (older data) is its own stage after them.
     let key = |e: &OrderEntry| match e.position { None => (2, 0, 0), Some(p) => match e.stage { Some(st) => (0, st, p), None => (1, p, 0) } };
@@ -174,12 +176,12 @@ fn flow_row(r: &rusqlite::Row) -> rusqlite::Result<Flow> {
         status: r.get(7)?, error: r.get(8)?, revision: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?, plan_id: r.get(12)?, plan: None, consolidation: None, steps: Vec::new() })
 }
 fn steps_in(db: &Connection, flow: &str) -> io::Result<Vec<Step>> {
-    let mut q = db.prepare("SELECT position, agent_id, agent_name, provider, status, result, error, snapshot, steering, attempts, started_at, finished_at, stage, summary, task FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
+    let mut q = db.prepare("SELECT position, agent_id, agent_name, provider, status, result, error, snapshot, steering, attempts, started_at, finished_at, stage, summary, task, (SELECT runtime FROM agents WHERE agents.id=flow_steps.agent_id) FROM flow_steps WHERE flow_id=?1 ORDER BY stage, position").map_err(db_err)?;
     let rows = q.query_map([flow], |r| {
         let snapshot: Option<String> = r.get(7)?;
         let task: Option<String> = r.get(14)?;
         Ok(Step { position: r.get(0)?, agent_id: r.get(1)?, agent_name: r.get(2)?, provider: r.get(3)?, status: r.get(4)?, result: r.get(5)?, error: r.get(6)?,
-            snapshot: snapshot.and_then(|s| serde_json::from_str(&s).ok()), steering: r.get(8)?, attempts: r.get(9)?, started_at: r.get(10)?, finished_at: r.get(11)?, stage: r.get(12)?, summary: r.get(13)?, task: task.and_then(|t| serde_json::from_str(&t).ok()) })
+            snapshot: snapshot.and_then(|s| serde_json::from_str(&s).ok()), steering: r.get(8)?, attempts: r.get(9)?, started_at: r.get(10)?, finished_at: r.get(11)?, stage: r.get(12)?, summary: r.get(13)?, task: task.and_then(|t| serde_json::from_str(&t).ok()), runtime: r.get(15)? })
     }).map_err(db_err)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
 }
@@ -482,6 +484,17 @@ mod tests {
     }
     fn ids(xs: &[&str]) -> Vec<String> { xs.iter().map(|s| s.to_string()).collect() }
     fn new<'a>(department: &'a str, conversation: &'a str, request: &'a str) -> NewFlow<'a> { NewFlow { department, conversation, mode: "simulated", language: "es", request, references: &[], plan: None } }
+
+    #[test]
+    fn a_local_agents_steps_and_order_entry_say_so_for_the_labels() {
+        let mut db = database();
+        db.execute("UPDATE agents SET runtime='ollama' WHERE id='b'", []).unwrap();
+        let order = set_order_in(&mut db, "d1", &ids(&["a", "b"])).unwrap();
+        assert_eq!(order.iter().map(|e| (e.agent_id.as_str(), e.runtime.as_deref())).collect::<Vec<_>>(), vec![("a", None), ("b", Some("ollama")), ("c", None)]);
+        let flow = create_in(&mut db, &new("d1", "g1", "hola")).unwrap();
+        let steps = steps_in(&db, &flow.id).unwrap();
+        assert_eq!(steps.iter().map(|s| (s.agent_id.as_str(), s.runtime.as_deref())).collect::<Vec<_>>(), vec![("a", None), ("b", Some("ollama"))]);
+    }
 
     #[test]
     fn order_is_saved_per_department_and_validated() {

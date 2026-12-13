@@ -41,3 +41,13 @@ test("skills are counted per delivery, in a fixed order",()=>{
   assert.deepEqual(skillCounts(skills),[{delivery:"full",count:2},{delivery:"omitted",count:1}]);
   assert.deepEqual(skillCounts([]),[]);
 });
+
+import {providerName,platformName} from "./logic.ts";
+test("a run on a local model reads Ollama with the platform aside, and its model without the 32k copy suffix",()=>{
+  assert.equal(providerName("claude","ollama"),"Ollama");
+  assert.equal(providerName("claude"),"Claude");
+  assert.equal(platformName("claude","ollama"),"Claude Code");
+  assert.equal(platformName("claude",null),null);
+  assert.deepEqual(modelShown(run({runtime:"ollama",reportedModel:"gemma4:e4b-ctx32k"})),{model:"gemma4:e4b",source:"reported"});
+  assert.deepEqual(modelShown(run({requestedModel:"gemma4:e4b-ctx32k"})),{model:"gemma4:e4b",source:"requested"});
+});

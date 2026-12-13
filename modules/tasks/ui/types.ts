@@ -34,7 +34,7 @@ export type TaskStepStatus="pending"|"running"|"waitingApproval"|"done"|"failed"
 /** pending: the step still works and has not reported it; notReported: the step ended without reporting it (never counted as done). */
 export type SubtaskState="pending"|"done"|"failed"|"notReported";
 export type Subtask={id:number;text:string;state:SubtaskState;note:string|null;reportedAt:string|null};
-export type TaskStep={subtasks:Subtask[];position:number;stage:number;agentId:string;agentName:string;provider:string;status:TaskStepStatus;summary:string|null;error:string|null;
+export type TaskStep={subtasks:Subtask[];position:number;stage:number;agentId:string;agentName:string;provider:string;runtime?:string|null;status:TaskStepStatus;summary:string|null;error:string|null;
   /** Only the last attempt's text survives a retry. */
   attempts:number;startedAt:string|null;finishedAt:string|null;model:string|null;effort:string|null;
   task:{task:string;expectedOutput?:string;uses?:string[]}|null;steering:string;result:string|null;
@@ -51,7 +51,7 @@ export type TaskDetail={task:TaskItem;request:string;references:string[];convers
 export type TasksView="list"|"board";
 export type BoardColumnId="approve"|"running"|"attention"|"done"|"closed";
 /** One step as a card shows it (no instruction, result or error text). */
-export type Lane={position:number;stage:number;agentName:string;provider:string;model:string|null;status:TaskStepStatus};
+export type Lane={position:number;stage:number;agentName:string;provider:string;runtime?:string|null;model:string|null;status:TaskStepStatus};
 export type BoardItem=TaskItem&{lanes?:Lane[];
   /** The outside tool (inbound MCP) that sent the request this task answers. */
   via?:string;departmentName?:string};
