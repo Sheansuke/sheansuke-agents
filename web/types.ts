@@ -6,6 +6,11 @@ export type AgentId=string;
 export type Provider="codex"|"claude"|"antigravity";
 /** Providers with a usable integration in the UI. The engine may still store others (grok, cursor) that have no live integration. */
 export const PROVIDERS:readonly Provider[]=["codex","claude","antigravity"];
+/** Where an agent's platform CLI gets its model: "ollama" = a local Ollama model (the platform is still `provider`: claude or codex). */
+export type Runtime="ollama";
+/** Key of the model catalog an agent uses: its provider's, or "ollama" for a local-model agent. */
+export type CatalogKey=Provider|"ollama";
+export const catalogKey=(agent:{provider:Provider;runtime?:Runtime|null}):CatalogKey=>agent.runtime==="ollama"?"ollama":agent.provider;
 export const isProvider=(id:string):id is Provider=>(PROVIDERS as readonly string[]).includes(id);
 /** departmentId null means the agent is in the lobby, outside every department. */
 /** instructions: what the user wants the agent to be and do (role, goal, responsibilities, way of working); "" when none. */
@@ -15,7 +20,9 @@ export type DepartmentAgent={id:AgentId;departmentId:string|null;name:string;pro
   /** Turn in the department's ordered flow (1 = first); null when not active in the flow (phase D.1). */
   flowPosition?:number|null;
   /** The department's planning coordinator: at most one per department, never with a turn in the flow. */
-  isCoordinator?:boolean};
+  isCoordinator?:boolean;
+  /** "ollama" when the agent runs a local Ollama model through its platform CLI (`provider`); null/absent otherwise. */
+  runtime?:Runtime|null};
 /** Same limit as the engine (characters, counted as Unicode code points). */
 export const MAX_AGENT_INSTRUCTIONS=8000;
 /** folder: absolute path of the department folder, derived from the id (renaming does not move it). */

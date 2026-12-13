@@ -318,7 +318,7 @@ pub(super) async fn consolidate(flow: &flow_store::Flow) -> Result<String, Strin
         if !plan_store::coordinator_enabled_in(&db, &department)? { return Ok(None); }
         plan_store::coordinator_in(&db, &department)
     }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?.ok_or_else(|| "plan.noCoordinator".to_owned())?;
-    require_provider(&agent.provider).map_err(|(_, message)| message)?;
+    if agent.runtime.is_none() { require_provider(&agent.provider).map_err(|(_, message)| message)?; }
     let cwd = chat_storage::app_root().map_err(|e| e.to_string())?.join("plans-tmp").join(Uuid::new_v4().to_string());
     fs::create_dir_all(&cwd).map_err(|e| format!("plan.disk: {e}"))?;
     let profile = AgentProfile::of(&agent);
@@ -357,7 +357,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
         report(&plan, "plan.proposed", "info");
         return Ok((simulated_reply(es, &t.agent.name, Some(&plan)), None));
     }
-    require_provider(&t.agent.provider).map_err(|(_, m)| m)?;
+    if t.agent.runtime.is_none() { require_provider(&t.agent.provider).map_err(|(_, m)| m)?; }
     let (department2, conversation2, mode2) = (department.clone(), conversation.clone(), mode.clone());
     let (turns, team, config_on) = tokio::task::spawn_blocking(move || -> io::Result<(Vec<ChatTurn>, Value, bool)> {
         let db = flow_store::db()?;
@@ -646,7 +646,7 @@ async fn message(body: Value) -> Api<Value> {
         if let Err(e) = saved { end(&d, None); return Err(io::Error::other(e)); }
         Ok(agent)
     }).await?;
-    if mode == "live" && !chat_storage::provider_enabled(&agent.provider).unwrap_or(false) {
+    if mode == "live" && agent.runtime.is_none() && !chat_storage::provider_enabled(&agent.provider).unwrap_or(false) {
         end(&department, Some(format!("flow.providerDisabled: {}", agent.provider)));
         return Ok(json!({"planning": false}));
     }
@@ -670,7 +670,7 @@ async fn approve(id: String) -> Api<Value> {
     report(&plan, "plan.approved", "success");
     if flow.mode == "live" {
         // Report a disabled provider now rather than as a failed step later (same as a flow started by a message).
-        if let Some(step) = flow.steps.iter().find(|s| !chat_storage::provider_enabled(&s.provider).unwrap_or(false)) {
+        if let Some(step) = flow.steps.iter().find(|s| !chat_storage::agent_provider_enabled(&s.agent_id, &s.provider).unwrap_or(false)) {
             let (fid, position, provider) = (flow.id.clone(), step.position, step.provider.clone());
             blocking(move || flow_store::step_failed_in(&flow_store::db()?, &fid, position, &format!("flow.providerDisabled: {provider}"))).await?;
             let fid = flow.id.clone();

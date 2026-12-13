@@ -13,6 +13,7 @@ Bring agents with their own roles, instructions, and skills into departments you
 - **See work in context:** follow plans and flows in Tasks, review recorded activity in Output, and inspect project files, Git changes, and user-managed worktrees.
 - **Shape your workspace:** select a light, dark, or system theme; use the available height in the office; resize the Tasks and Files panels; and create agents without an internal form scrollbar.
 - **Keep control of file changes:** review approvals and use Undo within its documented scope.
+- **Run an agent on a local model:** choose Ollama when creating an agent, pick Claude Code or Codex CLI as the platform and one of your installed Ollama models. It runs on your computer without a provider sign-in; quality depends on the model, and offline use is not verified yet.
 - **Find your way around:** follow the optional first-run tour and replay it from Settings → General → Help.
 
 ### Beta notes

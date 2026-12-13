@@ -1,5 +1,6 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
-import type {AgentId,Provider,DepartmentAgent,ModelChoice,ChatMode,ChatTurn,Language,TokenUsage} from "../../../web/types";
+import {catalogKey} from "../../../web/types";
+import type {AgentId,Provider,CatalogKey,DepartmentAgent,ModelChoice,ChatMode,ChatTurn,Language,TokenUsage} from "../../../web/types";
 import type {UIStrings} from "../../../web/i18n";
 import {localizeMessage} from "../../../web/i18n";
 import {simulationAvailable} from "../../../web/simulation";
@@ -44,14 +45,14 @@ function elapsedLabel(ms:number){const seconds=Math.floor(ms/1000);return `${Mat
 /** Longest earlier message sent as context, in characters (the backend cuts it further to fit its budget). */
 const MAX_CONTEXT_MESSAGE_CHARS=32000;
 const clipContext=(text:string)=>text.length>MAX_CONTEXT_MESSAGE_CHARS?text.slice(0,MAX_CONTEXT_MESSAGE_CHARS).replace(/[\ud800-\udbff]$/,""):text;
-export function useAgentChat({departmentId,agents:departmentAgents,catalog:providerCatalog,language,setProblem,setMenu,startFlow,flowError}:{departmentId:string;agents:DepartmentAgent[];catalog:Record<Provider,ModelChoice[]>;language:Language;setProblem:(message:string)=>void;setMenu:(agent:AgentId|null)=>void;
+export function useAgentChat({departmentId,agents:departmentAgents,catalog:providerCatalog,language,setProblem,setMenu,startFlow,flowError}:{departmentId:string;agents:DepartmentAgent[];catalog:Record<CatalogKey,ModelChoice[]>;language:Language;setProblem:(message:string)=>void;setMenu:(agent:AgentId|null)=>void;
   /** Ordered flow of the department (phase D.1): a message without @mention in the general chat goes there. */
   startFlow?:FlowStarter;flowError?:(error:string)=>string}){
   const agents=departmentAgents.map(agent=>agent.id);
   const agentNames=Object.fromEntries(departmentAgents.map(agent=>[agent.id,agent.name]));
   const defaultModels=Object.fromEntries(departmentAgents.filter(agent=>agent.defaultModel).map(agent=>[agent.id,agent.defaultModel!]));
-  const defaultEfforts=Object.fromEntries(departmentAgents.filter(agent=>agent.defaultEffort && providerCatalog[agent.provider].some(model=>model.id===agent.defaultModel&&model.efforts.includes(agent.defaultEffort!))).map(agent=>[agent.id,agent.defaultEffort!]));
-  const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[agent.provider]]));
+  const defaultEfforts=Object.fromEntries(departmentAgents.filter(agent=>agent.defaultEffort && providerCatalog[catalogKey(agent)].some(model=>model.id===agent.defaultModel&&model.efforts.includes(agent.defaultEffort!))).map(agent=>[agent.id,agent.defaultEffort!]));
+  const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[catalogKey(agent)]]));
   const [selectedModel,setSelectedModel]=useState<{agent:AgentId;id:string;effort?:string}|null>(null);
   const [effortPicker,setEffortPicker]=useState(false);
   const [modelPicker,setModelPicker]=useState(false);
@@ -363,7 +364,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   const runningConversation=chatPending?pendingConversation.current[departmentId]:undefined;
   return {runningConversation,departmentId_:departmentId,queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,placeCaret,directEvent,flowBound,reloadHistory,pages,arrivals,loadOlder,loadWholeChat,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,deleteConversation,deletedNotice,setDeletedNotice,undoDelete,chatRestored,trashVersion,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable};
 }
-export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<Provider,ModelChoice[]>;catalogError:Partial<Record<Provider,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
+export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<CatalogKey,ModelChoice[]>;catalogError:Partial<Record<CatalogKey,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
   /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */
   isDeletedAgent?:(id:AgentId)=>boolean;
   /** Provider of an agent that is no longer in this department (moved or in the lobby); the id is shown otherwise. */
@@ -379,8 +380,8 @@ export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHi
   /** Extra content under a message (e.g. buttons to open the files an agent referenced). */
   messageFooter?:(m:ChatMessage)=>React.ReactNode}){
   const agents=departmentAgents.map(agent=>agent.id);
-  const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[agent.provider]]));
-  const catalogError=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerErrors[agent.provider]]));
+  const catalog=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerCatalog[catalogKey(agent)]]));
+  const catalogError=Object.fromEntries(departmentAgents.map(agent=>[agent.id,providerErrors[catalogKey(agent)]]));
   const {queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,historyReady,chatPending,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable,pages,loadOlder,loadWholeChat}=chat;
   const drop=useFileDrop({enabled:attachable&&historyReady&&!!activeChats[thread]&&!active&&!(chatPending&&!canSteer),onFiles:addFiles});
   const messagesViewport=useRef<HTMLDivElement>(null);

@@ -294,7 +294,7 @@ async fn execute(flow: &Flow, position: i64, attempt: i64, agent: &chat_storage:
     let parallel = flow.stage_steps(stage).count() > 1;
     let link = file_gate::FlowLink { flow_id: flow.id.clone(), position, stage, parallel };
     if flow.mode == "simulated" { return simulated_step(flow, position, attempt, agent, &profile, link).await; }
-    require_provider(&agent.provider).map_err(|(_, m)| m)?;
+    if agent.runtime.is_none() { require_provider(&agent.provider).map_err(|(_, m)| m)?; }
     let refs = flow.references.clone();
     let department = flow.department_id.clone();
     let attachments = if refs.is_empty() { Vec::new() } else {
@@ -762,7 +762,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             let flow = blocking_store(move || { let _context=chat_steering::worktree_context_guard(); flow_store::create(&flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &text, references: &references, plan: None }) }).await?;
             if flow.mode == "live" {
                 // Report a disabled provider now rather than as a failed step later.
-                if let Some(step) = flow.steps.iter().find(|s| !chat_storage::provider_enabled(&s.provider).unwrap_or(false)) {
+                if let Some(step) = flow.steps.iter().find(|s| !chat_storage::agent_provider_enabled(&s.agent_id, &s.provider).unwrap_or(false)) {
                     let (id, position, provider) = (flow.id.clone(), step.position, step.provider.clone());
                     blocking_store(move || flow_store::step_failed_in(&flow_store::db()?, &id, position, &format!("flow.providerDisabled: {provider}"))).await?;
                     let id = flow.id.clone();

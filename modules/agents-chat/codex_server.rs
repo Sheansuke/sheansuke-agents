@@ -672,7 +672,7 @@ rl.on('line', (line) => {
 
     #[test]
     fn falling_back_to_codex_exec_is_written_in_the_output_log_with_the_reason() {
-        let agent = chat_storage::DepartmentAgent { id: "act-fb".into(), department_id: Some("dep-codex-act".into()), name: "ana".into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false };
+        let agent = chat_storage::DepartmentAgent { id: "act-fb".into(), department_id: Some("dep-codex-act".into()), name: "ana".into(), provider: "codex".into(), enabled: true, default_model: None, default_effort: None, instructions: String::new(), folder: String::new(), flow_position: None, is_coordinator: false, runtime: None };
         fallback(&agent, "app-server did not start: timeout");
         let events = events_of("act-fb");
         assert_eq!(events, [("codex.fallback".to_owned(), "warning".to_owned(), "app-server did not start: timeout".to_owned())]);

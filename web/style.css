@@ -2683,6 +2683,13 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .config-change-head { display: flex; align-items: center; gap: 6px; }
 .config-text { margin: 0; padding: 6px 8px; max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .82rem; background: var(--muted-surface, #f4f7f8); border-radius: 6px; }
 .config-text.is-before { opacity: .75; text-decoration: line-through; }
+
+/* Ollama (local model) choice in the add-agent forms and the agent menu. */
+.ollama-choice{display:grid;gap:6px;padding:8px 10px;border:1px dashed var(--line, currentColor);border-radius:8px;font-size:.85em}
+.ollama-choice .ollama-platform{display:grid;gap:4px}
+.ollama-warning{display:block;color:var(--warn, #b45309)}
+.provider-ollama span::after{content:" (local)";opacity:.7}
+
 .config-details { display: grid; gap: 4px; }
 .config-details > summary { cursor: pointer; font-size: .8rem; opacity: .75; }
 .config-editor { display: grid; gap: 4px; }

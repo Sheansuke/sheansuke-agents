@@ -1,6 +1,7 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import "./AddAgentSlot.css";
-import {PROVIDERS,type DepartmentAgent,type Language,type Provider} from "../../../web/types";
+import {PROVIDERS,type DepartmentAgent,type Language,type Provider,type Runtime} from "../../../web/types";
+import {OllamaChoice} from "../../ollama";
 import {existingAgents,type Existing} from "./existing";
 import {createPortal} from "react-dom";
 import {usePopover} from "../../../web/popover";
@@ -16,12 +17,15 @@ const copy={
     nameHelp:"1 to 24 letters, numbers, spaces, _ or -.",nameTaken:"That name is already used in this department",tabNew:"New",tabExisting:"Existing",fromLobby:"In the lobby",fromOthers:"In other departments",moveHere:"Move here",duplicateHere:"Duplicate here",joinHere:"Add here",nobody:"There are no existing agents to bring.",search:"Search agents",noResults:"No matching agents.",taken:"An agent with that name is already here",inDepartment:(n:string)=>`In ${n}`,moveLabel:(n:string)=>`Move ${n} to this department`,duplicateLabel:(n:string)=>`Duplicate ${n} into this department`,joinLabel:(n:string)=>`Add ${n} to this department`,busy:"A flow is unfinished: wait for it to end before adding agents."},
 };
 
-export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd,agents,departmentId,departmentName,onMove,onDuplicate}:{language:Language;disabled?:boolean;locked?:boolean;validName:(name:string)=>boolean;nameTaken:(name:string)=>boolean;onAdd:(name:string,provider:Provider)=>Promise<boolean>;
+export function AddAgentSlot({ollamaEnabled,ollamaPlatform,language,disabled,locked,validName,nameTaken,onAdd,agents,departmentId,departmentName,onMove,onDuplicate}:{ollamaEnabled?:boolean;ollamaPlatform?:Provider;language:Language;disabled?:boolean;locked?:boolean;validName:(name:string)=>boolean;nameTaken:(name:string)=>boolean;onAdd:(name:string,provider:Provider,runtime?:Runtime)=>Promise<boolean>;
   /** Every agent of the app, to offer the ones that already exist (lobby and other departments). */agents:DepartmentAgent[];departmentId:string;departmentName:(id:string)=>string;onMove:(id:string)=>Promise<boolean>;onDuplicate:(id:string)=>Promise<boolean>}){
   const c=copy[language];
   const menu=usePopover({preventScroll:true});
   const [name,setName]=useState("");
   const [provider,setProvider]=useState<Provider>("codex");
+  /** "Ollama" is a choice next to the providers: the platform picked below then runs a local model. */
+  const [local,setLocal]=useState(false);
+  const [platform,setPlatform]=useState<Provider>(ollamaPlatform??"claude");
   const [tab,setTab]=useState<"new"|"existing">("new");
   const [search,setSearch]=useState("");
   const [invalid,setInvalid]=useState(false);
@@ -55,7 +59,7 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
     const clean=name.trim();
     if(!validName(clean)||nameTaken(clean)){setInvalid(true);input.current?.focus();return}
     setWorking(true);
-    try{if(await onAdd(clean,provider)){setName("");setInvalid(false);menu.close(false)}}finally{setWorking(false)}
+    try{if(await (local&&ollamaEnabled?onAdd(clean,platform,"ollama"):onAdd(clean,provider))){setName("");setInvalid(false);menu.close(false)}}finally{setWorking(false)}
   }
   async function bring(action:()=>Promise<boolean>){
     if(blocked)return;setWorking(true);
@@ -99,7 +103,8 @@ export function AddAgentSlot({language,disabled,locked,validName,nameTaken,onAdd
         <label htmlFor="add-agent-name">{c.name}</label>
         <input id="add-agent-name" ref={input} data-autofocus value={name} maxLength={24} aria-invalid={invalid} aria-describedby="add-agent-help" onChange={e=>{setName(e.target.value);setInvalid(false)}}/>
         <small id="add-agent-help" className={invalid?"error":undefined}>{invalid?(nameTaken(name.trim())?c.nameTaken:c.nameHelp):c.nameHelp}</small>
-        <label className="add-agent-provider">{c.provider}<select value={provider} onChange={e=>setProvider(e.target.value as Provider)}>{PROVIDERS.map(id=><option key={id} value={id}>{providerNames[id]}</option>)}</select></label>
+        <label className="add-agent-provider">{c.provider}<select value={local?"ollama":provider} onChange={e=>{if(e.target.value==="ollama")setLocal(true);else{setLocal(false);setProvider(e.target.value as Provider)}}}>{PROVIDERS.map(id=><option key={id} value={id}>{providerNames[id]}</option>)}{ollamaEnabled&&<option value="ollama">Ollama (local)</option>}</select></label>
+        {local&&ollamaEnabled&&<OllamaChoice language={language} platform={platform} onPlatform={setPlatform}/>}
         <span className="inline-actions"><button type="submit" className="compact" disabled={blocked||!name.trim()}>{c.create}</button><button type="button" className="alt compact" onClick={()=>menu.close()}>{c.cancel}</button></span>
       </form>}
     </div>,document.body)}

@@ -29,9 +29,10 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
     // Only the new message can be refused for its size; earlier messages are fitted into the context budget.
     let mut fitted = fit_context(std::mem::take(&mut body.turns), body.language).map_err(|error| failure(StatusCode::BAD_REQUEST, error.message(body.language)))?;
     body.turns = std::mem::take(&mut fitted.turns);
-    if body.model.as_deref().is_some_and(|m| !valid_model(m)) { return Err(failure(StatusCode::BAD_REQUEST, "Modelo inválido.")); }
+    let local = agent.runtime.is_some();
+    if body.model.as_deref().is_some_and(|m| if local { !ollama::valid_model(m) } else { !valid_model(m) }) { return Err(failure(StatusCode::BAD_REQUEST, "Modelo inválido.")); }
     if let Some(effort) = body.effort.as_deref() {
-        if body.model.is_none() || !valid_effort(provider, effort) { return Err(failure(StatusCode::BAD_REQUEST, "Nivel de razonamiento inválido para el agente.")); }
+        if local || body.model.is_none() || !valid_effort(provider, effort) { return Err(failure(StatusCode::BAD_REQUEST, "Nivel de razonamiento inválido para el agente.")); }
     }
     // An agent busy in this department's ordered flow takes the message as indications for its step (phase D.1).
     if let Some(note) = flow_steering(&agent, &body.turns[body.turns.len() - 1].text, body.language).await? {
@@ -51,7 +52,8 @@ pub(super) async fn direct_chat_with(app: &App, mut body: ChatRequest, find_agen
         let folders = match agent.department_id.clone() { Some(d) => tokio::task::spawn_blocking(move || chat_refs::department_roots(&d).map(|r| r.len()).unwrap_or(0)).await.unwrap_or(0), None => 0 };
         return Ok(ChatReply { text: format!("{}{}{}{}{}", simulated_reply(&agent.name, provider, &profile, body.language), references_summary(&attachments, body.language), files_summary(provider, folders, body.language), fitted.summary(body.language), slow), usage: None, turn_id: None, run: None });
     }
-    require_provider(provider)?;
+    // A local model does not use the provider's service, so the provider's switch (its subscription) does not apply to it.
+    if !local { require_provider(provider)?; }
     if let Some(effort) = body.effort.as_deref() {
         let catalog = list_models(provider).await.map_err(|message| failure(StatusCode::BAD_GATEWAY, message))?;
         if !catalog.iter().any(|model| Some(model.id.as_str()) == body.model.as_deref() && model.efforts.iter().any(|item| item == effort)) {
@@ -203,6 +205,37 @@ pub(super) struct AgentTurn<'a> {
 /// One turn of an agent, with its run details kept (see run_record): measured time, the skills as they were sent, the usage
 /// and model the provider reported. The record waits under `t.turn_id` until the reply is saved or the step is recorded.
 pub(super) async fn agent_turn(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + Sync)) -> Result<(String, Option<TokenUsage>), String> {
+    let local = local_run(t).await?;
+    ollama::scope(local, agent_turn_recorded(t, prompt)).await
+}
+/// The local-model run of this turn: None for the provider's own service. The model is the one chosen for the turn or the
+/// agent's default; the server must be up, the model installed and able to call tools (the file gate needs them), and the
+/// 32k derived copy is made on first use. Failures are explained in the turn's language.
+async fn local_run(t: &AgentTurn<'_>) -> Result<Option<ollama::Active>, String> {
+    if t.agent.runtime.as_deref() != Some("ollama") { return Ok(None); }
+    let es = matches!(t.language, Language::Es);
+    let Some(model) = t.model.as_deref().or(t.agent.default_model.as_deref()) else { return Err(ollama_message("ollama.noModel", es)) };
+    let base = ollama::base_url();
+    let derived = ollama::ensure_context_model(&base, model).await.map_err(|code| ollama_message(&code, es))?;
+    Ok(Some(ollama::Active { base, model: derived }))
+}
+fn ollama_message(code: &str, es: bool) -> String {
+    match (code, es) {
+        ("ollama.notRunning", true) => "No encuentro Ollama en este equipo. Instálalo, ábrelo y vuelve a intentarlo.".into(),
+        ("ollama.notRunning", false) => "I can't reach Ollama on this computer. Install it, start it and try again.".into(),
+        ("ollama.modelMissing", true) => "Ese modelo no está instalado en Ollama. Descárgalo con `ollama pull` o elige otro.".into(),
+        ("ollama.modelMissing", false) => "That model is not installed in Ollama. Download it with `ollama pull` or pick another.".into(),
+        ("ollama.noTools", true) => "Este modelo no admite herramientas, así que el agente no podría usar archivos. Elige un modelo con soporte de herramientas.".into(),
+        ("ollama.noTools", false) => "This model does not support tools, so the agent could not use files. Pick a model with tool support.".into(),
+        ("ollama.noModel", true) => "Elige un modelo local de Ollama para este agente.".into(),
+        ("ollama.noModel", false) => "Pick a local Ollama model for this agent.".into(),
+        ("ollama.invalidModel", true) => "El nombre del modelo de Ollama no es válido.".into(),
+        ("ollama.invalidModel", false) => "The Ollama model name is not valid.".into(),
+        (_, true) => format!("Ollama respondió con un error ({code})."),
+        (_, false) => format!("Ollama returned an error ({code})."),
+    }
+}
+async fn agent_turn_recorded(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + Sync)) -> Result<(String, Option<TokenUsage>), String> {
     let (result, record) = run_record::record(&t.agent.provider, t.model.as_deref(), t.effort.as_deref(), t.profile, agent_turn_body(t, prompt)).await;
     run_record::finish(&t.turn_id, &t.agent.id, record);
     result
@@ -215,7 +248,7 @@ async fn agent_turn_body(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + S
     if provider == "antigravity" { return antigravity_turn(t, prompt).await; }
     // A private chat of a Codex agent runs in a live `codex app-server` so messages can enter the turn and Stop can interrupt it;
     // when that cannot start, the turn runs with `codex exec` below and the user's later messages are queued.
-    if provider == "codex" && t.steer.is_some() && t.planning.is_none() && t.flow.is_none() {
+    if provider == "codex" && t.steer.is_some() && t.planning.is_none() && t.flow.is_none() && ollama::active().is_none() {
         if let Some(result) = codex_server::turn(t, prompt).await { return result; }
     }
     // File tools for this turn (phase C.1) and the app's MCP servers (phase C.3, department agents only: the lobby
@@ -255,10 +288,12 @@ async fn agent_turn_body(t: &AgentTurn<'_>, prompt: &(dyn Fn(bool) -> String + S
         let session = t.session.as_ref().filter(|_| provider == "codex");
         let resumed = session.and_then(|s| s.delta.as_deref()).map(|delta| references.iter().cloned().chain([delta_prompt(delta, files.is_some())]).collect::<Vec<_>>().join("\n\n"));
         let setup = setup.join("\n\n");
-        let (cwd, model, effort, url) = (t.cwd.to_path_buf(), t.model.clone(), t.effort.clone(), files.map(|f| f.url.clone()));
+        let (cwd, mut model, mut effort, url) = (t.cwd.to_path_buf(), t.model.clone(), t.effort.clone(), files.map(|f| f.url.clone()));
+        // On a local model the CLI is given the derived 32k model and no thinking level (the CLI's levels are the provider's).
+        if let Some(local) = ollama::active() { model = Some(local.model); effort = None; }
         let steer = t.steer.clone();
         let images = chat_refs::image_files(t.attachments);
-        let host = files.map(|f| f.host()).filter(|_| direct_prompt.is_some());
+        let host = files.map(|f| f.host()).filter(|_| direct_prompt.is_some() && ollama::active().is_none());
         let watch = Some(agent_activity::Watch { department: t.agent.department_id.clone().unwrap_or_default(), agent_id: t.agent.id.clone(), agent_name: t.agent.name.clone() });
         async move {
             if let (Some(host), Some(url), Some(direct)) = (host, url.as_deref(), direct_prompt.as_deref()) {
@@ -342,11 +377,15 @@ fn antigravity_note(roots: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 async fn live_turn(provider: &str, cwd: &Path, prompt: &str, model: Option<&str>, effort: Option<&str>, profile: &AgentProfile, files: Option<&str>, servers: &[String], watch: Option<agent_activity::Watch>, steer: Option<&chat_steering::SteerInbox>, images: &[chat_refs::ImageFile]) -> Result<(String, Option<TokenUsage>), String> {
     if provider == "codex" { return codex_reply_tools(cwd, prompt, model, effort, Some(profile), files, servers, watch, images).await; }
-    check_claude_auth(cwd).await?;
+    // A turn on a local Ollama model (see modules/ollama) has no Claude login to check: the process gets the local server through
+    // its own environment instead, and nothing of the user's Claude config is read (the isolation flags below still apply).
+    let local = ollama::active();
+    if local.is_none() { check_claude_auth(cwd).await?; }
     let extra = claude_instructions_args(cwd, Some(profile))?;
     let config = files.map(|url| (app_mcp::claude_config(file_gate::SERVER_NAME, url, servers), app_mcp::claude_allowed(file_gate::SERVER_NAME, servers)));
     let args = claude_chat_args(model, effort, &extra, config.as_ref().map(|(c, a)| (c.as_str(), a.as_str())));
-    let options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
+    let mut options = if files.is_some() { ChildOptions::with_files() } else { ChildOptions::default() }.watched(watch);
+    if let Some(local) = &local { options.env.extend(ollama::claude_env(&local.base, &local.model)); }
     // A private chat keeps the process open so messages sent meanwhile reach the same turn (see chat_steering); a turn with
     // images also goes through the stream-json input, which is the way Claude takes image blocks.
     let blocks = agy_acp::encode_images(images);
@@ -482,6 +521,15 @@ pub(super) fn delta_prompt(messages: &str, files: bool) -> String {
 mod prompt_tests {
     use super::{antigravity_note, chat_prompt};
 
+    #[test]
+    fn every_local_model_failure_has_a_sentence_in_both_languages() {
+        for code in ["ollama.notRunning", "ollama.modelMissing", "ollama.noTools", "ollama.noModel", "ollama.invalidModel", "ollama.http500"] {
+            let (es, en) = (super::ollama_message(code, true), super::ollama_message(code, false));
+            assert!(!es.is_empty() && !en.is_empty() && es != en, "{code}");
+        }
+        assert!(super::ollama_message("ollama.noTools", false).contains("tools"));
+        assert!(super::ollama_message("ollama.notRunning", false).contains("Ollama"));
+    }
     #[test]
     fn the_antigravity_note_names_the_tools_the_folders_and_what_asks_the_user() {
         let note = antigravity_note("- /work/dept
