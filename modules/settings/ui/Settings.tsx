@@ -93,8 +93,9 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
             <ProviderExecutable provider={p} language={language} onSaved={settings=>void onSaveProvider(settings)}/>
           </div></details>
           <label className="provider-switch"><input type="checkbox" role="switch" checked={p.enabled} aria-label={`${language==="es"?"Permitir uso de":"Allow use of"} ${providerNames[p.id]}`} onChange={e=>void onSaveProvider({...p,enabled:e.target.checked})}/><span aria-hidden="true"/></label>
-        </div>)}</div>
+        </div>)}
         <OllamaProviderCard language={language} ollama={ollama}/>
+        </div>
         <ComingSoonProviders language={language}/>
       </div>:section==="mcps"?<><McpServers language={language}/><div className="settings-section ib-wrap"><InboundSettings language={language} departments={agentProps.departments}/></div></>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} ollamaEnabled={ollama.status.enabled} ollamaPlatform={ollama.status.platform} {...agentProps}/>}
     </div>
