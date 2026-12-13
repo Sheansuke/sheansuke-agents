@@ -27,6 +27,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 - Ask the coordinator to propose a plan, review it, then approve it to start work. Automatic plan start is optional and configurable.
 - Choose a chain, staged flow, or parallel work where supported. The department scene shows agents and their turns.
 - Review plan and flow activity in Tasks, including its board view. Tasks is an activity view, not a general-purpose project queue.
+- Resize the Tasks panel horizontally to give the board more or less room.
 
 ### Connect agents to external MCP servers
 
@@ -42,6 +43,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 ### Files, Git, and worktrees
 
 - Browse department files, assigned project folders, outputs, resources, and skills.
+- Resize the Files panel horizontally to fit your workspace.
 - Review Git status and diffs in the app. Worktrees are user-managed project contexts; they are not created automatically for every task or agent.
 - File approvals, trash, recovery, and Undo help review changes made through the app's file tools. Undo does not cover shell commands, MCP tools, or provider-native file tools.
 
@@ -78,6 +80,7 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Pide al coordinador un plan, revísalo y apruébalo para iniciar el trabajo. El inicio automático del plan es opcional y configurable.
 - Elige una cadena, etapas o trabajo en paralelo cuando corresponda. La escena del departamento muestra agentes y sus turnos.
 - Consulta planes y actividad de flujos en Tasks, incluida la vista de tablero. Tasks muestra actividad; no es una cola de proyectos de propósito general.
+- Ajusta horizontalmente el tamaño del panel Tasks para darle más o menos espacio al tablero.
 
 ### Conectar agentes a servidores MCP externos
 
@@ -93,6 +96,7 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 ### Archivos, Git y worktrees
 
 - Explora archivos del departamento, carpetas de proyectos asignadas, outputs, recursos y skills.
+- Ajusta horizontalmente el tamaño del panel Archivos al espacio de trabajo.
 - Revisa el estado de Git y las diferencias desde la app. Los worktrees son contextos de proyecto administrados por el usuario; no se crean automáticamente para cada tarea o agente.
 - Las aprobaciones, la papelera, la recuperación y Undo ayudan a revisar cambios hechos con las herramientas de archivos de la app. Undo no cubre comandos de shell, herramientas MCP ni herramientas de archivos propias del proveedor.
 

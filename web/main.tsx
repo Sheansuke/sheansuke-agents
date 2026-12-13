@@ -28,6 +28,7 @@ import {AppTour,type AppTourStep} from "./AppTour";
 import {ChatDelivery,StatusDock,FlowHint,FlowOrder,FlowOrderFor,FlowSceneBanner,FlowSceneDelivery,FlowSceneFailure,ReplyReferences,SceneBubbleStack,SceneTurnBadge,SceneTurnMenuItem,flowErrorText,isDeliveryMessage,scrollChatToEnd,turnNote,useDelivery,failedStepAgents,useFlow,useSceneTurns,useDepartmentsStatus,DepartmentSignalBadge,DepartmentAttentionDot,OtherDepartmentsSign,FlowModeTabs,CoordinatorBadge,CoordinatorBubble,CoordinatorMenuItem,CoordinatorSlot,PlanCard,CHAT_PLAN_CARD,coordinatorNote,messageRoute,needsAttention} from "../modules/agent-flow";
 import {usePanelFocus,PanelFocusButton,HiddenPanelTab} from "./panelFocus";
 import "./style.css";
+import "./resizable-drawers.css";
 import "./hybrid.css";
 function App(){
   const {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice}=useSettings();

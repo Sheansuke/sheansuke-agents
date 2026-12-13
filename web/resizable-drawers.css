@@ -1,0 +1,6 @@
+/* Side panels keep their existing internal scrolling while exposing the browser's horizontal resize grip. */
+.fx-drawer,.tk-drawer { resize:horizontal;overflow:hidden;min-width:min(380px,100vw);max-width:min(1440px,96vw); }
+.fx-drawer { max-width:min(900px,96vw); }
+.tk-drawer.is-board { min-width:min(620px,100vw);max-width:min(1600px,96vw); }
+.tk-drawer { transition:none; }
+@media(max-width:680px) { .fx-drawer,.tk-drawer,.tk-drawer.is-board { resize:none;min-width:0;max-width:100vw; } }

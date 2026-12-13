@@ -1,0 +1,7 @@
+/* Keep the create form compact enough to fit above the scene's add-agent slot. */
+:root .popover-menu.coordinator-slot-menu.add-agent-menu,:root[data-theme="dark"] .popover-menu.coordinator-slot-menu.add-agent-menu { width:min(330px,90vw);gap:6px;padding:8px; }
+:root .add-agent-menu .coordinator-slot-form,:root[data-theme="dark"] .add-agent-menu .coordinator-slot-form { gap:3px;overflow:visible; }
+:root .add-agent-menu .add-agent-tabs button,:root[data-theme="dark"] .add-agent-menu .add-agent-tabs button { min-height:30px;padding:4px 9px; }
+:root .add-agent-menu .coordinator-slot-form :is(input,select),:root[data-theme="dark"] .add-agent-menu .coordinator-slot-form :is(input,select) { min-height:30px;padding:4px 7px; }
+:root .add-agent-menu .coordinator-slot-form .add-agent-provider,:root[data-theme="dark"] .add-agent-menu .coordinator-slot-form .add-agent-provider { gap:5px; }
+:root .add-agent-menu .coordinator-slot-form .inline-actions,:root[data-theme="dark"] .add-agent-menu .coordinator-slot-form .inline-actions { margin-top:1px; }
