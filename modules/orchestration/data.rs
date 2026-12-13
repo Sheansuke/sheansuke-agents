@@ -245,7 +245,7 @@ impl AgentProfile {
 
 /// Text handed to the provider as system/developer instructions, or None when the agent has neither instructions
 /// nor active skills. Skills use the standard budget (see `agent_text`).
-pub(super) fn instructions_text(profile: Option<&AgentProfile>) -> Option<String> { agent_text(profile, profile.map_or(usize::MAX, |p| p.skills_budget.limit())) }
+pub(super) fn instructions_text(profile: Option<&AgentProfile>) -> Option<String> { agent_text(profile, profile.map_or(usize::MAX, |p| if p.skill_paths.is_some() { skill_catalog::on_demand_budget(p.skills_budget.limit()) } else { p.skills_budget.limit() })) }
 
 /// The agent's instructions followed by its skills, with at most `skills_budget` characters of skills, and then its
 /// guardrails (department rules first), which are always complete.

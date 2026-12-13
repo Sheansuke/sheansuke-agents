@@ -126,18 +126,9 @@ pub(super) fn skills_of(profile: &AgentProfile) -> Vec<SkillRecord> {
     let budget = profile.skills_budget.limit();
     match &profile.skill_paths {
         Some(paths) => {
-            let mut used = 0usize;
-            profile.skills.iter().filter(|e| e.status == SkillStatus::Active).map(|e| {
-                let delivery = match paths.get(&format!("{}/{}", e.origin_key, e.name)) {
-                    // Same line cost as the on-demand catalog (budget counts listed lines).
-                    Some(path) => {
-                        let cost = format!("- {}: {} | read: {}\n", e.name, e.description, path).chars().count();
-                        if used.saturating_add(cost) > budget { "omitted" } else { used += cost; "onDemand" }
-                    }
-                    None => "omitted",
-                };
-                SkillRecord { name: e.name.clone(), origin: origin(&e.origin_key), delivery: delivery.into() }
-            }).collect()
+            let active: Vec<&_> = profile.skills.iter().filter(|e| e.status == SkillStatus::Active).collect();
+            let lines = skill_catalog::on_demand_lines(&profile.skills, skill_catalog::on_demand_budget(budget), |e| paths.get(&format!("{}/{}", e.origin_key, e.name)).cloned());
+            active.iter().zip(lines).map(|(e, line)| SkillRecord { name: e.name.clone(), origin: origin(&e.origin_key), delivery: if line.is_some() { "onDemand" } else { "omitted" }.into() }).collect()
         }
         None => {
             let mut entries = profile.skills.clone();
