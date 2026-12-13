@@ -6,9 +6,8 @@
 //! in `config_changes`. Undo works per batch and is refused when anything it touched changed after Apply (hash guard).
 //!
 //! What a change does lives in an [`Executor`]; this file knows nothing about agents, flows or Skills. Phase 2 (flow layout, new
-//! agents) and phase 3 (Skills) add an executor each and register it in [`executor`]; the pipeline does not change. In this phase
-//! the registry has NO production kind: the only one is `demo.setting`, compiled in tests and debug builds, so nothing can write
-//! the team's configuration yet. The batch tables, the second switch (`departments.config_writes`) and the actions exist and are
+//! agents) and phase 3 (Skills) add an executor each and register it in [`executor`]; the pipeline does not change. Phase 2 registers `flow.layout` and
+//! `agent.create` (config_kinds.rs); the demo kind is compiled in tests and debug builds only. The batch tables, the second switch (`departments.config_writes`) and the actions exist and are
 //! tested, and a dev-only action creates a demo batch so the card can be seen.
 //!
 //! Rules (from the design): never deletes (no executor may remove user data; undo of a CREATION sends it to a trash), never
@@ -25,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::io;
 use std::path::Path;
 
-fn code(c: &str) -> io::Error { io::Error::other(format!("config.{c}")) }
+pub(super) fn code(c: &str) -> io::Error { io::Error::other(format!("config.{c}")) }
 fn db_err(e: rusqlite::Error) -> io::Error { io::Error::other(e) }
 
 /// Most changes one batch may hold.
@@ -96,7 +95,9 @@ pub(super) fn set_config_writes_in(db: &Connection, department: &str, enabled: b
 
 /// What the user reads for one change: the FULL text that would be written (never truncated) and, when it replaces something,
 /// the text it replaces (the UI shows a before/after).
-pub(super) struct Preview { pub text: String, pub before: Option<String> }
+pub(super) struct Preview { pub text: String, pub before: Option<String>,
+    /// Extra data for the card (for example the choices of a dropdown). Null when the kind has none.
+    pub meta: Value }
 /// The result of applying one change: what it replaced, what it left, and what its own Undo needs.
 pub(super) struct Applied { pub before: Value, pub after: Value, pub undo: Value }
 
@@ -112,14 +113,35 @@ pub(super) trait Executor: Sync {
     fn describe(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Preview>;
     fn apply(&self, db: &mut Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Applied>;
     fn undo(&self, db: &mut Connection, root: &Path, department: &str, applied: &Applied) -> io::Result<()>;
+    /// Names of the agents this change would create (so a later change of the same batch may refer to them).
+    fn creates(&self, _payload: &Value) -> Vec<String> { Vec::new() }
+    /// Names of agents this change refers to; one an earlier change creates becomes a dependency automatically.
+    fn references(&self, _payload: &Value) -> Vec<String> { Vec::new() }
+    /// `validate` for a change that may refer to agents created earlier in the same batch (`planned`, by name).
+    fn validate_planned(&self, db: &Connection, root: &Path, department: &str, payload: &Value, _planned: &[String]) -> io::Result<()> { self.validate(db, root, department, payload) }
+    /// Problems the user must fix before Apply (an unavailable provider or model). Unlike `validate` they do not reject the
+    /// proposal: the card shows them and Apply is refused (`config.hasProblems`) until none is left.
+    fn problems(&self, _db: &Connection, _root: &Path, _department: &str, _payload: &Value) -> Vec<String> { Vec::new() }
+    /// Payload fields the user may change in the card before Apply (nothing else can be edited).
+    fn editable(&self) -> &'static [&'static str] { &[] }
 }
 
-/// The kinds the batches support. EMPTY in production on purpose: phases 2 and 3 add `agent.create`, `flow.layout`, `skill.create`
-/// and `skill.edit` here. The demo kind exists only in tests and debug builds.
+/// Handle of a name, to compare agent names the way @mentions do.
+fn handle(name: &str) -> String { chat_storage::agent_handle(name) }
+
+/// Names created by the changes before index `i`.
+fn planned_before<'a>(items: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<String> {
+    items.filter_map(|(kind, payload)| executor(kind).map(|e| e.creates(payload))).flatten().collect()
+}
+
+/// The kinds the batches support: `flow.layout` and `agent.create` (phase 2). Phase 3 adds `skill.create` and `skill.edit`. The demo
+/// kind exists only in tests and debug builds. Nothing else can be expressed: no delete, no edit of an existing agent.
 fn executor(kind: &str) -> Option<&'static dyn Executor> {
     match kind {
         #[cfg(any(test, debug_assertions))]
         demo::KIND => Some(&demo::DemoSetting),
+        kinds::LAYOUT => Some(&kinds::FlowLayout),
+        kinds::AGENT_CREATE => Some(&kinds::AgentCreate),
         _ => None,
     }
 }
@@ -162,11 +184,21 @@ pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, sou
     let pending: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM config_batches WHERE department_id=?1 AND status='pending')", [department], |r| r.get(0)).map_err(db_err)?;
     if pending { return Err(code("pending")); }
     let mut rows = Vec::new();
+    let mut deps: Vec<Vec<usize>> = Vec::new();
     for (i, c) in changes.iter().enumerate() {
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
         if c.payload.to_string().len() > MAX_PAYLOAD_BYTES { return Err(code("tooLarge")); }
         if c.depends_on.iter().any(|&d| d >= i) { return Err(code("invalidDependency")); }
-        exec.validate(db, root, department, &c.payload)?;
+        let planned = planned_before(changes[..i].iter().map(|p| (p.kind.as_str(), &p.payload)));
+        exec.validate_planned(db, root, department, &c.payload, &planned)?;
+        // A change that refers to an agent an earlier change creates belongs to it, whatever the proposal said.
+        let mut dep = c.depends_on.clone();
+        for wanted in exec.references(&c.payload) {
+            if let Some(j) = (0..i).find(|&j| executor(&changes[j].kind).is_some_and(|e| e.creates(&changes[j].payload).iter().any(|n| handle(n) == handle(&wanted)))) {
+                if !dep.contains(&j) { dep.push(j); }
+            }
+        }
+        deps.push(dep);
         let label: String = c.label.chars().filter(|ch| !ch.is_control()).take(MAX_LABEL_CHARS).collect();
         rows.push((exec.state_hash(db, root, department, &c.payload)?, label));
     }
@@ -175,9 +207,9 @@ pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, sou
     let batch = uuid::Uuid::new_v4().to_string();
     let tx = db.transaction().map_err(db_err)?;
     tx.execute("INSERT INTO config_batches(id, department_id, status, source, revision, created_at) VALUES(?1,?2,'pending',?3,?4,?5)", params![batch, department, source, revision, now]).map_err(db_err)?;
-    for (i, (c, (hash, label))) in changes.iter().zip(rows).enumerate() {
+    for (i, ((c, dep), (hash, label))) in changes.iter().zip(deps).zip(rows).enumerate() {
         tx.execute("INSERT INTO config_changes(id, batch_id, idx, kind, label, payload, depends_on, state_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![uuid::Uuid::new_v4().to_string(), batch, i as i64, c.kind, label, c.payload.to_string(), json!(c.depends_on).to_string(), hash]).map_err(db_err)?;
+            params![uuid::Uuid::new_v4().to_string(), batch, i as i64, c.kind, label, c.payload.to_string(), json!(dep).to_string(), hash]).map_err(db_err)?;
     }
     tx.commit().map_err(db_err)?;
     Ok(batch)
@@ -231,9 +263,12 @@ pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
             let stale = is_stale(db, &root, &b)?;
             let mut changes = Vec::new();
             for c in &b.changes {
-                let preview = executor(&c.kind).map(|e| e.describe(db, &root, department, &c.payload)).transpose()?;
+                let exec = executor(&c.kind);
+                let preview = exec.map(|e| e.describe(db, &root, department, &c.payload)).transpose()?;
+                let problems = exec.map(|e| e.problems(db, &root, department, &c.payload)).unwrap_or_default();
                 changes.push(json!({"id": c.id, "index": c.idx, "kind": c.kind, "label": c.label, "dependsOn": c.depends_on,
-                    "text": preview.as_ref().map(|p| p.text.clone()), "before": preview.and_then(|p| p.before)}));
+                    "text": preview.as_ref().map(|p| p.text.clone()), "meta": preview.as_ref().map(|p| p.meta.clone()).unwrap_or(Value::Null),
+                    "problems": problems, "editable": exec.map(|e| e.editable()).unwrap_or(&[]), "before": preview.and_then(|p| p.before)}));
             }
             json!({"id": b.id, "createdAt": b.created_at, "stale": stale, "changes": changes})
         }
@@ -279,9 +314,13 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, department: &str, batch
     if flow_store::unfinished_in(db, department)?.is_some() { return Err(io::Error::other("flow.locked")); }
     let picked = selection_in(&b, selected)?;
     if is_stale(db, root, &b)? { return Err(code("stale")); }
+    let mut planned: Vec<String> = Vec::new();
     for &i in &picked {
         let c = &b.changes[i];
-        executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?.validate(db, root, department, &c.payload)?;
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        exec.validate_planned(db, root, department, &c.payload, &planned)?;
+        if !exec.problems(db, root, department, &c.payload).is_empty() { return Err(code("hasProblems")); }
+        planned.extend(exec.creates(&c.payload));
     }
     let mut done: Vec<(usize, Applied)> = Vec::new();
     for &i in &picked {
@@ -329,6 +368,38 @@ pub(super) fn undo_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -
     Ok(json!({"departmentId": b.department, "undone": applied.len()}))
 }
 
+/// Changes fields of one change of the pending draft (the dropdowns of the card). Only the fields the kind lists as editable can
+/// change; a null removes the field. The change is validated again and the draft's revision is recomputed. Nothing is applied.
+pub(super) fn edit_in(db: &mut Connection, root: &Path, department: &str, batch: &str, change: &str, patch: &Value) -> io::Result<()> {
+    let b = load_in(db, batch)?;
+    if b.department != department || b.status != "pending" { return Err(code("notPending")); }
+    if !config_writes_in(db, department) { return Err(code("disabled")); }
+    let c = b.changes.iter().find(|c| c.id == change).ok_or_else(|| code("invalidSelection"))?;
+    let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+    let fields = patch.as_object().ok_or_else(|| code("invalidChange"))?;
+    let mut payload = c.payload.clone();
+    for (key, value) in fields {
+        if !exec.editable().contains(&key.as_str()) { return Err(code("notEditable")); }
+        match value {
+            Value::Null => { payload.as_object_mut().map(|o| o.remove(key)); }
+            Value::String(s) if s.len() <= 200 => { payload[key] = Value::String(s.clone()); }
+            _ => return Err(code("invalidChange")),
+        }
+    }
+    let planned = planned_before(b.changes.iter().take(c.idx as usize).map(|p| (p.kind.as_str(), &p.payload)));
+    exec.validate_planned(db, root, department, &payload, &planned)?;
+    let mut hashes = Vec::new();
+    for other in &b.changes {
+        let (e, p) = if other.id == c.id { (exec, &payload) } else { (executor(&other.kind).ok_or_else(|| code("unsupportedKind"))?, &other.payload) };
+        hashes.push(e.state_hash(db, root, department, p)?);
+    }
+    let revision = revision_of(&layout_signature(db, department)?, &hashes);
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute("UPDATE config_changes SET payload=?2, state_hash=?3 WHERE id=?1", params![c.id, payload.to_string(), hashes[c.idx as usize]]).map_err(db_err)?;
+    tx.execute("UPDATE config_batches SET revision=?2 WHERE id=?1", params![batch, revision]).map_err(db_err)?;
+    tx.commit().map_err(db_err)
+}
+
 /// Discards the pending draft. Nothing was written.
 pub(super) fn dismiss_in(db: &Connection, department: &str, batch: &str) -> io::Result<()> {
     let n = db.execute("UPDATE config_batches SET status='dismissed' WHERE id=?1 AND department_id=?2 AND status='pending'", params![batch, department]).map_err(db_err)?;
@@ -354,6 +425,9 @@ pub(super) fn demo_batch() -> Vec<ProposedChange> {
 // ---------------------------------------------------------------------------------------------------------------
 // The demo kind: a key/value in its own table. It proves the pipeline (preview, dependencies, hash guards, undo) without touching
 // the team's real configuration, and it is not compiled into release builds.
+
+#[path = "config_kinds.rs"]
+mod kinds;
 
 #[cfg(any(test, debug_assertions))]
 mod demo {
@@ -383,7 +457,7 @@ mod demo {
         }
         fn describe(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Preview> {
             let (key, value) = parts(payload)?;
-            Ok(Preview { text: format!("{key} = {value}"), before: current(db, department, &key)?.map(|v| format!("{key} = {v}")) })
+            Ok(Preview { text: format!("{key} = {value}"), before: current(db, department, &key)?.map(|v| format!("{key} = {v}")), meta: Value::Null })
         }
         fn apply(&self, db: &mut Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Applied> {
             let (key, value) = parts(payload)?;
@@ -657,13 +731,14 @@ mod tests {
     }
 
     #[test]
-    fn the_production_registry_has_no_kind_and_the_tables_are_created_twice_safely() {
+    fn the_registry_has_only_the_phase_two_kinds_and_the_tables_are_created_twice_safely() {
         let db = database();
         ensure_config_batches(&db).unwrap();
         ensure_config_batches(&db).unwrap();
         assert!(executor("demo.setting").is_some(), "test builds only");
-        for kind in ["agent.create", "agent.delete", "agent.edit", "skill.create", "skill.edit", "flow.layout", "guardrail.set", "switch.set"] {
-            assert!(executor(kind).is_none(), "{kind} is a phase 2 or 3 kind or forbidden, not part of the base");
+        for kind in ["agent.delete", "agent.edit", "skill.create", "skill.edit", "guardrail.set", "switch.set"] {
+            assert!(executor(kind).is_none(), "{kind} is a phase 3 kind or forbidden, not part of phase 2");
         }
+        assert!(executor("flow.layout").is_some() && executor("agent.create").is_some());
     }
 }

@@ -8,6 +8,7 @@ Bring agents with their own roles, instructions, and skills into departments you
 
 - **Build and reuse your team:** move agents between departments or make independent copies for another role or project.
 - **Coordinate the work:** ask the coordinator for a plan, then review the flow and use a chain, stages, or parallel work.
+- **Let the coordinator adjust the team (optional, off by default):** ask it in chat to reorder or activate agents, set parallel stages, or add an agent; you review, edit provider, model and thinking level, apply, and can undo the batch.
 - **Start from another conversation:** use Sheansuke Agents' local MCP from Codex to create a department and agents, assign instructions and skills, and send work to that team. Codex is the external client verified by the owner.
 - **See work in context:** follow plans and flows in Tasks, review recorded activity in Output, and inspect project files, Git changes, and user-managed worktrees.
 - **Shape your workspace:** select a light, dark, or system theme; use the available height in the office; resize the Tasks and Files panels; and create agents without an internal form scrollbar.
