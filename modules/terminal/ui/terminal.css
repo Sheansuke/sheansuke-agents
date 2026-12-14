@@ -1,7 +1,8 @@
 /* Bottom panel under the department scene: the user's terminals and the agents' Output log. */
 .bottom-panel{position:relative;margin-top:14px;background:var(--surface);border:1px solid var(--border,#d5dde3);border-radius:14px;box-shadow:0 1px 2px #24394712;min-width:0;overflow:hidden}
 .sidebar-toggle.terminal-toggle{top:248px}
-.bottom-panel.terminal-overlay{position:fixed;z-index:22;left:60px;right:0;bottom:0;margin:0;max-height:calc(100dvh - 16px);border-radius:14px 0 0 0;box-shadow:var(--floating-shadow)}
+.terminal-unread-dot{position:absolute;top:7px;right:7px;width:10px;height:10px;border-radius:50%;background:#d98a00;box-shadow:0 0 0 2px var(--surface)}
+.bottom-panel.terminal-overlay{position:fixed;z-index:22;left:max(68px,calc((100vw - 3200px)/2));right:0;bottom:0;margin:0;max-height:calc(100dvh - 16px);border-radius:14px 0 0 0;box-shadow:var(--floating-shadow)}
 .bottom-panel.terminal-overlay[hidden]{display:none}
 .terminal-overlay .bottom-panel-body{max-height:calc(100dvh - 100px)}
 @media(max-width:680px){

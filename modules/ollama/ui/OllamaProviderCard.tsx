@@ -2,6 +2,7 @@ import {useCallback,useEffect,useState} from "react";
 import type {Language,Provider} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {OLLAMA_PLATFORMS,OllamaWarning,ollamaErrorText,platformName} from "./OllamaChoice";
+import ollamaLogo from "./ollama-logo.svg";
 
 export type OllamaStatus={enabled:boolean;platform:Provider;running:boolean;models:{id:string;label:string}[];error:string|null};
 const OFF:OllamaStatus={enabled:false,platform:"claude",running:false,models:[],error:null};
@@ -45,7 +46,7 @@ export function OllamaProviderCard({language,ollama}:{language:Language;ollama:R
   const state=status.running?`${c.running} · ${c.models(status.models.length)}`:c.down;
   return <div className="provider-card" data-testid="ollama-provider-card">
     <details className="provider-details"><summary className="provider-summary">
-      <span className="provider-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="2"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="15" cy="10" r="1.2" fill="currentColor"/><path d="M8.5 14.5q3.5 3 7 0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg></span>
+      <span className="provider-mark" aria-hidden="true"><img className="ollama-logo" src={ollamaLogo} alt=""/></span>
       <span className="provider-identity"><strong>{c.name}</strong><small>{status.enabled?c.on:c.off} · {state}</small></span>
     </summary>
     <div className="provider-config">
