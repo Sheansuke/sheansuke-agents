@@ -70,6 +70,7 @@ export function flowErrorText(error:string,language:Language):string{
     "config.stale":["El equipo cambió desde que se escribió la propuesta, así que no se aplicó nada. Pídela de nuevo.","The team changed since the proposal was written, so nothing was applied. Ask for it again."],
     "config.undoChanged":["Algo cambió después de aplicar este lote, así que no se puede deshacer sin pisar tus cambios. Ajusta la configuración a mano.","Something changed after this batch was applied, so it cannot be undone without overwriting your changes. Adjust the configuration by hand."],
     "config.alreadyUndone":["Este lote ya se deshizo.","This batch was already undone."],
+    "config.accepted":["Ya aceptaste este lote: se queda como está y no se puede deshacer desde aquí.","You already accepted this batch: it stays as it is and cannot be undone from here."],
     "config.notPending":["Esta propuesta ya no está pendiente.","This proposal is no longer pending."],
     "config.notApplied":["Este lote no está aplicado.","This batch is not applied."],
     "config.pending":["Ya hay una propuesta pendiente en este departamento. Aplícala o descártala primero.","This department already has a pending proposal. Apply or dismiss it first."],

@@ -158,12 +158,29 @@ fn resolve(db: &Connection, department: &str, payload: &Value, earlier: &[&Value
     Ok(Resolved { source, provider, model, effort })
 }
 
-/// The providers the user enabled, with the models they selected (`None`: no list, any valid model id).
+/// Order in which enabled providers are offered, and so the default of an agent created from scratch without a suggestion. It
+/// used to be the alphabetical order of the ids, which made "antigravity" the default of every new team by accident.
+const PROVIDER_ORDER: [&str; 5] = ["claude", "codex", "antigravity", "grok", "cursor"];
+fn provider_rank(id: &str) -> usize { PROVIDER_ORDER.iter().position(|p| *p == id).unwrap_or(PROVIDER_ORDER.len()) }
+
+/// The providers the user enabled, with the models they selected (`None`: no list, any valid model id), in `PROVIDER_ORDER`.
 fn available(db: &Connection) -> io::Result<Vec<(String, Option<Vec<String>>)>> {
     let mut q = db.prepare("SELECT id, selected_models FROM providers WHERE enabled=1 ORDER BY id").map_err(db_err)?;
     let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).map_err(db_err)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?.into_iter().map(|(id, m)| (id, m.and_then(|m| serde_json::from_str(&m).ok()))).collect())
+    let mut out: Vec<(String, Option<Vec<String>>)> = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?.into_iter().map(|(id, m)| (id, m.and_then(|m| serde_json::from_str(&m).ok()))).collect();
+    out.sort_by_key(|(id, _)| provider_rank(id));
+    Ok(out)
 }
+
+/// The enabled providers as the card and the coordinator's roster show them: id, the models the user selected (null: no list, the
+/// model is left to the client default) and the thinking levels the provider accepts.
+pub(super) fn providers_offered(db: &Connection) -> io::Result<Vec<Value>> {
+    Ok(available(db)?.into_iter().map(|(id, models)| json!({"id": id, "models": models,
+        "efforts": EFFORTS.iter().filter(|e| valid_effort(&id, e)).collect::<Vec<_>>()})).collect())
+}
+
+/// Longest "reason" (why this provider/model fits the role) the coordinator may give for a new agent.
+const MAX_REASON_CHARS: usize = 200;
 
 const EFFORTS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -174,10 +191,11 @@ impl Executor for AgentCreate {
         let name = name_of(payload)?;
         if chat_storage::name_taken(db, Some(department), &name)? || planned.iter().any(|n| handle(n) == handle(&name)) { return Err(code("nameTaken")); }
         if let Some(text) = payload.get("instructions").and_then(Value::as_str) { chat_storage::clean_instructions(text).map_err(|_| code("invalidInstructions"))?; }
-        for key in ["provider", "model", "effort"] {
+        for key in ["provider", "model", "effort", "reason"] {
             if payload.get(key).is_some_and(|v| !v.is_string()) { return Err(code("invalidChange")); }
         }
         if text_of(payload, "model").is_some_and(|m| !valid_model(m)) { return Err(code("invalidChange")); }
+        if text_of(payload, "reason").is_some_and(|r| r.chars().count() > MAX_REASON_CHARS || r.contains('\n')) { return Err(code("invalidChange")); }
         match text_of(payload, "copyFrom") {
             Some(wanted) if !agents_of(db, department)?.iter().any(|(_, n)| handle(n) == handle(wanted)) && !planned.iter().any(|n| handle(n) == handle(wanted)) => Err(code("unknownSource")),
             Some(wanted) if handle(wanted) == handle(&name) => Err(code("unknownSource")),
@@ -235,12 +253,13 @@ impl Executor for AgentCreate {
             (Some(src), None) => (copies_line(src), format!("Instructions (the instructions of the agent it copies):\n{}", src.instructions)),
             (None, text) => ("From scratch: there is no agent to copy".to_owned(), format!("Instructions:\n{}", text.filter(|t| !t.is_empty()).unwrap_or_else(|| "(none)".into()))),
         };
-        let text = format!("New agent: {name}\n{origin}\nProvider: {}\nModel: {}\nThinking level: {}\n{instructions}",
+        let reason = text_of(payload, "reason");
+        let why = reason.map(|r| format!("Why: {r}\n")).unwrap_or_default();
+        let text = format!("New agent: {name}\n{origin}\nProvider: {}\nModel: {}\nThinking level: {}\n{why}{instructions}",
             r.provider, r.model.as_deref().unwrap_or("default"), r.effort.as_deref().unwrap_or("default"));
-        let providers: Vec<Value> = available(db)?.into_iter().map(|(id, models)| json!({"id": id, "models": models,
-            "efforts": EFFORTS.iter().filter(|e| valid_effort(&id, e)).collect::<Vec<_>>()})).collect();
+        let providers = providers_offered(db)?;
         Ok(Preview { text, before: None, meta: json!({"name": name, "copiesFrom": r.source.as_ref().map(|s| s.name.clone()), "copiesFromNew": r.source.as_ref().is_some_and(|s| s.id.is_none()),
-            "provider": r.provider, "model": r.model, "effort": r.effort,
+            "provider": r.provider, "model": r.model, "effort": r.effort, "reason": reason,
             "suggested": {"provider": text_of(payload, "provider"), "model": text_of(payload, "model"), "effort": text_of(payload, "effort")}, "available": providers}) })
     }
     fn apply(&self, db: &mut Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Applied> {
@@ -458,6 +477,26 @@ mod tests {
         assert!(!a.is_coordinator && a.flow_position.is_none(), "a new agent starts outside the flow");
         undo_in(&mut db, &r, &b, 3).unwrap();
         assert!(agents_of(&db, "d1").unwrap().is_empty(), "Undo sends it to the restorable trash");
+    }
+
+    #[test]
+    fn a_new_agent_defaults_to_claude_not_to_the_alphabetical_first_and_shows_the_reason() {
+        let mut db = empty_department();
+        let r = root();
+        db.execute("UPDATE providers SET enabled=1 WHERE id IN ('antigravity','claude','codex')", []).unwrap();
+        let offered: Vec<Value> = providers_offered(&db).unwrap().iter().map(|p| p["id"].clone()).collect();
+        assert_eq!(offered, vec![json!("claude"), json!("codex"), json!("antigravity")], "antigravity used to come first by its id");
+        propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani"})),
+            create(json!({"name": "Rev", "provider": "codex", "reason": "A different provider than the author reviews with fresh eyes."}))], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        let (a, b) = (&s["pending"]["changes"][0], &s["pending"]["changes"][1]);
+        assert_eq!((a["meta"]["provider"].clone(), a["meta"]["reason"].clone()), (json!("claude"), Value::Null));
+        assert_eq!(b["meta"]["provider"], "codex");
+        assert_eq!(b["meta"]["reason"], "A different provider than the author reviews with fresh eyes.");
+        assert!(b["text"].as_str().unwrap().contains("Why: A different provider"), "{}", b["text"]);
+        for reason in [json!("x".repeat(201)), json!("two\nlines"), json!(7)] {
+            assert_eq!(err(AgentCreate.validate(&db, &r, "d1", &json!({"name": "Eva", "reason": reason}))), "config.invalidChange");
+        }
     }
 
     #[test]

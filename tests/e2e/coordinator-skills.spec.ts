@@ -79,4 +79,16 @@ test("the coordinator's Skill proposal shows a diff, flags a link, needs a secon
   await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).join(",")).toBe("style");
   const restored=(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.find(s=>s.name==="style");
   expect(restored?.body).not.toContain("Also add a test");
+  await expect(applied).toBeHidden();
+
+  // Accept: the applied card closes for good and the change stays (no Undo left).
+  await apiJson("/api/flow/configDevPropose",{method:"POST",data:{departmentId,sample:"skills"}});
+  await expect(card).toBeVisible();
+  await expect(card.getByText("2 Skills · 2 of 2 changes ticked")).toBeVisible();
+  await card.getByLabel("I read the flagged lines and want to apply them").check();
+  await card.getByRole("button",{name:"Apply ticked changes"}).click();
+  await expect(applied).toBeVisible();
+  await applied.getByRole("button",{name:"Accept"}).click();
+  await expect(applied).toBeHidden();
+  await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).sort().join(",")).toBe("dev-sample,style");
 });

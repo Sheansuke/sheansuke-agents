@@ -68,7 +68,11 @@ pub(super) fn ensure_config_batches(db: &Connection) -> io::Result<()> {
             after_hash TEXT,
             undo TEXT,
             UNIQUE(batch_id, idx)
-        );").map_err(db_err)
+        );").map_err(db_err)?;
+    // Accept ("keep it"): the user confirmed an applied batch; its card goes away and Undo ends. A guarded column, like config_writes.
+    let accepted: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('config_batches') WHERE name='accepted_at')", [], |r| r.get(0)).map_err(db_err)?;
+    if !accepted { db.execute_batch("ALTER TABLE config_batches ADD COLUMN accepted_at INTEGER;").map_err(db_err)?; }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -286,7 +290,7 @@ fn is_stale(db: &Connection, root: &Path, b: &Batch) -> io::Result<bool> {
 }
 
 /// What the UI needs: the pending draft with every change in full, and the batches the user can still undo (newest first, at most
-/// three). Null when the department has no coordinator switch on; the draft only shows while the second switch is on.
+/// three; an accepted batch is no longer listed). Null when the department has no coordinator switch on; the draft only shows while the second switch is on.
 pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> { state_with(db, &chat_storage::app_root()?, department) }
 /// `state_in` against an app folder (tests use a temporary one: Skill kinds read files there).
 pub(super) fn state_with(db: &Connection, root: &Path, department: &str) -> io::Result<Value> {
@@ -312,7 +316,7 @@ pub(super) fn state_with(db: &Connection, root: &Path, department: &str) -> io::
         }
         _ => Value::Null,
     };
-    let mut q = db.prepare("SELECT id FROM config_batches WHERE department_id=?1 AND status='applied' ORDER BY applied_at DESC, rowid DESC LIMIT 3").map_err(db_err)?;
+    let mut q = db.prepare("SELECT id FROM config_batches WHERE department_id=?1 AND status='applied' AND accepted_at IS NULL ORDER BY applied_at DESC, rowid DESC LIMIT 3").map_err(db_err)?;
     let ids: Vec<String> = q.query_map([department], |r| r.get(0)).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
     let mut applied = Vec::new();
     for id in ids {
@@ -419,6 +423,7 @@ fn restore_changes(db: &Connection, root: &Path, b: &Batch) -> Vec<ProposedChang
 pub(super) fn restore_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -> io::Result<String> {
     let b = load_in(db, batch)?;
     if b.status != "applied" { return Err(code("notApplied")); }
+    if accepted(db, batch)? { return Err(code("accepted")); }
     let changes = restore_changes(db, root, &b);
     if changes.is_empty() { return Err(code("nothingToRestore")); }
     propose_in(db, root, &b.department, "restore", &changes, now)
@@ -430,6 +435,7 @@ pub(super) fn undo_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -
     let b = load_in(db, batch)?;
     if b.status == "undone" { return Err(code("alreadyUndone")); }
     if b.status != "applied" { return Err(code("notApplied")); }
+    if accepted(db, batch)? { return Err(code("accepted")); }
     if flow_store::unfinished_in(db, &b.department)?.is_some() { return Err(io::Error::other("flow.locked")); }
     let applied: Vec<&Change> = b.changes.iter().filter(|c| c.applied).collect();
     if undo_blocker(db, root, &b)?.is_some() { return Err(code("undoChanged")); }
@@ -440,6 +446,20 @@ pub(super) fn undo_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -
     }
     db.execute("UPDATE config_batches SET status='undone', undone_at=?2 WHERE id=?1", params![batch, now]).map_err(db_err)?;
     Ok(json!({"departmentId": b.department, "undone": applied.len()}))
+}
+
+fn accepted(db: &Connection, batch: &str) -> io::Result<bool> {
+    let at: Option<i64> = db.query_row("SELECT accepted_at FROM config_batches WHERE id=?1", [batch], |r| r.get(0)).map_err(db_err)?;
+    Ok(at.is_some())
+}
+
+/// The user keeps an applied batch ("Accept"): its card goes away and Undo (and Restore) of it end for good. Nothing in the team
+/// changes. Accepting twice is harmless; only an applied batch can be accepted.
+pub(super) fn accept_in(db: &Connection, batch: &str, now: i64) -> io::Result<String> {
+    let b = load_in(db, batch)?;
+    if b.status != "applied" { return Err(code("notApplied")); }
+    db.execute("UPDATE config_batches SET accepted_at=COALESCE(accepted_at, ?2) WHERE id=?1", params![batch, now]).map_err(db_err)?;
+    Ok(b.department)
 }
 
 /// Changes fields of one change of the pending draft (the dropdowns of the card). Only the fields the kind lists as editable can
@@ -486,7 +506,7 @@ pub(super) fn dismiss_in(db: &Connection, department: &str, batch: &str) -> io::
 pub(super) fn explain(error: &str) -> String {
     let code = error.split(':').next().unwrap_or(error).trim();
     let text = match code {
-        "config.invalidChange" => "A change is malformed: check that its payload has the fields of its kind with the right types (name, stages, and so on).",
+        "config.invalidChange" => "A change is malformed: check that its payload has the fields of its kind with the right types (name, stages, and so on; an agent.create \"reason\" is one line of at most 200 characters).",
         "config.invalidName" => "An agent name is not valid: use 1 to 24 letters, numbers, spaces, - or _.",
         "config.nameTaken" => "An agent name is already used in this department or by an earlier change of this proposal: pick a different name.",
         "config.invalidInstructions" => "An agent's instructions are not valid (too long or with forbidden content): shorten them.",
@@ -570,6 +590,9 @@ pub(super) fn demo_skill_batch(db: &Connection, root: &Path, department: &str) -
 
 #[path = "config_kinds.rs"]
 mod kinds;
+
+/// The enabled providers with their selected models and thinking levels (for the coordinator's roster and the card).
+pub(super) fn providers_offered(db: &Connection) -> io::Result<Vec<Value>> { kinds::providers_offered(db) }
 
 #[cfg(any(test, debug_assertions))]
 mod demo {
@@ -836,6 +859,26 @@ mod tests {
         assert_eq!(db.query_row("SELECT COUNT(*) FROM config_changes WHERE batch_id=?1 AND before IS NOT NULL AND after IS NOT NULL", [&b], |r| r.get::<_, i64>(0)).unwrap(), 2, "the log is kept after Undo");
         assert_eq!(err(undo_in(&mut db, &r, &b, 6)), "config.alreadyUndone");
         assert_eq!(state_in(&db, "d1").unwrap()["applied"].as_array().unwrap().len(), 1, "only the batch still applied can be undone");
+    }
+
+    #[test]
+    fn accepting_an_applied_batch_hides_its_card_ends_undo_and_changes_nothing() {
+        let mut db = database();
+        on(&db);
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("k", "v", vec![])], 1).unwrap();
+        assert_eq!(err(accept_in(&db, &b, 2)), "config.notApplied", "a draft is applied or dismissed, not accepted");
+        let sel = ids(&db, &b);
+        apply_in(&mut db, &r, "d1", &b, &sel, 2).unwrap();
+        assert_eq!(state_in(&db, "d1").unwrap()["applied"].as_array().unwrap().len(), 1);
+        assert_eq!(accept_in(&db, &b, 3).unwrap(), "d1");
+        accept_in(&db, &b, 4).unwrap();
+        assert_eq!(db.query_row("SELECT accepted_at FROM config_batches WHERE id=?1", [&b], |r| r.get::<_, i64>(0)).unwrap(), 3, "accepting twice keeps the first time");
+        assert!(state_in(&db, "d1").unwrap()["applied"].as_array().unwrap().is_empty(), "the card goes away");
+        assert_eq!(err(undo_in(&mut db, &r, &b, 5)), "config.accepted");
+        assert_eq!(err(restore_in(&mut db, &r, &b, 5)), "config.accepted");
+        assert_eq!(value(&db, "k"), Some("v".into()), "accepting changes nothing");
+        ensure_config_batches(&db).unwrap();
     }
 
     #[test]
