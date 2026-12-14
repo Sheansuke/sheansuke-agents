@@ -56,6 +56,12 @@ test("the settled plan is a short line with its stage count, and closing a finis
   assert.equal(planStageCount(plan("approved",{layout:[[],[{agentId:"a",name:"a"}]]})),1);
 });
 
+test("the planning line carries the coordinator's current step and running time",()=>{
+  const p=summary({flow:null,progress:null,plan:null,coordinator:co({busy:true,step:{kind:"skill",detail:"review"},elapsed:42})})!.primary;
+  assert.deepEqual(p,{kind:"planning",step:{kind:"skill",detail:"review"},elapsed:42});
+  assert.deepEqual(summary({flow:null,progress:null,plan:null,coordinator:co({busy:true})})!.primary,{kind:"planning",step:null,elapsed:null});
+});
+
 test("planning and its failures are reported, but a failure to approve a draft stays on the draft",()=>{
   assert.equal(dockSummary({flow:null,coordinator:co({busy:true})})!.primary.kind,"planning");
   assert.equal(dockSummary({flow:null,coordinator:co({error:"x"})})!.primary.kind,"planError");
