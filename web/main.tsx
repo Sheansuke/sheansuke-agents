@@ -32,6 +32,7 @@ import "./style.css";
 import "./resizable-drawers.css";
 import "./hybrid.css";
 import "./design-tokens.css";
+import "./panels.css";
 import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
 
 function App(){

@@ -16,7 +16,7 @@ const copy={
     ago:(ms:number)=>{const s=Math.round(ms/1000);return s<5?"ahora":s<60?`hace ${s} s`:s<3600?`hace ${Math.round(s/60)} min`:`hace ${Math.round(s/3600)} h`},
     gitMissing:"Git no está instalado, o la app no lo encuentra. Instálalo desde git-scm.com y pulsa Actualizar. El resto de la app funciona igual.",
     gitOld:(v:string)=>`Tu Git es demasiado antiguo${v?` (${v})`:""}: hace falta la versión 2.20 o posterior.`,
-    noRepos:"Ninguna carpeta de este departamento pertenece a un repositorio Git. No pasa nada: el resto de la app funciona igual, y esta pestaña mostrará los cambios si asignas una carpeta con Git.",
+    noRepos:"Agrega un repositorio Git en Fuentes para ver sus cambios.",
     withoutGit:(n:number)=>`Sin Git (${n} ${n===1?"carpeta":"carpetas"})`,withoutGitHint:"Estas carpetas no están dentro de un repositorio Git: no aplica (no hay cambios de Git). No es un error.",deptFolder:"Carpeta del departamento",
     omitted:(n:number)=>`${n} proyectos o worktrees más no se muestran por el límite de la lista.`,
     repos:"Repositorios",back:"Volver",backRepos:"Volver a los repositorios",worktrees:"Worktrees de este proyecto",switchWorktree:(n:string)=>`Abrir ${n}`,createWorktree:"Crear worktree",worktreeName:"Nombre de carpeta",branchName:"Nombre de la nueva rama",baseBranch:"Crear desde la rama",worktreePathHint:"Se creará una rama nueva desde la rama base elegida. Ruta: departamento/worktrees/.",creatingWorktree:"Creando worktree…",worktreesEmpty:"Todavía no hay worktrees administrados por Sheansuke para este proyecto.",cancel:"Cancelar",create:"Crear",
@@ -77,7 +77,7 @@ const copy={
     ago:(ms:number)=>{const s=Math.round(ms/1000);return s<5?"just now":s<60?`${s} s ago`:s<3600?`${Math.round(s/60)} min ago`:`${Math.round(s/3600)} h ago`},
     gitMissing:"Git is not installed, or the app cannot find it. Install it from git-scm.com and press Refresh. The rest of the app works the same.",
     gitOld:(v:string)=>`Your Git is too old${v?` (${v})`:""}: version 2.20 or later is needed.`,
-    noRepos:"None of this department's folders is part of a Git repository. That is fine: the rest of the app works the same, and this tab will show changes if you assign a folder that uses Git.",
+    noRepos:"Add a Git repository in Sources to see its changes.",
     withoutGit:(n:number)=>`Without Git (${n} ${n===1?"folder":"folders"})`,withoutGitHint:"These folders are not inside a Git repository: not applicable (no Git changes). That is not an error.",deptFolder:"Department folder",
     omitted:(n:number)=>`${n} more projects or worktrees are hidden by the list limit.`,
     repos:"Repositories",back:"Back",backRepos:"Back to repositories",worktrees:"Worktrees for this project",switchWorktree:(n:string)=>`Open ${n}`,createWorktree:"Create worktree",worktreeName:"Folder name",branchName:"New branch name",baseBranch:"Create from branch",worktreePathHint:"A new branch will be created from the selected base branch. Path: department/worktrees/.",creatingWorktree:"Creating worktree…",worktreesEmpty:"There are no Sheansuke-managed worktrees for this project yet.",cancel:"Cancel",create:"Create",
@@ -270,7 +270,7 @@ export function GitChanges({departmentId,language,active,onWide}:{departmentId:s
 
   const scopeText=!data||!target?"":target.kind==="all"?c.scopeAll:target.kind==="repo"?(selectedWorktree?c.scopeWorktree(selectedWorktree.repoName,selectedWorktree.name):c.scopeProject(data.repos.find(r=>r.id===repo)?.name??"")):target.kind==="notApplicable"?c.scopeProject(target.name):"";
   return <div id="gx-panel" className="gx-panel" role="tabpanel" aria-label={c.detailLabel} aria-busy={overview.status==="loading"}>
-    {!view&&<div className="gx-top"><p className="fx-hint gx-intro">{c.intro}</p>{scopeText&&<p className="gx-scope" role="status">{scopeText}</p>}<div className="gx-bar">{data&&<span className="gx-when">{c.generated(when)}</span>}{refreshButton}</div></div>}
+    {!view&&<div className="gx-top"><p className="gx-scope" role="status">{scopeText||c.intro}</p><div className="gx-bar">{data&&<span className="gx-when">{c.generated(when)}</span>}{refreshButton}</div></div>}
     <div className="gx-body">{body}</div>
   </div>;
 }

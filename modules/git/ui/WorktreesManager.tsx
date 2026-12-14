@@ -7,17 +7,17 @@ import type {RepoCard,Worktree} from "./types";
 import {useWorkContext} from "./useWorkContext";
 
 const copy={
-  es:{tab:"Worktrees",intro:"Crea, revisa y quita los worktrees de cada proyecto Git. Viven en la carpeta del departamento (worktrees/) y son copias aisladas: elige uno arriba en «Worktree activo» para que los agentes trabajen solo en él. Los cambios se ven en la pestaña Cambios.",
+  es:{tab:"Worktrees",intro:"Usa + para crear una copia aislada. Selecciónala en «Worktree activo» para trabajar en ella.",
     refresh:"Actualizar",loading:"Leyendo Git…",retry:"Reintentar",failed:"No se pudo leer Git.",gitMissing:"Git no está instalado, o la app no lo encuentra. Instálalo desde git-scm.com y pulsa Actualizar.",
-    none:"Ninguna fuente del departamento es un repositorio Git: no hay worktrees que gestionar. Añade una en la pestaña Fuentes.",
+    none:"Agrega un repositorio Git en Fuentes para crear worktrees.",
     main:"Copia principal",worktrees:"Worktrees",empty:"Sin worktrees",active:"Activo",lockedChip:"bloqueado",prunableChip:"no encontrado",add:"Crear worktree",close:"Cerrar",
     remove:"Quitar",removeFor:(n:string)=>`Quitar el worktree ${n}`,removeQuestion:(n:string)=>`¿Quitar el worktree «${n}»?`,removeSafe:"Se borra la carpeta de este worktree, pero la rama de Git se conserva. Si tiene cambios sin confirmar, Git se niega y no se pierde nada.",confirm:"Quitar worktree",cancel:"Cancelar",removing:"Quitando…",
     busy:"No se puede quitar mientras corre un flujo o una respuesta del departamento.",activeBlocked:"Es el worktree activo: cambia el activo antes de quitarlo.",
     create:"Crear worktree",createFor:(n:string)=>`Crear worktree en ${n}`,name:"Nombre de carpeta",branch:"Nombre de la nueva rama",base:"Crear desde la rama",hint:"Se crea una rama nueva desde la rama base. Ruta: departamento/worktrees/.",creating:"Creando…",
     branchLine:(b:string)=>`Rama ${b}`,detached:"HEAD desacoplado"},
-  en:{tab:"Worktrees",intro:"Create, review and remove each Git project's worktrees. They live in the department folder (worktrees/) and are isolated copies: pick one above in “Active worktree” so agents work only in it. Changes show in the Changes tab.",
+  en:{tab:"Worktrees",intro:"Use + to create an isolated copy. Select it under “Active worktree” to work in it.",
     refresh:"Refresh",loading:"Reading Git…",retry:"Retry",failed:"Could not read Git.",gitMissing:"Git is not installed, or the app cannot find it. Install it from git-scm.com and press Refresh.",
-    none:"None of the department's sources is a Git repository: there are no worktrees to manage. Add one in the Sources tab.",
+    none:"Add a Git repository in Sources to create worktrees.",
     main:"Main copy",worktrees:"Worktrees",empty:"No worktrees yet",active:"Active",lockedChip:"locked",prunableChip:"missing",add:"Create worktree",close:"Close",
     remove:"Remove",removeFor:(n:string)=>`Remove worktree ${n}`,removeQuestion:(n:string)=>`Remove worktree “${n}”?`,removeSafe:"The folder of this worktree is deleted, but the Git branch is kept. If it has uncommitted changes, Git refuses and nothing is lost.",confirm:"Remove worktree",cancel:"Cancel",removing:"Removing…",
     busy:"Cannot be removed while a department flow or reply is running.",activeBlocked:"It is the active worktree: change the active one before removing it.",

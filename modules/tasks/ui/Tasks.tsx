@@ -18,7 +18,7 @@ const copy={
   es:{
     open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",resizePanel:"Cambiar ancho del panel de tareas",back:"Volver a la lista",backBoard:"Volver al tablero",
     view:{label:"Vista de las tareas",list:"Tareas",board:"Tablero"},allDepartments:"Todos los departamentos",
-    hint:"Historial de lo que pidió este departamento: cada pedido con su plan, sus pasos y los archivos que cambió. Solo lectura: no se crea nada aquí.",
+    hint:"Consulta los planes, pasos y archivos modificados de cada tarea.",
     filters:"Filtrar tareas",filter:{all:"Todas",attention:"Necesitan atención",running:"En curso",done:"Hechas"} as Record<TaskFilter,string>,
     loading:"Cargando…",failed:"No se pudieron cargar las tareas.",retryLoad:"Reintentar",refreshFailed:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
     empty:"Todavía no hay tareas. Envía un mensaje en el chat general.",emptyFiltered:"Ninguna tarea coincide con este filtro.",
@@ -56,7 +56,7 @@ const copy={
   en:{
     open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",resizePanel:"Resize tasks panel",back:"Back to the list",backBoard:"Back to the board",
     view:{label:"Tasks view",list:"Tasks",board:"Board"},allDepartments:"All departments",
-    hint:"History of what this department was asked: each request with its plan, its steps and the files it changed. Read only: nothing is created here.",
+    hint:"Review each task’s plan, steps and changed files.",
     filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
     loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",
     empty:"No tasks yet. Send a message in the general chat.",emptyFiltered:"No task matches this filter.",
