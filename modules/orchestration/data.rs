@@ -631,7 +631,7 @@ pub(super) fn parse_model_choices(agent: &str, values: Vec<Value>) -> Vec<ModelC
 }
 
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct UsageWindow {
     pub(super) kind: String,
     pub(super) used_percent: f64,
@@ -661,7 +661,99 @@ pub(super) fn parse_usage_windows(agent: &str, response: &Value) -> Vec<UsageWin
     windows
 }
 
+/// Providers whose plan limits the app can read (Ollama runs locally and has none).
+pub(super) const QUOTA_PROVIDERS: [&str; 3] = ["codex", "claude", "antigravity"];
+/// A reading older than this is read again before a coordinator turn (the office and the dashboard read every 5 minutes).
+const QUOTA_REFRESH_SECS: u64 = 10 * 60;
+/// A reading older than this is shown to the coordinator as stale.
+const QUOTA_STALE_SECS: u64 = 30 * 60;
+/// Longest wait for fresh readings before a coordinator turn; slower readings finish in the background for the next turn.
+const QUOTA_WAIT: Duration = Duration::from_secs(12);
+/// A remaining percentage at or below this is "exhausted"; below CRITICAL it is "low" (same thresholds as the dashboard).
+const QUOTA_EXHAUSTED: f64 = 1.0;
+const QUOTA_LOW: f64 = 20.0;
+
+/// The last SUCCESSFUL reading of each provider's plan limits and when it was taken (Unix seconds). Only percentages, window
+/// lengths and reset times: nothing secret. Every reading the app makes (office, dashboard, coordinator) lands here.
+static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (u64, Vec<UsageWindow>)>>> = std::sync::LazyLock::new(Default::default);
+
+pub(super) fn usage_now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+fn cached_usage(agent: &str) -> Option<(u64, Vec<UsageWindow>)> { USAGE_CACHE.lock().ok()?.get(agent).cloned() }
+fn remember_usage(agent: &str, at: u64, windows: &[UsageWindow]) {
+    if let Ok(mut cache) = USAGE_CACHE.lock() { cache.insert(agent.to_owned(), (at, windows.to_vec())); }
+}
+
+/// Unix seconds of an ISO 8601 / RFC 3339 instant ("2026-12-14T17:34:30Z", fractions and offsets allowed) or of epoch seconds.
+fn instant_secs(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) { return raw.parse().ok(); }
+    let b = raw.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' { return None; }
+    let num = |from: usize, to: usize| raw.get(from..to)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, s) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 { return None; }
+    let mut rest = &raw[19..];
+    if let Some(frac) = rest.strip_prefix('.') { rest = frac.trim_start_matches(|c: char| c.is_ascii_digit()); }
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes()[0] { b'+' => 1, b'-' => -1, _ => return None };
+            let digits: String = rest[1..].chars().filter(|c| *c != ':').collect();
+            if digits.len() != 4 || !digits.bytes().all(|c| c.is_ascii_digit()) { return None; }
+            sign * (digits[..2].parse::<i64>().ok()? * 3600 + digits[2..].parse::<i64>().ok()? * 60)
+        }
+    };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + s - offset)
+}
+
+/// What the coordinator sees of one provider's plan limits: advisory, maybe stale, and "unknown" (never a made-up number) when the
+/// app has no reading. `now`: Unix seconds (a parameter so tests are exact).
+pub(super) fn quota_view(provider: &str, now: u64) -> Value {
+    if !QUOTA_PROVIDERS.contains(&provider) { return json!({"status": "unknown", "note": "this provider reports no plan limits"}); }
+    let Some((at, windows)) = cached_usage(provider) else { return json!({"status": "unknown", "note": "not read yet"}) };
+    quota_of(&windows, at, now)
+}
+fn quota_of(windows: &[UsageWindow], at: u64, now: u64) -> Value {
+    let age = now.saturating_sub(at);
+    let items: Vec<Value> = windows.iter().filter(|w| w.used_percent.is_finite()).map(|w| {
+        let left = (100.0 - w.used_percent).clamp(0.0, 100.0).round();
+        let window = match w.window_minutes { Some(m) if m > 0 && m % 1440 == 0 => format!("{}d", m / 1440), Some(m) if m > 0 && m % 60 == 0 => format!("{}h", m / 60), Some(m) if m > 0 => format!("{m}m"), _ => w.kind.clone() };
+        let resets = w.resets_at.as_deref().and_then(instant_secs).map(|t| ((t - now as i64).max(0) + 59) / 60);
+        json!({"window": window, "remainingPercent": left, "resetsInMinutes": resets})
+    }).collect();
+    let lowest = items.iter().filter_map(|i| i["remainingPercent"].as_f64()).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.min(v))));
+    let Some(lowest) = lowest else { return json!({"status": "unknown", "note": "the provider returned no limits", "checkedMinutesAgo": age / 60}) };
+    let status = if lowest <= QUOTA_EXHAUSTED { "exhausted" } else if lowest < QUOTA_LOW { "low" } else { "ok" };
+    let mut out = json!({"status": status, "lowestRemainingPercent": lowest, "windows": items, "checkedMinutesAgo": age / 60});
+    if age > QUOTA_STALE_SECS { out["stale"] = Value::Bool(true); }
+    out
+}
+
+/// Reads again, before a coordinator turn, the enabled providers whose last reading is missing or older than 10 minutes. Waits at
+/// most QUOTA_WAIT; failures keep the last good reading (or leave the provider "unknown"). Never blocks the turn on an error.
+pub(super) async fn refresh_stale_usage(enabled: Vec<String>) {
+    let now = usage_now();
+    let stale: Vec<String> = enabled.into_iter().filter(|p| QUOTA_PROVIDERS.contains(&p.as_str()) && cached_usage(p).is_none_or(|(at, _)| now.saturating_sub(at) > QUOTA_REFRESH_SECS)).collect();
+    if stale.is_empty() { return; }
+    let mut reads = tokio::task::JoinSet::new();
+    for provider in stale { reads.spawn(async move { let _ = provider_usage(&provider).await; }); }
+    if tokio::time::timeout(QUOTA_WAIT, async { while reads.join_next().await.is_some() {} }).await.is_err() { reads.detach_all(); }
+}
+
+/// Reads a provider's plan limits and keeps the reading for the coordinator (see USAGE_CACHE).
 pub(super) async fn provider_usage(agent: &str) -> Result<Vec<UsageWindow>, String> {
+    let windows = read_provider_usage(agent).await?;
+    remember_usage(agent, usage_now(), &windows);
+    Ok(windows)
+}
+
+async fn read_provider_usage(agent: &str) -> Result<Vec<UsageWindow>, String> {
     if agent == "antigravity" {
         let text = child("agy", &["usage"], &std::env::temp_dir(), None).await?;
         return Ok(parse_agy_usage(&text));
@@ -712,6 +804,47 @@ mod usage_window_tests {
         assert_eq!(claude.len(), 1); assert_eq!(claude[0].used_percent, 49.0);
         assert!(parse_usage_windows("claude", &json!({"rate_limits":null})).is_empty());
         assert!(parse_usage_windows("codex", &json!({"rateLimits":{"primary":{"usedPercent":-1}}})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod quota_view_tests {
+    use super::*;
+    fn window(kind: &str, used: f64, minutes: Option<u64>, resets: Option<&str>) -> UsageWindow { UsageWindow { kind: kind.into(), used_percent: used, window_minutes: minutes, resets_at: resets.map(str::to_owned) } }
+    #[test]
+    fn instants_in_iso_or_epoch_become_unix_seconds() {
+        assert_eq!(instant_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(instant_secs("2026-12-14T17:34:30Z"), Some(1_797_269_670));
+        assert_eq!(instant_secs("2026-12-14T19:34:30.123+02:00"), Some(1_797_269_670));
+        assert_eq!(instant_secs("1797269670"), Some(1_797_269_670));
+        assert_eq!(instant_secs("next tuesday"), None);
+        assert_eq!(instant_secs("2026-13-01T00:00:00Z"), None);
+    }
+    #[test]
+    fn the_coordinator_sees_remaining_percent_reset_and_age_and_an_empty_provider_as_exhausted() {
+        let now = 1_797_269_670 - 90 * 60; // 90 minutes before the reset
+        let view = quota_of(&[window("weekly", 100.0, Some(10080), Some("2026-12-14T17:34:30Z"))], now - 120, now);
+        assert_eq!(view["status"], "exhausted");
+        assert_eq!(view["lowestRemainingPercent"], 0.0);
+        assert_eq!(view["windows"][0], json!({"window": "7d", "remainingPercent": 0.0, "resetsInMinutes": 90}));
+        assert_eq!(view["checkedMinutesAgo"], 2);
+        assert!(view.get("stale").is_none());
+        let mixed = quota_of(&[window("primary", 31.0, Some(300), Some("1797269670")), window("secondary", 85.4, Some(10080), None)], now, now);
+        assert_eq!((mixed["status"].as_str(), mixed["lowestRemainingPercent"].as_f64()), (Some("low"), Some(15.0)), "the tightest window decides");
+        assert_eq!(mixed["windows"][1]["resetsInMinutes"], Value::Null, "no reset time is never invented");
+        let ok = quota_of(&[window("five_hour", 10.0, Some(300), None)], now - 45 * 60, now);
+        assert_eq!((ok["status"].as_str(), ok["stale"].as_bool()), (Some("ok"), Some(true)), "an old reading is marked stale");
+    }
+    #[test]
+    fn missing_or_empty_readings_are_unknown_never_a_number() {
+        let empty = quota_of(&[], 100, 100);
+        assert_eq!(empty["status"], "unknown");
+        assert!(empty.get("lowestRemainingPercent").is_none());
+        assert_eq!(quota_view("ollama", 0)["status"], "unknown");
+        assert_eq!(quota_view("grok", 0)["status"], "unknown");
+        remember_usage("antigravity", 1000, &[window("weekly", 99.6, Some(10080), None)]);
+        assert_eq!(quota_view("antigravity", 1060)["status"], "exhausted");
+        assert_eq!(quota_view("antigravity", 1060)["windows"][0]["remainingPercent"], 0.0);
     }
 }
 
