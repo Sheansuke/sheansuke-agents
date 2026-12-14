@@ -2,7 +2,7 @@
 //! The rules and the readings are in modules/background/state.rs (tested there); this file only wires them to Tauri.
 //!
 //! Never started here: flows, approvals, anything automatic. Closing the window to the tray only keeps what the user
-//! already started; "Quit completely" in the tray menu always works.
+//! already started; "Quit completely" in the tray menu always works. Background mode is always on (no setting).
 use crate::engine::background as rules;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -13,8 +13,6 @@ use tauri_plugin_notification::NotificationExt;
 
 /// The tray exists, so a hidden window can be brought back.
 static TRAY_OK: AtomicBool = AtomicBool::new(false);
-/// The "still running in the background" toast is shown once per launch.
-static HIDDEN_TOLD: AtomicBool = AtomicBool::new(false);
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(4);
 
 pub fn show_main(app: &AppHandle) {
@@ -33,20 +31,17 @@ fn window_out_of_sight(app: &AppHandle) -> bool {
     app.get_webview_window("main").is_none_or(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
 }
 
-/// Window close: hides to the tray when the setting and the state say so, otherwise the app exits as before.
+/// Window close: background mode is always on, so the window hides to the tray and a toast says the app keeps running
+/// and how to quit for good. Without a tray (Linux, or it failed to start) the window closes as before.
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else { return };
     if window.label() != "main" { return; }
-    let (status, _) = rules::read();
-    if !rules::should_hide(rules::close_setting(), &status, TRAY_OK.load(Ordering::SeqCst)) { return; }
+    if !rules::should_hide(TRAY_OK.load(Ordering::SeqCst)) { return; }
     api.prevent_close();
     let _ = window.hide();
-    if !HIDDEN_TOLD.swap(true, Ordering::SeqCst) {
-        let es = rules::language_is_es();
-        toast(window.app_handle(),
-            if es { "Sigue trabajando en segundo plano" } else { "Still working in the background" },
-            if es { "Ábrela desde el icono de la bandeja. «Salir por completo» la detiene." } else { "Open it from the tray icon. “Quit completely” stops it." });
-    }
+    let (status, _) = rules::read();
+    let (title, body) = rules::hidden_notice(&status, rules::language_is_es());
+    toast(window.app_handle(), title, &body);
 }
 
 /// "Quit completely": asks first when it would stop a running flow or lose a waiting approval.
@@ -54,11 +49,7 @@ fn quit(app: &AppHandle) {
     let (status, _) = rules::read();
     if !rules::quit_needs_confirmation(&status) { app.exit(0); return; }
     let es = rules::language_is_es();
-    let message = if es {
-        format!("Hay trabajo en curso ({}). Si sales, se detiene: los flujos quedan interrumpidos y las aprobaciones pendientes se pierden.", rules::status_line(&status, true))
-    } else {
-        format!("Work is in progress ({}). Quitting stops it: flows are left interrupted and waiting approvals are lost.", rules::status_line(&status, false))
-    };
+    let message = rules::quit_confirmation_text(&status, es);
     let handle = app.clone();
     app.dialog().message(message).title("Sheansuke Agents")
         .buttons(MessageDialogButtons::OkCancelCustom(if es { "Salir por completo".into() } else { "Quit completely".into() }, if es { "Cancelar".into() } else { "Cancel".into() }))
