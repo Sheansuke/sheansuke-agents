@@ -51,6 +51,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Activity and local tools
 
+- Open the Dashboard from the sidebar to see each enabled provider's plan limits (percent remaining, window length and reset time when the provider reports them, with the cards that need attention first) and a summary of the activity Sheansuke Agents recorded. It sits over the office, so agents and processes keep running; unknown values are shown as unavailable, never as 0% or 100%. Ollama shows its status and installed models, since local models have no plan quota. Activity covers only what the app recorded: failed direct chat replies are not saved, a flow step keeps only its latest attempt, older replies have no details, and there is no cost estimate or chart yet.
 - Follow recorded activity in Output, and use the integrated terminal for your own commands.
 - Agents can request commands through the app's approval flow. Approved commands run with the user's operating-system permissions and are not sandboxed.
 - Desktop notifications are optional. The app runs on your computer and uses provider programs and accounts you configure.
@@ -105,6 +106,7 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 
 ### Actividad y herramientas locales
 
+- Abre el Dashboard desde la barra lateral para ver los límites del plan de cada proveedor habilitado (porcentaje restante, duración de la ventana y hora de reinicio cuando el proveedor los informa, con las tarjetas que requieren atención primero) y un resumen de la actividad que registró Sheansuke Agents. Se coloca sobre la oficina, así que los agentes y procesos siguen en marcha; lo desconocido se muestra como no disponible, nunca como 0 % o 100 %. Ollama muestra su estado y los modelos instalados, porque los modelos locales no tienen cuota de plan. La actividad cubre solo lo que la app registró: las respuestas de chat directo que fallan no se guardan, un paso de flujo conserva solo su último intento, las respuestas antiguas no tienen detalles y todavía no hay estimación de costo ni gráfico.
 - Sigue la actividad registrada en Output y usa el terminal integrado para tus propios comandos.
 - Los agentes pueden solicitar comandos mediante la aprobación de la app. Los comandos aprobados se ejecutan con los permisos del sistema operativo del usuario y no están aislados en un sandbox.
 - Las notificaciones de escritorio son opcionales. La app se ejecuta en tu computadora y usa los programas y cuentas de proveedores que configures.

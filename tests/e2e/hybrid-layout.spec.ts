@@ -46,7 +46,7 @@ test("workspace panels fit the viewport and keep their controls in light and dar
     if(width<=680){
       const buttons=page.locator(".sidebar-toggle");
       const nav=await buttons.evaluateAll(elements=>elements.map(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}}));
-      expect(nav).toHaveLength(6);
+      expect(nav).toHaveLength(7);
       for(const box of nav){expect(box.top).toBeGreaterThanOrEqual(height-75);expect(box.bottom).toBeLessThanOrEqual(height)}
       const sorted=nav.sort((x,y)=>x.left-y.left);
       for(let i=1;i<sorted.length;i++)expect(sorted[i].left).toBeGreaterThanOrEqual(sorted[i-1].right);
