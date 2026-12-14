@@ -11,31 +11,10 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// app_state key of the "when I close the window" setting.
-pub const CLOSE_KEY: &str = "background_close";
 /// app_state key of the "desktop notifications" switch of the page (the window sends it; the engine has no other copy).
 pub const NOTIFY_KEY: &str = "background_notify";
 /// app_state key of the language of the tray and the toasts (the window sends it; the engine has no other copy).
 pub const LANGUAGE_KEY: &str = "background_language";
-
-/// What closing the window does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseSetting {
-    /// Closing the window exits the app (how it worked before).
-    Quit,
-    /// Hide to the tray only while something needs the engine alive (default).
-    Smart,
-    /// Always hide to the tray; "Quit completely" is in the tray menu.
-    Always,
-}
-impl CloseSetting {
-    pub fn parse(value: Option<&str>) -> Self {
-        match value { Some("quit") => Self::Quit, Some("always") => Self::Always, _ => Self::Smart }
-    }
-    pub fn as_str(self) -> &'static str {
-        match self { Self::Quit => "quit", Self::Smart => "smart", Self::Always => "always" }
-    }
-}
 
 /// What the engine is doing now. Counts only, never names or contents.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -61,10 +40,25 @@ impl Status {
     pub fn needs_engine(&self) -> bool { self.working() || self.approvals_pending > 0 || self.mcp_on }
 }
 
-/// Whether closing the window hides it. Without a tray there is no way back, so it never hides (Linux until a tray
-/// is confirmed, or when the tray failed to start).
-pub fn should_hide(setting: CloseSetting, status: &Status, tray_ok: bool) -> bool {
-    tray_ok && match setting { CloseSetting::Quit => false, CloseSetting::Smart => status.needs_engine(), CloseSetting::Always => true }
+/// Whether closing the window hides it. Background mode is always on: the only reason not to hide is a missing tray,
+/// since without one there is no way back to the window (Linux, or when the tray failed to start).
+pub fn should_hide(tray_ok: bool) -> bool { tray_ok }
+
+/// The toast shown every time the window hides: the app keeps running (flows continue) and how to quit for good.
+pub fn hidden_notice(status: &Status, es: bool) -> (&'static str, String) {
+    let working = status.working();
+    match (es, working) {
+        (true, true) => ("Sigue trabajando en segundo plano", "La app sigue en ejecución y tus flujos continúan. Para cerrarla por completo usa el icono de la bandeja > Salir por completo.".into()),
+        (true, false) => ("Sigue en segundo plano", "La app sigue en ejecución en la bandeja. Para cerrarla por completo usa el icono de la bandeja > Salir por completo.".into()),
+        (false, true) => ("Still working in the background", "The app keeps running and your flows continue. To quit completely use the tray icon > Quit completely.".into()),
+        (false, false) => ("Still running in the background", "The app keeps running in the tray. To quit completely use the tray icon > Quit completely.".into()),
+    }
+}
+
+/// The confirmation before "Quit completely" stops running work.
+pub fn quit_confirmation_text(status: &Status, es: bool) -> String {
+    if es { format!("Hay trabajo en curso ({}). Si sales, se detiene: los flujos y comandos quedan marcados como interrumpidos y las aprobaciones pendientes se pierden.", status_line(status, true)) }
+    else { format!("Work is in progress ({}). Quitting stops it: flows and commands are marked as interrupted and waiting approvals are lost.", status_line(status, false)) }
 }
 
 /// "Quit completely" asks first when this would stop something running or lose an approval.
@@ -137,13 +131,6 @@ pub fn status_line(status: &Status, es: bool) -> String {
 // ---------------------------------------------------------------------------------------------------------------
 // Saved settings (app_state: no schema change)
 
-pub fn close_setting() -> CloseSetting { CloseSetting::parse(super::chat_storage::app_value(CLOSE_KEY).ok().flatten().as_deref()) }
-/// "background.invalid" for anything but quit | smart | always.
-pub fn set_close_setting(value: &str) -> Result<CloseSetting, String> {
-    if !matches!(value, "quit" | "smart" | "always") { return Err("background.invalid".into()); }
-    super::chat_storage::set_app_value(CLOSE_KEY, value).map_err(|e| e.to_string())?;
-    Ok(CloseSetting::parse(Some(value)))
-}
 /// The language of the tray and the toasts; Spanish only when the window said so.
 pub fn language_is_es() -> bool { super::chat_storage::app_value(LANGUAGE_KEY).ok().flatten().as_deref() == Some("es") }
 pub fn set_language(language: &str) -> Result<(), String> {
@@ -235,33 +222,31 @@ mod tests {
     }
 
     #[test]
-    fn setting_parses_with_smart_as_the_default() {
-        assert_eq!(CloseSetting::parse(None), CloseSetting::Smart);
-        assert_eq!(CloseSetting::parse(Some("garbage")), CloseSetting::Smart);
-        for s in [CloseSetting::Quit, CloseSetting::Smart, CloseSetting::Always] { assert_eq!(CloseSetting::parse(Some(s.as_str())), s); }
+    fn background_is_always_on_unless_there_is_no_tray() {
+        // Whatever the engine is doing (or not), closing hides when a tray exists.
+        assert!(should_hide(true));
+        // Without a tray there is no way back to the window, so it never hides.
+        assert!(!should_hide(false));
     }
 
     #[test]
-    fn close_rule_follows_the_setting_and_the_state() {
-        let idle = Status::default();
-        // Quit: never hides, whatever is running.
-        assert!(!should_hide(CloseSetting::Quit, &busy(), true));
-        // Smart: hides only while the engine is needed.
-        assert!(!should_hide(CloseSetting::Smart, &idle, true));
-        assert!(should_hide(CloseSetting::Smart, &busy(), true));
-        assert!(should_hide(CloseSetting::Smart, &Status { approvals_pending: 1, ..Default::default() }, true));
-        assert!(should_hide(CloseSetting::Smart, &Status { mcp_on: true, ..Default::default() }, true));
-        assert!(should_hide(CloseSetting::Smart, &Status { replies_running: 1, ..Default::default() }, true));
-        assert!(should_hide(CloseSetting::Smart, &Status { commands_running: 1, ..Default::default() }, true));
-        // An Inbox item alone is in the database: nothing to keep alive.
-        assert!(!should_hide(CloseSetting::Smart, &Status { inbox_pending: 3, ..Default::default() }, true));
-        // Always: hides even when idle.
-        assert!(should_hide(CloseSetting::Always, &idle, true));
+    fn the_close_notice_says_it_keeps_running_and_how_to_quit() {
+        for es in [true, false] {
+            for status in [Status::default(), busy()] {
+                let (title, body) = hidden_notice(&status, es);
+                assert!(!title.is_empty());
+                assert!(body.contains(if es { "Salir por completo" } else { "Quit completely" }));
+                assert!(body.contains(if es { "bandeja" } else { "tray" }));
+            }
+        }
+        assert!(hidden_notice(&busy(), false).1.contains("flows continue"));
+        assert!(hidden_notice(&busy(), true).1.contains("flujos continúan"));
     }
 
     #[test]
-    fn without_a_tray_the_window_never_hides() {
-        for s in [CloseSetting::Quit, CloseSetting::Smart, CloseSetting::Always] { assert!(!should_hide(s, &busy(), false)); }
+    fn the_quit_confirmation_mentions_interrupted_work() {
+        assert!(quit_confirmation_text(&busy(), false).contains("interrupted"));
+        assert!(quit_confirmation_text(&busy(), true).contains("interrumpidos"));
     }
 
     #[test]
