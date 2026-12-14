@@ -506,9 +506,11 @@ mod tests {
 
     #[test]
     fn a_busy_agent_blocks_apply_of_its_rows() {
+        // Its own agent: the busy guard is global, so holding "a" here made other tests that apply to ana fail at random (seen on Windows CI).
         let (mut db, r) = (database(), root());
-        let b = propose_in(&mut db, &r.0, "d1", "t", &[change(SKILL_CREATE, json!({"agent": "ana", "name": "x", "description": "d", "body": "b"}))], 1).unwrap();
-        let guard = agent_deletion::enter_turn("a").unwrap();
+        db.execute("INSERT INTO agents(id,department_id,name,provider,default_model,instructions) VALUES('skbusy','d1','ocupada','claude','m1','')", []).unwrap();
+        let b = propose_in(&mut db, &r.0, "d1", "t", &[change(SKILL_CREATE, json!({"agent": "ocupada", "name": "x", "description": "d", "body": "b"}))], 1).unwrap();
+        let guard = agent_deletion::enter_turn("skbusy").unwrap();
         assert_eq!(pending(&db, &r.0)["changes"][0]["problems"], json!(["agentBusy"]));
         assert_eq!(err(apply_all(&mut db, &r.0, &b, 2)), "config.hasProblems");
         drop(guard);

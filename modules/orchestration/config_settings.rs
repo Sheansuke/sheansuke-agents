@@ -330,19 +330,21 @@ mod tests {
 
     #[test]
     fn apply_and_undo_drop_the_agents_saved_chat_sessions() {
+        // Own agents and chats: the session map is process-global and other tests apply changes to ana and beto in parallel.
         let mut db = database();
         let r = root();
-        let b = propose_in(&mut db, &r, "d1", "t", &[settings(json!({"agent": "beto", "model": "gpt-x"}))], 1).unwrap();
+        db.execute("INSERT INTO agents(id,department_id,name,provider,instructions) VALUES('ss','d1','sol','codex','')", []).unwrap();
+        let b = propose_in(&mut db, &r, "d1", "t", &[settings(json!({"agent": "sol", "model": "gpt-x"}))], 1).unwrap();
         let id = ids(&state_with(&db, &r, "d1").unwrap());
-        codex_sessions::test_remember("c1", "sb");
-        codex_sessions::test_remember("c2", "sa");
+        codex_sessions::test_remember("ss-chat", "ss");
+        codex_sessions::test_remember("ss-chat", "ss-other");
         apply_in(&mut db, &r, "d1", &b, &id, 2).unwrap();
-        assert!(!codex_sessions::test_has("c1", "sb"), "beto's next reply starts a new session");
-        assert!(codex_sessions::test_has("c2", "sa"), "other agents keep theirs");
-        codex_sessions::test_remember("c1", "sb");
+        assert!(!codex_sessions::test_has("ss-chat", "ss"), "sol's next reply starts a new session");
+        assert!(codex_sessions::test_has("ss-chat", "ss-other"), "other agents keep theirs");
+        codex_sessions::test_remember("ss-chat", "ss");
         undo_in(&mut db, &r, &b, 3).unwrap();
-        assert!(!codex_sessions::test_has("c1", "sb"));
-        assert_eq!(setup(&db, "sb"), s3("codex", None, None));
+        assert!(!codex_sessions::test_has("ss-chat", "ss"));
+        assert_eq!(setup(&db, "ss"), s3("codex", None, None));
     }
 
     #[test]
