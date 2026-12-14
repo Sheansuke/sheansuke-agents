@@ -4,7 +4,12 @@ export type ActivityRow={
   /** ISO instant (UTC). */
   at:string;
   departmentId:string|null;departmentName:string|null;
+  /** "ran": the flow or department chat the run happened in. "current": a private chat, which moves with its agent, so it
+   *  counts under the agent's current department. Missing in data from older builds (treated as "ran"). */
+  departmentFrom?:"ran"|"current";
   agentId:string;agentName:string;
+  /** The agent no longer exists (deleted for good); its name is the one saved with the run. */
+  agentDeleted?:boolean;
   provider:string;runtime:string|null;
   /** The model the provider reported, else the one requested; null when neither is known. */
   model:string|null;
