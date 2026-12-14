@@ -202,7 +202,7 @@ Each PR is its own `feature/<name>` branch with tests and live test steps. PR 69
 
 ### 10.6 Open questions
 
-1. PR order: Skills → instructions → settings (recommended), or settings first as the smallest?
+1. ~~PR order~~ **Decided 2026-12-14: Skills → instructions → settings**, as in 10.5.
 2. Should `skill.edit` also cover **department** Skills (one edit changes every agent of the department), in a later PR?
 3. Undo partially when only some targets changed after Apply, or keep all-or-nothing plus "Restore previous version"?
 4. Should a flagged row (injection/secret detector) be blocked outright instead of requiring a second tick?
