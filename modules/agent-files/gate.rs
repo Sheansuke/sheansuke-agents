@@ -516,7 +516,7 @@ fn tools_for(session: &Session) -> Vec<Value> {
         else {
             tools.extend(planning_tool_list());
             // The second switch of the department decides whether this tool exists at all.
-            if super::flow_store::db().is_ok_and(|db| super::config_batch::config_writes_in(&db, &session.department)) { tools.push(config_tool()); tools.push(skill_read_tool()); }
+            if super::flow_store::db().is_ok_and(|db| super::config_batch::config_writes_in(&db, &session.department)) { tools.push(config_tool()); tools.push(skill_read_tool()); tools.push(instructions_read_tool()); }
         }
     }
     tools
@@ -524,17 +524,23 @@ fn tools_for(session: &Session) -> Vec<Value> {
 
 fn config_tool() -> Value {
     let change = json!({"type": "object", "properties": {
-        "kind": {"type": "string", "enum": ["flow.layout", "agent.create", "agent.settings", "skill.create", "skill.edit"], "description": "flow.layout: {\"stages\": [[agent names of stage 1], [stage 2], ...]}, the agents that must be active, in order, parallel inside a stage. agent.create: {\"name\", \"instructions\" (role and duties), \"copyFrom\"? (an existing agent, or one created by an EARLIER agent.create of the same call; leave it out in a department without agents: each agent is then created from scratch), \"provider\"?, \"model\"?, \"effort\"? (only from the roster's \"providers\"), \"reason\"? (one line: why that provider fits the role)}. A whole team is several agent.create followed by one flow.layout. skill.create (only when the user asked for Skills): {\"agent\" (an agent of the department or one created by an EARLIER agent.create), \"name\" (lowercase letters, digits and hyphens), \"description\" (one line: what it does and when to use it), \"body\" (the instructions, at most 12,000 characters)}. skill.edit (only when the user asked): {\"agent\", \"name\", \"description\"? and/or \"body\"? (the WHOLE new text, not a patch), \"baseHash\" (from skill_read)}; only the agent's own Skills. agent.settings (only when the user asked): {\"agent\" (an existing agent), \"provider\"?, \"model\"?, \"effort\"? (the thinking level: low, medium, high... are levels, not models; null = client default; a field left out keeps its value), \"reason\"? (one line)}."},
+        "kind": {"type": "string", "enum": ["flow.layout", "agent.create", "agent.settings", "agent.instructions", "skill.create", "skill.edit"], "description": "flow.layout: {\"stages\": [[agent names of stage 1], [stage 2], ...]}, the agents that must be active, in order, parallel inside a stage. agent.create: {\"name\", \"instructions\" (role and duties), \"copyFrom\"? (an existing agent, or one created by an EARLIER agent.create of the same call; leave it out in a department without agents: each agent is then created from scratch), \"provider\"?, \"model\"?, \"effort\"? (only from the roster's \"providers\"), \"reason\"? (one line: why that provider fits the role)}. A whole team is several agent.create followed by one flow.layout. skill.create (only when the user asked for Skills): {\"agent\" (an agent of the department or one created by an EARLIER agent.create), \"name\" (lowercase letters, digits and hyphens), \"description\" (one line: what it does and when to use it), \"body\" (the instructions, at most 12,000 characters)}. skill.edit (only when the user asked): {\"agent\", \"name\", \"description\"? and/or \"body\"? (the WHOLE new text, not a patch), \"baseHash\" (from skill_read)}; only the agent's own Skills. agent.settings (only when the user asked): {\"agent\" (an existing agent), \"provider\"?, \"model\"?, \"effort\"? (the thinking level: low, medium, high... are levels, not models; null = client default; a field left out keeps its value), \"reason\"? (one line)}. agent.instructions (only when the user asked): {\"agent\" (an existing agent, never the coordinator), \"instructions\" (the WHOLE new text, at most 8,000 characters, keep what the user did not ask to change), \"baseHash\" (from instructions_read), \"reason\"? (one line)}."},
         "label": {"type": "string", "description": "One short line for the card row."},
         "payload": {"type": "object"},
         "dependsOn": {"type": "array", "items": {"type": "integer"}, "description": "Indexes of earlier changes this one needs."}}, "required": ["kind", "label", "payload"], "additionalProperties": false});
-    tool("propose_config", "Saves a DRAFT of team changes (flow layout, one or several new agents, even a whole team, the provider/model/thinking level of existing agents, and agents' own Skills) for the user to review, edit and apply; it changes nothing by itself. Use it only when the user asked you to change the team or its Skills. At most 10 changes.", schema(json!({"changes": {"type": "array", "items": change, "maxItems": 10}}), &["changes"]), false, false)
+    tool("propose_config", "Saves a DRAFT of team changes (flow layout, one or several new agents, even a whole team, the instructions and provider/model/thinking level of existing agents, and agents' own Skills) for the user to review, edit and apply; it changes nothing by itself. Use it only when the user asked you to change the team or its Skills. At most 10 changes.", schema(json!({"changes": {"type": "array", "items": change, "maxItems": 10}}), &["changes"]), false, false)
 }
 
 /// Reads one of an agent's OWN Skills whole, with the hash skill.edit must send back (it only exists with the second switch on).
 fn skill_read_tool() -> Value {
     tool("skill_read", "Reads one of an agent's OWN Skills (the whole SKILL.md) and its baseHash. Call it before proposing a skill.edit; department and folder Skills cannot be edited.",
         schema(json!({"agent": {"type": "string", "description": "Agent name."}, "skill": {"type": "string", "description": "Skill name, as agent_info lists it."}}), &["agent", "skill"]), true, false)
+}
+
+/// Reads an existing agent's whole instructions with the hash agent.instructions must send back (only with the second switch on).
+fn instructions_read_tool() -> Value {
+    tool("instructions_read", "Reads the WHOLE instructions of an existing agent of the department and their baseHash. Call it before proposing an agent.instructions change; the coordinator's own instructions cannot be read or changed here.",
+        schema(json!({"agent": {"type": "string", "description": "Agent name."}}), &["agent"]), true, false)
 }
 
 /// The file tools a planning session keeps.
@@ -589,7 +595,7 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
             }
             return Err(format!("files.readOnly: only flow_results is available during consolidation, not {name}"));
         }
-        if matches!(name, "team_roster" | "agent_info" | "flow_layout" | "propose_plan" | "propose_config" | "skill_read") { return super::coordinator::tool(&session.department, link, name, args).await; }
+        if matches!(name, "team_roster" | "agent_info" | "flow_layout" | "propose_plan" | "propose_config" | "skill_read" | "instructions_read") { return super::coordinator::tool(&session.department, link, name, args).await; }
     }
     let (agent, department) = (session.agent_id.clone(), session.department.clone());
     let scope = blocking(move || Scope::for_agent(&agent, &department)).await?.map_err(|_| "files.departmentNotFound: the department is no longer available".to_owned())?;

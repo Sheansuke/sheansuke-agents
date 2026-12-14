@@ -300,7 +300,7 @@ pub(super) fn line_diff(before: &str, after: &str) -> Vec<(Op, String)> {
     out
 }
 
-fn diff_json(diff: &[(Op, String)]) -> Value {
+pub(super) fn diff_json(diff: &[(Op, String)]) -> Value {
     Value::Array(diff.iter().map(|(op, text)| json!({"op": match op { Op::Same => "same", Op::Add => "add", Op::Del => "del" }, "text": text})).collect())
 }
 
