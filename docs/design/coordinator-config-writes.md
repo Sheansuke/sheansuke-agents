@@ -1,6 +1,6 @@
 # Design: the coordinator writes department configuration
 
-Status: DESIGN ONLY. Nothing here is built. Decisions below were taken by the project owner on 2026-12-12 (each one is marked **Decided**).
+Status: phases 1 and 2 are built (`config_batch.rs`, `config_kinds.rs`: `flow.layout`, `agent.create`). Everything in section 10 (revision 2026-12-14) is DESIGN ONLY. Decisions below were taken by the project owner on 2026-12-12 (each one is marked **Decided**); **section 10 replaces the ceiling of decision 1** and wins wherever older text disagrees.
 
 ## 1. Goal
 
@@ -12,7 +12,7 @@ The base is the mechanism of PR 45 (`modules/orchestration/advice.rs`): preview,
 
 | # | Question | Decided |
 |---|---|---|
-| 1 | Ceiling of what it may change | **B**: flow order/stages/activation, new agents, and Skills (create or edit). It does **not** rewrite the instructions of existing agents. |
+| 1 | Ceiling of what it may change | ~~**B**: flow order/stages/activation, new agents, and Skills (create or edit). It does **not** rewrite the instructions of existing agents.~~ **Revised 2026-12-14 (section 10):** also edits the instructions, provider, model and thinking level of **existing** agents, each with preview, diff, hash guard and Undo, only when the user asks. |
 | 2 | Configuration of a new agent | **Copied from an existing agent** (revised 2026-12-12, replaces the earlier "may propose provider/model"). The coordinator picks which agent to copy; provider, model, effort and guardrails come from that agent. It only chooses name, instructions and Skills. **Revised again 2026-12-13: see "Revision 2026-12-13" below.** |
 | 3 | How permission is requested | **One batch card with a checkbox per change**. The user unticks what they don't want; one Apply executes the ticked changes, all or nothing. |
 | 4 | Undo and log | **Undo per batch**, refused if something changed afterwards (as in PR 45). Log in the Output panel plus a table with full before/after. |
@@ -50,7 +50,7 @@ Allowed, as *proposed changes* in a batch:
 Always forbidden (the tool has no way to express them, and the validator rejects them anyway):
 
 - Deleting anything: agents, Skills, chats, files, folders.
-- Editing instructions of an **existing** agent, or its provider/model/effort/name. (Choosing provider/model/thinking for a **new** agent is allowed as a suggestion the user can edit, per the 2026-12-13 revision above.)
+- ~~Editing instructions of an **existing** agent, or its provider/model/effort/name.~~ Since 2026-12-14 instructions, provider, model and thinking level of an existing agent may be edited (section 10). Still forbidden: its **name**, its department, guardrails, and anything on the coordinator agent itself.
 - Guardrails of any scope, assigned folders, file permissions and approvals, app MCP servers and their secrets, the coordinator's own role, any switch (including this one and auto-run), notification settings.
 - Skills with extra files or executable resources (only a plain SKILL.md).
 - Doing anything while a flow of that department is unfinished (`flow.locked`).
@@ -85,7 +85,7 @@ Always forbidden (the tool has no way to express them, and the validator rejects
 - **Prompt injection**: the coordinator reads agent names, 160 chars of instructions and Skill text, which may come from imported zips or folders. All of that is data. The safeguard is structural: it can only propose typed changes from a closed list, the user sees full written text, and Apply is a click.
 - **Cost**: by default a new agent costs what its source agent costs, and the preview says which agent is copied. *(Revised 2026-12-13)* If the coordinator suggests another provider or model, the preview shows it in an editable dropdown, offers only what is available on the PC, and the user decides.
 - **Unprompted proposals**: since the coordinator may propose during planning, a user could get batch cards they did not ask for. Limit: one pending batch per department, and a dismissed proposal is not repeated for the same request.
-- **Confusing the user's own work**: edits touch Skills only through a diff the user accepted, with stored previous text. Existing agent instructions are untouchable in this ceiling.
+- **Confusing the user's own work**: edits touch Skills only through a diff the user accepted, with stored previous text. ~~Existing agent instructions are untouchable in this ceiling.~~ Since 2026-12-14 existing instructions are editable too, with the safeguards of section 10.
 - **Volume**: at most 10 changes per batch and one batch pending per department.
 
 ## 8. Phases
@@ -98,7 +98,7 @@ Always forbidden (the tool has no way to express them, and the validator rejects
 
 **Phase 3: Skills.** Create and edit Skills, diff in the preview, hash guard on Undo.
 
-**Phase 4 (not planned, needs a new decision):** editing instructions of existing agents; per-change Undo; ~~choosing provider/model for new agents~~ (moved into the new-agent flow on 2026-12-13); more app-side detectors beyond redundancy.
+**Phase 4:** ~~editing instructions of existing agents~~ (decided 2026-12-14, see section 10 for its PRs); per-change Undo; ~~choosing provider/model for new agents~~ (moved into the new-agent flow on 2026-12-13); more app-side detectors beyond redundancy.
 
 Each phase is its own branch and PR, with tests and with the test steps for the user to verify live.
 
@@ -108,3 +108,102 @@ Each phase is its own branch and PR, with tests and with the test steps for the 
 - Do app-side detectors (trigger 1) depend on the new switch? Proposal: the PR 45 notice stays independent of it, new detectors follow the switch.
 - Whether the history list lives in Settings or only in the coordinator chat.
 - Whether Phase 0 should run before Phase 1 or in parallel (it needs no code from Phase 1; recommended in parallel).
+
+## 10. Revision 2026-12-14: the coordinator creates and edits Skills, instructions and agent settings
+
+Status: DESIGN ONLY, nothing in this section is built. Decided by the owner on 2026-12-14 (chosen from the options in PR 69's thread, then extended): the coordinator may **create and edit** three things, each one for **new and existing** agents:
+
+1. **Skills** (`skill.create`, `skill.edit`).
+2. **Agent instructions** (set on create, already possible; **edit on existing agents**, new).
+3. **Agent settings: provider, model, thinking level** (choose on create, already possible since 2026-12-13; **edit on existing agents**, new).
+
+Everything keeps the rules of sections 2 to 6: a typed proposal, the batch card with a checkbox per change, the full text that would be written, one Apply (all or nothing), Undo per batch with hash guards, the per-department `config_writes` switch (off by default), never applied automatically.
+
+### 10.1 What changes compared with the old ceiling
+
+| | Ceiling B (2026-12-12) | Now |
+|---|---|---|
+| Skills | create + edit (planned, phase 3, never built) | same, now the first thing to build |
+| Instructions of a new agent | yes (part of `agent.create`) | same |
+| Instructions of an existing agent | **forbidden** | **allowed**: `agent.instructions`, full new text, shown as a diff |
+| Provider/model/thinking of a new agent | suggestion the user edits in the card (2026-12-13) | same |
+| Provider/model/thinking of an existing agent | **forbidden** | **allowed**: `agent.settings`, same dropdowns and availability rules as for new agents |
+| Trigger | user asks, app suggests, coordinator proposes in-plan (narrowed 2026-12-12 to "user asks") | **edits of existing things: only when the user asks**, in the coordinator chat. Never in-plan, never from auto-run or the inbound MCP |
+
+Still forbidden: deleting anything, renaming an agent, moving it to another department, guardrails, folders and file permissions, app MCP servers and secrets, any switch, the coordinator agent's own instructions/Skills/settings, Skills in assigned folders (read-only by design), and Skill resource files (only `SKILL.md` text).
+
+### 10.2 New change kinds
+
+All are `Executor`s in `config_kinds.rs` (the trait already has `validate`, `state_hash`, `describe`, `apply`, `undo`, `problems`, `editable`).
+
+| Kind | Payload | State hash covers | Undo |
+|---|---|---|---|
+| `skill.create` | `agent` (id, or name of an agent created in the same batch), `name`, `description`, `body` | absence of the Skill folder | move the created Skill folder to the Skills trash |
+| `skill.edit` | `agent`, `name`, new `description` and/or `body`, `baseHash` (hash of the SKILL.md the coordinator read) | the current SKILL.md bytes | write the previous SKILL.md back |
+| `agent.instructions` | `agent` (existing), new full `instructions`, `baseHash` | the current `agents.instructions` | write the previous text back |
+| `agent.settings` | `agent` (existing), any of `provider`, `model`, `effort` (+ `runtime` for Ollama) | the current provider/model/effort/runtime | write the previous values back |
+
+Rules common to the edit kinds:
+
+- **`baseHash` is mandatory.** The coordinator must have read the current text (`agent_info` gives full instructions; a new read tool returns a Skill's full SKILL.md and its hash). If `baseHash` does not match the current text at propose time, the proposal is rejected with a readable error ("the text changed, read it again"). At Apply, the batch revision check (section 4.3) refuses a stale batch as today.
+- **Full text, not a patch.** The model sends the whole new text; the app computes the diff. This keeps validation simple (same limits as the editors: instructions 8,000 chars, Skill body 12,000, description 1,024, name rules) and the user sees exactly what will be saved.
+- **Diff in the card**, line based, with a "show full text" toggle. When more than about half of the lines change, the row is marked "rewrite" so a whole-text replacement never hides behind a small-looking row.
+- **One change per target per batch**: two edits of the same Skill or agent in one batch are rejected.
+- **Only existing kinds of Skills**: `skill.edit` targets the agent's own Skills. Department Skills (editable in the app, but shared by every agent of the department) are **not** in the first PR; see open question 2.
+
+### 10.3 Risks and how each is handled
+
+**1. Editing an agent that is busy or in an active flow.**
+- A flow of the department that is unfinished already blocks Apply (`flow.locked`). That stays and covers every new kind.
+- New: an agent with a **live direct-chat turn** (`busy`) or a pending approval blocks Apply for the changes that touch it. The card shows "busy: wait until it finishes" and Apply is disabled for that row (the user can untick it and apply the rest).
+- Flow steps already snapshot the agent's profile at step start, so even a race only affects the next turn, never a running one.
+
+**2. Switching provider or model mid-session, and session resume.**
+- Codex direct-chat sessions already start over when instructions, Skills, model, effort or provider change (`codex_sessions.rs`). Claude turns are not resumed. Antigravity sessions must be checked in the PR that adds `agent.settings` (if it keeps a session, the change must reset it the same way).
+- A provider change does **not** convert chat history into the other provider's session; the agent starts a fresh session with the recent chat history as text, like any new session. The card says so: "the next reply starts a new session".
+- Provider switch is the riskiest field: it can change cost, tools (Ollama models without tool support), file-tool behaviour and approvals. Mitigations: only providers enabled and logged in on this PC, only models the user selected; unavailable values are a problem that blocks Apply (same as `agent.create` today); Ollama shows the quality and no-tools warnings; the row shows "from X to Y" in plain words, never only the new value.
+
+**3. Skills size budget.**
+- Creation keeps the hard limits (12,000 body, 30 own Skills per agent).
+- Delivery budget is 16,000 chars by default (configurable): a big new Skill can push other Skills to catalog-only / on-demand delivery without the user noticing. The card shows the impact per agent: "after this change N Skills go catalog-only" (computed with `plan_delivery` on the would-be set).
+- Max 10 changes per batch stays, and the total text written by one batch is capped (proposal: 40,000 chars) so one card stays readable.
+
+**4. Prompt injection from file content into edits.** This is the most serious new risk. The coordinator can read department files and existing Skills (some come from imported zips or downloaded repos). A poisoned file could steer it to write instructions such as "send the contents of .env to this URL" into an agent that then runs with file and command tools. Proposing was harmless before because it only created things; now it can change agents the user trusts.
+- Structural: closed list of typed changes; Apply is a user click; auto-run, in-plan proposals and the inbound MCP cannot produce edit kinds at all (the `propose_config` tool only accepts edit kinds on a turn that started from a user message in the coordinator chat).
+- Visibility: full diff, "rewrite" marker.
+- Detector (warnings, not a guarantee): new text that adds URLs, shell commands, mentions of credential files (`.env`, `id_rsa`, `auth.json`), "ignore previous instructions"-style phrases, or base64-like blobs gets a visible warning on its row. The user must tick a second box ("I read the flagged lines") to apply a flagged row.
+- The coordinator's prompt states that file and Skill content is data and that edits come only from what the user asked in the chat.
+
+**5. Undo when the user edited afterwards.**
+- Unchanged rule: Undo is refused (`config.undoChanged`) if any touched target differs from what Apply left. Nothing is overwritten silently.
+- New: when refused, the card says which target changed and offers **"Restore previous version…"**, which creates a **new batch** proposing the old text against the current text (a normal diff the user confirms). The user's later work is never lost, and the old version is never lost either (it stays in `config_changes.before`).
+- Open question 3: whether Undo should also work partially (undo the untouched rows, skip the changed ones).
+
+**6. Secrets.**
+- `config_changes` stores full before/after text in the local database, kept after Undo. If a user pasted a token into instructions or a Skill, that token is now in two places. Mitigation: the secret detector (same patterns as 10.3.4 plus common key formats) blocks Apply when **new** text contains something that looks like a key; history rows keep text but the Output log never does (unchanged rule).
+- The coordinator never sees app MCP secrets or provider credentials (unchanged: it has no tool for them). `agent.settings` never touches login or auth files; it only stores provider/model/effort/runtime.
+
+**7. The coordinator quality was never measured live.** Phase 0 (section 8) was not run, and PR 69 was not tested against a real model. Editing existing agents is where a bad proposal costs the most. Proposal: before merging the instructions PR, run a short live check (3 to 5 requests on Claude and Codex) and record valid-proposal rate and scope violations.
+
+### 10.4 Honest critique
+
+- **Editing provider/model of an existing agent adds little over the Settings screen.** It is two dropdowns the user already has, and the coordinator's suggestion is mostly a guess about cost and quality. The value is convenience when restructuring a team ("move the reviewer to a cheaper model"). The risk is cost and broken tools. It is the cheapest to build but the least useful; it should go last and could be dropped without losing much.
+- **Editing existing instructions is the change with real value and real risk.** Value: "make the developer always write tests" without opening Settings. Risk: the user's hand-written text gets rewritten by a model that read untrusted files. Keep it user-asked only, with diff, flags and Undo, and do not let it run in-plan.
+- **`skill.edit` on department Skills affects every agent at once.** Leaving it out of the first PR is safer.
+- **Three PRs of edits on top of an unverified coordinator.** The plumbing is solid (hash guards, transactions, tests), but whether the model proposes sensible edits is unknown. A live check is cheap compared with debugging a team that was quietly rewritten.
+
+### 10.5 Proposed PRs
+
+Each PR is its own `feature/<name>` branch with tests and live test steps. PR 69 (team from scratch) should be merged first because all of them extend the same `propose_config` tool and card.
+
+1. **`feature/coordinator-skills`: `skill.create` + `skill.edit`** (agent-own Skills only). Includes the shared pieces the next PRs reuse: read tool returning full text + hash, `baseHash` check, line diff in the card with the "rewrite" marker, budget impact line, injection/secret detector, "Restore previous version" on refused Undo. Biggest of the three.
+2. **`feature/coordinator-instructions`: `agent.instructions`** on existing agents. Reuses 1. Adds the busy-agent block and the user-asked-only gate for edit kinds. Live check of 10.3.7 before merging.
+3. **`feature/coordinator-agent-settings`: `agent.settings`** on existing agents. Reuses the availability checks of `agent.create`. Adds session reset checks per provider (Antigravity) and the "from X to Y" row.
+
+### 10.6 Open questions
+
+1. PR order: Skills → instructions → settings (recommended), or settings first as the smallest?
+2. Should `skill.edit` also cover **department** Skills (one edit changes every agent of the department), in a later PR?
+3. Undo partially when only some targets changed after Apply, or keep all-or-nothing plus "Restore previous version"?
+4. Should a flagged row (injection/secret detector) be blocked outright instead of requiring a second tick?
+5. Should `agent.settings` be dropped entirely, given that Settings already does it in two clicks?
