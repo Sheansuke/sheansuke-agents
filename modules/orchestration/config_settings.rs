@@ -70,7 +70,8 @@ fn target(current: &Setup, payload: &Value) -> Setup {
 
 /// The agent, its setup now and the setup the change would leave.
 fn parts(db: &Connection, department: &str, payload: &Value) -> io::Result<(chat_storage::DepartmentAgent, Setup, Setup)> {
-    let agent = find(db, department, &agent_of(payload)?)?.ok_or_else(|| code("unknownAgent"))?;
+    let name = agent_of(payload)?;
+    let agent = find(db, department, &name)?.ok_or_else(|| missing_agent(db, department, &name))?;
     let current = Setup::of(&agent);
     let to = target(&current, payload);
     Ok((agent, current, to))
@@ -293,7 +294,8 @@ mod tests {
         let reject = |db: &mut Connection, p: Value| err(propose_in(db, &r, "d1", "t", &[settings(p)], 1));
         assert_eq!(reject(&mut db, json!({"agent": "ana", "effort": "high"})), "config.noChange");
         assert_eq!(reject(&mut db, json!({"agent": "nadie", "effort": "low"})), "config.unknownAgent");
-        assert_eq!(reject(&mut db, json!({"agent": "coord", "effort": "low"})), "config.unknownAgent", "never the coordinator");
+        assert_eq!(reject(&mut db, json!({"agent": "coord", "effort": "low"})), "config.coordinatorSelf", "the coordinator never changes itself");
+        assert_eq!(reject(&mut db, json!({"agent": "COORD", "provider": "codex"})), "config.coordinatorSelf");
         assert_eq!(reject(&mut db, json!({"agent": "ana"})), "config.invalidChange", "something must change");
         assert_eq!(reject(&mut db, json!({"agent": "ana", "model": "bad model"})), "config.invalidChange");
         assert_eq!(reject(&mut db, json!({"agent": "ana", "effort": 3})), "config.invalidChange");
@@ -301,7 +303,7 @@ mod tests {
         assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &two, 1)), "config.duplicateTarget");
         db.execute("UPDATE agents SET runtime='ollama' WHERE id='sb'", []).unwrap();
         assert_eq!(reject(&mut db, json!({"agent": "beto", "model": "m1"})), "config.localAgent");
-        for code in ["config.noChange", "config.localAgent", "config.unknownAgent", "config.duplicateTarget"] {
+        for code in ["config.noChange", "config.localAgent", "config.unknownAgent", "config.duplicateTarget", "config.coordinatorSelf"] {
             assert!(!explain(code).starts_with("config."), "{code} has a sentence for the coordinator");
         }
         assert!(explain("config.localAgent").contains("Ollama"));

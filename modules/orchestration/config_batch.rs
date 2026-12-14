@@ -156,6 +156,13 @@ fn earlier_creates<'a>(items: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec
 /// Handle of a name, to compare agent names the way @mentions do.
 fn handle(name: &str) -> String { chat_storage::agent_handle(name) }
 
+/// The error for a change that names an agent: `coordinatorSelf` when the name is the department's coordinator (it never changes
+/// its own Skills, instructions or settings; only the user does, in Settings), `unknownAgent` otherwise.
+pub(super) fn missing_agent(db: &Connection, department: &str, wanted: &str) -> io::Error {
+    let coordinator: Option<String> = db.query_row("SELECT name FROM agents WHERE department_id=?1 AND is_coordinator=1", [department], |r| r.get(0)).optional().ok().flatten();
+    if coordinator.is_some_and(|n| handle(&n) == handle(wanted)) { code("coordinatorSelf") } else { code("unknownAgent") }
+}
+
 /// Names created by the changes before index `i`.
 fn planned_before<'a>(items: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<String> {
     items.filter_map(|(kind, payload)| executor(kind).map(|e| e.creates(payload))).flatten().collect()
@@ -513,6 +520,7 @@ pub(super) fn explain(error: &str) -> String {
         "config.invalidInstructions" => "An agent's instructions are not valid (too long or with forbidden content): shorten them.",
         "config.unknownSource" => "copyFrom names an agent that does not exist here. It must be an agent of the department or one created by an EARLIER agent.create of this same proposal; otherwise leave copyFrom out.",
         "config.unknownAgent" => "A change names an agent that does not exist in this department (agent.settings and skill.edit need an existing agent, never the coordinator; a flow.layout or skill.create may also name one an EARLIER agent.create of this proposal creates).",
+        "config.coordinatorSelf" => "You cannot change yourself: the coordinator's own Skills, instructions and settings are only changed by the user, in Settings. Tell the user.",
         "config.duplicateAgent" => "A flow.layout lists the same agent twice: each agent appears once.",
         "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout, agent.create, agent.settings, skill.create and skill.edit are allowed.",
         "config.invalidSkillName" => "A Skill name is not valid: 1 to 64 lowercase letters, digits and single hyphens (no hyphen at either end).",

@@ -202,6 +202,10 @@ Each PR is its own `feature/<name>` branch with tests and live test steps. PR 69
 2. **`feature/coordinator-instructions`: `agent.instructions`** on existing agents. Reuses 1. Adds the busy-agent block and the user-asked-only gate for edit kinds. Live check of 10.3.7 before merging.
 3. **`feature/coordinator-agent-settings`: `agent.settings`** on existing agents. Reuses the availability checks of `agent.create`. Adds session reset checks per provider (Antigravity) and the "from X to Y" row.
 
+### 10.5.1 The coordinator never changes itself (rule for all three steps)
+
+Decided by the owner on 2026-12-14: the coordinator agent can never be the target of its own changes. Enforced in the engine, not only in the prompt: `skill.create`, `skill.edit` (step 1, PR 71), `agent.settings` (step 3, PR 76) and the coming `agent.instructions` (step 2) look agents up among the department's agents WITHOUT the coordinator, and a change that names the coordinator is refused with `config.coordinatorSelf` ("only the user changes the coordinator, in Settings"). `flow.layout` and `agent.create` cannot reach it either (it is never in the flow and cannot be copied). Each kind has a test for it.
+
 ### 10.6 Open questions
 
 1. ~~PR order~~ **Decided 2026-12-14: Skills → instructions → settings**, as in 10.5.
