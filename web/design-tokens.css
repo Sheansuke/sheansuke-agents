@@ -1,0 +1,23 @@
+/* Shared scale. Components opt in without changing global element defaults. */
+:root {
+  --ui-space-1: 4px;
+  --ui-space-2: 8px;
+  --ui-space-3: 12px;
+  --ui-space-4: 16px;
+  --ui-space-5: 20px;
+  --ui-space-6: 24px;
+  --ui-space-8: 32px;
+  --ui-space-10: 40px;
+  --ui-caption: .857rem;
+  --ui-secondary: .93rem;
+  --ui-body: 1rem;
+  --ui-heading: 1.14rem;
+  --ui-title: 1.43rem;
+  --ui-radius: 12px;
+  --ui-panel: var(--surface);
+  --ui-card: linear-gradient(135deg, color-mix(in srgb, var(--hybrid-active) 6%, var(--muted-surface)), var(--muted-surface) 78%);
+  --ui-elevation: 0 3px 12px #14213a0d;
+}
+:root[data-theme="dark"] {
+  --ui-elevation: 0 4px 14px #0002;
+}

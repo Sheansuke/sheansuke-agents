@@ -17,7 +17,6 @@ import {GuardrailsEditor} from "../modules/guardrails";
 import {ApprovalBubble,ApprovalNotices,FileActivity,useFileApprovals} from "../modules/agent-files";
 import {CommandActivity} from "../modules/agent-commands";
 import {McpSceneSummary} from "../modules/app-mcps";
-import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
 import {GitChanges,WorkContextSelector,WorktreesManager,gitTabLabel,useSourceKinds,worktreesTabLabel} from "../modules/git";
 import {TasksDrawer,TasksToggle} from "../modules/tasks";
 import {DashboardToggle,DashboardView} from "../modules/dashboard";
@@ -32,6 +31,9 @@ import {usePanelFocus,PanelFocusButton,HiddenPanelTab} from "./panelFocus";
 import "./style.css";
 import "./resizable-drawers.css";
 import "./hybrid.css";
+import "./design-tokens.css";
+import {ExplorerToggle,FileExplorer} from "../modules/file-explorer";
+
 function App(){
   const {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice}=useSettings();
   const t=translations[language];
@@ -299,14 +301,12 @@ function App(){
   </main><BottomPanel language={language} departmentId={activeDepartment||null} dark={theme==="dark"} outputCount={agentOutput.entries.at(-1)?.seq??0} outputLog={()=>outputLogLines(agentOutput,language,departmentName,activeDepartment||null)} output={<OutputLog state={agentOutput} language={language} departmentId={activeDepartment||null} departmentName={departmentName}/>}/><AppTour language={language} ready={!!activeDepartment&&departments.some(department=>department.id===activeDepartment)&&!agentsLoading} replaySignal={tourReplaySignal} settingsDialog={settingsDialog.current} onPrepareStep={prepareTourStep} onTourActive={onTourActive}/></>;
 }
 /** Preferences saved before offices became departments keep working: copy each old "office-…" key once. */
-const sourcesCopy={es:{label:"Fuentes",intro:"Todas las fuentes del departamento, con Git y sin Git. Agregar o quitar aquí es lo mismo que hacerlo en Ajustes: son el mismo componente."},en:{label:"Sources",intro:"Every source of the department, with and without Git. Adding or removing here is the same as doing it in Settings: it is the same component."}} as const;
-const sourcesTabLabel=(language:Language)=>sourcesCopy[language].label;
+const sourcesTabLabel=(language:Language)=>language==="es"?"Fuentes":"Sources";
 /** Sources tab of the file explorer: the department-folders component of Settings plus a Git / no Git mark per folder. */
 function SourcesPanel({department,language,active,locked}:{department:DepartmentInfo|undefined;language:Language;active:boolean;locked:boolean}){
   const {kindOf}=useSourceKinds(department?.id??"",active&&!!department);
   if(!department)return null;
-  return <div id="gx-sources-view" className="gx-panel gx-sources" role="tabpanel" aria-label={sourcesCopy[language].label}>
-    <div className="gx-top"><p className="fx-hint gx-intro">{sourcesCopy[language].intro}</p></div>
+  return <div id="gx-sources-view" className="gx-panel gx-sources">
     <div className="gx-body"><DepartmentFolders key={department.id} department={department} language={language} disabled={locked} gitKind={kindOf} idSuffix="-sources"/></div>
   </div>;
 }

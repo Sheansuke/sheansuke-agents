@@ -9,7 +9,7 @@ import {PanelResizeHandle} from "../../../web/PanelResizeHandle";
 const copy={
   es:{
     open:"Abrir explorador de archivos",title:"Archivos",close:"Cerrar explorador",refresh:"Actualizar",resizePanel:"Cambiar ancho del explorador de archivos",
-    hint:"Carpeta del departamento y carpetas asignadas. Clic derecho (o «⋯») sobre un elemento: abrir ubicación, traer al chat o eliminar (va a la papelera).",
+    hint:"Usa el clic derecho o el menú «⋯» para ver las acciones.",
     moreActions:(name:string)=>`Más acciones de ${name}`,menu:"Acciones",openLocation:"Abrir ubicación en el Explorador",openFolderIn:"Abrir carpeta en el Explorador",bring:"Traer al chat",bringBlocked:"Los archivos sensibles no se traen al chat",deleteItem:"Eliminar…",deleteBlocked:"Las carpetas del departamento no se pueden eliminar",
     broughtToChat:(ref:string)=>`Referencia #${ref} agregada al chat.`,
     confirmTitle:(name:string,dir:boolean)=>dir?`¿Eliminar la carpeta «${name}»?`:`¿Eliminar «${name}»?`,
@@ -29,7 +29,7 @@ const copy={
   },
   en:{
     open:"Open file explorer",title:"Files",close:"Close file explorer",refresh:"Refresh",resizePanel:"Resize file explorer",
-    hint:"The department folder and its assigned folders. Right-click (or “⋯”) an item: open its location, bring it to the chat or delete it (it goes to the trash).",
+    hint:"Right-click an item or select “⋯” for more actions.",
     moreActions:(name:string)=>`More actions for ${name}`,menu:"Actions",openLocation:"Open location in Explorer",openFolderIn:"Open folder in Explorer",bring:"Bring to chat",bringBlocked:"Sensitive files are not brought to the chat",deleteItem:"Delete…",deleteBlocked:"Department folders cannot be deleted",
     broughtToChat:(ref:string)=>`Reference #${ref} added to the chat.`,
     confirmTitle:(name:string,dir:boolean)=>dir?`Delete the folder “${name}”?`:`Delete “${name}”?`,
