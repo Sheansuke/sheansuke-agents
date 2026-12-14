@@ -84,7 +84,7 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
   const running=state.flow?.status==="running";
   return <>
   {hasConfigBatches(state)&&<div className="status-dock-config"><ConfigBatches state={state} language={language} departmentId={departmentId}/></div>}
-  return <div ref={root} className={`status-dock is-${summary.tone}${open?" is-open":""}`}>
+  <div ref={root} className={`status-dock is-${summary.tone}${open?" is-open":""}`}>
     {/* The panel stays mounted (only hidden) so a card keeps its own state, like an edit in progress or an open detail. */}
     <section id={panelId} className="status-dock-panel" aria-label={c.region} hidden={!open}>
       <div className="status-dock-panel-head"><strong>{c.title}</strong><button type="button" className="alt compact" onClick={()=>{setOpen(false);toggle.current?.focus()}}>{c.close}</button></div>

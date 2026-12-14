@@ -215,7 +215,12 @@ function App(){
   async function switchDepartment(id:string){
     return saveAgents(async()=>{const chosen=await transport.setActiveDepartment(id);setMenu(null);setActiveDepartment(chosen)});
   }
-  const [departmentShare,setDepartmentShare]=useState(()=>{const saved=Number(localStorage.getItem("department-layout-share"));return Number.isFinite(saved)&&saved>=30&&saved<=76?saved:62});
+  const [departmentShare,setDepartmentShare]=useState(()=>{
+    // Older versions persisted 62 even when the divider was never moved.
+    const saved=Number(localStorage.getItem("department-layout-share-v2")??localStorage.getItem("department-layout-share"));
+    if(saved===62 && !localStorage.getItem("department-layout-share-v2"))return 57;
+    return saved>=30&&saved<=76?saved:57;
+  });
   const grid=useRef<HTMLDivElement>(null);
   // One panel can fill the window (department or chat); the other stays mounted but hidden, so terminals, flows and replies keep running.
   const menuOpen=useRef(false);menuOpen.current=menu!==null;
@@ -241,7 +246,7 @@ function App(){
   const seenKey=`${focus}|${activeDepartment}|${chat.thread}`;
   if(seenMessages.current.key!==seenKey)seenMessages.current={key:seenKey,count:chat.arrivals};
   const unseenMessages=focus==="department"?Math.max(0,chat.arrivals-seenMessages.current.count):0;
-  useEffect(()=>{localStorage.setItem("department-layout-share",String(departmentShare))},[departmentShare]);
+  useEffect(()=>{localStorage.setItem("department-layout-share-v2",String(departmentShare))},[departmentShare]);
   function resizePanels(event:React.PointerEvent<HTMLDivElement>){if(!event.currentTarget.hasPointerCapture(event.pointerId))return;const bounds=grid.current?.getBoundingClientRect();if(bounds)setDepartmentShare(Math.max(30,Math.min(76,Math.round((event.clientX-bounds.left)/bounds.width*100))))}
   /** Closes the tasks and brings a card of the chat (the plan to approve, the approvals waiting) into view and focus. */
   function revealInChat(selector:string){setTasksOpen(false);if(focus==="department")setFocus("split");window.setTimeout(()=>{const el=document.querySelector<HTMLElement>(selector);if(!el)return;el.scrollIntoView({block:"nearest"});el.tabIndex=-1;el.focus({preventScroll:true})},80)}
