@@ -264,9 +264,9 @@ fn conversation_turns(db: &Connection, conversation: &str, mode: &str) -> io::Re
 fn no_active_reply(es: bool, name: &str, inactive: usize) -> String {
     match (es, inactive > 0) {
         (true, true) => format!("[{name}] No hay agentes activos en el flujo de este departamento, así que no puedo armar un plan. Pulsa «Activar agentes» para ponerlos en el flujo y vuelve a escribirme."),
-        (true, false) => format!("[{name}] No hay agentes activos en el flujo de este departamento ni otros que activar. Agrega agentes al departamento y vuelve a escribirme."),
+        (true, false) => format!("[{name}] Este departamento aún no tiene agentes. Solo puedo crear agentes nuevos copiando la configuración de uno existente, así que añade el primero con «Agregar agente» y vuelve a escribirme."),
         (false, true) => format!("[{name}] There are no active agents in this department's flow, so I cannot make a plan. Press “Activate agents” to put them in the flow and write to me again."),
-        (false, false) => format!("[{name}] There are no active agents in this department's flow and no others to activate. Add agents to the department and write to me again."),
+        (false, false) => format!("[{name}] This department has no agents yet. I can only create new agents by copying the setup of an existing one, so add the first one with “Add agent” and write to me again."),
     }
 }
 
@@ -819,7 +819,7 @@ mod tests {
         assert!(run(&mut db, "team_roster", json!({})).unwrap().0.contains("\"noActiveAgents\": true"));
         let state = state_in(&db, "d1").unwrap();
         assert_eq!((state["noActiveAgents"].clone(), state["inactiveAgents"].as_array().unwrap().len()), (json!(true), 3));
-        assert!(no_active_reply(true, "k", 3).contains("Activar agentes") && no_active_reply(false, "k", 0).contains("no others to activate"));
+        assert!(no_active_reply(true, "k", 3).contains("Activar agentes") && no_active_reply(true, "k", 0).contains("Agregar agente") && no_active_reply(false, "k", 0).contains("copying the setup"));
     }
 
     #[test]
