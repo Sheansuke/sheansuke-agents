@@ -8,6 +8,7 @@ import {ConfigBatches,hasConfigBatches} from "./ConfigBatch";
 import {dockSummary,type DockItem,type DockSummary} from "./dock";
 import {flowProgress} from "./turns";
 import {visiblePlan} from "./plan";
+import {coordinatorStepText,elapsedText} from "./coordinatorStep";
 
 /** One status line fixed above the chat composer instead of the status cards that used to stack under the messages
  * (approvals, the flow, failures and pauses, the planning turn, the settled plan). It opens a floating panel that
@@ -20,7 +21,7 @@ const copy={
     flow:(done:number,total:number)=>`Flujo ${done}/${total}`,
     failed:(names:string)=>names?`${names} falló`:"detenido por un fallo",noFiles:(names:string)=>names?`${names} terminó sin archivos`:"terminó sin archivos",interrupted:"interrumpido",
     working:(names:string)=>names?`${names} trabajando`:"en curso",
-    planning:"Coordinador planificando…",planError:"El coordinador no pudo responder",
+    planning:"Coordinador",elapsedTitle:"Tiempo trabajando",planError:"El coordinador no pudo responder",
     consolidating:(name:string)=>`${name} consolidando entregas…`,
     finished:{done:"terminado",stopped:"detenido"},
     plan:{approved:"Plan aprobado",running:"Plan en curso",done:"Plan terminado",discarded:"Plan descartado",superseded:"Plan reemplazado"},stages:(n:number)=>n===1?"1 etapa":`${n} etapas`,
@@ -32,7 +33,7 @@ const copy={
     flow:(done:number,total:number)=>`Flow ${done}/${total}`,
     failed:(names:string)=>names?`${names} failed`:"stopped by a failure",noFiles:(names:string)=>names?`${names} ended without files`:"ended without files",interrupted:"interrupted",
     working:(names:string)=>names?`${names} working`:"running",
-    planning:"Coordinator planning…",planError:"The coordinator could not answer",
+    planning:"Coordinator",elapsedTitle:"Time working",planError:"The coordinator could not answer",
     consolidating:(name:string)=>`${name} consolidating deliveries…`,
     finished:{done:"finished",stopped:"stopped"},
     plan:{approved:"Plan approved",running:"Plan running",done:"Plan done",discarded:"Plan discarded",superseded:"Plan superseded"},stages:(n:number)=>n===1?"1 stage":`${n} stages`,
@@ -47,7 +48,7 @@ export function dockText(item:DockItem,language:Language):string{
     case "approvals":return c.approvals(item.count);
     case "failed":{const names=item.agents.join(", ");return `${c.flow(item.done,item.total)} · ${item.interrupted?c.interrupted:item.noFiles?c.noFiles(names):c.failed(names)}`}
     case "running":return `${c.flow(item.done,item.total)} · ${c.working(item.agents.join(", "))}`;
-    case "planning":return c.planning;
+    case "planning":return `${c.planning} · ${coordinatorStepText(item.step,language)}`;
     case "consolidating":return c.consolidating(item.coordinator);
     case "planError":return c.planError;
     case "finished":return `${c.flow(item.done,item.total)} · ${c.finished[item.status]}`;
@@ -82,6 +83,7 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
   if(!summary)return hasConfigBatches(state)?<div className="status-dock-config"><ConfigBatches state={state} language={language} departmentId={departmentId}/></div>:null;
   const text=dockText(summary.primary,language);
   const running=state.flow?.status==="running";
+  const elapsed=summary.primary.kind==="planning"?elapsedText(summary.primary.elapsed):"";
   return <>
   {hasConfigBatches(state)&&<div className="status-dock-config"><ConfigBatches state={state} language={language} departmentId={departmentId}/></div>}
   <div ref={root} className={`status-dock is-${summary.tone}${open?" is-open":""}`}>
@@ -100,6 +102,8 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
         aria-label={`${text}${summary.extra>0?`, ${c.more(summary.extra)}`:""}. ${c.tone[summary.tone]}. ${open?c.hide:c.open}`} onClick={()=>setOpen(!open)}>
         <span className="status-dock-glyph" aria-hidden="true">{GLYPH[summary.tone]}</span>
         <span className="status-dock-text" aria-hidden="true">{text}</span>
+        {/* Outside the live region below: a clock that ticks every second must not be announced every second. */}
+        {elapsed&&<span className="status-dock-elapsed" title={c.elapsedTitle} aria-hidden="true">{elapsed}</span>}
         {summary.extra>0&&<span className="status-dock-extra" aria-hidden="true">+{summary.extra}</span>}
         <span className="status-dock-chevron" aria-hidden="true">{open?"▾":"▴"}</span>
       </button>

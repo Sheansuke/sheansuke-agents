@@ -595,6 +595,8 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
             }
             return Err(format!("files.readOnly: only flow_results is available during consolidation, not {name}"));
         }
+        // Feedback only: the UI shows what the coordinator is doing (reading the team, a Skill, drafting the proposal…).
+        super::coordinator::note_step(&session.department, name, args);
         if matches!(name, "team_roster" | "agent_info" | "flow_layout" | "propose_plan" | "propose_config" | "skill_read" | "instructions_read") { return super::coordinator::tool(&session.department, link, name, args).await; }
     }
     let (agent, department) = (session.agent_id.clone(), session.department.clone());

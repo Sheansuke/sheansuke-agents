@@ -50,6 +50,8 @@ export type ConfigPending={id:string;createdAt:number;stale:boolean;changes:Conf
 /** `undoable`: nothing it touched changed after Apply. `restorable`: Undo is refused, but "Restore previous version" can propose the old Skill text back. */
 export type ConfigApplied={id:string;appliedAt:number|null;labels:string[];undoable?:boolean;restorable?:boolean};
 export type ConfigBatchesState={enabled:boolean;pending:ConfigPending|null;applied:ConfigApplied[];locked:boolean};
+/** What the coordinator is doing in its running turn (from its last tool call). `detail`: the Skill or agent it reads. */
+export type CoordinatorStep={kind:"thinking"|"team"|"agent"|"files"|"skill"|"instructions"|"plan"|"config";detail:string|null};
 /** What the engine says about planning in a department. */
 export type CoordinatorState={
   /** The coordinator agent (an agent of the department with the role), or null: the scene shows the empty slot. */
@@ -58,6 +60,8 @@ export type CoordinatorState={
   enabled:boolean;
   /** A planning turn is running. */
   busy:boolean;
+  /** While busy: the step it is on (null before its first tool call) and the seconds it has been running. */
+  step?:CoordinatorStep|null;elapsed?:number|null;
   /** Why the last planning turn failed (an engine code or text), until the next one starts. */
   error:string|null;
   /** Planning turns finished since the engine started (a change tells the chat to reload). */

@@ -9,6 +9,7 @@ import {openReference} from "./api";
 import type {Plan,PlanStatus} from "./types";
 import {isStaleAutoPlanConflict} from "./dock";
 import {AdviceNotices} from "./Advice";
+import {coordinatorStepText,coordinatorWorkingText} from "./coordinatorStep";
 import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
@@ -111,6 +112,18 @@ export function CoordinatorBubble({state,language}:{state:FlowState;language:Lan
     <span className="file-approval-bubble-actions"><button type="button" onClick={scrollToPlan}>{c.bubbleView}</button></span>
   </span>;
 }
+/** The last item of the general chat while the coordinator's turn runs: who is working and the step it is on (reading the
+ * team, a Skill, drafting the proposal…), so the reply or the proposal card does not appear out of nowhere. Feedback only. */
+export function CoordinatorTyping({state,language,name}:{state:FlowState;language:Language;name:string}){
+  const co=state.coordinator;
+  if(!co?.busy)return null;
+  const step=coordinatorStepText(co.step,language);
+  return <div className="chat-message from-agent coordinator-typing" data-step={co.step?.kind??"thinking"}>
+    <strong>@{name}</strong>
+    <p><span className="typing-dots" aria-hidden="true"><i/><i/><i/></span> <span className="visually-hidden">{coordinatorWorkingText(name,language)}: </span>{step}</p>
+  </div>;
+}
+
 /** The plan card of the CHAT. The Tasks detail shows another card of the same draft (`is-tasks`); that one is never the one revealed. */
 export const CHAT_PLAN_CARD=".plan-card:not(.is-tasks)";
 /** Brings the plan card into view in the chat (and focuses it for keyboard users). */

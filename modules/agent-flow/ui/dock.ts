@@ -1,4 +1,4 @@
-import type {CoordinatorState,Flow,FlowStep,Plan} from "./types";
+import type {CoordinatorState,CoordinatorStep,Flow,FlowStep,Plan} from "./types";
 
 /** A delayed plan.notDraft can arrive after auto-start completed this exact plan. That conflict is stale, not a failed answer. */
 export function isStaleAutoPlanConflict(error:string|null|undefined,c:CoordinatorState|null|undefined):boolean{
@@ -12,7 +12,7 @@ export type DockItem=
   | {kind:"approvals";count:number}
   | {kind:"failed";done:number;total:number;agents:string[];noFiles:boolean;interrupted:boolean}
   | {kind:"running";done:number;total:number;agents:string[];stage:number|null;stages:number}
-  | {kind:"planning"}
+  | {kind:"planning";step:CoordinatorStep|null;elapsed:number|null}
   | {kind:"consolidating";coordinator:string}
   | {kind:"planError"}
   | {kind:"finished";done:number;total:number;status:"done"|"stopped"}
@@ -53,7 +53,7 @@ export function dockItems({flow,progress,plan,coordinator,planError,approvals=0,
     const p=progress!;
     items.push({kind:"running",done:p.done,total:p.total,agents:p.working.filter(s=>s.status!=="failed").map(s=>s.agentName),stage:p.stage,stages:p.stages});
   }
-  if(coordinator?.busy)items.push({kind:"planning"});
+  if(coordinator?.busy)items.push({kind:"planning",step:coordinator.step??null,elapsed:coordinator.elapsed??null});
   // A failure to approve or edit a draft stays on the draft card; the dock reports the coordinator's own failures.
   const coordinatorError=isStaleAutoPlanConflict(coordinator?.error,coordinator)?"":coordinator?.error;
   const operationError=isStaleAutoPlanConflict(planError,coordinator)?"":planError;

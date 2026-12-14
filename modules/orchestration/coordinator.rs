@@ -29,7 +29,34 @@ const ROSTER_RULE_CHARS: usize = 100;
 // What is happening now (memory only: a restart ends any planning turn, the draft plans stay in the database)
 
 #[derive(Default, Clone)]
-struct Planning { busy: bool, error: Option<String>, turns: u64 }
+struct Planning { busy: bool, error: Option<String>, turns: u64, step: Option<Step>, started: Option<std::time::Instant> }
+/// What the coordinator is doing in the running planning turn, taken from the last tool it called (for the UI's feedback
+/// only: it never changes what the turn does). None until the first tool call ("thinking").
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Step { pub kind: &'static str, pub detail: Option<String> }
+/// Longest name shown with a step (an agent or a Skill name, written by the model).
+const STEP_DETAIL_CHARS: usize = 60;
+/// The step a planning tool call stands for; None for tools that say nothing new.
+pub(super) fn step_of(tool: &str, args: &Value) -> Option<Step> {
+    let detail = |key: &str| args.get(key).and_then(Value::as_str).map(|v| v.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(STEP_DETAIL_CHARS).collect::<String>()).filter(|v| !v.is_empty());
+    let (kind, detail) = match tool {
+        "team_roster" | "flow_layout" => ("team", None),
+        "agent_info" => ("agent", detail("agent")),
+        "list_roots" | "list" | "read" | "find" => ("files", None),
+        "skill_read" => ("skill", detail("skill")),
+        "instructions_read" => ("instructions", detail("agent")),
+        "propose_plan" => ("plan", None),
+        "propose_config" => ("config", None),
+        _ => return None,
+    };
+    Some(Step { kind, detail })
+}
+/// Records the step of a tool call of the department's running planning turn (nothing when no turn runs).
+pub(super) fn note_step(department: &str, tool: &str, args: &Value) {
+    let Some(step) = step_of(tool, args) else { return };
+    let mut all = all().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = all.get_mut(department) { if entry.busy { entry.step = Some(step); } }
+}
 fn all() -> &'static std::sync::Mutex<HashMap<String, Planning>> {
     static ALL: OnceLock<std::sync::Mutex<HashMap<String, Planning>>> = OnceLock::new();
     ALL.get_or_init(Default::default)
@@ -44,13 +71,13 @@ fn begin(department: &str) -> bool {
     let mut all = all().lock().unwrap_or_else(|e| e.into_inner());
     let entry = all.entry(department.to_owned()).or_default();
     if entry.busy { return false; }
-    entry.busy = true; entry.error = None;
+    entry.busy = true; entry.error = None; entry.step = None; entry.started = Some(std::time::Instant::now());
     true
 }
 fn end(department: &str, error: Option<String>) {
     let mut all = all().lock().unwrap_or_else(|e| e.into_inner());
     let entry = all.entry(department.to_owned()).or_default();
-    entry.busy = false; entry.error = error; entry.turns += 1;
+    entry.busy = false; entry.error = error; entry.turns += 1; entry.step = None; entry.started = None;
 }
 
 /// For the status of every department: the coordinator's name and how its planning turns went (turns finished since the
@@ -74,6 +101,8 @@ pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
     let now = status(department);
     let (none, inactive) = activation_in(db, department)?;
     Ok(json!({"agentId": coordinator.map(|a| a.id), "enabled": enabled, "noActiveAgents": none, "inactiveAgents": inactive.into_iter().map(|(id, name)| json!({"agentId": id, "name": name})).collect::<Vec<_>>(), "busy": now.busy, "error": now.error, "turns": now.turns, "plan": plan,
+        // Feedback while a turn runs: its last step and how long it has been running (seconds).
+        "step": now.step.filter(|_| now.busy).map(|s| json!({"kind": s.kind, "detail": s.detail})), "elapsed": now.started.filter(|_| now.busy).map(|t| t.elapsed().as_secs()),
         "advice": if enabled { advice::state_in(db, department)? } else { Value::Null},
         "configBatches": if enabled { config_batch::state_in(db, department)? } else { Value::Null},
         "autoRun": enabled && plan_store::auto_run_in(db, department), "autoCap": plan_store::AUTO_FLOWS_PER_HOUR,
@@ -779,6 +808,31 @@ mod tests {
         for expected in ["PLANNING COORDINATOR", "You do NOT do the work and you start nothing", "propose_plan", "DRAFT", "direct=true", "never applied", "read-only", "AT MOST ONE short question", "Never repeat a question", "\"yes\"", "noActiveAgents", "a good draft beats more questions", "never silently choose the smallest scope", "produces_files", "ONE question", "\"subtasks\""] { assert!(prompt.contains(expected), "{expected}"); }
         assert!(prompt.ends_with(r#"[{"role":"user","text":"hola"}]"#), "the conversation closes the prompt");
         assert!(planning_prompt("[]", "{}", false, Language::En, false).contains("cannot save a plan"));
+    }
+
+    #[test]
+    fn a_tool_call_names_the_step_the_ui_shows_and_only_while_a_turn_runs() {
+        assert_eq!(step_of("skill_read", &json!({"agent": "Ana", "skill": "  game-review\n "})), Some(Step { kind: "skill", detail: Some("game-review".into()) }));
+        assert_eq!(step_of("instructions_read", &json!({"agent": "Ana"})).map(|s| (s.kind, s.detail)), Some(("instructions", Some("Ana".into()))));
+        assert_eq!(step_of("propose_config", &json!({"changes": []})).map(|s| s.kind), Some("config"));
+        assert_eq!(step_of("read", &json!({"path": "secret/notes.md"})), Some(Step { kind: "files", detail: None }), "file paths are not shown");
+        assert_eq!(step_of("write", &json!({})), None);
+        assert_eq!(step_of("agent_info", &json!({"agent": "x".repeat(200)})).and_then(|s| s.detail).map(|d| d.chars().count()), Some(STEP_DETAIL_CHARS));
+        let d = format!("dep-step-{}", Uuid::new_v4());
+        note_step(&d, "team_roster", &json!({}));
+        assert!(status(&d).step.is_none(), "no turn running: nothing recorded");
+        assert!(begin(&d));
+        assert!(status(&d).step.is_none() && status(&d).started.is_some());
+        note_step(&d, "team_roster", &json!({}));
+        note_step(&d, "write", &json!({}));
+        assert_eq!(status(&d).step.map(|s| s.kind), Some("team"), "a tool without a step keeps the last one");
+        note_step(&d, "propose_config", &json!({}));
+        assert_eq!(status(&d).step.map(|s| s.kind), Some("config"));
+        end(&d, None);
+        assert!(status(&d).step.is_none() && status(&d).started.is_none());
+        assert!(begin(&d));
+        assert!(status(&d).step.is_none(), "a new turn starts without the old step");
+        end(&d, None);
     }
 
     #[test]
