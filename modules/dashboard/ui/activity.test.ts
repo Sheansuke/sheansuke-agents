@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {applyFilters,facetOptions,summarize,NO_FILTERS} from "./activity.ts";
+import {applyFilters,byAgent,departmentOptions,durationText,facetOptions,summarize,usesCurrentDepartment,NO_FILTERS} from "./activity.ts";
 import type {ActivityRow} from "./types.ts";
 
 const NOW=Date.parse("2026-12-10T12:00:00Z");
@@ -28,4 +28,27 @@ test("totals add only reported tokens and count failures",()=>{
 test("missing input and output counts remain distinguishable from zero",()=>{
   const t=summarize([row({usage:{input:null,output:0,cacheRead:null,cacheWrite:null,derived:false}})]);
   assert.equal(t.withInput,0);assert.equal(t.withOutput,1);assert.equal(t.output,0);
+});
+test("agents are listed most active first, tokens stay split by provider, deleted agents are marked",()=>{
+  const list=byAgent([
+    row({agentId:"a1",agentName:"Ana",elapsedMs:1000,usage:{input:10,output:5,cacheRead:null,cacheWrite:null,derived:false}}),
+    row({agentId:"a1",agentName:"Ana",provider:"codex",elapsedMs:3000,ok:false,usage:{input:7,output:null,cacheRead:null,cacheWrite:null,derived:false}}),
+    row({agentId:"a1",agentName:"Ana",runtime:"ollama",elapsedMs:2000}),
+    row({agentId:"a2",agentName:"Old",at:"2026-12-01T10:00:00Z",agentDeleted:true,elapsedMs:500}),
+    row({agentId:"a2",agentName:"Beto",at:"2026-12-09T10:00:00Z",agentDeleted:true,elapsedMs:500}),
+  ]);
+  assert.deepEqual(list.map(a=>[a.agentId,a.agentName,a.requests,a.failed,a.averageMs,a.deleted]),[["a1","Ana",3,1,2000,false],["a2","Beto",2,0,500,true]]);
+  assert.deepEqual(list[0].tokens,[{provider:"claude",withInput:1,withOutput:1,input:10,output:5},{provider:"codex",withInput:1,withOutput:0,input:7,output:0}],"no provider sum, ollama without tokens left out");
+  assert.deepEqual(list[1].tokens,[]);
+  assert.deepEqual(byAgent([]),[]);
+});
+test("department choice narrows the rows and keeps lobby runs apart",()=>{
+  assert.equal(applyFilters(rows,{...NO_FILTERS,period:"all",department:"d1"},NOW).length,3);
+  assert.equal(applyFilters(rows,{...NO_FILTERS,period:"all",department:""},NOW).length,1);
+  assert.deepEqual(departmentOptions(rows).map(o=>[o.value,o.count]),[["d1",3],["",1]]);
+  assert.equal(usesCurrentDepartment(rows),false);
+  assert.equal(usesCurrentDepartment([row({departmentFrom:"current"})]),true);
+});
+test("durations read naturally",()=>{
+  assert.deepEqual([durationText(850),durationText(12400),durationText(125000),durationText(120000)],["850 ms","12 s","2 min 5 s","2 min"]);
 });

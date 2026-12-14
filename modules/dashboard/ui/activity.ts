@@ -52,3 +52,45 @@ export function summarize(rows:ActivityRow[]):Totals{
   }
   return t;
 }
+
+/** Tokens one provider reported. Providers count tokens differently, so they are never added together. */
+export type ProviderTokens={provider:string;withInput:number;withOutput:number;input:number;output:number};
+export type AgentUsage={agentId:string;agentName:string;deleted:boolean;requests:number;failed:number;
+  /** Average of the runs' own duration (ms), every run of the agent counted; null when there are none. */
+  averageMs:number|null;
+  /** Only providers that reported some token count, most requests first. */
+  tokens:ProviderTokens[]};
+/** One line per agent over the rows, most active first (requests, then failures, then name). The name is the newest one saved. */
+export function byAgent(rows:ActivityRow[]):AgentUsage[]{
+  const agents=new Map<string,{name:string;at:number;deleted:boolean;requests:number;failed:number;ms:number;providers:Map<string,{requests:number}&ProviderTokens>}>();
+  for(const row of rows){
+    const at=Date.parse(row.at);
+    let a=agents.get(row.agentId);
+    if(!a){a={name:row.agentName,at,deleted:!!row.agentDeleted,requests:0,failed:0,ms:0,providers:new Map()};agents.set(row.agentId,a)}
+    else if(at>a.at){a.name=row.agentName;a.at=at}
+    a.deleted||=!!row.agentDeleted;
+    a.requests++;if(!row.ok)a.failed++;a.ms+=Math.max(0,row.elapsedMs||0);
+    const provider=facetValue(row,"provider");
+    let p=a.providers.get(provider);
+    if(!p){p={provider,requests:0,withInput:0,withOutput:0,input:0,output:0};a.providers.set(provider,p)}
+    p.requests++;
+    const u=row.usage;
+    if(u?.input!=null){p.withInput++;p.input+=u.input}
+    if(u?.output!=null){p.withOutput++;p.output+=u.output}
+  }
+  return [...agents.entries()].map(([agentId,a])=>({agentId,agentName:a.name,deleted:a.deleted,requests:a.requests,failed:a.failed,averageMs:a.requests?a.ms/a.requests:null,
+    tokens:[...a.providers.values()].filter(p=>p.withInput||p.withOutput).sort((x,y)=>y.requests-x.requests||x.provider.localeCompare(y.provider)).map(({requests:_,...t})=>t)}))
+    .sort((x,y)=>y.requests-x.requests||y.failed-x.failed||x.agentName.localeCompare(y.agentName));
+}
+/** Departments in the whole record (not only the period), so the choice does not vanish when the period changes. */
+export function departmentOptions(rows:ActivityRow[]):{value:string;label:string;count:number}[]{return facetOptions(rows,"department")}
+/** Some rows of a private chat count under the agent's current department instead of the one they ran in. */
+export const usesCurrentDepartment=(rows:ActivityRow[])=>rows.some(r=>r.departmentFrom==="current");
+/** "850 ms", "12 s", "2 min 5 s". */
+export function durationText(ms:number):string{
+  if(ms<1000)return `${Math.round(ms)} ms`;
+  const s=Math.round(ms/1000);
+  if(s<60)return `${s} s`;
+  const m=Math.floor(s/60),r=s%60;
+  return r?`${m} min ${r} s`:`${m} min`;
+}

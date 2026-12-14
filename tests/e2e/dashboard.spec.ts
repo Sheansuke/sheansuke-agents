@@ -66,6 +66,36 @@ test("the activity says what it covers, filters only where it can tell values ap
   await expect(section).toContainText("No provider reported tokens in this period.");
 });
 
+test("the department choice scopes the activity, keeps limits as they are, and lists that department's agents",async({page},testInfo)=>{
+  const rows=[...activity.rows,{...activity.rows[1],at:recent(5),agentId:"gone",agentName:"Dora",agentDeleted:true,departmentFrom:"ran",ok:true,elapsedMs:125000,usage:{input:40,output:9,cacheRead:null,cacheWrite:null,derived:false}}];
+  await mock(page,{activity:{...activity,rows}});await open(page);
+  const section=page.getByRole("region",{name:"Recorded activity"});
+  const department=section.getByLabel("Department");
+  await expect(department).toHaveValue("all");
+  await expect(section).toContainText("failed direct chat replies are not saved");
+  await expect(section).not.toContainText("Private chat replies count in the agent's current department");
+  const agents=section.getByRole("table",{name:"By agent"});
+  await expect(agents.getByRole("row")).toHaveCount(5);
+  await department.selectOption("d1");
+  await expect(section.locator(".dash-stats dd").nth(0)).toHaveText("3");
+  await expect(page.locator(".dash-card")).toHaveCount(3);
+  await expect(agents.getByRole("row")).toHaveCount(4);
+  const dora=agents.getByRole("row",{name:/Dora/});
+  await expect(dora).toContainText("deleted agent");
+  await expect(dora).toContainText("Codex 40 / 9");
+  await expect(dora).toContainText("2 min 5 s");
+  await section.locator(".dash-scope").scrollIntoViewIfNeeded();
+  await page.screenshot({path:testInfo.outputPath("dashboard-department.png")});
+  await agents.screenshot({path:testInfo.outputPath("dashboard-agents.png")});
+  await expect(agents.getByRole("row").nth(1)).toContainText("Beto"); // equal requests: failures break the tie
+  await section.getByLabel("Period").selectOption("24h");
+  await section.getByRole("button",{name:"Clear filters"}).click();
+  await expect(department).toHaveValue("d1");
+  await department.selectOption("d2");
+  await expect(agents.getByRole("row")).toHaveCount(2);
+  await expect(agents).toContainText("Cleo");
+});
+
 test("empty and failing activity are explained, and Back returns to the untouched office",async({page})=>{
   await mock(page,{activity:{rows:[],coverage:{chatRepliesWithoutDetails:0,flowStepsWithoutDetails:0,truncated:false}}});await open(page);
   await expect(page.getByText("No requests recorded yet.")).toBeVisible();

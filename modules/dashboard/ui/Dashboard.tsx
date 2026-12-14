@@ -12,7 +12,7 @@ import ollamaIcon from "../../ollama/ui/ollama-logo.svg";
 import ollamaLlama from "./ollama-llama.png";
 import {dashboardActivity} from "./api";
 import type {ActivityData} from "./types";
-import {ALL,NO_FILTERS,PERIODS,applyFilters,facetOptions,facetValue,summarize} from "./activity";
+import {ALL,NO_FILTERS,PERIODS,applyFilters,byAgent,departmentOptions,durationText,facetOptions,facetValue,summarize,usesCurrentDepartment} from "./activity";
 import type {Facet,Filters,Period} from "./activity";
 import {attentionRank,cardState,durationLabel,levelOf,remainingPercent,resetTime,sortCards,tightest,timeLeft} from "./limits";
 import type {CardState} from "./limits";
@@ -44,6 +44,10 @@ const copy={
     byProvider:"Por proveedor",tProvider:"Proveedor",tRequests:"Solicitudes",tFailed:"Fallidas",tTokens:"Tokens (entrada / salida)",
     loading:"Cargando actividad…",error:"No se pudo cargar la actividad.",retry:"Reintentar",empty:"Todavía no hay solicitudes registradas.",emptyFiltered:"Ninguna solicitud registrada coincide con estos filtros.",
     reset:"Quitar filtros",
+    scope:"Departamento",scopeAll:"Todos los departamentos",scopeLimits:"Los límites de arriba son de cada cuenta y no cambian con el departamento.",
+    scopeCoverage:"Cobertura desigual: las respuestas fallidas del chat directo no se guardan, solo los fallos de flujos. Un departamento que trabaja sobre todo por chat directo muestra menos fallos (y menos solicitudes) que los reales.",
+    scopeWhere:"Cada solicitud cuenta en el departamento donde se ejecutó: el de su flujo o su chat general.",scopeCurrent:"Las respuestas de chat privado cuentan en el departamento actual del agente: si lo moviste, su historial se fue con él.",
+    byAgent:"Por agente",tAgent:"Agente",tTokensProvider:"Tokens por proveedor (entrada / salida)",tAverage:"Duración media",deletedAgent:"agente eliminado",
   },
   en:{
     open:"Open the dashboard",title:"Dashboard",back:"Back to the office",backHint:"Agents and processes keep running while you look at the dashboard.",
@@ -64,6 +68,10 @@ const copy={
     byProvider:"By provider",tProvider:"Provider",tRequests:"Requests",tFailed:"Failed",tTokens:"Tokens (input / output)",
     loading:"Loading activity…",error:"The activity could not be loaded.",retry:"Retry",empty:"No requests recorded yet.",emptyFiltered:"No recorded request matches these filters.",
     reset:"Clear filters",
+    scope:"Department",scopeAll:"All departments",scopeLimits:"The limits above belong to each account and do not change with the department.",
+    scopeCoverage:"Uneven coverage: failed direct chat replies are not saved, only failed flow steps. A department that works mostly through direct chat shows fewer failures (and fewer requests) than really happened.",
+    scopeWhere:"Each request counts in the department it ran in: its flow's or its general chat's.",scopeCurrent:"Private chat replies count in the agent's current department: if you moved the agent, its history moved with it.",
+    byAgent:"By agent",tAgent:"Agent",tTokensProvider:"Tokens by provider (input / output)",tAverage:"Average duration",deletedAgent:"deleted agent",
   },
 } as const;
 
@@ -178,11 +186,15 @@ function Activity({language,open}:{language:Language;open:boolean}){
   useEffect(()=>{if(open&&Date.now()-loadedAt.current>60000)load()},[open,load]);
 
   const now=Date.now();
-  const inPeriod=data?applyFilters(data.rows,{...NO_FILTERS,period:filters.period},now):[];
+  // The department is the scope of the whole section (cards, tables, filter options); the other filters narrow inside it.
+  const departments=data?departmentOptions(data.rows):[];
+  const inPeriod=data?applyFilters(data.rows,{...NO_FILTERS,period:filters.period,department:filters.department},now):[];
   const rows=data?applyFilters(data.rows,filters,now):[];
   const totals=summarize(rows);
   const set=(patch:Partial<Filters>)=>setFilters(f=>({...f,...patch}));
-  const facets:Facet[]=["provider","model","agent","department"];
+  const facets:Facet[]=["provider","model","agent"];
+  const agents=byAgent(rows);
+  const narrowed=(["period","provider","model","agent"] as const).some(key=>filters[key]!==NO_FILTERS[key]);
   // A filter appears only when the period holds at least two different values to tell apart.
   const options=Object.fromEntries(facets.map(f=>[f,facetOptions(inPeriod,f)])) as Record<Facet,ReturnType<typeof facetOptions>>;
   const label=(facet:Facet,value:string,fallback:string)=>value===""?(facet==="model"?c.unknownModel:c.noDepartment):facet==="provider"?(PROVIDER_LABELS[value]??fallback):fallback;
@@ -196,11 +208,17 @@ function Activity({language,open}:{language:Language;open:boolean}){
     {failed&&<p className="dash-note is-warning" role="alert">{c.error} <button type="button" className="link-button" onClick={load}>{c.retry}</button></p>}
     {data&&data.rows.length===0&&<p className="dash-note">{c.empty}</p>}
     {data&&data.rows.length>0&&<>
+      <div className="dash-scope">
+        <label><span className="dash-scope-label"><DashboardIcon kind="layers"/>{c.scope}</span><select value={filters.department} onChange={e=>set({department:e.target.value,agent:ALL})}>
+          <option value={ALL}>{c.scopeAll}</option>{departments.map(o=><option key={o.value} value={o.value}>{label("department",o.value,o.label)}</option>)}
+          {filters.department!==ALL&&!departments.some(o=>o.value===filters.department)&&<option value={filters.department}>{filters.department}</option>}</select></label>
+        <ul className="dash-scope-notes"><li>{c.scopeCoverage}</li><li>{c.scopeWhere}</li>{usesCurrentDepartment(rows)&&<li>{c.scopeCurrent}</li>}<li>{c.scopeLimits}</li></ul>
+      </div>
       <div className="dash-filters" role="group" aria-label={c.filters}>
         <label><span className="visually-hidden">{language==="es"?"Periodo":"Period"}</span><span className="dash-filter-icon"><DashboardIcon kind="calendar"/></span><select value={filters.period} onChange={e=>set({period:e.target.value as Period})}>{PERIODS.map(p=><option key={p} value={p}>{c.period[p]}</option>)}</select></label>
         {facets.filter(f=>options[f].length>1||filters[f]!==ALL).map(f=><label key={f}><span className="visually-hidden">{c.facet[f]}</span><span className="dash-filter-icon"><DashboardIcon kind={f==="model"?"model":f==="agent"||f==="department"?"person":"layers"}/></span>
           <select value={filters[f]} onChange={e=>set({[f]:e.target.value} as Partial<Filters>)}><option value={ALL}>{c.allFacet[f]}</option>{options[f].map(o=><option key={o.value} value={o.value}>{label(f,o.value,o.label)}</option>)}</select></label>)}
-        {Object.entries(filters).some(([key,value])=>value!==NO_FILTERS[key as keyof Filters])&&<button type="button" className="alt compact" onClick={()=>setFilters(NO_FILTERS)}>{c.reset}</button>}
+        {narrowed&&<button type="button" className="alt compact" onClick={()=>setFilters(f=>({...NO_FILTERS,department:f.department}))}>{c.reset}</button>}
       </div>
       {rows.length===0?<p className="dash-note">{c.emptyFiltered}</p>:<>
         <dl className="dash-stats">
@@ -210,9 +228,17 @@ function Activity({language,open}:{language:Language;open:boolean}){
           <div><span className="dash-stat-icon"><DashboardIcon kind="layers"/></span><dt>{c.tokensOut}</dt><dd>{totals.withOutput?fmt(totals.output):"—"}</dd></div>
         </dl>
         <p className="dash-note">{totals.withUsage?c.tokensCover(totals.withUsage,totals.requests):c.tokensNone}</p>
+        <h4 className="dash-subheading">{c.byProvider}</h4>
         <div className="dash-table-wrap"><table className="dash-table"><caption className="visually-hidden">{c.byProvider}</caption>
           <thead><tr><th scope="col">{c.tProvider}</th><th scope="col">{c.tRequests}</th><th scope="col">{c.tFailed}</th><th scope="col">{c.tokensIn}</th><th scope="col">{c.tokensOut}</th></tr></thead>
           <tbody>{byProvider.map(({option,totals:t})=><tr key={option.value}><th scope="row"><span className="dash-table-provider">{(option.value==="ollama"||Object.hasOwn(icons,option.value))&&<img src={option.value==="ollama"?ollamaIcon:icons[option.value as Provider]} alt=""/>}{label("provider",option.value,option.label)}</span></th><td>{fmt(t.requests)}</td><td className={t.failed?"dash-table-failed":undefined}>{fmt(t.failed)}</td><td>{t.withInput?fmt(t.input):"—"}</td><td>{t.withOutput?fmt(t.output):"—"}</td></tr>)}</tbody></table></div>
+        <h4 className="dash-subheading">{c.byAgent}</h4>
+        <div className="dash-table-wrap"><table className="dash-table dash-agents"><caption className="visually-hidden">{c.byAgent}</caption>
+          <thead><tr><th scope="col">{c.tAgent}</th><th scope="col">{c.tRequests}</th><th scope="col">{c.tFailed}</th><th scope="col">{c.tTokensProvider}</th><th scope="col">{c.tAverage}</th></tr></thead>
+          <tbody>{agents.map(a=><tr key={a.agentId}><th scope="row"><span className="dash-agent-name">{a.agentName}</span>{a.deleted&&<span className="dash-agent-deleted">{c.deletedAgent}</span>}</th>
+            <td>{fmt(a.requests)}</td><td className={a.failed?"dash-table-failed":undefined}>{fmt(a.failed)}</td>
+            <td>{a.tokens.length?<ul className="dash-agent-tokens">{a.tokens.map(t=><li key={t.provider}><span>{label("provider",t.provider,t.provider)}</span> {t.withInput?fmt(t.input):"—"} / {t.withOutput?fmt(t.output):"—"}</li>)}</ul>:"—"}</td>
+            <td>{a.averageMs===null?"—":durationText(a.averageMs)}</td></tr>)}</tbody></table></div>
       </>}
     </>}
     {data&&cov&&<details className="dash-gaps">
