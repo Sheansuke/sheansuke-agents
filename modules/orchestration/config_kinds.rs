@@ -179,10 +179,28 @@ pub(super) fn providers_offered(db: &Connection) -> io::Result<Vec<Value>> {
         "efforts": EFFORTS.iter().filter(|e| valid_effort(&id, e)).collect::<Vec<_>>()})).collect())
 }
 
-/// Longest "reason" (why this provider/model fits the role) the coordinator may give for a new agent.
-const MAX_REASON_CHARS: usize = 200;
+/// What keeps a provider/model/thinking level from being applied: a provider the user did not enable, a model they did not select
+/// for it, a level without a model or one the provider does not have. Shared by `agent.create` and `agent.settings`.
+pub(super) fn setup_problems(db: &Connection, provider: &str, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+    let Ok(av) = available(db) else { return vec!["providerUnavailable".into()] };
+    let mut out = Vec::new();
+    match av.iter().find(|(id, _)| id == provider) {
+        None => out.push("providerUnavailable".to_owned()),
+        Some((_, models)) => {
+            if let (Some(model), Some(list)) = (model, models) { if !list.iter().any(|m| m == model) { out.push("modelUnavailable".into()); } }
+        }
+    }
+    if let Some(effort) = effort {
+        if model.is_none() { out.push("effortNeedsModel".into()); }
+        else if !valid_effort(provider, effort) { out.push("effortInvalid".into()); }
+    }
+    out
+}
 
-const EFFORTS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+/// Longest "reason" (why this provider/model fits the role) the coordinator may give for a new agent.
+pub(super) const MAX_REASON_CHARS: usize = 200;
+
+pub(super) const EFFORTS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 impl Executor for AgentCreate {
     fn validate(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<()> { self.validate_planned(db, root, department, payload, &[]) }
@@ -228,19 +246,8 @@ impl Executor for AgentCreate {
     }
     fn problems(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> Vec<String> { self.problems_planned(db, root, department, payload, &[]) }
     fn problems_planned(&self, db: &Connection, _: &Path, department: &str, payload: &Value, earlier: &[&Value]) -> Vec<String> {
-        let (Ok(r), Ok(av)) = (resolve(db, department, payload, earlier), available(db)) else { return vec!["providerUnavailable".into()] };
-        let mut out = Vec::new();
-        match av.iter().find(|(id, _)| *id == r.provider) {
-            None => out.push("providerUnavailable".to_owned()),
-            Some((_, models)) => {
-                if let (Some(model), Some(list)) = (&r.model, models) { if !list.contains(model) { out.push("modelUnavailable".into()); } }
-            }
-        }
-        if let Some(effort) = &r.effort {
-            if r.model.is_none() { out.push("effortNeedsModel".into()); }
-            else if !valid_effort(&r.provider, effort) { out.push("effortInvalid".into()); }
-        }
-        out
+        let Ok(r) = resolve(db, department, payload, earlier) else { return vec!["providerUnavailable".into()] };
+        setup_problems(db, &r.provider, r.model.as_deref(), r.effort.as_deref())
     }
     fn editable(&self) -> &'static [&'static str] { &["provider", "model", "effort"] }
     fn describe(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Preview> { self.describe_planned(db, root, department, payload, &[]) }

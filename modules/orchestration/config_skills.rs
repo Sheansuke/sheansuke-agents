@@ -95,7 +95,7 @@ impl Executor for SkillCreate {
                 Ok(())
             }
             None if planned.iter().any(|n| handle(n) == handle(&agent)) => Ok(()),
-            None => Err(code("unknownAgent")),
+            None => Err(missing_agent(db, department, &agent)),
         }
     }
     fn references(&self, payload: &Value) -> Vec<String> { agent_of(payload).map(|a| vec![a]).unwrap_or_default() }
@@ -156,7 +156,7 @@ struct Edit { agent_id: String, agent: String, name: String, current: String, ne
 fn edit_parts(db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Edit> {
     let agent = agent_of(payload)?;
     let name = skill_name_of(payload)?;
-    let (id, agent_name) = find_agent(db, department, &agent)?.ok_or_else(|| code("unknownAgent"))?;
+    let (id, agent_name) = find_agent(db, department, &agent)?.ok_or_else(|| missing_agent(db, department, &agent))?;
     let current = read_skill(root, &id, &name)?.ok_or_else(|| code("unknownSkill"))?;
     let base = text_of(payload, "baseHash").map(str::trim).filter(|h| !h.is_empty()).ok_or_else(|| code("baseHashRequired"))?;
     if base != skill_hash(&current) { return Err(code("baseHashMismatch")); }
@@ -427,12 +427,15 @@ mod tests {
         seed(&r.0, "a", "tests", "Writes tests.", "Body.");
         for (payload, code) in [
             (json!({"agent": "nadie", "name": "x", "description": "d", "body": "b"}), "config.unknownAgent"),
-            (json!({"agent": "coord", "name": "x", "description": "d", "body": "b"}), "config.unknownAgent"),
+            (json!({"agent": "coord", "name": "x", "description": "d", "body": "b"}), "config.coordinatorSelf"),
             (json!({"agent": "ana", "name": "Bad Name", "description": "d", "body": "b"}), "config.invalidSkillName"),
             (json!({"agent": "ana", "name": "tests", "description": "d", "body": "b"}), "config.skillExists"),
             (json!({"agent": "ana", "name": "x", "description": "", "body": "b"}), "config.invalidSkill: skill.descriptionRequired"),
             (json!({"agent": "ana", "name": "x", "description": "d", "body": "b".repeat(12_001)}), "config.invalidSkill: skill.bodyTooLong"),
         ] { assert_eq!(err(propose_in(&mut db, &r.0, "d1", "t", &[change(SKILL_CREATE, payload)], 1)), code); }
+        // The coordinator never edits its own Skills either.
+        let own = change(SKILL_EDIT, json!({"agent": "coord", "name": "tests", "body": "x", "baseHash": "h"}));
+        assert_eq!(err(propose_in(&mut db, &r.0, "d1", "t", &[own], 1)), "config.coordinatorSelf");
         // One change per target per batch.
         let twice = [change(SKILL_CREATE, json!({"agent": "ana", "name": "x", "description": "d", "body": "b"})), change(SKILL_CREATE, json!({"agent": "Ana", "name": "x", "description": "d", "body": "c"}))];
         assert_eq!(err(propose_in(&mut db, &r.0, "d1", "t", &twice, 1)), "config.duplicateTarget");
@@ -503,9 +506,11 @@ mod tests {
 
     #[test]
     fn a_busy_agent_blocks_apply_of_its_rows() {
+        // Its own agent: the busy guard is global, so holding "a" here made other tests that apply to ana fail at random (seen on Windows CI).
         let (mut db, r) = (database(), root());
-        let b = propose_in(&mut db, &r.0, "d1", "t", &[change(SKILL_CREATE, json!({"agent": "ana", "name": "x", "description": "d", "body": "b"}))], 1).unwrap();
-        let guard = agent_deletion::enter_turn("a").unwrap();
+        db.execute("INSERT INTO agents(id,department_id,name,provider,default_model,instructions) VALUES('skbusy','d1','ocupada','claude','m1','')", []).unwrap();
+        let b = propose_in(&mut db, &r.0, "d1", "t", &[change(SKILL_CREATE, json!({"agent": "ocupada", "name": "x", "description": "d", "body": "b"}))], 1).unwrap();
+        let guard = agent_deletion::enter_turn("skbusy").unwrap();
         assert_eq!(pending(&db, &r.0)["changes"][0]["problems"], json!(["agentBusy"]));
         assert_eq!(err(apply_all(&mut db, &r.0, &b, 2)), "config.hasProblems");
         drop(guard);
