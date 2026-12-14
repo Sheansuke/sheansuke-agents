@@ -27,14 +27,14 @@ function DashboardIcon({kind}:{kind:"layers"|"activity"|"requests"|"failed"|"cal
 const copy={
   es:{
     open:"Abrir el dashboard",title:"Dashboard",back:"Volver a la oficina",backHint:"Los agentes y procesos siguen en marcha mientras ves el dashboard.",
-    refreshAll:"Actualizar todo",refresh:(name:string)=>`Actualizar ${name}`,checking:"Consultando…",
+    refreshAll:"Actualizar todo",refresh:(name:string)=>`Actualizar ${name}`,checking:"Consultando…",refreshing:"Actualizando…",
     limits:"Límites actuales",limitsNote:(m:number)=>`Se consultan al abrir y cada ${m} minutos, sin repetir consultas con la oficina. Son los límites del plan de cada cuenta, no solo lo que usó esta app.`,
     noProviders:"No hay proveedores habilitados. Actívalos en Ajustes > Proveedores.",
-    state:{attention:"Requiere atención",ok:"En orden",loading:"Consultando",unavailable:"No disponible",empty:"Sin datos de límites",local:"En ejecución",localOff:"No responde"} as Record<string,string>,
+    state:{attention:"Requiere atención",ok:"En orden",loading:"Consultando",unavailable:"No disponible",empty:"Sin datos de límites",local:"En ejecución",localOff:"Servidor sin respuesta"} as Record<string,string>,
     remaining:"restante",used:"usado",window:(label:string|null,kind:string)=>label?`Ventana de ${label}`:kind==="primary"?"Ventana corta":"Ventana larga",
     resetsIn:(d:number,h:number,m:number)=>`Se reinicia en ${[d&&`${d} d`,(d||h)&&`${h} h`,!d&&`${m} min`].filter(Boolean).join(" ")}`,resetsAt:"Reinicio",resetPassed:"La hora de reinicio ya pasó: actualiza para ver el valor vigente.",noReset:"El proveedor no indicó cuándo se reinicia.",
-    checked:(t:string)=>`Consultado a las ${t}`,staleNote:(t:string)=>`La última consulta falló. Se muestran los datos de las ${t}.`,
-    unavailableText:"No se pudieron leer los límites. Revisa que el cliente oficial esté instalado y con la sesión iniciada.",emptyText:"El proveedor no devolvió datos de límites para esta cuenta.",
+    checked:(t:string)=>`Última consulta correcta: ${t}`,staleNote:(t:string)=>`La última consulta falló. Se muestran los datos de las ${t}.`,
+    unavailableText:"No se pudieron leer los límites. Revisa que el cliente oficial esté instalado y con la sesión iniciada.",emptyText:(provider:Provider)=>provider==="claude"?"Claude Code no informó límites para esta cuenta. Puede que este plan no los exponga; la app no puede confirmar la causa.":"El proveedor no devolvió datos de límites para esta cuenta.",
     ollamaName:"Ollama (local)",ollamaNoQuota:"Los modelos locales no tienen cuota de plan: no hay límites que mostrar.",ollamaQuotaShort:"Sin cuota de plan",ollamaShowModels:"Ver modelos",resetUnknown:"Reinicio desconocido",ollamaModels:(n:number)=>n===1?"1 modelo instalado":`${n} modelos instalados`,ollamaNone:"Sin modelos instalados.",ollamaVia:(p:string)=>`Plataforma por defecto: ${p}`,ollamaMore:(n:number)=>`y ${n} más`,
     activity:"Actividad registrada",activityScope:"Solo cuenta la actividad registrada por Sheansuke Agents, no necesariamente todo el consumo de tus cuentas. Los totales pueden ser menores que el uso real.",
     gapsTitle:"Qué falta en estos datos",gaps:{failedChat:"Las respuestas de chat directo que fallan no se guardan: las fallidas solo salen de los pasos de flujo.",latest:"Un paso de flujo conserva solo su último intento: los reintentos anteriores no cuentan.",older:(n:number)=>`${n} ${n===1?"respuesta guardada antes de que existieran los detalles de ejecución no cuenta":"respuestas guardadas antes de que existieran los detalles de ejecución no cuentan"}.`,steps:(n:number)=>`${n} ${n===1?"paso de flujo sin detalles no cuenta":"pasos de flujo sin detalles no cuentan"}.`,deleted:"Lo borrado junto con un chat o un agente desaparece de los totales; los turnos simulados no se registran.",truncated:"Hay más historial del que se carga: se muestran los registros más recientes.",chart:"El gráfico temporal llegará cuando el registro sea completo."},
@@ -47,14 +47,14 @@ const copy={
   },
   en:{
     open:"Open the dashboard",title:"Dashboard",back:"Back to the office",backHint:"Agents and processes keep running while you look at the dashboard.",
-    refreshAll:"Refresh all",refresh:(name:string)=>`Refresh ${name}`,checking:"Checking…",
+    refreshAll:"Refresh all",refresh:(name:string)=>`Refresh ${name}`,checking:"Checking…",refreshing:"Refreshing…",
     limits:"Current limits",limitsNote:(m:number)=>`Read when this opens and every ${m} minutes, shared with the office so nothing is asked twice. These are each account's plan limits, not only what this app used.`,
     noProviders:"No providers are enabled. Turn them on in Settings > Providers.",
-    state:{attention:"Needs attention",ok:"On track",loading:"Checking",unavailable:"Unavailable",empty:"No limit data",local:"Running",localOff:"Not responding"} as Record<string,string>,
+    state:{attention:"Needs attention",ok:"On track",loading:"Checking",unavailable:"Unavailable",empty:"No limit data",local:"Running",localOff:"Server not responding"} as Record<string,string>,
     remaining:"remaining",used:"used",window:(label:string|null,kind:string)=>label?`${label} window`:kind==="primary"?"Short window":"Long window",
     resetsIn:(d:number,h:number,m:number)=>`Resets in ${[d&&`${d}d`,(d||h)&&`${h}h`,!d&&`${m}m`].filter(Boolean).join(" ")}`,resetsAt:"Reset",resetPassed:"The reset time has passed: refresh to see the current value.",noReset:"The provider did not say when it resets.",
-    checked:(t:string)=>`Checked at ${t}`,staleNote:(t:string)=>`The latest check failed. Showing the data from ${t}.`,
-    unavailableText:"The limits could not be read. Check that the official client is installed and signed in.",emptyText:"The provider returned no limit data for this account.",
+    checked:(t:string)=>`Last successful check: ${t}`,staleNote:(t:string)=>`The latest check failed. Showing the data from ${t}.`,
+    unavailableText:"The limits could not be read. Check that the official client is installed and signed in.",emptyText:(provider:Provider)=>provider==="claude"?"Claude Code did not report limits for this account. This plan may not expose them; the app cannot confirm the cause.":"The provider returned no limit data for this account.",
     ollamaName:"Ollama (local)",ollamaNoQuota:"Local models have no plan quota, so there are no limits to show.",ollamaQuotaShort:"No plan quota",ollamaShowModels:"View models",resetUnknown:"Reset unknown",ollamaModels:(n:number)=>n===1?"1 installed model":`${n} installed models`,ollamaNone:"No models installed.",ollamaVia:(p:string)=>`Default platform: ${p}`,ollamaMore:(n:number)=>`and ${n} more`,
     activity:"Recorded activity",activityScope:"This only counts activity recorded by Sheansuke Agents, not necessarily everything your accounts used. Totals can be lower than real use.",
     gapsTitle:"What is missing from this data",gaps:{failedChat:"Direct chat replies that fail are not saved: failures only come from flow steps.",latest:"A flow step keeps only its latest attempt: earlier retries are not counted.",older:(n:number)=>`${n} ${n===1?"reply saved before run details existed is not counted":"replies saved before run details existed are not counted"}.`,steps:(n:number)=>`${n} ${n===1?"flow step without details is not counted":"flow steps without details are not counted"}.`,deleted:"Whatever was deleted with a chat or an agent drops out of the totals; simulated turns are not recorded.",truncated:"There is more history than is loaded: the most recent records are shown.",chart:"A time chart will come once the record is complete."},
@@ -88,7 +88,7 @@ function WindowRow({window,language,now}:{window:UsageWindow;language:Language;n
   const left=at===null?null:timeLeft(at,now);
   const level=remaining===null?null:levelOf(remaining);
   return <div className="dash-window">
-    <div className="dash-window-head"><span>{label}</span>{remaining!==null&&<strong>{Math.round(remaining)}%<span className="visually-hidden"> {c.remaining}</span></strong>}</div>
+    <div className="dash-window-head"><span>{label}</span>{remaining!==null&&<strong>{Math.round(remaining)}% {c.remaining}</strong>}</div>
     {remaining!==null&&<div className={`dash-meter is-${level}`} role="meter" aria-label={`${label}: ${Math.round(remaining)}% ${c.remaining}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(remaining)}><span style={{width:`${remaining}%`}}/></div>}
     <small title={at===null?c.noReset:left?`${c.resetsAt}: ${new Date(at).toLocaleString(language)}`:c.resetPassed}>{at===null?c.resetUnknown:left?<time dateTime={new Date(at).toISOString()}>{c.resetsIn(left.days,left.hours,left.minutes)}</time>:c.resetPassed}</small>
   </div>;
@@ -97,12 +97,12 @@ function WindowRow({window,language,now}:{window:UsageWindow;language:Language;n
 function ProviderCard({card,language,onRefresh,busy}:{card:Card;language:Language;onRefresh:()=>void;busy:boolean}){
   const c=copy[language];
   const attention=card.state==="ready"&&card.rank<2;
-  const chip=attention?c.state.attention:card.state==="ready"?c.state.ok:card.state==="local-on"?c.state.local:card.state==="local-off"?c.state.localOff:c.state[card.state];
-  return <article className={`dash-card${attention?" needs-attention":""}`} data-provider={card.id} style={{"--dash-provider-accent":card.accent} as React.CSSProperties} aria-labelledby={`dash-card-${card.id}`}>
+  const chip=busy?c.refreshing:attention?c.state.attention:card.state==="ready"?c.state.ok:card.state==="local-on"?c.state.local:card.state==="local-off"?c.state.localOff:c.state[card.state];
+  return <article className={`dash-card${attention?" needs-attention":""}`} data-provider={card.id} style={{"--dash-provider-accent":card.accent} as React.CSSProperties} aria-labelledby={`dash-card-${card.id}`} aria-busy={busy}>
     <header><div className="dash-card-identity"><img src={card.id==="ollama"?ollamaIcon:icons[card.id as Provider]} alt=""/><h3 id={`dash-card-${card.id}`}>{card.name}</h3></div><span className={`dash-chip is-${attention?"attention":card.state}`}>{attention&&<span aria-hidden="true">! </span>}{chip}</span></header>
     {card.remaining!==null&&<div className="dash-gauge" aria-hidden="true" title={card.gaugeLabel}><svg viewBox="0 0 100 100"><circle className="dash-gauge-track" cx="50" cy="50" r="44"/><circle className="dash-gauge-value" cx="50" cy="50" r="44" pathLength="100" strokeDasharray={`${card.remaining} ${100-card.remaining}`} strokeLinecap={card.remaining>0?"round":"butt"}/></svg><strong>{Math.round(card.remaining)}%</strong><small>{c.remaining}</small>{card.gaugeLabel&&<small className="dash-gauge-period">{card.gaugeLabel}</small>}</div>}
     {card.render()}
-    <footer><button type="button" className="dash-card-refresh" disabled={busy} aria-label={c.refresh(card.name)} title={busy?c.checking:c.refresh(card.name)} onClick={onRefresh}><span aria-hidden="true">↻</span><span className="visually-hidden">{busy?c.checking:c.refresh(card.name)}</span></button></footer>
+    <footer><button type="button" className="dash-card-refresh" disabled={busy} aria-label={busy?c.refreshing:c.refresh(card.name)} title={busy?c.refreshing:c.refresh(card.name)} onClick={onRefresh}><span className={busy?"is-spinning":undefined} aria-hidden="true">↻</span>{busy&&<span className="dash-refresh-label" aria-live="polite">{c.refreshing}</span>}</button></footer>
   </article>;
 }
 
@@ -131,7 +131,7 @@ export function DashboardView({language,open,providers,usage,ollama,ollamaLoadin
       {state==="loading"&&<p className="dash-note" role="status">{c.checking}</p>}
       {state==="ready"&&snap&&<div className="dash-windows">{snap.windows.map(w=><WindowRow key={w.kind} window={w} language={language} now={now}/>)}</div>}
       {state==="unavailable"&&<p className="dash-note" role="alert">{c.unavailableText}</p>}
-      {state==="empty"&&<p className="dash-note">{c.emptyText}</p>}
+      {state==="empty"&&<p className="dash-note">{c.emptyText(id)}</p>}
       {stale&&snap&&snap.okAt!==null&&<p className="dash-note is-warning" role="status">{c.staleNote(clock(snap.okAt,language))}</p>}
       {snap?.okAt&&!stale&&<small className="dash-checked">{c.checked(clock(snap.okAt,language))}</small>}
     </>};
@@ -152,7 +152,7 @@ export function DashboardView({language,open,providers,usage,ollama,ollamaLoadin
   return <section id="dashboard-view" className="dash" hidden={!open} aria-labelledby="dash-title">
     <header className="dash-top">
       <div><h2 id="dash-title" ref={heading} tabIndex={-1}>{c.title}</h2><p>{language==="es"?"Uso y actividad":"Usage and activity"}</p></div>
-      <div className="dash-actions"><button type="button" className="alt" disabled={anyBusy} onClick={refreshAll}>{anyBusy?c.checking:c.refreshAll}</button><button type="button" onClick={onClose}>{c.back}</button></div>
+      <div className="dash-actions"><button type="button" className="alt" disabled={anyBusy} onClick={refreshAll}>{anyBusy?c.refreshing:c.refreshAll}</button><button type="button" onClick={onClose}>{c.back}</button></div>
     </header>
     <section aria-labelledby="dash-limits">
       <div className="dash-section-heading"><h3 id="dash-limits" className="dash-section"><span className="dash-section-icon"><DashboardIcon kind="layers"/></span>{c.limits}</h3><details className="dash-explainer"><summary aria-label={language==="es"?"Información sobre límites":"About provider limits"}>i</summary><p>{c.limitsNote(USAGE_REFRESH_MINUTES)}</p></details></div>

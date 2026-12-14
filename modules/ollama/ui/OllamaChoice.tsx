@@ -16,7 +16,7 @@ const copy={
     notRunningHere:"Ollama no responde. Ábrelo y pulsa Actualizar para ver tus modelos.",noneHere:"Ollama no tiene modelos instalados. Descarga uno con `ollama pull` y pulsa Actualizar.",
     otherError:"No se pudo leer la lista de modelos de Ollama. Pulsa Actualizar para reintentar.",needModel:"Elige un modelo para crear el agente.",
     noToolsModel:"Este modelo no admite herramientas: el agente no podrá usar archivos ni herramientas con él. Elige otro con soporte de herramientas.",
-    notRunning:"No encuentro Ollama. Instálalo y ábrelo para ver tus modelos.",none:"Ollama no tiene modelos instalados. Descarga uno con `ollama pull`.",
+    notRunning:"El servidor de Ollama configurado no responde. Inicia el servidor y actualiza para consultar los modelos. Esta comprobación no indica si Ollama está instalado.",none:"Ollama no tiene modelos instalados. Descarga uno con `ollama pull`.",
     noTools:"Si un modelo no admite herramientas, el agente no podrá usar archivos y se avisará al enviar el mensaje."},
   en:{platform:"Platform",
     warning:"Quality depends on the local model you use. Small models fail more often with tools and files.",
@@ -26,7 +26,7 @@ const copy={
     notRunningHere:"Ollama is not responding. Start it and press Refresh to see your models.",noneHere:"Ollama has no models installed. Download one with `ollama pull` and press Refresh.",
     otherError:"Could not read Ollama's model list. Press Refresh to try again.",needModel:"Pick a model to create the agent.",
     noToolsModel:"This model does not support tools: the agent could not use files or tools with it. Pick another one with tool support.",
-    notRunning:"I can't find Ollama. Install it and start it to see your models.",none:"Ollama has no models installed. Download one with `ollama pull`.",
+    notRunning:"The configured Ollama server is not responding. Start the server and refresh to check for models. This check does not tell whether Ollama is installed.",none:"Ollama has no models installed. Download one with `ollama pull`.",
     noTools:"If a model does not support tools, the agent cannot use files and you will be told when you send the message."},
 };
 export const platformName=(platform:string)=>platformNames[platform]??platform;
