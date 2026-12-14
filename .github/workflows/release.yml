@@ -1,0 +1,87 @@
+name: Release
+
+# Builds the unsigned installers from the pushed tag and attaches them to a DRAFT release.
+# Works with any tag starting with "v" (for example v1.0.0-beta.1 or v0.1.0).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build (for example v1.0.0-beta.1)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (NSIS)
+            os: windows-latest
+            bundle: nsis
+            pattern: 'src-tauri/target/release/bundle/nsis/*_x64-setup.exe'
+          - name: macOS (dmg, Apple Silicon)
+            os: macos-latest
+            bundle: dmg
+            pattern: 'src-tauri/target/release/bundle/dmg/*.dmg'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install stable Rust
+        run: rustup default stable
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build installer
+        run: npx tauri build --bundles ${{ matrix.bundle }}
+      - name: Collect files and checksums
+        shell: bash
+        run: |
+          mkdir -p release-files
+          cp ${{ matrix.pattern }} release-files/
+          cd release-files
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+          done
+          ls -l
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.bundle }}
+          path: release-files/*
+          if-no-files-found: error
+
+  publish:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: release-files
+          merge-multiple: true
+      - name: Create or update draft release
+        run: |
+          ls -l release-files
+          PRE=""
+          case "$TAG" in *-*) PRE="--prerelease";; esac
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-files/* --repo "$GITHUB_REPOSITORY" --draft $PRE \
+              --title "$TAG" \
+              --notes "Unsigned beta build. See docs/TESTERS.md for install steps (SmartScreen / Gatekeeper)."
+          fi

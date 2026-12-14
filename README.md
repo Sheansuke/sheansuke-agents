@@ -199,7 +199,7 @@ Go to this repository's [**Releases**](https://github.com/Sheansuke/sheansuke-ag
 | macOS | `.dmg` | **Verified** (not signed or notarized) |
 | Linux | `.AppImage` / `.deb` | Coming; not built or verified yet |
 
-Each release lists a SHA-256 checksum for the files so you can verify your download.
+Each release lists a SHA-256 checksum for the files so you can verify your download. Beta testers: see the [tester guide](docs/TESTERS.md).
 
 ### 3. Windows: install and open
 
