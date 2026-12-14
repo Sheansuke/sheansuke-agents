@@ -45,6 +45,7 @@ export const setConfigWrites=(departmentId:string,enabled:boolean)=>action<{ok:b
 export const configApply=(departmentId:string,batchId:string,selected:string[],confirmed:string[]=[])=>action<{batchId:string;applied:number;skipped:number}>("configApply",{departmentId,batchId,selected,confirmed});
 export const configRestore=(batchId:string)=>action<{batchId:string}>("configRestore",{batchId});
 export const configUndo=(batchId:string)=>action<{undone:number}>("configUndo",{batchId});
+export const configAccept=(batchId:string)=>action<{ok:boolean}>("configAccept",{batchId});
 export const configDismiss=(departmentId:string,batchId:string)=>action<{ok:boolean}>("configDismiss",{departmentId,batchId});
 export const configEdit=(departmentId:string,batchId:string,changeId:string,patch:Record<string,string|null>)=>action<{ok:boolean}>("configEdit",{departmentId,batchId,changeId,patch});
 /** Debug builds only: leaves a demo batch so the card can be seen. Release builds answer flow.unknownAction. */
