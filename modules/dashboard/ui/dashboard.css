@@ -67,7 +67,7 @@
   :root:root .sidebar-toggle.settings-toggle{left:calc(93.75% - 22px)}
 }
 @media(max-width:360px){
-  .sidebar-toggle{width:40px;height:40px}
+  :root:root .sidebar-toggle{width:40px;height:40px}
   :root:root .sidebar-toggle.home-toggle{left:calc(6.25% - 20px)}
   :root:root .sidebar-toggle.explorer-toggle{left:calc(18.75% - 20px)}
   :root:root .sidebar-toggle.tasks-toggle{left:calc(31.25% - 20px)}
