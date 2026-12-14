@@ -72,8 +72,6 @@
 .dash{padding:28px clamp(20px,3vw,48px) 48px}
 .dash>section,.dash-top{max-width:1560px}
 .dash-top{position:relative;align-items:center;padding-bottom:22px;border-bottom:1px solid var(--hybrid-line,var(--border))}
-.dash-top::before{content:"";position:absolute;right:180px;bottom:0;width:min(40%,440px);height:90px;background:url("./skyline.png") center 64% / 460px auto no-repeat;opacity:.2;pointer-events:none}
-:root[data-theme="dark"] .dash-top::before{opacity:.9}
 .dash-top>div{position:relative;z-index:1}
 .dash-top h2{font-size:clamp(1.8rem,2.4vw,2.6rem);line-height:1.1;font-weight:800;letter-spacing:-.025em}
 .dash-top p{font-size:1rem;margin-top:6px}
@@ -164,7 +162,51 @@
 .dash-gauge circle{fill:none;stroke-width:8}
 .dash-gauge-track{stroke:color-mix(in srgb,var(--dash-accent) 20%,var(--muted-surface))}
 .dash-gauge-value{stroke:var(--dash-accent)}
-@media(max-width:760px){.dash-activity-scope{max-width:none}.dash-section-heading{align-items:start}.dash-top::before{display:none}}
+@media(max-width:760px){.dash-activity-scope{max-width:none}.dash-section-heading{align-items:start}}
 @media(max-width:760px){.dash-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.dash-top{align-items:flex-start}}
 @media(max-width:380px){.dash-card{grid-template-columns:86px minmax(0,1fr)}.dash-gauge{width:82px;height:82px}.dash-stats{grid-template-columns:1fr 1fr}}
 @media(forced-colors:active){.dash-gauge-track{stroke:GrayText}.dash-gauge-value{stroke:Highlight}.dash-card-refresh{border:1px solid ButtonText}}
+
+/* Let tonal surfaces and depth establish hierarchy instead of outlining every block. */
+.dash{
+  background:
+    radial-gradient(ellipse at 78% 4%,color-mix(in srgb,var(--hybrid-active) 12%,transparent),transparent 34rem),
+    var(--canvas);
+}
+.dash-top{border:0;padding-bottom:18px}
+.dash>section+section{border:0;padding-top:6px}
+.dash-card{
+  border:0;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--dash-accent) 13%,var(--surface)),var(--surface) 72%);
+  box-shadow:0 12px 28px color-mix(in srgb,var(--dash-accent) 11%,transparent),0 3px 10px #0000000b;
+}
+:root[data-theme="dark"] .dash-card{
+  background:linear-gradient(145deg,color-mix(in srgb,var(--dash-accent) 17%,#111d35),#101b32 72%);
+  box-shadow:0 16px 34px #0005, inset 0 1px #ffffff0b;
+}
+.dash-card.needs-attention{box-shadow:0 12px 28px #d9480f20,0 0 24px #d9480f14}
+:root[data-theme="dark"] .dash-card.needs-attention{box-shadow:0 16px 34px #0005,0 0 26px #e0733a20,inset 0 1px #ffffff0b}
+.dash-chip{border:0;background:color-mix(in srgb,var(--dash-accent) 12%,var(--muted-surface))}
+.dash-chip.is-attention{background:#fde8dd;color:#8a2b05}
+:root[data-theme="dark"] .dash-chip.is-attention{background:#4a2411;color:#ffd9c4}
+.dash-chip.is-unavailable,.dash-chip.is-local-off{border:0}
+.dash-window{border:0;padding:0 0 7px}
+.dash-meter{border:0;background:color-mix(in srgb,var(--dash-accent) 17%,var(--muted-surface))}
+.dash-stats>div{
+  border:0;
+  border-radius:14px;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--hybrid-active) 15%,var(--surface)),var(--surface));
+  box-shadow:0 10px 24px #00000010;
+}
+.dash-stats>div:nth-child(2){background:linear-gradient(145deg,#cb685c24,var(--surface));border:0}
+.dash-stats>div:nth-child(4){background:linear-gradient(145deg,#a783df29,var(--surface));border:0}
+:root[data-theme="dark"] .dash-stats>div{box-shadow:0 12px 28px #0004,inset 0 1px #ffffff0b}
+.dash-filters select{border:0;box-shadow:0 2px 8px #00000018,inset 0 0 0 1px color-mix(in srgb,var(--text) 9%,transparent)}
+:root[data-theme="dark"] .dash-filters select{background:#172640;box-shadow:0 4px 12px #0003,inset 0 0 0 1px #ffffff12}
+.dash-table-wrap{border:0;background:color-mix(in srgb,var(--surface) 92%,var(--hybrid-active));box-shadow:0 14px 30px #00000014}
+:root[data-theme="dark"] .dash-table-wrap{background:linear-gradient(145deg,#101c33,#0d172a);box-shadow:0 16px 34px #0005,inset 0 1px #ffffff0b}
+.dash-table-wrap .dash-table{background:transparent}
+.dash-table th,.dash-table td{border-bottom:1px solid color-mix(in srgb,var(--hybrid-line) 45%,transparent)}
+.dash-table thead{background:color-mix(in srgb,var(--hybrid-active) 8%,transparent)}
+.dash-card footer{border:0}
+.dash-gaps{border:0;border-left:3px solid var(--accent);box-shadow:var(--floating-shadow)}
