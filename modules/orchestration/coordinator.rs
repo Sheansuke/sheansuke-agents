@@ -232,7 +232,13 @@ fn language_rule(language: Language, detected: bool) -> String {
 const CAPABILITIES: &str = include_str!("coordinator-capabilities.md");
 
 /// Added to the prompt only while the department's second switch is on (the tool propose_config exists only then).
-const CONFIG_RULE: &str = "\n\nTEAM CHANGES (propose_config): ONLY when the user asks you in this chat to change the team (activate, deactivate or reorder agents, run agents in parallel or as a chain, or add a new agent), call propose_config with the typed changes; never suggest team changes unasked and never use it for ordinary work requests. It saves a DRAFT card; the user ticks, edits and applies it, and nothing changes until then. Kinds: flow.layout {\"stages\": [[\"agent\", ...], ...]} lists EVERY agent that should be active, stage by stage (agents of one stage work in parallel; any agent left out becomes inactive); agent.create {\"name\", \"copyFrom\": existing agent to copy configuration from (default: the first agent), \"instructions\": optional, \"provider\"/\"model\"/\"effort\": optional suggestions the user can change; set them only when the user asked or the role clearly needs a different one, use only providers and models team_roster already shows}. Put a flow.layout after the agent.create it uses. You cannot delete anything, edit an existing agent or create or edit skills; say so if asked. At most 10 changes. After it succeeds tell the user in one sentence that the proposal is ready to review and stop.";
+const CONFIG_RULE: &str = "\n\nTEAM CHANGES (propose_config): ONLY when the user asks you in this chat to change the team (activate, deactivate or reorder agents, run agents in parallel or as a chain, or add a new agent), call propose_config with the typed changes; never suggest team changes unasked and never use it for ordinary work requests. It saves a DRAFT card; the user ticks, edits and applies it, and nothing changes until then. Kinds: flow.layout {\"stages\": [[\"agent\", ...], ...]} lists EVERY agent that should be active, stage by stage (agents of one stage work in parallel; any agent left out becomes inactive); agent.create {\"name\", \"copyFrom\": existing agent to copy configuration from (default: the first agent; leave it out only when the department has no agents at all, see below), \"instructions\": optional, \"provider\"/\"model\"/\"effort\": optional suggestions the user can change; set them only when the user asked or the role clearly needs a different one, use only providers and models team_roster already shows}. Put a flow.layout after the agent.create it uses. You cannot delete anything, edit an existing agent or create or edit skills; say so if asked. At most 10 changes. After it succeeds tell the user in one sentence that the proposal is ready to review and stop.";
+
+/// Added to the prompt when the department has no agents at all (and TEAM CHANGES is on): the coordinator may propose the FIRST agent.
+const FIRST_AGENT_RULE: &str = "\n\nEMPTY DEPARTMENT: this department has NO agents yet, so there is nobody to plan for and the no-active-agents instruction above does not apply. If the user wants an agent or work done, propose the FIRST agent with propose_config: one agent.create WITHOUT copyFrom (it is created from scratch), with a short \"name\" (letters, numbers, spaces, - and _; at most 24 characters) and \"instructions\" that state its role. Leave provider, model and effort out: the user chooses them in the card. Do not call propose_plan (no agent can run it yet) and do not add a flow.layout (a new agent starts outside the flow). Ask at most one short question, and only when you cannot tell what role the agent should have. After propose_config succeeds tell the user in one sentence that the proposal is ready to review and stop.";
+
+/// The TEAM CHANGES part of the prompt: nothing unless the tools and the switch are on; the first-agent rule only for a department with no agents.
+fn team_changes_rules(on: bool, first_agent: bool) -> String { if !on { String::new() } else if first_agent { format!("{CONFIG_RULE}{FIRST_AGENT_RULE}") } else { CONFIG_RULE.to_owned() } }
 
 /// Prompt of a planning turn. `roster`: the team as the prompt shows it; `conversation`: the chat so far (JSON); `language`:
 /// the language of the reply (`detected`: taken from the user's message; otherwise the interface language, the fallback).
@@ -260,15 +266,23 @@ fn conversation_turns(db: &Connection, conversation: &str, mode: &str) -> io::Re
     Ok(turns)
 }
 
-/// The coordinator's answer (written by the app) when the flow has no active agent.
-fn no_active_reply(es: bool, name: &str, inactive: usize) -> String {
-    match (es, inactive > 0) {
-        (true, true) => format!("[{name}] No hay agentes activos en el flujo de este departamento, así que no puedo armar un plan. Pulsa «Activar agentes» para ponerlos en el flujo y vuelve a escribirme."),
-        (true, false) => format!("[{name}] Este departamento aún no tiene agentes. Solo puedo crear agentes nuevos copiando la configuración de uno existente, así que añade el primero con «Agregar agente» y vuelve a escribirme."),
-        (false, true) => format!("[{name}] There are no active agents in this department's flow, so I cannot make a plan. Press “Activate agents” to put them in the flow and write to me again."),
-        (false, false) => format!("[{name}] This department has no agents yet. I can only create new agents by copying the setup of an existing one, so add the first one with “Add agent” and write to me again."),
+/// The coordinator's answer (written by the app) when the flow has no active agent and the turn does not go to the model.
+/// `inactive`: agents that exist but are not in the flow. With no agents at all, `config_on` says whether the coordinator could
+/// have proposed the first one (the switch is on, so something else, such as the provider, keeps it from running).
+fn no_active_reply(es: bool, name: &str, inactive: usize, config_on: bool) -> String {
+    match (es, inactive > 0, config_on) {
+        (true, true, _) => format!("[{name}] No hay agentes activos en el flujo de este departamento, así que no puedo armar un plan. Pulsa «Activar agentes» para ponerlos en el flujo y vuelve a escribirme."),
+        (true, false, false) => format!("[{name}] Este departamento aún no tiene agentes. Puedo proponer el primero si activas «Proponer cambios de configuración»; si no, añádelo con «Agregar agente». Después vuelve a escribirme."),
+        (true, false, true) => format!("[{name}] Este departamento aún no tiene agentes y ahora mismo no puedo proponer el primero (necesito un turno real, no simulado, y el proveedor del coordinador habilitado). Añádelo con «Agregar agente» y vuelve a escribirme."),
+        (false, true, _) => format!("[{name}] There are no active agents in this department's flow, so I cannot make a plan. Press “Activate agents” to put them in the flow and write to me again."),
+        (false, false, false) => format!("[{name}] This department has no agents yet. I can propose the first one if you turn on “Propose configuration changes”; otherwise add it with “Add agent”. Then write to me again."),
+        (false, false, true) => format!("[{name}] This department has no agents yet and I cannot propose the first one right now (I need a real, not simulated, turn and the coordinator's provider enabled). Add it with “Add agent” and write to me again."),
     }
 }
+
+/// Whether a turn of a flow with no active agent still goes to the model: only to propose the FIRST agent, so the department must
+/// have no agents at all, the switch for configuration changes must be on, and the coordinator must be able to run (a real turn).
+fn proposes_first_agent(inactive: usize, config_on: bool, simulated: bool, provider_usable: bool) -> bool { inactive == 0 && config_on && !simulated && provider_usable }
 
 fn simulated_reply(es: bool, name: &str, plan: Option<&plan_store::Plan>) -> String {
     match (es, plan) {
@@ -339,9 +353,14 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     let ui_es = t.ui == Language::Es;
     let (department, conversation, mode) = (t.department.clone(), t.conversation.clone(), t.mode.clone());
     // Nothing to plan with: no model call (no quota); the app offers the user a button to activate the agents.
+    // Exception: a department with NO agents at all still reaches the model, so the coordinator can propose the first one.
     let d = department.clone();
-    let (none, inactive) = tokio::task::spawn_blocking(move || -> io::Result<_> { activation_in(&flow_store::db()?, &d) }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    if none { return Ok((no_active_reply(ui_es, &t.agent.name, inactive.len()), None)); }
+    let (none, inactive, config_on_early) = tokio::task::spawn_blocking(move || -> io::Result<_> { let db = flow_store::db()?; let (none, inactive) = activation_in(&db, &d)?; Ok((none, inactive, config_batch::config_writes_in(&db, &d))) }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let first_agent = none && inactive.is_empty();
+    if none {
+        let usable = t.agent.runtime.is_some() || require_provider(&t.agent.provider).is_ok();
+        if !proposes_first_agent(inactive.len(), config_on_early, t.mode == "simulated", usable) { return Ok((no_active_reply(ui_es, &t.agent.name, inactive.len(), config_on_early), None)); }
+    }
     if t.mode == "simulated" {
         tokio::time::sleep(SIMULATED_TURN).await;
         if !t.request.to_lowercase().contains(SIM_MARKER) { return Ok((simulated_reply(es, &t.agent.name, None), None)); }
@@ -373,7 +392,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     let last = fitted.turns.len() - 1;
     let conversation_json = serde_json::to_string(&fitted.turns.iter().enumerate().map(|(i, turn)| if i == last && !attachments.is_empty() { json!({"role": turn.role, "text": turn.text, "references": attachments}) } else { json!({"role": turn.role, "text": turn.text}) }).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
     let team = serde_json::to_string(&team).unwrap_or_default();
-    let prompt = |files: bool| { let mut p = planning_prompt(&conversation_json, &team, files, t.language, t.detected); if files && config_on { p.push_str(CONFIG_RULE); } p };
+    let prompt = |files: bool| { let mut p = planning_prompt(&conversation_json, &team, files, t.language, t.detected); p.push_str(&team_changes_rules(files && config_on, first_agent)); p };
     let cwd = chat_storage::app_root().map_err(|e| e.to_string())?.join("plans-tmp").join(Uuid::new_v4().to_string());
     fs::create_dir_all(&cwd).map_err(|e| format!("plan.disk: {e}"))?;
     let profile = AgentProfile::of(&t.agent);
@@ -819,7 +838,26 @@ mod tests {
         assert!(run(&mut db, "team_roster", json!({})).unwrap().0.contains("\"noActiveAgents\": true"));
         let state = state_in(&db, "d1").unwrap();
         assert_eq!((state["noActiveAgents"].clone(), state["inactiveAgents"].as_array().unwrap().len()), (json!(true), 3));
-        assert!(no_active_reply(true, "k", 3).contains("Activar agentes") && no_active_reply(true, "k", 0).contains("Agregar agente") && no_active_reply(false, "k", 0).contains("copying the setup"));
+        assert!(no_active_reply(true, "k", 3, false).contains("Activar agentes") && no_active_reply(true, "k", 0, false).contains("Agregar agente") && no_active_reply(false, "k", 0, false).contains("Propose configuration changes") && no_active_reply(false, "k", 0, true).contains("provider"));
+    }
+
+    #[test]
+    fn a_department_with_no_agents_reaches_the_model_only_to_propose_the_first_agent() {
+        // (agents that exist but are inactive, switch on, simulated, provider usable)
+        assert!(proposes_first_agent(0, true, false, true));
+        assert!(!proposes_first_agent(2, true, false, true), "inactive agents: the user activates them, no model call");
+        assert!(!proposes_first_agent(0, false, false, true), "the switch is off: no proposal can be saved");
+        assert!(!proposes_first_agent(0, true, true, true), "a simulated turn never proposes configuration");
+        assert!(!proposes_first_agent(0, true, false, false), "no provider enabled: the fixed message is the fallback");
+        assert!(no_active_reply(true, "k", 0, true).contains("Agregar agente") && no_active_reply(true, "k", 0, false).contains("Proponer cambios de configuración"));
+    }
+
+    #[test]
+    fn the_prompt_tells_an_empty_department_it_can_propose_the_first_agent() {
+        let (empty, with_agents, off) = (team_changes_rules(true, true), team_changes_rules(true, false), team_changes_rules(false, true));
+        assert!(empty.contains("propose_config") && empty.contains("EMPTY DEPARTMENT") && empty.contains("WITHOUT copyFrom") && empty.contains("Do not call propose_plan"));
+        assert!(with_agents.contains("propose_config") && !with_agents.contains("EMPTY DEPARTMENT"), "a department with agents copies; no from-scratch creation");
+        assert!(off.is_empty(), "nothing about team changes while the switch or the tools are off");
     }
 
     #[test]

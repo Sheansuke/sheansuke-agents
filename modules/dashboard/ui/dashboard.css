@@ -1,5 +1,5 @@
 /* Dashboard: a layer over the office. The sidebar buttons (z-index 21) stay visible above it. */
-.sidebar-toggle.dashboard-toggle{top:300px}
+.sidebar-toggle.dashboard-toggle{top:352px}
 .dash{position:fixed;z-index:20;inset:0 0 0 68px;overflow-y:auto;padding:28px clamp(16px,3vw,40px) 40px;background:var(--canvas);color:var(--text)}
 .dash[hidden]{display:none}
 .dash>section{max-width:1200px;margin:0 auto 28px}
@@ -56,14 +56,26 @@
 @media(max-width:680px){
   .dash{inset:0 0 calc(64px + env(safe-area-inset-bottom,0px)) 0;padding:16px 12px 24px}
   .dash-table{display:block;overflow-x:auto}
-  /* Seven buttons share the bottom bar on narrow windows. */
-  :root:root .sidebar-toggle.explorer-toggle{left:calc(7.143% - 22px)}
-  :root:root .sidebar-toggle.tasks-toggle{left:calc(21.429% - 22px)}
-  :root:root .sidebar-toggle.inbound-indicator{left:calc(35.714% - 22px)}
-  :root:root .sidebar-toggle.report-toggle{left:calc(50% - 22px)}
-  :root:root .sidebar-toggle.terminal-toggle{left:calc(64.286% - 22px)}
-  :root:root .sidebar-toggle.dashboard-toggle{top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:calc(78.571% - 22px)}
-  :root:root .sidebar-toggle.settings-toggle{left:calc(92.857% - 22px)}
+  /* Eight navigation buttons share the bottom bar on narrow windows. */
+  :root:root .sidebar-toggle.home-toggle{left:calc(6.25% - 22px)}
+  :root:root .sidebar-toggle.explorer-toggle{left:calc(18.75% - 22px)}
+  :root:root .sidebar-toggle.tasks-toggle{left:calc(31.25% - 22px)}
+  :root:root .sidebar-toggle.inbound-indicator{left:calc(43.75% - 22px)}
+  :root:root .sidebar-toggle.report-toggle{left:calc(56.25% - 22px)}
+  :root:root .sidebar-toggle.terminal-toggle{top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:calc(68.75% - 22px)}
+  :root:root .sidebar-toggle.dashboard-toggle{top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:calc(81.25% - 22px)}
+  :root:root .sidebar-toggle.settings-toggle{left:calc(93.75% - 22px)}
+}
+@media(max-width:360px){
+  :root:root .sidebar-toggle{width:40px;height:40px}
+  :root:root .sidebar-toggle.home-toggle{left:calc(6.25% - 20px)}
+  :root:root .sidebar-toggle.explorer-toggle{left:calc(18.75% - 20px)}
+  :root:root .sidebar-toggle.tasks-toggle{left:calc(31.25% - 20px)}
+  :root:root .sidebar-toggle.inbound-indicator{left:calc(43.75% - 20px)}
+  :root:root .sidebar-toggle.report-toggle{left:calc(56.25% - 20px)}
+  :root:root .sidebar-toggle.terminal-toggle{left:calc(68.75% - 20px)}
+  :root:root .sidebar-toggle.dashboard-toggle{left:calc(81.25% - 20px)}
+  :root:root .sidebar-toggle.settings-toggle{left:calc(93.75% - 20px)}
 }
 @media(prefers-reduced-motion:no-preference){.dash-meter>span{transition:width .3s ease}}
 @media(forced-colors:active){.dash-card,.dash-chip,.dash-stats>div{border:1px solid CanvasText}.dash-meter>span{background:Highlight}}
@@ -210,3 +222,8 @@
 .dash-table thead{background:color-mix(in srgb,var(--hybrid-active) 8%,transparent)}
 .dash-card footer{border:0}
 .dash-gaps{border:0;border-left:3px solid var(--accent);box-shadow:var(--floating-shadow)}
+.dash-card .dash-card-refresh:disabled{width:auto;min-width:30px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 8px;color:var(--text);background:color-mix(in srgb,var(--dash-accent) 12%,var(--surface));font-size:.76rem;font-weight:650;cursor:wait}
+.dash-refresh-label{white-space:nowrap}
+.dash-card-refresh .is-spinning{display:inline-block}
+@media(prefers-reduced-motion:no-preference){.dash-card-refresh .is-spinning{animation:dash-refresh-spin .9s linear infinite}}
+@keyframes dash-refresh-spin{to{transform:rotate(360deg)}}

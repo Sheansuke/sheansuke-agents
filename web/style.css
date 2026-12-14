@@ -1765,7 +1765,7 @@ fieldset.codex-login .provider-model{align-items:flex-start}
 }
 
 /* File explorer sidebar */
-.explorer-toggle { top: 40px; }
+.explorer-toggle { top: 92px; }
 @media (max-width: 680px) { .explorer-toggle { top: 18px; } }
 .fx-drawer { --fx-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(520px, 92vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--fx-line); animation: fx-in .18s ease-out; }
 .fx-drawer[hidden] { display: none; }
@@ -1972,7 +1972,7 @@ a.button{display:inline-block;text-decoration:none}
 
 /* Report a bug: round button under the explorer's, note beside it, and the Settings entries */
 /* Slot 4 (196px) is left free for the MCP indicator; the bug report is always last. */
-.report-toggle { top: 196px; color: #b42318; }
+.report-toggle { top: 248px; color: #b42318; }
 :root[data-theme="dark"] .report-toggle { color: #f87171; }
 @media (max-width: 680px) { .report-toggle { top: 174px; } }
 .report-toggle-note { position: fixed; z-index: 21; top: 248px; left: 70px; width: min(360px, calc(100vw - 90px)); display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--text); background: var(--surface); border-radius: 14px; box-shadow: 0 6px 22px #23384933; font-size: .82rem; }
@@ -2037,7 +2037,7 @@ a.button{display:inline-block;text-decoration:none}
 :root .coordinator-slot-form option:disabled, :root[data-theme="dark"] .coordinator-slot-form option:disabled { color: #6b5d63; }
 
 /* Tasks: read-only history of the department's plans and flows (modules/tasks) */
-.tasks-toggle { top: 92px; }
+.tasks-toggle { top: 144px; }
 @media (max-width: 680px) { .tasks-toggle { top: 70px; } }
 .tasks-toggle-dot { position: absolute; top: 7px; right: 7px; width: 10px; height: 10px; border-radius: 50%; background: #d9480f; box-shadow: 0 0 0 2px var(--surface); }
 .tk-drawer { --tk-line: color-mix(in srgb, var(--text) 14%, transparent); position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: min(460px, 100vw); display: flex; flex-direction: column; background: var(--surface); color: var(--text); box-shadow: var(--floating-shadow); border-right: 1px solid var(--tk-line); animation: fx-in .18s ease-out; transition: width .18s ease; }
@@ -2326,7 +2326,7 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 @media (prefers-reduced-motion: reduce) { .settings-row input.theme-switch, .settings-row input.theme-switch::after { transition: none; } }
 
 /* Inbound coordinator MCP: the "MCP on" indicator, the Settings block and the Inbox in the Tasks drawer. */
-.inbound-indicator { top: 144px; align-content: center; gap: 1px; }
+.inbound-indicator { top: 196px; align-content: center; gap: 1px; }
 .inbound-label { font-size: .58rem; font-weight: 800; line-height: 1; }
 @media (max-width: 680px) { .inbound-indicator { top: 122px; } }
 .inbound-dot { position: absolute; right: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: #1f9d55; box-shadow: 0 0 0 2px var(--surface); }

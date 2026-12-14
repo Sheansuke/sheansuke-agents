@@ -220,3 +220,138 @@
   .dashboard-grid > .bottom-panel,
   .sidebar-toggle { border: 1px solid CanvasText; }
 }
+
+/* Shared surface language: let contrast, tonal fills and restrained elevation do most of the grouping. */
+:root {
+  --hybrid-panel-shadow: 0 12px 30px #20352812, 0 2px 7px #2035280a;
+  --hybrid-card-shadow: 0 8px 20px #20352810, 0 1px 4px #2035280a;
+}
+:root[data-theme="dark"] {
+  --hybrid-panel-shadow: 0 22px 46px #0007, 0 4px 14px #0004, inset 0 1px #ffffff0b;
+  --hybrid-card-shadow: 0 14px 30px #0005, 0 2px 8px #0003, inset 0 1px #ffffff0a;
+}
+body {
+  background:
+    radial-gradient(ellipse at 78% 0%, color-mix(in srgb, var(--hybrid-active) 9%, transparent), transparent 46rem),
+    var(--canvas);
+}
+:root[data-theme="dark"] body {
+  background:
+    radial-gradient(ellipse at 78% 0%, color-mix(in srgb, var(--brand-cyan) 11%, transparent), transparent 50rem),
+    radial-gradient(ellipse at 8% 42%, #10274655, transparent 42rem),
+    var(--canvas);
+}
+.dashboard-grid > .department-column > .department,
+.dashboard-grid > .chat-panel,
+.dashboard-grid > .bottom-panel {
+  border: 0;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 7%, var(--surface)), var(--surface) 68%);
+  box-shadow: var(--hybrid-panel-shadow);
+}
+:root[data-theme="dark"] .dashboard-grid > :is(.department-column, .chat-panel, .bottom-panel) {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--brand-cyan) 9%, #111e37), #0c1730 76%);
+}
+.provider-card {
+  border: 0;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 11%, var(--muted-surface)), var(--muted-surface) 70%);
+  box-shadow: var(--hybrid-card-shadow);
+}
+.provider-card:has(> .provider-details > .provider-summary:hover) {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 10%, var(--muted-surface)), var(--muted-surface) 72%);
+  box-shadow: var(--hybrid-panel-shadow);
+}
+.provider-config { border: 0; border-radius: 0 0 14px 14px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); }
+.chat-message {
+  border: 0;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 8%, var(--muted-surface)), var(--muted-surface));
+  box-shadow: var(--hybrid-card-shadow);
+}
+.chat-message.from-user {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 22%, var(--accent-soft)), var(--accent-soft));
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--hybrid-active) 14%, transparent), inset 0 1px #ffffff18;
+}
+:root[data-theme="dark"] .chat-message {
+  background: linear-gradient(145deg, #1b2d49, #111e36 78%);
+  box-shadow: var(--hybrid-card-shadow);
+}
+:root[data-theme="dark"] .chat-message.from-user {
+  background: linear-gradient(145deg, #15505c, #123544 78%);
+  box-shadow: 0 14px 30px #0005, 0 2px 12px #00dce81f, inset 0 1px #a1fbff16;
+}
+.flow-panel, .flow-panel.is-stopped {
+  border: 0;
+  box-shadow: var(--hybrid-card-shadow);
+}
+.flow-panel.is-failed, .flow-panel.is-interrupted { border: 0; }
+:root[data-theme="dark"] .flow-panel,
+:root[data-theme="dark"] .flow-panel.is-stopped { background: linear-gradient(145deg, #173440, #111e37 72%); }
+:root[data-theme="dark"] .flow-panel.is-failed,
+:root[data-theme="dark"] .flow-panel.is-interrupted { background: linear-gradient(145deg, #482b25, #2d2021 72%); }
+.flow-panel-details { border: 0; box-shadow: inset 0 1px #ffffff08; }
+.fx-drawer, .tk-drawer { border-right: 0; box-shadow: 18px 0 42px #14213a26; }
+:root[data-theme="dark"] :is(.fx-drawer, .tk-drawer) {
+  background: linear-gradient(155deg, #142441, #0e1931 48%, #0b152b);
+  box-shadow: 24px 0 56px #0008, inset -1px 0 #6eeef10c;
+}
+.fx-header, .tk-header { border: 0; background: linear-gradient(90deg, color-mix(in srgb, var(--hybrid-active) 6%, var(--surface)), var(--surface)); }
+:root[data-theme="dark"] :is(.fx-header, .tk-header) { background: linear-gradient(100deg, #172844, #101b33 75%); }
+.fx-tabs, .tk-view { border-bottom: 0; }
+.tkb-card {
+  border: 0;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--tkb-accent, var(--hybrid-active)) 12%, var(--surface)), var(--surface) 74%);
+  box-shadow: var(--hybrid-card-shadow);
+}
+.tkb-card:has(.tkb-card-main:not(:disabled):hover) {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--tkb-accent, var(--hybrid-active)) 12%, var(--surface)), var(--surface) 74%);
+  box-shadow: var(--hybrid-panel-shadow);
+}
+:root[data-theme="dark"] .tkb-card {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--tkb-accent, var(--hybrid-active)) 16%, #17243b), #101b32 75%);
+  box-shadow: var(--hybrid-card-shadow);
+}
+:root[data-theme="dark"] .tkb-card:has(.tkb-card-main:not(:disabled):hover) {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--tkb-accent, var(--hybrid-active)) 23%, #1b2b45), #14213a 75%);
+}
+.tkb-column { background: linear-gradient(155deg, color-mix(in srgb, var(--tkb-accent) 9%, var(--muted-surface)), var(--muted-surface) 75%); box-shadow: var(--hybrid-card-shadow); }
+:root[data-theme="dark"] .tkb-column { background: linear-gradient(155deg, color-mix(in srgb, var(--tkb-accent) 14%, #17243b), #111d34 78%); }
+.settings-dialog { background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 8%, var(--surface)), var(--surface) 42%); }
+.settings-nav { border-right: 0; background: linear-gradient(155deg, color-mix(in srgb, var(--hybrid-active) 9%, var(--muted-surface)), var(--muted-surface) 76%); }
+.settings-content-header { border-bottom: 0; box-shadow: 0 10px 24px #20352810; }
+:root[data-theme="dark"] .settings-nav { background: linear-gradient(170deg, #172b48, #101d35 78%); box-shadow: inset -1px 0 #8adfe50c; }
+:root[data-theme="dark"] .settings-content-header { box-shadow: 0 12px 28px #0004; }
+.fx-drawer .space-folders {
+  border: 0;
+  border-radius: 14px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 5%, var(--muted-surface)), var(--muted-surface) 76%);
+  box-shadow: inset 0 1px #ffffff09;
+}
+:root[data-theme="dark"] .fx-drawer .space-folders { background: linear-gradient(145deg, #172944, #101c33 78%); box-shadow: inset 0 1px #ffffff0a; }
+.fx-drawer .folder-row {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 6%, var(--surface)), var(--surface) 80%);
+  box-shadow: var(--hybrid-card-shadow);
+}
+:root[data-theme="dark"] .fx-drawer .folder-row { background: linear-gradient(145deg, #1b304c, #13213a 80%); }
+.fx-drawer .gx-project {
+  border: 0;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 6%, var(--surface)), var(--surface) 78%);
+  box-shadow: var(--hybrid-card-shadow);
+}
+:root[data-theme="dark"] .fx-drawer .gx-project { background: linear-gradient(145deg, #1a2d49, #111d34 78%); }
+.plan-card {
+  border: 0;
+  background: linear-gradient(145deg, color-mix(in srgb, #8b5cf6 8%, var(--surface)), var(--surface) 76%);
+  box-shadow: var(--hybrid-card-shadow);
+}
+.plan-card.is-done, .plan-card.is-running {
+  border: 0;
+  background: linear-gradient(145deg, color-mix(in srgb, #15a88a 10%, var(--surface)), var(--surface) 76%);
+}
+:root[data-theme="dark"] .plan-card { background: linear-gradient(145deg, #3a3157, #1b2039 78%); }
+:root[data-theme="dark"] .plan-card.is-done, :root[data-theme="dark"] .plan-card.is-running {
+  background: linear-gradient(145deg, #173b40, #142337 78%);
+}
+@media (forced-colors: active) {
+  .provider-card, .chat-message, .flow-panel, .tkb-card,
+  .dashboard-grid > .department-column > .department,
+  .dashboard-grid > .chat-panel, .dashboard-grid > .bottom-panel { border: 1px solid CanvasText; }
+}
