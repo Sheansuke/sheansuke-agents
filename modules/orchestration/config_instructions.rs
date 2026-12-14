@@ -322,9 +322,11 @@ mod tests {
     fn a_busy_agent_blocks_apply_of_its_row() {
         let mut db = database();
         let r = root();
-        let hash_ia = hash(&db, "ia");
-        let b = propose_in(&mut db, &r, "d1", "t", &[change(json!({"agent": "ana", "instructions": "Otra.", "baseHash": hash_ia}))], 1).unwrap();
-        let _turn = agent_deletion::enter_turn("ia").unwrap();
+        // Its own agent id: the busy mark is process-wide, and other tests running in parallel apply changes to "ia".
+        db.execute("INSERT INTO agents(id,department_id,name,provider,instructions,flow_position,flow_stage) VALUES('ib-busy','d1','bea','claude','Ocupada.',2,2)", []).unwrap();
+        let hash_bea = hash(&db, "ib-busy");
+        let b = propose_in(&mut db, &r, "d1", "t", &[change(json!({"agent": "bea", "instructions": "Otra.", "baseHash": hash_bea}))], 1).unwrap();
+        let _turn = agent_deletion::enter_turn("ib-busy").unwrap();
         let s = state_with(&db, &r, "d1").unwrap();
         assert_eq!(s["pending"]["changes"][0]["problems"], json!(["agentBusy"]));
         assert_eq!(err(apply_checked_in(&mut db, &r, "d1", &b, &ids(&s), &[], 2)), "config.hasProblems");
