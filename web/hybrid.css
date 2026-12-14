@@ -44,7 +44,7 @@
   .dashboard-grid > .department-column > .department { flex: 1 1 auto; min-height: 0; }
   .dashboard-grid > .department-column > .department { display: flex; flex-direction: column; }
   .dashboard-grid > .department-column .department-scene { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-  .dashboard-grid > .department-column .department-floor { flex: 1 0 auto; }
+  .dashboard-grid > .department-column .department-floor { flex: 1 1 0%; }
   .dashboard-grid:not(.focus-chat) > .chat-panel { height: auto; min-height: 0; align-self: stretch; }
   .dashboard-grid > .chat-panel .chat-messages { min-height: 0; }
   .dashboard-grid > .chat-panel.messages-sized .chat-messages { flex: 0 1 auto; }

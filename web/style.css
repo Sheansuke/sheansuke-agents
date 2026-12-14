@@ -2678,7 +2678,17 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .advice-preview label { display: grid; gap: 2px; }
 
 /* Coordinator configuration proposals (modules/agent-flow/ui/ConfigBatch.tsx) */
-.status-dock-config { display: grid; gap: 6px; margin: 0 0 6px; }
+.status-dock-config {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 6px;
+  min-height: 0;
+  min-width: 0;
+  max-height: min(40vh, 400px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.status-dock-config > * { min-width: 0; }
 .config-changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .config-change { display: grid; gap: 3px; padding: 6px 8px; border: 1px solid var(--border, #cfdadd); border-radius: 8px; }
 .config-change-head { display: flex; align-items: center; gap: 6px; }
