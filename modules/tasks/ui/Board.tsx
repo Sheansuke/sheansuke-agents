@@ -13,8 +13,8 @@ const copy={
   es:{
     columns:{inbox:"Bandeja",approve:"Por aprobar",running:"En curso",attention:"Te necesitan",done:"Hechas",closed:"Cerradas"} as Record<BoardTab,string>,
     columnHint:{inbox:"Peticiones que otras herramientas dejaron. Aún no son tareas: revísalas para aceptarlas o rechazarlas.",approve:"Planes del coordinador que esperan tu aprobación.",running:"Agentes trabajando ahora.",attention:"En pausa: una aprobación, un error o un paso sin archivos.",done:"Terminadas.",closed:"Detenidas por ti o planes que no se ejecutaron."} as Record<BoardTab,string>,
-    columnsLabel:"Columnas del tablero",empty:"Nada aquí.",emptyAll:"Todavía no hay tareas en ningún departamento. Envía un mensaje en el chat general: las tarjetas se mueven solas mientras los agentes trabajan.",
-    hint:"Todas las tareas de todos los departamentos. Las tarjetas se mueven solas según lo que hacen los agentes: no se arrastran.",
+    columnsLabel:"Columnas del tablero",empty:"Nada aquí.",emptyAll:"Envía un mensaje al chat general para iniciar la primera tarea.",
+    hint:"Las tarjetas se mueven automáticamente según el estado de cada tarea.",
     loading:"Cargando…",failed:"No se pudo cargar el tablero.",retryLoad:"Reintentar",stale:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
     show:"Mostrar",hide:"Ocultar",
     action:{openPlan:"Abrir el plan",openApproval:"Revisar la aprobación",retry:"Reintentar",retryAll:"Reintentar todos",review:"Revisar",reviewPlan:"Revisar y aprobar"},
@@ -28,8 +28,8 @@ const copy={
   en:{
     columns:{inbox:"Inbox",approve:"To approve",running:"Running",attention:"Needs you",done:"Done",closed:"Closed"} as Record<BoardTab,string>,
     columnHint:{inbox:"Requests other tools left. They are not tasks yet: review them to accept or reject.",approve:"Coordinator plans waiting for your approval.",running:"Agents working now.",attention:"Paused: an approval, an error or a step without files.",done:"Finished.",closed:"Stopped by you, or plans that never ran."} as Record<BoardTab,string>,
-    columnsLabel:"Board columns",empty:"Nothing here.",emptyAll:"No tasks yet in any department. Send a message in a general chat: cards move by themselves as agents work.",
-    hint:"Every task of every department. Cards move by themselves as the agents work: they are not dragged.",
+    columnsLabel:"Board columns",empty:"Nothing here.",emptyAll:"Send a message in general chat to start the first task.",
+    hint:"Cards move automatically as task status changes.",
     loading:"Loading…",failed:"The board could not be loaded.",retryLoad:"Retry",stale:"Could not refresh: showing what was loaded last.",more:"Load more",
     show:"Show",hide:"Hide",
     action:{openPlan:"Open the plan",openApproval:"Review the approval",retry:"Retry",retryAll:"Retry all",review:"Review",reviewPlan:"Review and approve"},

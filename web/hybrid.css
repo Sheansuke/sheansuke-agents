@@ -319,18 +319,6 @@ body {
 .settings-content-header { border-bottom: 0; box-shadow: 0 10px 24px #20352810; }
 :root[data-theme="dark"] .settings-nav { background: linear-gradient(170deg, #172b48, #101d35 78%); box-shadow: inset -1px 0 #8adfe50c; }
 :root[data-theme="dark"] .settings-content-header { box-shadow: 0 12px 28px #0004; }
-.fx-drawer .space-folders {
-  border: 0;
-  border-radius: 14px;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 5%, var(--muted-surface)), var(--muted-surface) 76%);
-  box-shadow: inset 0 1px #ffffff09;
-}
-:root[data-theme="dark"] .fx-drawer .space-folders { background: linear-gradient(145deg, #172944, #101c33 78%); box-shadow: inset 0 1px #ffffff0a; }
-.fx-drawer .folder-row {
-  background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 6%, var(--surface)), var(--surface) 80%);
-  box-shadow: var(--hybrid-card-shadow);
-}
-:root[data-theme="dark"] .fx-drawer .folder-row { background: linear-gradient(145deg, #1b304c, #13213a 80%); }
 .fx-drawer .gx-project {
   border: 0;
   background: linear-gradient(145deg, color-mix(in srgb, var(--hybrid-active) 6%, var(--surface)), var(--surface) 78%);

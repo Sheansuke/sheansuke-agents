@@ -1,0 +1,188 @@
+/* Shared drawer layout. Size to the resized panel, independently of the window. */
+:is(.fx-drawer, .tk-drawer) {
+  --gutter: var(--ui-space-5);
+  container-type: inline-size;
+  padding: 0;
+}
+:is(.fx-drawer, .tk-drawer) > :is(.fx-header, .tk-header) {
+  padding: var(--ui-space-5) var(--gutter) var(--ui-space-3);
+}
+:is(.fx-header, .tk-header) h2 { font-size: var(--ui-title); line-height: 1.25; }
+:is(.fx-heading, .tk-heading) small {
+  margin-top: var(--ui-space-1);
+  font-size: var(--ui-secondary);
+  color: var(--muted);
+}
+:is(.fx-drawer, .tk-drawer) :is(.fx-tabs, .tk-view) {
+  padding: var(--ui-space-2) var(--ui-space-3) 0;
+}
+:is(.fx-tabs, .tk-view) button:is(.fx-tab, .tk-view-button) {
+  min-height: 44px;
+  font-size: var(--ui-secondary);
+}
+:is(.fx-tabs, .tk-view) button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -3px;
+  border-radius: 6px;
+}
+.fx-files > .fx-hint, .tk-drawer .tk-hint {
+  padding: var(--ui-space-4) var(--gutter);
+  color: var(--muted);
+  font-size: var(--ui-secondary);
+  line-height: 1.5;
+}
+@container (max-width: 460px) {
+  :is(.tk-drawer, .fx-drawer) > * { --gutter: var(--ui-space-3); }
+}
+
+/* Tasks */
+.tk-filters { padding: 0 var(--gutter) var(--ui-space-4); gap: var(--ui-space-2); border: 0; }
+.tk-drawer .tk-filter { min-height: 34px; font-size: var(--ui-secondary); }
+.tk-list { padding: 0 var(--gutter) var(--ui-space-4); }
+.tk-row, .tk-empty {
+  background: var(--ui-card);
+  border: 0;
+  border-radius: var(--ui-radius);
+  box-shadow: var(--ui-elevation);
+}
+.tk-row + .tk-row { margin-top: var(--ui-space-3); }
+.tk-drawer .tk-row-main { gap: var(--ui-space-2); padding: var(--ui-space-4); border-radius: inherit; }
+.tk-empty { margin: 0 var(--gutter) var(--ui-space-4); padding: var(--ui-space-4); line-height: 1.5; }
+.tkb-columns { gap: var(--ui-space-3); padding: 2px var(--gutter) var(--ui-space-4); }
+.tkb-column-head { padding: var(--ui-space-3); gap: var(--ui-space-2); }
+.tkb-column-head h3, .tkb-card-title { font-size: var(--ui-secondary); }
+.tk-drawer .tkb-card-main { padding: var(--ui-space-3); gap: var(--ui-space-2); }
+.tkb-card-actions { padding: 0 var(--ui-space-3) var(--ui-space-3); flex-wrap: wrap; }
+.tkb-empty, .tkb-card-reason { font-size: var(--ui-caption); }
+.tk-drawer .tkb-tab { min-height: 36px; }
+.tkb-cards { gap: var(--ui-space-3); padding: 2px var(--ui-space-2) var(--ui-space-3); }
+
+/* Git overview and worktrees. Keep diff rows at their native density. */
+.gx-panel > .gx-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  padding: var(--ui-space-4) var(--gutter) var(--ui-space-2);
+  border: 0;
+}
+.gx-top :is(.gx-intro, .gx-scope) {
+  flex: 1 1 210px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-size: var(--ui-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.gx-top .gx-bar { padding: 0; margin-left: auto; flex-wrap: wrap; }
+.gx-top .gx-when { font-size: var(--ui-caption); }
+.gx-top .gx-refresh { min-height: 34px; }
+.gx-body > .gx-empty, .gx-body > .gx-project {
+  margin: var(--ui-space-2) var(--gutter) var(--ui-space-4);
+  padding: var(--ui-space-4);
+  border-radius: var(--ui-radius);
+  font-size: var(--ui-secondary);
+}
+.gx-body > .gx-empty { background: var(--ui-card); border: 0; line-height: 1.5; }
+.gx-project .gx-project-content { margin-top: var(--ui-space-3); }
+.gx-project .gx-worktree-legend { font-size: var(--ui-caption); }
+
+/* Shared department folders in Sources and Settings. */
+:is(.gx-sources, .agents-manager-section) .space-folders {
+  padding: 0;
+  border: 0;
+  gap: var(--ui-space-4);
+  font-size: var(--ui-secondary);
+  line-height: 1.5;
+  grid-template-columns: minmax(0, 1fr);
+}
+:is(.gx-sources, .agents-manager-section) .space-folders-heading { gap: var(--ui-space-1); }
+:is(.gx-sources, .agents-manager-section) .space-folders-heading strong { font-size: var(--ui-heading); }
+:is(.gx-sources, .agents-manager-section) .space-folders small { font-size: var(--ui-secondary); }
+:is(.gx-sources, .agents-manager-section) .folder-list { gap: var(--ui-space-3); grid-template-columns: minmax(0, 1fr); }
+:is(.gx-sources, .agents-manager-section) .folder-row {
+  background: var(--ui-card);
+  box-shadow: var(--ui-elevation);
+  padding: var(--ui-space-4);
+  gap: var(--ui-space-3);
+  border-radius: var(--ui-radius);
+}
+:is(.gx-sources, .agents-manager-section) .folder-row.is-missing { box-shadow: inset 3px 0 var(--gx-warn, #b45309), var(--ui-elevation); }
+:is(.gx-sources, .agents-manager-section) .folder-main { gap: var(--ui-space-2); }
+:is(.gx-sources, .agents-manager-section) .folder-label { font-size: var(--ui-body); flex-wrap: wrap; }
+:is(.gx-sources, .agents-manager-section) .folder-main code { font-size: var(--ui-caption); }
+:is(.gx-sources, .agents-manager-section) .folder-actions { gap: var(--ui-space-2); flex-wrap: wrap; }
+:is(.gx-sources, .agents-manager-section) .space-folders button.compact { min-height: 36px; padding-inline: var(--ui-space-3); font-size: var(--ui-secondary); }
+
+/* Settings. Keep wide content fluid and limit only explanatory prose. */
+.settings-content .settings-section {
+  --settings-space-sm: var(--ui-space-2);
+  --settings-space-md: var(--ui-space-4);
+  --settings-space-lg: var(--ui-space-6);
+  padding: var(--ui-space-6) clamp(16px, 4cqi, 32px) var(--ui-space-8);
+}
+.settings-section > h2 {
+  font-size: var(--ui-title);
+  margin: 0 0 var(--ui-space-5);
+}
+.settings-content .settings-row {
+  padding-block: var(--ui-space-4);
+  gap: var(--ui-space-4);
+  border-bottom: 0;
+}
+.settings-content .settings-row > label { font-size: var(--ui-body); }
+.settings-section > .settings-row {
+  padding-inline: var(--ui-space-4);
+  background: var(--ui-card);
+  border-radius: var(--ui-radius);
+}
+.settings-section > .settings-row + .settings-row { margin-top: var(--ui-space-2); }
+.settings-section .settings-help { margin-top: var(--ui-space-8); }
+.settings-help .settings-help-actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-3); }
+.settings-content :is(.provider-list, .agent-cards, .mcp-list, .ib-tokens) {
+  gap: var(--ui-space-4);
+  min-width: 0;
+}
+.settings-content :is(.provider-card, .agent-card:not(.is-hidden), .mcp-card, .ib-token, .notify-diagnostic) {
+  border: 0;
+  border-radius: var(--ui-radius);
+  background: var(--ui-card);
+  box-shadow: var(--ui-elevation);
+}
+.settings-content .provider-card:has(.provider-summary:is(:hover, :focus-visible)):not(.provider-coming) {
+  background: color-mix(in srgb, var(--hybrid-active) 11%, var(--muted-surface));
+}
+.settings-content .provider-identity { gap: var(--ui-space-1); }
+.settings-content .provider-identity strong { font-size: var(--ui-body); }
+.settings-content .provider-config { padding: var(--ui-space-5); border: 0; }
+.settings-content :is(.provider-identity small, .provider-config p, .agent-card-identity small, .mcp-note, .mcp-row-hint, .ib-rules, .notify-hint) {
+  font-size: var(--ui-secondary);
+  line-height: 1.5;
+}
+.settings-content :is(.agent-card, .mcp-card, .ib-token, .notify-diagnostic) {
+  padding: var(--ui-space-4);
+  gap: var(--ui-space-3);
+  min-width: 0;
+}
+.settings-content .space-detail { min-width: 0; gap: var(--ui-space-6); }
+.settings-content .mcp-settings { gap: var(--ui-space-4); grid-template-columns: minmax(0, 1fr); }
+.settings-content .mcp-settings > h2 { margin: 0; }
+.settings-content .ib-wrap { padding-top: 0; }
+.settings-content .ib-settings { gap: var(--ui-space-4); padding-top: var(--ui-space-6); }
+.settings-content .ib-rules { gap: var(--ui-space-2); }
+.settings-content :is(.mcp-intro, .notify-hint, .mcp-note) { max-width: 70ch; }
+.settings-content .notify-settings { margin-top: 0; }
+.settings-content .notify-diagnostic { margin-block: var(--ui-space-5); font-size: var(--ui-secondary); }
+.settings-content .notify-events { gap: var(--ui-space-4); }
+.settings-content .notify-events label { font-size: var(--ui-body); line-height: 1.5; }
+@container (max-width: 480px) {
+  .settings-section > .settings-row:has(select, .settings-scale) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--ui-space-2);
+  }
+  .settings-section > .settings-row :is(select, .settings-scale) { width: 100%; min-width: 0; }
+  .settings-content .provider-config { padding: var(--ui-space-3); }
+}

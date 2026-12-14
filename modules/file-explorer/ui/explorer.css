@@ -1,0 +1,26 @@
+.fx-drawer .fx-tabs .fx-tab { padding-inline: var(--ui-space-1); }
+.fx-files .fx-actions {
+  margin-inline: var(--gutter);
+  padding: var(--ui-space-3);
+  gap: var(--ui-space-2);
+  border: 0;
+  border-radius: var(--ui-radius);
+  background: var(--ui-card);
+}
+.fx-actions .fx-actions-label { font-size: var(--ui-secondary); color: var(--text); font-weight: 600; }
+.fx-drawer .fx-actions .fx-action {
+  min-height: 32px;
+  background: var(--ui-panel);
+  box-shadow: var(--ui-elevation);
+  border: 0;
+  font-size: var(--ui-caption);
+}
+.fx-drawer .fx-actions .fx-action:not(:disabled):hover { background: var(--accent-soft); color: var(--text); }
+.fx-files .fx-tree { padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-6); }
+.fx-drawer .fx-tree .fx-row { min-height: 36px; border-radius: 8px; font-size: var(--ui-body); }
+
+.gx-sources .gx-body { padding: var(--ui-space-5) var(--gutter) var(--ui-space-8); }
+@container (max-width: 460px) {
+  .fx-drawer .fx-tab:not(.is-on) .fx-tab-label { display: none; }
+  .fx-drawer .fx-tab.is-on { flex: 2 1 0; }
+}

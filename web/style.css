@@ -2290,7 +2290,7 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .settings-flow-order .flow-stage { padding: var(--settings-space-sm); }
 .settings-flow-order .flow-order-row { min-width: 0; }
 .settings-flow-order .flow-order-actions { flex-wrap: wrap; justify-content: flex-end; }
-.space-folders { gap: 10px; padding: var(--settings-space-md); }
+.space-folders { gap: 10px; padding: var(--settings-space-md, 14px); }
 .folder-row { flex-wrap: wrap; }
 .folder-main { flex-basis: 220px; }
 .agent-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
@@ -2661,10 +2661,6 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .gx-create-dialog>header h3 { margin:0;font-size:1rem; }
 .gx-create-dialog>header p { margin:3px 0 0;color:var(--muted);font-size:.82rem; }
 .gx-create-dialog .gx-worktree-form { margin:0;padding:0;border:0; }
-.gx-sources .gx-top { padding: 8px 16px 10px; }
-.gx-sources .gx-intro { margin: 0; padding: 10px 12px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--muted-surface); line-height: 1.45; }
-.gx-sources .gx-body { padding: 8px 8px 16px; }
-.gx-sources .gx-project { margin: 6px 8px; }
 .fx-drawer .space-folders { margin: 0; }
 .folder-badge.is-kind { background: var(--muted-surface); color: var(--text); border: 1px solid var(--fx-line, var(--border, #cfdadd)); }
 .folder-badge.is-git { border-color: var(--accent); color: var(--accent); }
