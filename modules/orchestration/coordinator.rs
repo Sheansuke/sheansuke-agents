@@ -169,10 +169,10 @@ fn tool_in(db: &mut Connection, department: &str, link: &file_gate::PlanLink, na
             Ok((text, Some(plan)))
         }
         "propose_config" => {
-            let changes: Vec<config_batch::ProposedChange> = serde_json::from_value(args.get("changes").cloned().unwrap_or(Value::Null)).map_err(|e| format!("config.invalidArguments: {e}"))?;
+            let changes: Vec<config_batch::ProposedChange> = serde_json::from_value(args.get("changes").cloned().unwrap_or(Value::Null)).map_err(|e| config_batch::explain(&format!("config.invalidArguments: {e}")))?;
             let root = chat_storage::app_root().map_err(|e| e.to_string())?;
             config_batch::propose_in(db, &root, department, "coordinator", &changes, plan_store::unix_now())
-                .map_err(|e| format!("{e}. Fix the proposal and call propose_config again, or tell the user why it cannot be done."))?;
+                .map_err(|e| format!("{} Fix the proposal and call propose_config again, or tell the user why it cannot be done.", config_batch::explain(&e.to_string())))?;
             config_batch::report(department, "config.proposed", "info", format!("{} changes", changes.len()));
             Ok(("Configuration proposal saved as a draft card. Nothing changed: the user reviews, edits and applies it. Tell the user in one sentence that it is ready to review, and stop.".to_owned(), None))
         }
@@ -232,10 +232,10 @@ fn language_rule(language: Language, detected: bool) -> String {
 const CAPABILITIES: &str = include_str!("coordinator-capabilities.md");
 
 /// Added to the prompt only while the department's second switch is on (the tool propose_config exists only then).
-const CONFIG_RULE: &str = "\n\nTEAM CHANGES (propose_config): ONLY when the user asks you in this chat to change the team (activate, deactivate or reorder agents, run agents in parallel or as a chain, or add a new agent), call propose_config with the typed changes; never suggest team changes unasked and never use it for ordinary work requests. It saves a DRAFT card; the user ticks, edits and applies it, and nothing changes until then. Kinds: flow.layout {\"stages\": [[\"agent\", ...], ...]} lists EVERY agent that should be active, stage by stage (agents of one stage work in parallel; any agent left out becomes inactive); agent.create {\"name\", \"copyFrom\": existing agent to copy configuration from (default: the first agent; leave it out only when the department has no agents at all, see below), \"instructions\": optional, \"provider\"/\"model\"/\"effort\": optional suggestions the user can change; set them only when the user asked or the role clearly needs a different one, use only providers and models team_roster already shows}. Put a flow.layout after the agent.create it uses. You cannot delete anything, edit an existing agent or create or edit skills; say so if asked. At most 10 changes. After it succeeds tell the user in one sentence that the proposal is ready to review and stop.";
+const CONFIG_RULE: &str = "\n\nTEAM CHANGES (propose_config): ONLY when the user asks you in this chat to change the team (activate, deactivate or reorder agents, run agents in parallel or as a chain, or add one or several new agents, even a whole team), call propose_config with the typed changes; never suggest team changes unasked and never use it for ordinary work requests. It saves a DRAFT card; the user ticks, edits and applies it, and nothing changes until then. Kinds: flow.layout {\"stages\": [[\"agent\", ...], ...]} lists EVERY agent that should be active, stage by stage (agents of one stage work in parallel; any agent left out becomes inactive); agent.create {\"name\", \"copyFrom\": agent to copy configuration from, an existing one or one created by an EARLIER agent.create of the same call (default: the first agent; leave it out only when the department has no agents at all, see below), \"instructions\": optional, \"provider\"/\"model\"/\"effort\": optional suggestions the user can change; set them only when the user asked or the role clearly needs a different one, use only providers and models team_roster already shows}. Put a flow.layout after the agent.create it uses. You cannot delete anything, edit an existing agent or create or edit skills; say so if asked. At most 10 changes. After it succeeds tell the user in one sentence that the proposal is ready to review and stop.";
 
 /// Added to the prompt when the department has no agents at all (and TEAM CHANGES is on): the coordinator may propose the FIRST agent.
-const FIRST_AGENT_RULE: &str = "\n\nEMPTY DEPARTMENT: this department has NO agents yet, so there is nobody to plan for and the no-active-agents instruction above does not apply. If the user wants an agent or work done, propose the FIRST agent with propose_config: one agent.create WITHOUT copyFrom (it is created from scratch), with a short \"name\" (letters, numbers, spaces, - and _; at most 24 characters) and \"instructions\" that state its role. Leave provider, model and effort out: the user chooses them in the card. Do not call propose_plan (no agent can run it yet) and do not add a flow.layout (a new agent starts outside the flow). Ask at most one short question, and only when you cannot tell what role the agent should have. After propose_config succeeds tell the user in one sentence that the proposal is ready to review and stop.";
+const FIRST_AGENT_RULE: &str = "\n\nEMPTY DEPARTMENT: this department has NO agents yet, so there is nobody to plan for and the no-active-agents instruction above does not apply. If the user wants an agent, a team or work done, propose the WHOLE team they need with ONE propose_config call: one agent.create per agent, each WITHOUT copyFrom (in an empty department every agent is created from scratch), each with a short \"name\" (letters, numbers, spaces, - and _; at most 24 characters, different for each agent) and \"instructions\" that state its role, what it does and what it hands over. For a team (for example three agents to make games in Godot) choose complementary roles of your own and say so; at most 10 changes. A later agent may use \"copyFrom\" with the name of an agent created EARLIER in the same call, but this is rarely needed. After the agents you may add one flow.layout that puts them in order (stages) so the team is ready to work; leave it out if you are unsure. Leave provider, model and effort out: the user chooses them in the card. Do not call propose_plan (no agent can run it yet). Ask at most one short question, and only when you cannot tell what roles are needed. After propose_config succeeds tell the user in one sentence that the proposal is ready to review and stop. You cannot create or edit skills: if the user wants skills for the new agents, say they can add them in the agent's settings after applying.";
 
 /// The TEAM CHANGES part of the prompt: nothing unless the tools and the switch are on; the first-agent rule only for a department with no agents.
 fn team_changes_rules(on: bool, first_agent: bool) -> String { if !on { String::new() } else if first_agent { format!("{CONFIG_RULE}{FIRST_AGENT_RULE}") } else { CONFIG_RULE.to_owned() } }
@@ -842,6 +842,27 @@ mod tests {
     }
 
     #[test]
+    fn the_coordinator_proposes_a_whole_team_in_an_empty_department_and_gets_readable_errors() {
+        let mut db = database();
+        db.execute_batch("DELETE FROM agents WHERE is_coordinator=0; UPDATE providers SET enabled=1 WHERE id='claude';").unwrap();
+        plan_store::set_enabled_in(&db, "d1", true).unwrap();
+        config_batch::set_config_writes_in(&db, "d1", true).unwrap();
+        let agent = |name: &str, role: &str| json!({"kind": "agent.create", "label": name, "payload": {"name": name, "instructions": role}});
+        // The failure the user hit: a second agent in an empty department, copying the first of the same call.
+        let bad = run(&mut db, "propose_config", json!({"changes": [agent("Disenador", "Disenas."), {"kind": "agent.create", "label": "Dev", "payload": {"name": "Dev", "copyFrom": "Nadie"}}]})).unwrap_err();
+        assert!(bad.contains("EARLIER agent.create") && !bad.contains("config.unknownSource") && bad.ends_with("or tell the user why it cannot be done."), "{bad}");
+        let bad = run(&mut db, "propose_config", json!({"changes": "no"})).unwrap_err();
+        assert!(bad.contains("arguments of propose_config") && !bad.starts_with("config."), "{bad}");
+        let team = json!({"changes": [agent("Disenador", "Disenas el juego en Godot."), agent("Programador", "Programas en GDScript."), agent("Artista", "Haces el arte."),
+            {"kind": "flow.layout", "label": "Orden", "payload": {"stages": [["Disenador"], ["Programador", "Artista"]]}}]});
+        let (text, plan) = run(&mut db, "propose_config", team).unwrap();
+        assert!(plan.is_none() && text.contains("Nothing changed"), "{text}");
+        let state = config_batch::state_in(&db, "d1").unwrap();
+        assert_eq!(state["pending"]["changes"].as_array().unwrap().len(), 4, "the whole team is one draft batch");
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM agents WHERE is_coordinator=0", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "a proposal writes nothing");
+    }
+
+    #[test]
     fn a_department_with_no_agents_reaches_the_model_only_to_propose_the_first_agent() {
         // (agents that exist but are inactive, switch on, simulated, provider usable)
         assert!(proposes_first_agent(0, true, false, true));
@@ -855,7 +876,7 @@ mod tests {
     #[test]
     fn the_prompt_tells_an_empty_department_it_can_propose_the_first_agent() {
         let (empty, with_agents, off) = (team_changes_rules(true, true), team_changes_rules(true, false), team_changes_rules(false, true));
-        assert!(empty.contains("propose_config") && empty.contains("EMPTY DEPARTMENT") && empty.contains("WITHOUT copyFrom") && empty.contains("Do not call propose_plan"));
+        assert!(empty.contains("propose_config") && empty.contains("EMPTY DEPARTMENT") && empty.contains("WITHOUT copyFrom") && empty.contains("WHOLE team") && empty.contains("Do not call propose_plan"));
         assert!(with_agents.contains("propose_config") && !with_agents.contains("EMPTY DEPARTMENT"), "a department with agents copies; no from-scratch creation");
         assert!(off.is_empty(), "nothing about team changes while the switch or the tools are off");
     }

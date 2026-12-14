@@ -100,6 +100,8 @@ Always forbidden (the tool has no way to express them, and the validator rejects
 
 **Phase 4 (not planned, needs a new decision):** editing instructions of existing agents; per-change Undo; ~~choosing provider/model for new agents~~ (moved into the new-agent flow on 2026-12-13); more app-side detectors beyond redundancy.
 
+**Revision 2026-12-14: a whole team in one batch.** In a department with no agents every `agent.create` without `copyFrom` is made from scratch (the decision is frozen in the saved payload as `scratch`), so one batch can create several agents, each with its own name and instructions, plus a `flow.layout` that places them. A later agent may name an agent created earlier in the same batch in `copyFrom` (it depends on it, and inherits what the user picked in the source's card). Errors reach the coordinator as sentences (`config_batch::explain`), not `config.*` codes. Skills for new agents are NOT created by the coordinator yet (phase 3 below is unbuilt): a team gets instructions only; Skills are added by the user or copied from a source agent.
+
 Each phase is its own branch and PR, with tests and with the test steps for the user to verify live.
 
 ## 9. Open points
