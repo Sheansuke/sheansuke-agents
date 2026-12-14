@@ -23,5 +23,9 @@ test("facets group local models under Ollama and keep unknown values apart",()=>
 test("totals add only reported tokens and count failures",()=>{
   const t=summarize(rows);
   assert.deepEqual([t.requests,t.failed,t.withUsage,t.input,t.output],[4,1,1,10,5]);
-  assert.deepEqual(summarize([]),{requests:0,failed:0,withUsage:0,input:0,output:0,cacheRead:0,cacheWrite:0});
+  assert.deepEqual(summarize([]),{requests:0,failed:0,withUsage:0,withInput:0,withOutput:0,input:0,output:0,cacheRead:0,cacheWrite:0});
+});
+test("missing input and output counts remain distinguishable from zero",()=>{
+  const t=summarize([row({usage:{input:null,output:0,cacheRead:null,cacheWrite:null,derived:false}})]);
+  assert.equal(t.withInput,0);assert.equal(t.withOutput,1);assert.equal(t.output,0);
 });

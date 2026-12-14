@@ -39,15 +39,15 @@ export function facetOptions(rows:ActivityRow[],facet:Facet):{value:string;label
   }
   return [...seen.values()].sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label));
 }
-export type Totals={requests:number;failed:number;withUsage:number;input:number;output:number;cacheRead:number;cacheWrite:number};
+export type Totals={requests:number;failed:number;withUsage:number;withInput:number;withOutput:number;input:number;output:number;cacheRead:number;cacheWrite:number};
 /** Totals over the rows. Tokens add only what the provider reported: a run without usage adds nothing and is counted apart. */
 export function summarize(rows:ActivityRow[]):Totals{
-  const t:Totals={requests:rows.length,failed:0,withUsage:0,input:0,output:0,cacheRead:0,cacheWrite:0};
+  const t:Totals={requests:rows.length,failed:0,withUsage:0,withInput:0,withOutput:0,input:0,output:0,cacheRead:0,cacheWrite:0};
   for(const row of rows){
     if(!row.ok)t.failed++;
     const u=row.usage;
     if(u&&(u.input!==null||u.output!==null||u.cacheRead!==null||u.cacheWrite!==null)){
-      t.withUsage++;t.input+=u.input??0;t.output+=u.output??0;t.cacheRead+=u.cacheRead??0;t.cacheWrite+=u.cacheWrite??0;
+      t.withUsage++;if(u.input!==null)t.withInput++;if(u.output!==null)t.withOutput++;t.input+=u.input??0;t.output+=u.output??0;t.cacheRead+=u.cacheRead??0;t.cacheWrite+=u.cacheWrite??0;
     }
   }
   return t;
