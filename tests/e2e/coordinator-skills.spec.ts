@@ -42,24 +42,24 @@ test.afterAll(async()=>{
 });
 
 test("the coordinator's Skill proposal shows a diff, flags a link, needs a second tick and can be undone",async({page})=>{
-  const department=await apiJson<{id:string}>("/api/departments",{method:"POST",data:{name:"Playwright Skills"}});
+  const department=await apiJson<{id:string}>("/api/departments",{method:"POST",data:{name:"Saffron Story Studio"}});
   departmentId=department.id;
   await apiJson("/api/departments/active",{method:"PUT",data:{departmentId}});
-  const writer=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Writer",provider:"claude",departmentId}});agents.push(writer.id);
-  const coordinator=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Coordinator",provider:"claude",departmentId}});agents.push(coordinator.id);
+  const writer=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Scriptwriter",provider:"claude",departmentId}});agents.push(writer.id);
+  const coordinator=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Creative Lead",provider:"claude",departmentId}});agents.push(coordinator.id);
   await apiJson("/api/flow/setCoordinator",{method:"POST",data:{departmentId,agentId:coordinator.id}});
   await apiJson("/api/flow/setCoordinatorEnabled",{method:"POST",data:{departmentId,enabled:true}});
   await apiJson("/api/flow/setOrder",{method:"POST",data:{departmentId,stages:[[writer.id]]}});
   await apiJson("/api/flow/setConfigWrites",{method:"POST",data:{departmentId,enabled:true}});
-  await apiJson(`/api/agents/${writer.id}/skills`,{method:"POST",data:{name:"style",description:"House style. Use for every text.",body:"Use short sentences.\nNo jargon."}});
+  await apiJson(`/api/agents/${writer.id}/skills`,{method:"POST",data:{name:"studio-voice",description:"Guidelines for concise campaign copy.",body:"Use short sentences.\nChoose familiar words."}});
   await apiJson("/api/flow/configDevPropose",{method:"POST",data:{departmentId,sample:"skills"}});
 
   await noProviders(page);await page.setViewportSize({width:1440,height:1000});await page.goto("/?token="+token);
   const card=page.locator(".config-batch");
   await expect(card).toBeVisible();
-  await expect(card.getByText('New Skill "dev-sample" for Writer')).toBeVisible();
-  await expect(card.getByText('Changes the Skill "style" of Writer')).toBeVisible();
-  await expect(card.locator(".diff-add",{hasText:"Also add a test for every change."})).toBeVisible();
+  await expect(card.getByText("New Skill: short-form-storytelling for Scriptwriter",{exact:true})).toBeVisible();
+  await expect(card.getByText("Update Skill: studio-voice",{exact:true})).toBeVisible();
+  await expect(card.locator(".diff-add",{hasText:"Lead with one clear benefit."})).toBeVisible();
   await expect(card.getByText("the new text adds links",{exact:false})).toBeVisible();
   const apply=card.getByRole("button",{name:"Apply ticked changes"});
   await expect(apply).toBeDisabled();
@@ -69,16 +69,16 @@ test("the coordinator's Skill proposal shows a diff, flags a link, needs a secon
   await expect(apply).toBeEnabled();
   await apply.click();
 
-  await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).sort().join(",")).toBe("dev-sample,style");
-  const style=(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.find(s=>s.name==="style");
-  expect(style?.body).toContain("Also add a test for every change.");
+  await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).sort().join(",")).toBe("short-form-storytelling,studio-voice");
+  const style=(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.find(s=>s.name==="studio-voice");
+  expect(style?.body).toContain("Lead with one clear benefit.");
 
   const applied=page.locator(".advice-notice.is-applied",{hasText:"Configuration batch applied"});
   await expect(applied).toBeVisible();
   await applied.getByRole("button",{name:"Undo"}).click();
-  await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).join(",")).toBe("style");
-  const restored=(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.find(s=>s.name==="style");
-  expect(restored?.body).not.toContain("Also add a test");
+  await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).join(",")).toBe("studio-voice");
+  const restored=(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.find(s=>s.name==="studio-voice");
+  expect(restored?.body).not.toContain("Lead with one clear benefit.");
   await expect(applied).toBeHidden();
 
   // Accept: the applied card closes for good and the change stays (no Undo left).
@@ -90,5 +90,5 @@ test("the coordinator's Skill proposal shows a diff, flags a link, needs a secon
   await expect(applied).toBeVisible();
   await applied.getByRole("button",{name:"Accept"}).click();
   await expect(applied).toBeHidden();
-  await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).sort().join(",")).toBe("dev-sample,style");
+  await expect.poll(async()=>(await apiJson<Skills>(`/api/agents/${writer.id}/skills`)).skills.map(s=>s.name).sort().join(",")).toBe("short-form-storytelling,studio-voice");
 });

@@ -5,10 +5,11 @@ import {expect,request as playwrightRequest,test,type APIRequestContext,type Pag
 
 const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const uiToken="playwright-fixture-token-not-a-secret";
-const department="default";
+let department="";
 const repo=fileURLToPath(new URL("../..",import.meta.url));
 const evidence=join(repo,"evidencias");
 let api:APIRequestContext;
+const agentIds:string[]=[];
 let coordinatorId="";
 let workerId="";
 let designerId="";
@@ -59,14 +60,18 @@ async function mcpRpc<T>(url:string,secret:string,id:number,method:string,params
 test.describe.serial("promotional feature evidence",()=>{
   test.beforeAll(async()=>{
     api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken}});
-    const coordinator=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Coordinator",provider:"codex",departmentId:department}});
-    const worker=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Builder",provider:"claude",departmentId:department}});
-    const designer=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Designer",provider:"antigravity",departmentId:department}});
-    const tester=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Evidence Tester",provider:"codex",departmentId:department}});
+    const created=await apiJson<{id:string}>("/api/departments",{method:"POST",data:{name:"Daymark Creative Studio"}});
+    department=created.id;
+    await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:department}});
+    const coordinator=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Creative Lead",provider:"codex",departmentId:department}});
+    const worker=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Scriptwriter",provider:"claude",departmentId:department}});
+    const designer=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Visual Designer",provider:"antigravity",departmentId:department}});
+    const tester=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:"Story Editor",provider:"codex",departmentId:department}});
+    agentIds.push(coordinator.id,worker.id,designer.id,tester.id);
     coordinatorId=coordinator.id;workerId=worker.id;designerId=designer.id;testerId=tester.id;
     await apiJson("/api/flow/setCoordinator",{method:"POST",data:{departmentId:department,agentId:coordinatorId}});
     await apiJson("/api/flow/setOrder",{method:"POST",data:{departmentId:department,stages:[[designerId,workerId],[testerId]]}});
-    const conversation=await apiJson<{id:string}>("/api/chat/conversations",{method:"POST",data:{kind:"general",agent:null,title:"Feature evidence"}});
+    const conversation=await apiJson<{id:string}>("/api/chat/conversations",{method:"POST",data:{kind:"general",agent:null,title:"Daymark launch planning"}});
     conversationId=conversation.id;
     await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:department}});
   });
@@ -74,6 +79,11 @@ test.describe.serial("promotional feature evidence",()=>{
   test.afterAll(async()=>{
     if(inboundEnabled)await api.fetch("/api/inbound/setEnabled",{method:"POST",data:{enabled:false}}).catch(()=>{});
     if(inboundTokenId)await api.fetch("/api/inbound/revokeToken",{method:"POST",data:{tokenId:inboundTokenId}}).catch(()=>{});
+    if(department){
+      await api.fetch("/api/departments/active",{method:"PUT",data:{departmentId:"default"}}).catch(()=>{});
+      for(const id of agentIds)await api.fetch("/api/agents/"+encodeURIComponent(id),{method:"DELETE"}).catch(()=>{});
+      await api.fetch("/api/departments/"+encodeURIComponent(department),{method:"DELETE"}).catch(()=>{});
+    }
     await api?.dispose();
   });
 
@@ -82,12 +92,12 @@ test.describe.serial("promotional feature evidence",()=>{
     await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await page.goto("/?token="+uiToken);
     await page.screenshot({path:join(evidence,"promo-sequence-01-virtual-office.png"),fullPage:true});
-    await page.locator(".agent-label").filter({hasText:"Evidence Builder"}).click();
+    await page.locator(".agent-label").filter({hasText:"Scriptwriter"}).click();
     await page.locator(`[data-department-panel-for="${workerId}"]`).getByRole("button",{name:/Send direct message/}).click();
-    await expect(page.getByRole("heading",{name:"Private chat: Evidence Builder"})).toBeVisible();
+    await expect(page.getByRole("heading",{name:"Private chat: Scriptwriter"})).toBeVisible();
     await page.locator(".chat-info-button").click();
     await expect(page.locator("#chat-info")).toContainText("Only this agent can see and respond in this chat");
-    await page.locator(".composer-input textarea").fill("Review this short game brief and tell me the first risk to check.");
+    await page.locator(".composer-input textarea").fill("Review the Daymark launch script and suggest one improvement to its opening.");
     await page.getByRole("button",{name:"Send",exact:true}).click();
     await expect(page.locator(".chat-message.from-agent")).toContainText("test response; no agent was called");
     await page.screenshot({path:join(evidence,"promo-sequence-02-private-chat.png"),fullPage:true});
@@ -97,14 +107,15 @@ test.describe.serial("promotional feature evidence",()=>{
     await expect(toggle).toHaveAttribute("aria-checked","false");
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-checked","true");
-    await page.locator(".composer-input textarea").fill("[sim:plan] Create a tiny word game for the demo");
+    await page.locator(".composer-input textarea").fill("Plan a 30-second launch video for Daymark, a fictional focus app. Research its main benefit, draft a script, then review it for clarity.");
     await page.screenshot({path:join(evidence,"promo-sequence-03-brief-in-general-chat.png"),fullPage:true});
+    await page.locator(".composer-input textarea").fill("[sim:plan] Plan a 30-second launch video for Daymark, a fictional focus app. Research its main benefit, draft a script, then review it for clarity.");
     await page.locator(".composer-send").click();
     const plan=page.locator(".plan-card.is-draft");
     await expect(plan).toBeVisible({timeout:15_000});
-    await expect(plan).toContainText("Evidence Builder");
-    await expect(plan).toContainText("Evidence Designer");
-    await expect(plan).toContainText("Evidence Tester");
+    await expect(plan).toContainText("Scriptwriter");
+    await expect(plan).toContainText("Visual Designer");
+    await expect(plan).toContainText("Story Editor");
     await expect(plan).toContainText("Approve and start");
     await page.screenshot({path:join(evidence,"coordinator-plan.png"),fullPage:true});
     await page.screenshot({path:join(evidence,"promo-sequence-04-plan-with-parallel-stage.png"),fullPage:true});
@@ -117,7 +128,7 @@ test.describe.serial("promotional feature evidence",()=>{
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
     await expect(drawer).toBeVisible();
-    await expect(drawer.locator(".tk-row").first()).toContainText("Create a tiny word game for the demo");
+    await expect(drawer.locator(".tk-row").first()).toContainText("Daymark");
     await expect(drawer.locator(".tk-row").first()).toContainText("Pending");
     await expect(drawer.locator(".tk-row").first()).toContainText("Waiting for your approval of the plan");
     await drawer.screenshot({path:join(evidence,"tasks-pending-plan.png")});
@@ -127,8 +138,8 @@ test.describe.serial("promotional feature evidence",()=>{
     await expect(plan).toBeVisible();
     await plan.getByRole("button",{name:"Approve and start"}).click();
     await expect.poll(async()=>apiJson<{flow:{status:string;steps:{status:string}[]}|null}>(`/api/departments/${department}/flow`).then(s=>s.flow?.status)).toBe("running");
-    await expect(page.locator(".flow-scene-banner")).toContainText("Evidence Designer");
-    await expect(page.locator(".flow-scene-banner")).toContainText("Evidence Builder");
+    await expect(page.locator(".flow-scene-banner")).toContainText("Visual Designer");
+    await expect(page.locator(".flow-scene-banner")).toContainText("Scriptwriter");
     await page.screenshot({path:join(evidence,"promo-sequence-06-team-working.png"),fullPage:true});
     await expect.poll(async()=>apiJson<{flow:{status:string}|null}>(`/api/departments/${department}/flow`).then(s=>s.flow?.status),{timeout:15_000}).toBe("done");
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
@@ -140,16 +151,16 @@ test.describe.serial("promotional feature evidence",()=>{
   test("an external MCP caller leaves a request pending in the Tasks Inbox",async({page})=>{
     inboundPort=await reservePort();
     await apiJson("/api/inbound/setPort",{method:"POST",data:{port:inboundPort}});
-    const created=await apiJson<{token:{id:string};secret:string;url:string}>("/api/inbound/createToken",{method:"POST",data:{scope:"department",departmentId:department,name:"Playwright evidence caller"}});
+    const created=await apiJson<{token:{id:string};secret:string;url:string}>("/api/inbound/createToken",{method:"POST",data:{scope:"department",departmentId:department,name:"Creator Studio assistant"}});
     inboundTokenId=created.token.id;
     await apiJson("/api/inbound/setEnabled",{method:"POST",data:{enabled:true}});
     inboundEnabled=true;
 
-    const initialized=await mcpRpc<{serverInfo:{name:string}}>(created.url,created.secret,1,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"playwright-evidence",version:"1.0.0"}});
+    const initialized=await mcpRpc<{serverInfo:{name:string}}>(created.url,created.secret,1,"initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"creator-studio-assistant",version:"1.0.0"}});
     expect(initialized.serverInfo.name).toBe("sheansuke-coordinator");
     const listed=await mcpRpc<{tools:{name:string}[]}>(created.url,created.secret,2,"tools/list");
     expect(listed.tools.some(item=>item.name==="submit_task")).toBe(true);
-    const submission=await mcpRpc<{content:{text:string}[];isError:boolean}>(created.url,created.secret,3,"tools/call",{name:"submit_task",arguments:{title:"MCP evidence request",text:"[sim:plan] Build a tiny word game"}});
+    const submission=await mcpRpc<{content:{text:string}[];isError:boolean}>(created.url,created.secret,3,"tools/call",{name:"submit_task",arguments:{title:"Plan the Daymark launch video",text:"Create a concise 30-second launch video for Daymark, a fictional focus app."}});
     expect(submission.isError).toBe(false);
     expect(submission.content[0]?.text).toContain('"status": "pending"');
 
@@ -159,8 +170,8 @@ test.describe.serial("promotional feature evidence",()=>{
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
     await expect(drawer.getByRole("heading",{name:"Inbox"})).toBeVisible();
-    await expect(drawer).toContainText("Playwright evidence caller");
-    await expect(drawer).toContainText("MCP evidence request");
+    await expect(drawer).toContainText("Creator Studio assistant");
+    await expect(drawer).toContainText("Plan the Daymark launch video");
     await expect(drawer).toContainText("This text came from another tool, not from you.");
     await expect(drawer.getByLabel("Mode")).toHaveValue("simulated");
     await drawer.screenshot({path:join(evidence,"mcp-tasks-inbox.png")});
