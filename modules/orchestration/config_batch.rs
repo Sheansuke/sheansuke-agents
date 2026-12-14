@@ -124,6 +124,18 @@ pub(super) trait Executor: Sync {
     fn problems(&self, _db: &Connection, _root: &Path, _department: &str, _payload: &Value) -> Vec<String> { Vec::new() }
     /// Payload fields the user may change in the card before Apply (nothing else can be edited).
     fn editable(&self) -> &'static [&'static str] { &[] }
+    /// The payload as it is SAVED: a kind may freeze a decision that depends on the team at proposal time (for example that an
+    /// agent is made from scratch), so Apply does what the card showed even after earlier changes of the batch ran.
+    fn normalize(&self, _db: &Connection, _department: &str, payload: &Value) -> Value { payload.clone() }
+    /// `describe` for a change that may build on agents created earlier in the same batch (`earlier`: their payloads, in order).
+    fn describe_planned(&self, db: &Connection, root: &Path, department: &str, payload: &Value, _earlier: &[&Value]) -> io::Result<Preview> { self.describe(db, root, department, payload) }
+    /// `problems` for a change that may build on agents created earlier in the same batch.
+    fn problems_planned(&self, db: &Connection, root: &Path, department: &str, payload: &Value, _earlier: &[&Value]) -> Vec<String> { self.problems(db, root, department, payload) }
+}
+
+/// Payloads of the agent-creating changes among the earlier ones of a batch (the agents a later change may copy), in order.
+fn earlier_creates<'a>(items: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<&'a Value> {
+    items.filter(|(kind, payload)| executor(kind).is_some_and(|e| !e.creates(payload).is_empty())).map(|(_, payload)| payload).collect()
 }
 
 /// Handle of a name, to compare agent names the way @mentions do.
@@ -185,6 +197,7 @@ pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, sou
     if pending { return Err(code("pending")); }
     let mut rows = Vec::new();
     let mut deps: Vec<Vec<usize>> = Vec::new();
+    let mut payloads: Vec<Value> = Vec::new();
     for (i, c) in changes.iter().enumerate() {
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
         if c.payload.to_string().len() > MAX_PAYLOAD_BYTES { return Err(code("tooLarge")); }
@@ -200,16 +213,18 @@ pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, sou
         }
         deps.push(dep);
         let label: String = c.label.chars().filter(|ch| !ch.is_control()).take(MAX_LABEL_CHARS).collect();
-        rows.push((exec.state_hash(db, root, department, &c.payload)?, label));
+        let payload = exec.normalize(db, department, &c.payload);
+        rows.push((exec.state_hash(db, root, department, &payload)?, label));
+        payloads.push(payload);
     }
     let hashes: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
     let revision = revision_of(&layout_signature(db, department)?, &hashes);
     let batch = uuid::Uuid::new_v4().to_string();
     let tx = db.transaction().map_err(db_err)?;
     tx.execute("INSERT INTO config_batches(id, department_id, status, source, revision, created_at) VALUES(?1,?2,'pending',?3,?4,?5)", params![batch, department, source, revision, now]).map_err(db_err)?;
-    for (i, ((c, dep), (hash, label))) in changes.iter().zip(deps).zip(rows).enumerate() {
+    for (i, (((c, payload), dep), (hash, label))) in changes.iter().zip(payloads).zip(deps).zip(rows).enumerate() {
         tx.execute("INSERT INTO config_changes(id, batch_id, idx, kind, label, payload, depends_on, state_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![uuid::Uuid::new_v4().to_string(), batch, i as i64, c.kind, label, c.payload.to_string(), json!(dep).to_string(), hash]).map_err(db_err)?;
+            params![uuid::Uuid::new_v4().to_string(), batch, i as i64, c.kind, label, payload.to_string(), json!(dep).to_string(), hash]).map_err(db_err)?;
     }
     tx.commit().map_err(db_err)?;
     Ok(batch)
@@ -264,8 +279,9 @@ pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
             let mut changes = Vec::new();
             for c in &b.changes {
                 let exec = executor(&c.kind);
-                let preview = exec.map(|e| e.describe(db, &root, department, &c.payload)).transpose()?;
-                let problems = exec.map(|e| e.problems(db, &root, department, &c.payload)).unwrap_or_default();
+                let earlier = earlier_creates(b.changes.iter().take(c.idx as usize).map(|p| (p.kind.as_str(), &p.payload)));
+                let preview = exec.map(|e| e.describe_planned(db, &root, department, &c.payload, &earlier)).transpose()?;
+                let problems = exec.map(|e| e.problems_planned(db, &root, department, &c.payload, &earlier)).unwrap_or_default();
                 changes.push(json!({"id": c.id, "index": c.idx, "kind": c.kind, "label": c.label, "dependsOn": c.depends_on,
                     "text": preview.as_ref().map(|p| p.text.clone()), "meta": preview.as_ref().map(|p| p.meta.clone()).unwrap_or(Value::Null),
                     "problems": problems, "editable": exec.map(|e| e.editable()).unwrap_or(&[]), "before": preview.and_then(|p| p.before)}));
@@ -315,12 +331,15 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, department: &str, batch
     let picked = selection_in(&b, selected)?;
     if is_stale(db, root, &b)? { return Err(code("stale")); }
     let mut planned: Vec<String> = Vec::new();
+    let mut earlier: Vec<&Value> = Vec::new();
     for &i in &picked {
         let c = &b.changes[i];
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
         exec.validate_planned(db, root, department, &c.payload, &planned)?;
-        if !exec.problems(db, root, department, &c.payload).is_empty() { return Err(code("hasProblems")); }
-        planned.extend(exec.creates(&c.payload));
+        if !exec.problems_planned(db, root, department, &c.payload, &earlier).is_empty() { return Err(code("hasProblems")); }
+        let made = exec.creates(&c.payload);
+        if !made.is_empty() { earlier.push(&c.payload); }
+        planned.extend(made);
     }
     let mut done: Vec<(usize, Applied)> = Vec::new();
     for &i in &picked {
@@ -405,6 +424,32 @@ pub(super) fn dismiss_in(db: &Connection, department: &str, batch: &str) -> io::
     let n = db.execute("UPDATE config_batches SET status='dismissed' WHERE id=?1 AND department_id=?2 AND status='pending'", params![batch, department]).map_err(db_err)?;
     if n == 0 { return Err(code("notPending")); }
     Ok(())
+}
+
+/// A clear sentence for the coordinator (the model) instead of a `config.*` code, so it can fix the proposal or tell the user why
+/// it cannot be done. Anything that is not a known code is returned as it is.
+pub(super) fn explain(error: &str) -> String {
+    let code = error.split(':').next().unwrap_or(error).trim();
+    let text = match code {
+        "config.invalidChange" => "A change is malformed: check that its payload has the fields of its kind with the right types (name, stages, and so on).",
+        "config.invalidName" => "An agent name is not valid: use 1 to 24 letters, numbers, spaces, - or _.",
+        "config.nameTaken" => "An agent name is already used in this department or by an earlier change of this proposal: pick a different name.",
+        "config.invalidInstructions" => "An agent's instructions are not valid (too long or with forbidden content): shorten them.",
+        "config.unknownSource" => "copyFrom names an agent that does not exist here. It must be an agent of the department or one created by an EARLIER agent.create of this same proposal; otherwise leave copyFrom out.",
+        "config.unknownAgent" => "A flow.layout names an agent that does not exist and that no earlier agent.create of this proposal creates.",
+        "config.duplicateAgent" => "A flow.layout lists the same agent twice: each agent appears once.",
+        "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout and agent.create are allowed.",
+        "config.invalidDependency" => "A change depends on itself or on a later one: order the changes so that each comes after what it needs.",
+        "config.tooMany" => "A proposal has at most 10 changes: split it and propose the rest after the user applies this part.",
+        "config.tooLarge" => "A change is too large: shorten its text.",
+        "config.empty" => "The proposal has no changes.",
+        "config.pending" => "This department already has a pending proposal: the user has to apply or dismiss it before another one can be saved.",
+        "config.disabled" => "Team changes are switched off in this department: tell the user they can turn them on in the department settings.",
+        "config.invalidArguments" => return format!("The arguments of propose_config are not valid ({}): send {{\"changes\": [ ... ]}} with typed changes.", error.split_once(':').map(|x| x.1.trim()).unwrap_or("")),
+        "flow.locked" => "A flow of this department is unfinished, so the team cannot change right now.",
+        _ => return error.to_owned(),
+    };
+    text.to_owned()
 }
 
 /// Entries of the Output panel: kind, department and counts only, never the written text.

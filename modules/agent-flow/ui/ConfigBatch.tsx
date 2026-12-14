@@ -19,7 +19,7 @@ const copy={
     count:(n:number,t:number)=>`${n} de ${t} marcados`,apply:"Aplicar los marcados",working:"Aplicando…",dismiss:"Descartar",
     stale:"El equipo cambió desde que se escribió esta propuesta: no se puede aplicar. Descártala y pídela de nuevo.",
     locked:"Hay un flujo sin terminar: espera a que termine para aplicar.",
-    provider:"Proveedor",model:"Modelo",effort:"Pensamiento",byDefault:"Por defecto",copies:(n:string)=>`Copia la configuración de ${n}.`,scratch:"Primer agente del departamento, creado desde cero: elige su proveedor, modelo y nivel de pensamiento.",suggested:"Sugerido por el coordinador:",
+    provider:"Proveedor",model:"Modelo",effort:"Pensamiento",byDefault:"Por defecto",copies:(n:string,isNew:boolean)=>isNew?`Copia la configuración de ${n}, otro agente nuevo de esta propuesta.`:`Copia la configuración de ${n}.`,scratch:"Creado desde cero (no hay agente que copiar): elige su proveedor, modelo y nivel de pensamiento.",suggested:"Sugerido por el coordinador:",
     blocked:"No se puede aplicar mientras haya un problema.",
     problem:(p:string)=>({providerUnavailable:"Este proveedor no está disponible en tu equipo.",modelUnavailable:"Este modelo no está entre los que elegiste para el proveedor.",effortNeedsModel:"El nivel de pensamiento necesita un modelo.",effortInvalid:"Ese nivel de pensamiento no existe para este proveedor."} as Record<string,string>)[p]??p,
     appliedTitle:"Lote de configuración aplicado",undo:"Deshacer",undoNote:"Deshace todo el lote. Se rechaza si algo cambió después de aplicarlo, para no pisar tus cambios.",
@@ -32,7 +32,7 @@ const copy={
     count:(n:number,t:number)=>`${n} of ${t} ticked`,apply:"Apply ticked changes",working:"Applying…",dismiss:"Dismiss",
     stale:"The team changed since this proposal was written: it cannot be applied. Dismiss it and ask again.",
     locked:"A flow is unfinished: wait for it to end before applying.",
-    provider:"Provider",model:"Model",effort:"Thinking level",byDefault:"Default",copies:(n:string)=>`Copies the configuration of ${n}.`,scratch:"The department's first agent, created from scratch: choose its provider, model and thinking level.",suggested:"Suggested by the coordinator:",
+    provider:"Provider",model:"Model",effort:"Thinking level",byDefault:"Default",copies:(n:string,isNew:boolean)=>isNew?`Copies the configuration of ${n}, another new agent of this proposal.`:`Copies the configuration of ${n}.`,scratch:"Created from scratch (there is no agent to copy): choose its provider, model and thinking level.",suggested:"Suggested by the coordinator:",
     blocked:"It cannot be applied while there is a problem.",
     problem:(p:string)=>({providerUnavailable:"This provider is not available on your PC.",modelUnavailable:"This model is not among the ones you selected for the provider.",effortNeedsModel:"The thinking level needs a model.",effortInvalid:"That thinking level does not exist for this provider."} as Record<string,string>)[p]??p,
     appliedTitle:"Configuration batch applied",undo:"Undo",undoNote:"Undoes the whole batch. Refused if anything changed after it was applied, so your changes are not overwritten.",
@@ -48,7 +48,7 @@ function AgentEditor({meta,disabled,language,onPatch}:{meta:ConfigAgentMeta;disa
   const asked=meta.suggested;
   const origin=originOf(meta);
   return <div className="config-editor">
-    <small className="advice-small">{origin.kind==="copy"?c.copies(origin.from):c.scratch}</small>
+    <small className="advice-small">{origin.kind==="copy"?c.copies(origin.from,origin.isNew):c.scratch}</small>
     {(asked.provider||asked.model||asked.effort)&&<small className="advice-small">{c.suggested} {[asked.provider,asked.model,asked.effort].filter(Boolean).join(" · ")}</small>}
     <label>{c.provider} <select value={meta.provider} disabled={disabled} onChange={e=>onPatch({provider:e.target.value,model:null,effort:null})}>
       {!current&&<option value={meta.provider}>{meta.provider} ⚠</option>}

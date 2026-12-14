@@ -521,11 +521,11 @@ fn tools_for(session: &Session) -> Vec<Value> {
 
 fn config_tool() -> Value {
     let change = json!({"type": "object", "properties": {
-        "kind": {"type": "string", "enum": ["flow.layout", "agent.create"], "description": "flow.layout: {\"stages\": [[agent names of stage 1], [stage 2], ...]}, the agents that must be active, in order, parallel inside a stage. agent.create: {\"name\", \"copyFrom\", \"instructions\"?, \"provider\"?, \"model\"?, \"effort\"?}."},
+        "kind": {"type": "string", "enum": ["flow.layout", "agent.create"], "description": "flow.layout: {\"stages\": [[agent names of stage 1], [stage 2], ...]}, the agents that must be active, in order, parallel inside a stage. agent.create: {\"name\", \"instructions\" (role and duties), \"copyFrom\"? (an existing agent, or one created by an EARLIER agent.create of the same call; leave it out in a department without agents: each agent is then created from scratch), \"provider\"?, \"model\"?, \"effort\"?}. A whole team is several agent.create followed by one flow.layout."},
         "label": {"type": "string", "description": "One short line for the card row."},
         "payload": {"type": "object"},
         "dependsOn": {"type": "array", "items": {"type": "integer"}, "description": "Indexes of earlier changes this one needs."}}, "required": ["kind", "label", "payload"], "additionalProperties": false});
-    tool("propose_config", "Saves a DRAFT of team changes (flow layout, new agents) for the user to review, edit and apply; it changes nothing by itself. Use it only when the user asked you to change the team. At most 10 changes.", schema(json!({"changes": {"type": "array", "items": change, "maxItems": 10}}), &["changes"]), false, false)
+    tool("propose_config", "Saves a DRAFT of team changes (flow layout, one or several new agents, even a whole team) for the user to review, edit and apply; it changes nothing by itself. Use it only when the user asked you to change the team. At most 10 changes.", schema(json!({"changes": {"type": "array", "items": change, "maxItems": 10}}), &["changes"]), false, false)
 }
 
 /// The file tools a planning session keeps.

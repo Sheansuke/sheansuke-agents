@@ -2,8 +2,10 @@
 //!
 //! - `flow.layout`: which agents are active, in which order and which of them work in parallel (the stages), within ONE department.
 //! - `agent.create`: a new agent that is a COPY of an existing agent of the department (provider, model, effort, guardrails and the
-//!   source's own skills come from it). ONLY a department with no agents at all has nothing to copy: there the first agent is created
-//!   from scratch (the coordinator proposes name, role and instructions; the provider defaults to the first enabled one). Optionally the provider, model and thinking level are chosen; the coordinator only suggests
+//!   source's own skills come from it); the source may be an agent that an EARLIER change of the same batch creates. ONLY a department
+//!   with no agents at all has nothing to copy: there EVERY agent without `copyFrom` is created from scratch, so one batch can create
+//!   a whole team (each with its own name, role and instructions; the provider defaults to the first enabled one; the decision is
+//!   frozen in the payload as `scratch`). Optionally the provider, model and thinking level are chosen; the coordinator only suggests
 //!   them, the user edits them in the card, and only providers the user enabled (and models they selected) are accepted. A
 //!   suggestion that is not available is a PROBLEM: it is shown and blocks Apply, it does not reject the proposal.
 //!
@@ -108,7 +110,10 @@ impl Executor for FlowLayout {
 
 pub(super) struct AgentCreate;
 
-struct Resolved { source: Option<chat_storage::DepartmentAgent>, provider: String, model: Option<String>, effort: Option<String> }
+/// Where a new agent gets its setup: an agent of the department, or one an EARLIER change of the same batch creates (`id` is
+/// then `None`: it does not exist yet, so the card shows what it WILL have).
+struct Source { id: Option<String>, name: String, provider: String, model: Option<String>, effort: Option<String>, instructions: String }
+struct Resolved { source: Option<Source>, provider: String, model: Option<String>, effort: Option<String> }
 
 fn name_of(payload: &Value) -> io::Result<String> {
     let name = chat_storage::clean_agent_name(text_of(payload, "name").ok_or_else(|| code("invalidChange"))?);
@@ -116,27 +121,40 @@ fn name_of(payload: &Value) -> io::Result<String> {
     if valid { Ok(name) } else { Err(code("invalidName")) }
 }
 
-/// The agent to copy: the one named in `copyFrom`, or the first agent of the department. `None` (create from scratch) only when
-/// the department has no agents at all and no source was asked for; a department with agents is always copied.
-fn source_of(db: &Connection, department: &str, payload: &Value) -> io::Result<Option<chat_storage::DepartmentAgent>> {
+fn db_source(db: &Connection, id: &str) -> io::Result<Source> {
+    let a = chat_storage::find_agent(db, id)?;
+    Ok(Source { id: Some(a.id), name: a.name, provider: a.provider, model: a.default_model, effort: a.default_effort, instructions: a.instructions })
+}
+
+/// The agent to copy: the one named in `copyFrom` (an agent of the department or one created earlier in the batch, `earlier` being
+/// the payloads of those), or the first agent of the department. `None` (create from scratch) when the payload says so
+/// (`scratch`, frozen when the batch was proposed) or when the department has no agents at all and no source was asked for.
+fn source_of(db: &Connection, department: &str, payload: &Value, earlier: &[&Value]) -> io::Result<Option<Source>> {
     let present = agents_of(db, department)?;
-    let id = match text_of(payload, "copyFrom") {
-        Some(wanted) => present.iter().find(|(_, n)| handle(n) == handle(wanted)).ok_or_else(|| code("unknownSource"))?.0.clone(),
-        None => match present.first() { Some(first) => first.0.clone(), None => return Ok(None) },
-    };
-    chat_storage::find_agent(db, &id).map(Some)
+    match text_of(payload, "copyFrom") {
+        Some(wanted) => {
+            if let Some((id, _)) = present.iter().find(|(_, n)| handle(n) == handle(wanted)) { return db_source(db, id).map(Some); }
+            let j = earlier.iter().position(|p| name_of(p).is_ok_and(|n| handle(&n) == handle(wanted))).ok_or_else(|| code("unknownSource"))?;
+            let r = resolve(db, department, earlier[j], &earlier[..j])?;
+            let given = earlier[j].get("instructions").and_then(Value::as_str).and_then(|t| chat_storage::clean_instructions(t).ok());
+            let instructions = given.or_else(|| r.source.as_ref().map(|s| s.instructions.clone())).unwrap_or_default();
+            Ok(Some(Source { id: None, name: name_of(earlier[j])?, provider: r.provider, model: r.model, effort: r.effort, instructions }))
+        }
+        None if payload.get("scratch").and_then(Value::as_bool) == Some(true) => Ok(None),
+        None => match present.first() { Some(first) => db_source(db, &first.0).map(Some), None => Ok(None) },
+    }
 }
 
 /// What the new agent would have: the source's configuration, with the provider, model and thinking level the payload sets. A
 /// model is only meaningful for its provider, so choosing another provider does not carry the source's model or level over. From
 /// scratch the provider is the payload's or the first enabled one; the model and level stay unset until the user picks them.
-fn resolve(db: &Connection, department: &str, payload: &Value) -> io::Result<Resolved> {
-    let source = source_of(db, department, payload)?;
+fn resolve(db: &Connection, department: &str, payload: &Value, earlier: &[&Value]) -> io::Result<Resolved> {
+    let source = source_of(db, department, payload, earlier)?;
     let default_provider = match &source { Some(s) => s.provider.clone(), None => available(db)?.into_iter().next().map(|(id, _)| id).unwrap_or_else(|| "claude".into()) };
     let provider = text_of(payload, "provider").map(str::to_owned).unwrap_or(default_provider);
     let same = source.as_ref().is_some_and(|s| s.provider == provider);
-    let model = text_of(payload, "model").map(str::to_owned).or_else(|| source.as_ref().filter(|_| same).and_then(|s| s.default_model.clone()));
-    let effort = text_of(payload, "effort").map(str::to_owned).or_else(|| if text_of(payload, "model").is_none() { source.as_ref().filter(|_| same).and_then(|s| s.default_effort.clone()) } else { None });
+    let model = text_of(payload, "model").map(str::to_owned).or_else(|| source.as_ref().filter(|_| same).and_then(|s| s.model.clone()));
+    let effort = text_of(payload, "effort").map(str::to_owned).or_else(|| if text_of(payload, "model").is_none() { source.as_ref().filter(|_| same).and_then(|s| s.effort.clone()) } else { None });
     Ok(Resolved { source, provider, model, effort })
 }
 
@@ -150,36 +168,49 @@ fn available(db: &Connection) -> io::Result<Vec<(String, Option<Vec<String>>)>> 
 const EFFORTS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 impl Executor for AgentCreate {
-    fn validate(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<()> {
+    fn validate(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<()> { self.validate_planned(db, root, department, payload, &[]) }
+    /// `planned`: the agents earlier changes of the batch create. A new agent may copy one of them, but two may not share a name.
+    fn validate_planned(&self, db: &Connection, _: &Path, department: &str, payload: &Value, planned: &[String]) -> io::Result<()> {
         let name = name_of(payload)?;
-        if chat_storage::name_taken(db, Some(department), &name)? { return Err(code("nameTaken")); }
+        if chat_storage::name_taken(db, Some(department), &name)? || planned.iter().any(|n| handle(n) == handle(&name)) { return Err(code("nameTaken")); }
         if let Some(text) = payload.get("instructions").and_then(Value::as_str) { chat_storage::clean_instructions(text).map_err(|_| code("invalidInstructions"))?; }
         for key in ["provider", "model", "effort"] {
             if payload.get(key).is_some_and(|v| !v.is_string()) { return Err(code("invalidChange")); }
         }
         if text_of(payload, "model").is_some_and(|m| !valid_model(m)) { return Err(code("invalidChange")); }
-        source_of(db, department, payload).map(|_| ())
+        match text_of(payload, "copyFrom") {
+            Some(wanted) if !agents_of(db, department)?.iter().any(|(_, n)| handle(n) == handle(wanted)) && !planned.iter().any(|n| handle(n) == handle(wanted)) => Err(code("unknownSource")),
+            Some(wanted) if handle(wanted) == handle(&name) => Err(code("unknownSource")),
+            _ => Ok(()),
+        }
     }
-    /// Only ONE agent of a batch can be created from scratch: once an earlier change creates the first one, a later one would
-    /// copy it when applied, which is not what the card showed.
-    fn validate_planned(&self, db: &Connection, root: &Path, department: &str, payload: &Value, planned: &[String]) -> io::Result<()> {
-        self.validate(db, root, department, payload)?;
-        if !planned.is_empty() && source_of(db, department, payload)?.is_none() { return Err(code("noSource")); }
-        Ok(())
+    /// An agent without a source in a department that has no agents is made from scratch, as many as the batch needs. That
+    /// decision is frozen in the payload (`scratch`): once the first one exists, a later one would otherwise copy it when applied.
+    fn normalize(&self, db: &Connection, department: &str, payload: &Value) -> Value {
+        let mut out = payload.clone();
+        if text_of(payload, "copyFrom").is_none() && agents_of(db, department).is_ok_and(|a| a.is_empty()) { out["scratch"] = Value::Bool(true); }
+        out
     }
+    fn references(&self, payload: &Value) -> Vec<String> { text_of(payload, "copyFrom").map(|n| vec![n.to_owned()]).unwrap_or_default() }
     fn creates(&self, payload: &Value) -> Vec<String> { name_of(payload).map(|n| vec![n]).unwrap_or_default() }
     /// Everything this change reads or writes: the source's configuration and the new agent, if it exists. Instructions of the new
     /// agent are included so Undo notices an edit; its place in the flow is not (a layout change owns that).
     fn state_hash(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<String> {
         let name = name_of(payload)?;
-        let source = source_of(db, department, payload)?.map(|s| format!("{}|{}|{:?}|{:?}", s.id, s.provider, s.default_model, s.default_effort)).unwrap_or_else(|| "scratch".into());
+        // A source that an earlier change of the batch creates does not exist yet: it is hashed by its name.
+        let source = match source_of(db, department, payload, &[]) {
+            Ok(Some(s)) => format!("{}|{}|{:?}|{:?}", s.id.unwrap_or_default(), s.provider, s.model, s.effort),
+            Ok(None) => "scratch".into(),
+            Err(_) => format!("planned:{}", text_of(payload, "copyFrom").map(handle).unwrap_or_default()),
+        };
         let created = agents_of(db, department)?.into_iter().find(|(_, n)| handle(n) == handle(&name))
             .map(|(id, _)| chat_storage::find_agent(db, &id)).transpose()?
             .map(|a| format!("{}|{}|{:?}|{:?}|{}", a.id, a.provider, a.default_model, a.default_effort, sha256_hex(&a.instructions)));
         Ok(sha256_hex(&format!("{source}\u{1f}{created:?}")))
     }
-    fn problems(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> Vec<String> {
-        let (Ok(r), Ok(av)) = (resolve(db, department, payload), available(db)) else { return vec!["providerUnavailable".into()] };
+    fn problems(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> Vec<String> { self.problems_planned(db, root, department, payload, &[]) }
+    fn problems_planned(&self, db: &Connection, _: &Path, department: &str, payload: &Value, earlier: &[&Value]) -> Vec<String> {
+        let (Ok(r), Ok(av)) = (resolve(db, department, payload, earlier), available(db)) else { return vec!["providerUnavailable".into()] };
         let mut out = Vec::new();
         match av.iter().find(|(id, _)| *id == r.provider) {
             None => out.push("providerUnavailable".to_owned()),
@@ -194,27 +225,30 @@ impl Executor for AgentCreate {
         out
     }
     fn editable(&self) -> &'static [&'static str] { &["provider", "model", "effort"] }
-    fn describe(&self, db: &Connection, _: &Path, department: &str, payload: &Value) -> io::Result<Preview> {
+    fn describe(&self, db: &Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Preview> { self.describe_planned(db, root, department, payload, &[]) }
+    fn describe_planned(&self, db: &Connection, _: &Path, department: &str, payload: &Value, earlier: &[&Value]) -> io::Result<Preview> {
         let name = name_of(payload)?;
-        let r = resolve(db, department, payload)?;
+        let r = resolve(db, department, payload, earlier)?;
         let given = payload.get("instructions").and_then(Value::as_str).map(|t| chat_storage::clean_instructions(t).unwrap_or_default());
         let (origin, instructions) = match (&r.source, given) {
-            (Some(src), Some(text)) => (format!("Copies: {} (guardrails and its own skills too)", src.name), format!("Instructions (its own instructions):\n{text}")),
-            (Some(src), None) => (format!("Copies: {} (guardrails and its own skills too)", src.name), format!("Instructions (the instructions of the agent it copies):\n{}", src.instructions)),
-            (None, text) => ("From scratch: the first agent of the department".to_owned(), format!("Instructions:\n{}", text.filter(|t| !t.is_empty()).unwrap_or_else(|| "(none)".into()))),
+            (Some(src), Some(text)) => (copies_line(src), format!("Instructions (its own instructions):\n{text}")),
+            (Some(src), None) => (copies_line(src), format!("Instructions (the instructions of the agent it copies):\n{}", src.instructions)),
+            (None, text) => ("From scratch: there is no agent to copy".to_owned(), format!("Instructions:\n{}", text.filter(|t| !t.is_empty()).unwrap_or_else(|| "(none)".into()))),
         };
         let text = format!("New agent: {name}\n{origin}\nProvider: {}\nModel: {}\nThinking level: {}\n{instructions}",
             r.provider, r.model.as_deref().unwrap_or("default"), r.effort.as_deref().unwrap_or("default"));
         let providers: Vec<Value> = available(db)?.into_iter().map(|(id, models)| json!({"id": id, "models": models,
             "efforts": EFFORTS.iter().filter(|e| valid_effort(&id, e)).collect::<Vec<_>>()})).collect();
-        Ok(Preview { text, before: None, meta: json!({"name": name, "copiesFrom": r.source.as_ref().map(|s| s.name.clone()), "provider": r.provider, "model": r.model, "effort": r.effort,
+        Ok(Preview { text, before: None, meta: json!({"name": name, "copiesFrom": r.source.as_ref().map(|s| s.name.clone()), "copiesFromNew": r.source.as_ref().is_some_and(|s| s.id.is_none()),
+            "provider": r.provider, "model": r.model, "effort": r.effort,
             "suggested": {"provider": text_of(payload, "provider"), "model": text_of(payload, "model"), "effort": text_of(payload, "effort")}, "available": providers}) })
     }
     fn apply(&self, db: &mut Connection, root: &Path, department: &str, payload: &Value) -> io::Result<Applied> {
         let name = name_of(payload)?;
-        let r = resolve(db, department, payload)?;
+        // An earlier agent of the batch is already created when this one runs, so its source is looked up in the database.
+        let r = resolve(db, department, payload, &[])?;
         let created = match &r.source {
-            Some(source) => chat_storage::duplicate_agent_with_skills_in(db, Some(root), &source.id, Some(department), Some(&name)),
+            Some(source) => chat_storage::duplicate_agent_with_skills_in(db, Some(root), source.id.as_deref().ok_or_else(|| code("unknownSource"))?, Some(department), Some(&name)),
             None => chat_storage::add_agent_in(db, &name, &r.provider, Some(department)),
         }.map_err(|e| match e.to_string().as_str() {
             "Agent name already exists there" => code("nameTaken"), "Invalid agent name" | "Invalid agent name or provider" => code("invalidName"), _ => e })?;
@@ -232,6 +266,10 @@ impl Executor for AgentCreate {
         let id = applied.undo["agentId"].as_str().ok_or_else(|| code("invalidChange"))?;
         agent_deletion::delete_in(db, root, id, 0).map(|_| ())
     }
+}
+
+fn copies_line(src: &Source) -> String {
+    if src.id.is_none() { format!("Copies: {} (a new agent of this same proposal)", src.name) } else { format!("Copies: {} (guardrails and its own skills too)", src.name) }
 }
 
 #[cfg(test)]
@@ -433,11 +471,11 @@ mod tests {
     }
 
     #[test]
-    fn from_scratch_creation_is_only_for_an_empty_department_and_only_once_per_batch() {
+    fn from_scratch_creation_is_only_for_an_empty_department() {
         let mut db = empty_department();
         let r = root();
         assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani", "copyFrom": "nadie"}))], 1)), "config.unknownSource", "nothing to copy from");
-        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani"})), create(json!({"name": "Eli"}))], 1)), "config.noSource", "a second agent would copy the first when applied");
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani", "copyFrom": "Dani"}))], 1)), "config.unknownSource", "an agent cannot copy itself");
         // With agents, an agent without copyFrom is a COPY of the first one, never a from-scratch agent.
         let mut db = database();
         let b = propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Dani"}))], 1).unwrap();
@@ -445,6 +483,97 @@ mod tests {
         assert_eq!((c["meta"]["copiesFrom"].clone(), c["meta"]["provider"].clone(), c["meta"]["model"].clone()), (json!("ana"), json!("claude"), json!("m1")));
         assert!(c["text"].as_str().unwrap().contains("Copies: ana"));
         dismiss(&db, &b);
+    }
+
+    fn agent(db: &Connection, name: &str) -> chat_storage::DepartmentAgent {
+        let id = agents_of(db, "d1").unwrap().into_iter().find(|(_, n)| n == name).unwrap_or_else(|| panic!("{name} exists")).0;
+        chat_storage::find_agent(db, &id).unwrap()
+    }
+
+    #[test]
+    fn one_batch_creates_a_whole_team_from_scratch_in_an_empty_department() {
+        let mut db = empty_department();
+        let r = root();
+        let team = [create(json!({"name": "Disenador", "instructions": "Disenas las mecanicas y los niveles del juego en Godot."})),
+            create(json!({"name": "Programador", "instructions": "Escribes GDScript limpio para el juego."})),
+            create(json!({"name": "Artista", "instructions": "Creas el arte y los sonidos."})),
+            layout(json!([["Disenador"], ["Programador", "Artista"]]))];
+        let b = propose_in(&mut db, &r, "d1", "t", &team, 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        let changes = s["pending"]["changes"].as_array().unwrap();
+        for (i, name) in ["Disenador", "Programador", "Artista"].iter().enumerate() {
+            let text = changes[i]["text"].as_str().unwrap();
+            assert!(text.contains(&format!("New agent: {name}")) && text.contains("From scratch") && !text.contains("Copies:"), "{text}");
+            assert_eq!(changes[i]["meta"]["copiesFrom"], Value::Null, "every agent of an empty department is made from scratch");
+        }
+        assert!(changes[1]["text"].as_str().unwrap().contains("Escribes GDScript"), "the card shows each agent's instructions in full");
+        assert_eq!(changes[3]["dependsOn"], json!([0, 1, 2]), "the layout belongs to the three agents it places");
+        assert!(agents_of(&db, "d1").unwrap().is_empty(), "a proposal creates nothing");
+        { let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 2) }.unwrap();
+        for (name, text) in [("Disenador", "mecanicas"), ("Programador", "GDScript"), ("Artista", "arte")] {
+            let a = agent(&db, name);
+            assert!(a.instructions.contains(text) && !a.is_coordinator, "{name} has its own instructions, not another agent's");
+        }
+        assert_eq!(names(&db), vec![vec!["Disenador"], vec!["Programador", "Artista"]]);
+        undo_in(&mut db, &r, &b, 3).unwrap();
+        assert!(agents_of(&db, "d1").unwrap().is_empty(), "Undo takes the whole team back out");
+    }
+
+    #[test]
+    fn an_agent_of_the_batch_can_be_copied_by_a_later_one_and_inherits_the_setup_the_user_picked() {
+        let mut db = empty_department();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Base", "instructions": "Eres la base."})),
+            create(json!({"name": "Hijo", "copyFrom": "base", "instructions": "Eres el hijo."}))], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        let child = s["pending"]["changes"][1].clone();
+        assert_eq!(child["dependsOn"], json!([0]), "copying an agent of the batch makes it depend on it");
+        assert_eq!((child["meta"]["copiesFrom"].clone(), child["meta"]["copiesFromNew"].clone()), (json!("Base"), json!(true)));
+        assert!(child["text"].as_str().unwrap().contains("Copies: Base (a new agent of this same proposal)") && child["text"].as_str().unwrap().contains("Eres el hijo."));
+        let ids = pick(&db);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &[ids[1].clone()], 2)), "config.dependency", "unticking the source unticks its copy");
+        // The user changes the source's setup in its card: the copy follows it.
+        edit_in(&mut db, &r, "d1", &b, &ids[0], &json!({"provider": "codex", "model": "gpt-x", "effort": "low"})).unwrap();
+        let child = state_in(&db, "d1").unwrap()["pending"]["changes"][1].clone();
+        assert_eq!((child["meta"]["provider"].clone(), child["meta"]["model"].clone(), child["meta"]["effort"].clone()), (json!("codex"), json!("gpt-x"), json!("low")));
+        apply_in(&mut db, &r, "d1", &b, &ids, 3).unwrap();
+        let (base, hijo) = (agent(&db, "Base"), agent(&db, "Hijo"));
+        assert_eq!((hijo.provider.as_str(), hijo.default_model.as_deref(), hijo.default_effort.as_deref(), hijo.instructions.as_str()), ("codex", Some("gpt-x"), Some("low"), "Eres el hijo."));
+        assert_eq!(base.instructions, "Eres la base.");
+        undo_in(&mut db, &r, &b, 4).unwrap();
+        assert!(agents_of(&db, "d1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn copying_an_agent_of_the_batch_that_comes_later_or_repeating_a_name_is_rejected() {
+        let mut db = empty_department();
+        let r = root();
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Hijo", "copyFrom": "Base"})), create(json!({"name": "Base"}))], 1)), "config.unknownSource", "the source must come first");
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Base"})), create(json!({"name": "base"}))], 1)), "config.nameTaken", "two agents of a batch cannot share a name");
+    }
+
+    #[test]
+    fn a_team_added_to_a_department_with_agents_copies_unless_it_names_a_batch_agent() {
+        let mut db = database();
+        let r = root();
+        let b = propose_in(&mut db, &r, "d1", "t", &[create(json!({"name": "Uno", "copyFrom": "ana"})), create(json!({"name": "Dos", "copyFrom": "Uno", "instructions": "Eres dos."})), create(json!({"name": "Tres"}))], 1).unwrap();
+        let s = state_in(&db, "d1").unwrap();
+        let metas: Vec<Value> = s["pending"]["changes"].as_array().unwrap().iter().map(|c| c["meta"]["copiesFrom"].clone()).collect();
+        assert_eq!(metas, vec![json!("ana"), json!("Uno"), json!("ana")]);
+        { let sel = pick(&db); apply_in(&mut db, &r, "d1", &b, &sel, 2) }.unwrap();
+        assert_eq!((agent(&db, "Dos").default_effort, agent(&db, "Dos").instructions), (Some("high".to_owned()), "Eres dos.".to_owned()), "a copy of a copy keeps the original's setup");
+    }
+
+    #[test]
+    fn errors_reach_the_coordinator_as_clear_sentences_not_codes() {
+        for code in ["config.invalidChange", "config.invalidName", "config.nameTaken", "config.invalidInstructions", "config.unknownSource", "config.unknownAgent", "config.duplicateAgent",
+            "config.unsupportedKind", "config.invalidDependency", "config.tooMany", "config.tooLarge", "config.empty", "config.pending", "config.disabled", "flow.locked"] {
+            let text = super::super::explain(code);
+            assert!(text.len() > 20 && !text.contains("config.") && !text.contains("noSource"), "{code} -> {text}");
+        }
+        assert!(super::super::explain("config.unknownSource").contains("EARLIER agent.create"));
+        assert!(super::super::explain("config.invalidArguments: missing field `kind`").contains("missing field `kind`"));
+        assert_eq!(super::super::explain("something else"), "something else", "unknown messages pass through");
     }
 
     #[test]
