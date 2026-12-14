@@ -44,9 +44,11 @@ export type ConfigProviderChoice={id:string;models:string[]|null;efforts:string[
 /** Extra data of an agent.create change: what it would have and what the dropdowns offer (only providers the user enabled). */
 /** `copiesFrom` is null for an agent of an empty department (created from scratch); `copiesFromNew` when the source is another new agent of the same proposal. */
 export type ConfigAgentMeta={name:string;copiesFrom:string|null;copiesFromNew?:boolean;provider:string;model:string|null;effort:string|null;suggested:{provider:string|null;model:string|null;effort:string|null};available:ConfigProviderChoice[]};
-export type ConfigChange={id:string;index:number;kind:string;label:string;dependsOn:number[];text:string|null;before:string|null;meta?:unknown;problems:string[];editable:string[]};
+/** `flags`: detector warnings on added text (URLs, commands...); a flagged change needs a second confirmation before Apply. */
+export type ConfigChange={id:string;index:number;kind:string;label:string;dependsOn:number[];text:string|null;before:string|null;meta?:unknown;problems:string[];editable:string[];flags?:string[]};
 export type ConfigPending={id:string;createdAt:number;stale:boolean;changes:ConfigChange[]};
-export type ConfigApplied={id:string;appliedAt:number|null;labels:string[]};
+/** `undoable`: nothing it touched changed after Apply. `restorable`: Undo is refused, but "Restore previous version" can propose the old Skill text back. */
+export type ConfigApplied={id:string;appliedAt:number|null;labels:string[];undoable?:boolean;restorable?:boolean};
 export type ConfigBatchesState={enabled:boolean;pending:ConfigPending|null;applied:ConfigApplied[];locked:boolean};
 /** What the engine says about planning in a department. */
 export type CoordinatorState={

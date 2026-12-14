@@ -113,7 +113,7 @@ Each phase is its own branch and PR, with tests and with the test steps for the 
 
 ## 10. Revision 2026-12-14: the coordinator creates and edits Skills, instructions and agent settings
 
-Status: DESIGN ONLY, nothing in this section is built. Decided by the owner on 2026-12-14 (chosen from the options in PR 69's thread, then extended): the coordinator may **create and edit** three things, each one for **new and existing** agents:
+Status: Skills (PR 1 of 10.5) BUILT on `feature/coordinator-skills`: `skill.create`, `skill.edit`, `skill_read`, line diff with the rewrite marker, budget line, detector (flagged rows need a second tick, secrets block Apply), busy-agent block, the user-asked-only gate (inbound MCP turns cannot propose Skill kinds), the 40,000-character batch cap, one change per target, and "Restore previous version" (for `skill.edit` only: undoing a `skill.create` would need a delete). Instructions and settings are NOT built. Decided by the owner on 2026-12-14 (chosen from the options in PR 69's thread, then extended): the coordinator may **create and edit** three things, each one for **new and existing** agents:
 
 1. **Skills** (`skill.create`, `skill.edit`).
 2. **Agent instructions** (set on create, already possible; **edit on existing agents**, new).

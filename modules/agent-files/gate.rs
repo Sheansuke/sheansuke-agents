@@ -60,7 +60,10 @@ pub(super) struct Session {
 
 /// The planning conversation a session works for: where a proposed plan is saved and what it answers.
 #[derive(Debug, Clone)]
-pub(super) struct PlanLink { pub conversation: String, pub request: String, pub mode: String, pub language: String, pub references: Vec<String>, pub consolidating_flow: Option<String> }
+pub(super) struct PlanLink { pub conversation: String, pub request: String, pub mode: String, pub language: String, pub references: Vec<String>, pub consolidating_flow: Option<String>,
+    /// The planning turn started from the user's own message in the department chat (not from an inbound MCP item): only then may
+    /// the coordinator propose Skill changes.
+    pub user_asked: bool }
 
 /// The flow step a session works for. `parallel`: other agents of the same stage work at the same time, so the files
 /// this step writes are claimed for it until the stage ends (see `claim`).
@@ -513,7 +516,7 @@ fn tools_for(session: &Session) -> Vec<Value> {
         else {
             tools.extend(planning_tool_list());
             // The second switch of the department decides whether this tool exists at all.
-            if super::flow_store::db().is_ok_and(|db| super::config_batch::config_writes_in(&db, &session.department)) { tools.push(config_tool()); }
+            if super::flow_store::db().is_ok_and(|db| super::config_batch::config_writes_in(&db, &session.department)) { tools.push(config_tool()); tools.push(skill_read_tool()); }
         }
     }
     tools
@@ -521,11 +524,17 @@ fn tools_for(session: &Session) -> Vec<Value> {
 
 fn config_tool() -> Value {
     let change = json!({"type": "object", "properties": {
-        "kind": {"type": "string", "enum": ["flow.layout", "agent.create"], "description": "flow.layout: {\"stages\": [[agent names of stage 1], [stage 2], ...]}, the agents that must be active, in order, parallel inside a stage. agent.create: {\"name\", \"instructions\" (role and duties), \"copyFrom\"? (an existing agent, or one created by an EARLIER agent.create of the same call; leave it out in a department without agents: each agent is then created from scratch), \"provider\"?, \"model\"?, \"effort\"?}. A whole team is several agent.create followed by one flow.layout."},
+        "kind": {"type": "string", "enum": ["flow.layout", "agent.create", "skill.create", "skill.edit"], "description": "flow.layout: {\"stages\": [[agent names of stage 1], [stage 2], ...]}, the agents that must be active, in order, parallel inside a stage. agent.create: {\"name\", \"instructions\" (role and duties), \"copyFrom\"? (an existing agent, or one created by an EARLIER agent.create of the same call; leave it out in a department without agents: each agent is then created from scratch), \"provider\"?, \"model\"?, \"effort\"?}. A whole team is several agent.create followed by one flow.layout. skill.create (only when the user asked for Skills): {\"agent\" (an agent of the department or one created by an EARLIER agent.create), \"name\" (lowercase letters, digits and hyphens), \"description\" (one line: what it does and when to use it), \"body\" (the instructions, at most 12,000 characters)}. skill.edit (only when the user asked): {\"agent\", \"name\", \"description\"? and/or \"body\"? (the WHOLE new text, not a patch), \"baseHash\" (from skill_read)}; only the agent's own Skills."},
         "label": {"type": "string", "description": "One short line for the card row."},
         "payload": {"type": "object"},
         "dependsOn": {"type": "array", "items": {"type": "integer"}, "description": "Indexes of earlier changes this one needs."}}, "required": ["kind", "label", "payload"], "additionalProperties": false});
-    tool("propose_config", "Saves a DRAFT of team changes (flow layout, one or several new agents, even a whole team) for the user to review, edit and apply; it changes nothing by itself. Use it only when the user asked you to change the team. At most 10 changes.", schema(json!({"changes": {"type": "array", "items": change, "maxItems": 10}}), &["changes"]), false, false)
+    tool("propose_config", "Saves a DRAFT of team changes (flow layout, one or several new agents, even a whole team, and agents' own Skills) for the user to review, edit and apply; it changes nothing by itself. Use it only when the user asked you to change the team or its Skills. At most 10 changes.", schema(json!({"changes": {"type": "array", "items": change, "maxItems": 10}}), &["changes"]), false, false)
+}
+
+/// Reads one of an agent's OWN Skills whole, with the hash skill.edit must send back (it only exists with the second switch on).
+fn skill_read_tool() -> Value {
+    tool("skill_read", "Reads one of an agent's OWN Skills (the whole SKILL.md) and its baseHash. Call it before proposing a skill.edit; department and folder Skills cannot be edited.",
+        schema(json!({"agent": {"type": "string", "description": "Agent name."}, "skill": {"type": "string", "description": "Skill name, as agent_info lists it."}}), &["agent", "skill"]), true, false)
 }
 
 /// The file tools a planning session keeps.
@@ -580,7 +589,7 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
             }
             return Err(format!("files.readOnly: only flow_results is available during consolidation, not {name}"));
         }
-        if matches!(name, "team_roster" | "agent_info" | "flow_layout" | "propose_plan" | "propose_config") { return super::coordinator::tool(&session.department, link, name, args).await; }
+        if matches!(name, "team_roster" | "agent_info" | "flow_layout" | "propose_plan" | "propose_config" | "skill_read") { return super::coordinator::tool(&session.department, link, name, args).await; }
     }
     let (agent, department) = (session.agent_id.clone(), session.department.clone());
     let scope = blocking(move || Scope::for_agent(&agent, &department)).await?.map_err(|_| "files.departmentNotFound: the department is no longer available".to_owned())?;
@@ -945,9 +954,9 @@ mod tests {
         // A flow step also gets its own tools; a planning session only the read tools plus the planning tools.
         let flow = super::dynamic_specs(&session(Some(super::FlowLink { flow_id: "f".into(), position: 2, stage: 2, parallel: false }), None));
         assert!(flow.iter().any(|t| t["name"] == "flow_results") && flow.iter().any(|t| t["name"] == "request_approval"));
-        let planning = super::dynamic_specs(&session(None, Some(super::PlanLink { conversation: "c".into(), request: "r".into(), mode: "live".into(), language: "en".into(), references: vec![], consolidating_flow: None })));
+        let planning = super::dynamic_specs(&session(None, Some(super::PlanLink { conversation: "c".into(), request: "r".into(), mode: "live".into(), language: "en".into(), references: vec![], consolidating_flow: None, user_asked: false })));
         assert!(!planning.iter().any(|t| t["name"] == "write") && planning.iter().any(|t| t["name"] == "propose_plan"));
-        let consolidation = super::dynamic_specs(&session(None, Some(super::PlanLink { conversation: "c".into(), request: "r".into(), mode: "live".into(), language: "en".into(), references: vec![], consolidating_flow: Some("f".into()) })));
+        let consolidation = super::dynamic_specs(&session(None, Some(super::PlanLink { conversation: "c".into(), request: "r".into(), mode: "live".into(), language: "en".into(), references: vec![], consolidating_flow: Some("f".into()), user_asked: false })));
         let names: Vec<&str> = consolidation.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["files_list_roots", "files_list", "files_read", "files_find", "flow_results"]);
         assert!(!names.iter().any(|n| ["write", "run_command", "request_approval", "propose_plan"].contains(n)), "consolidation has no write, command, approval, or planning tools");
@@ -955,7 +964,7 @@ mod tests {
     #[tokio::test]
     async fn consolidation_sessions_refuse_writes_commands_approvals_and_new_plans() {
         let gate = std::sync::Arc::new(super::Gate { port: 0, sessions: Default::default(), pending: Default::default(), claims: Default::default() });
-        let session = std::sync::Arc::new(session(None, Some(super::PlanLink { conversation: "c".into(), request: "r".into(), mode: "live".into(), language: "en".into(), references: vec![], consolidating_flow: Some("f".into()) })));
+        let session = std::sync::Arc::new(session(None, Some(super::PlanLink { conversation: "c".into(), request: "r".into(), mode: "live".into(), language: "en".into(), references: vec![], consolidating_flow: Some("f".into()), user_asked: false })));
         for name in ["write", "edit", "create_folder", "move", "delete", "run_command", "request_approval", "propose_plan"] {
             let error = super::call(&gate, &session, name, &serde_json::json!({})).await.unwrap_err();
             assert!(error.starts_with("files.readOnly:"), "{name}: {error}");
@@ -1151,7 +1160,7 @@ mod tests {
         // A gate of its own (no server): the shared one belongs to whichever test's runtime started it first.
         let gate = Arc::new(Gate { port: 0, sessions: Mutex::new(HashMap::new()), pending: Mutex::new(HashMap::new()), claims: Mutex::new(HashMap::new()) });
         let session = Arc::new(Session { token: "t".into(), agent_id: "a1".into(), agent_name: "ana".into(), department: "d-test".into(), calls: AtomicUsize::new(0), mcp: Default::default(), flow: None, planning: None, turn_id: Default::default() });
-        let planning = Arc::new(Session { token: uuid::Uuid::new_v4().simple().to_string(), planning: Some(PlanLink { conversation: "g".into(), request: "x".into(), mode: "simulated".into(), language: "es".into(), references: vec![], consolidating_flow: None }), ..clone_session(&session) });
+        let planning = Arc::new(Session { token: uuid::Uuid::new_v4().simple().to_string(), planning: Some(PlanLink { conversation: "g".into(), request: "x".into(), mode: "simulated".into(), language: "es".into(), references: vec![], consolidating_flow: None, user_asked: false }), ..clone_session(&session) });
         let names = |s: &Session| tools_for(s).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(names(&planning), ["list_roots", "list", "read", "find", "team_roster", "agent_info", "flow_layout", "propose_plan"]);
         // Even a client that asks for a write tool anyway is refused by the server.

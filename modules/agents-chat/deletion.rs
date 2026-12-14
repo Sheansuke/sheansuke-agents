@@ -42,6 +42,8 @@ pub(super) fn enter_turn(agent: &str) -> Option<TurnGuard> {
     *n += 1;
     Some(TurnGuard(agent.to_owned()))
 }
+/// Whether the agent is in a direct chat turn now (the coordinator's batches do not change its Skills meanwhile).
+pub(super) fn in_turn(agent: &str) -> bool { chatting(agent) }
 fn chatting(agent: &str) -> bool { TURNS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).is_some_and(|n| *n > 0) }
 /// Marks the agent as being deleted; None if a chat turn runs (or another deletion does).
 struct DeletingMark(String);

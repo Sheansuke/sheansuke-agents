@@ -32,6 +32,10 @@ pub(super) const MAX_CHANGES: usize = 10;
 /// Longest JSON payload of one change (bytes). The design's largest text is a Skill body of 12,000 characters.
 const MAX_PAYLOAD_BYTES: usize = 60_000;
 const MAX_LABEL_CHARS: usize = 120;
+/// Most characters of text (instructions, Skill text) one batch may write, so one card stays readable (design 10.3.3).
+pub(super) const MAX_BATCH_TEXT: usize = 40_000;
+/// Kinds that change existing agents' Skills: only a planning turn that started from the user's own message may propose them.
+pub(super) const USER_ASKED_KINDS: [&str; 2] = [skill_kinds::SKILL_CREATE, skill_kinds::SKILL_EDIT];
 
 /// Plain tables and one guarded column, NOT a schema version (an older build opens the database and never reads them).
 pub(super) fn ensure_config_batches(db: &Connection) -> io::Result<()> {
@@ -131,6 +135,13 @@ pub(super) trait Executor: Sync {
     fn describe_planned(&self, db: &Connection, root: &Path, department: &str, payload: &Value, _earlier: &[&Value]) -> io::Result<Preview> { self.describe(db, root, department, payload) }
     /// `problems` for a change that may build on agents created earlier in the same batch.
     fn problems_planned(&self, db: &Connection, root: &Path, department: &str, payload: &Value, _earlier: &[&Value]) -> Vec<String> { self.problems(db, root, department, payload) }
+    /// What this change writes, as one key per target (an agent's Skill...): two changes of one batch may not share a target.
+    fn targets(&self, _payload: &Value) -> Vec<String> { Vec::new() }
+    /// Characters of text this change writes (instructions, Skill text), for the per-batch cap [`MAX_BATCH_TEXT`].
+    fn text_chars(&self, _payload: &Value) -> usize { 0 }
+    /// Warnings of the detector (URLs, commands, credential files, injection phrases, encoded blobs in ADDED text). A flagged change
+    /// is applied only when the user confirmed it a second time ("I read the flagged lines").
+    fn flags(&self, _db: &Connection, _root: &Path, _department: &str, _payload: &Value) -> Vec<String> { Vec::new() }
 }
 
 /// Payloads of the agent-creating changes among the earlier ones of a batch (the agents a later change may copy), in order.
@@ -146,14 +157,17 @@ fn planned_before<'a>(items: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<
     items.filter_map(|(kind, payload)| executor(kind).map(|e| e.creates(payload))).flatten().collect()
 }
 
-/// The kinds the batches support: `flow.layout` and `agent.create` (phase 2). Phase 3 adds `skill.create` and `skill.edit`. The demo
-/// kind exists only in tests and debug builds. Nothing else can be expressed: no delete, no edit of an existing agent.
+/// The kinds the batches support: `flow.layout` and `agent.create` (phase 2), `skill.create` and `skill.edit` (agents' own Skills,
+/// config_skills.rs). The demo kind exists only in tests and debug builds. Nothing else can be expressed: no delete, no edit of an
+/// existing agent's instructions or settings.
 fn executor(kind: &str) -> Option<&'static dyn Executor> {
     match kind {
         #[cfg(any(test, debug_assertions))]
         demo::KIND => Some(&demo::DemoSetting),
         kinds::LAYOUT => Some(&kinds::FlowLayout),
         kinds::AGENT_CREATE => Some(&kinds::AgentCreate),
+        skill_kinds::SKILL_CREATE => Some(&skill_kinds::SkillCreate),
+        skill_kinds::SKILL_EDIT => Some(&skill_kinds::SkillEdit),
         _ => None,
     }
 }
@@ -198,9 +212,14 @@ pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, sou
     let mut rows = Vec::new();
     let mut deps: Vec<Vec<usize>> = Vec::new();
     let mut payloads: Vec<Value> = Vec::new();
+    let (mut targets, mut text) = (Vec::<String>::new(), 0usize);
     for (i, c) in changes.iter().enumerate() {
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
         if c.payload.to_string().len() > MAX_PAYLOAD_BYTES { return Err(code("tooLarge")); }
+        // One change per target: two edits of the same Skill in one batch would hide one behind the other.
+        for t in exec.targets(&c.payload) { if targets.contains(&t) { return Err(code("duplicateTarget")); } targets.push(t); }
+        text += exec.text_chars(&c.payload);
+        if text > MAX_BATCH_TEXT { return Err(code("tooMuchText")); }
         if c.depends_on.iter().any(|&d| d >= i) { return Err(code("invalidDependency")); }
         let planned = planned_before(changes[..i].iter().map(|p| (p.kind.as_str(), &p.payload)));
         exec.validate_planned(db, root, department, &c.payload, &planned)?;
@@ -268,9 +287,11 @@ fn is_stale(db: &Connection, root: &Path, b: &Batch) -> io::Result<bool> {
 
 /// What the UI needs: the pending draft with every change in full, and the batches the user can still undo (newest first, at most
 /// three). Null when the department has no coordinator switch on; the draft only shows while the second switch is on.
-pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
+pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> { state_with(db, &chat_storage::app_root()?, department) }
+/// `state_in` against an app folder (tests use a temporary one: Skill kinds read files there).
+pub(super) fn state_with(db: &Connection, root: &Path, department: &str) -> io::Result<Value> {
     let enabled = config_writes_in(db, department);
-    let root = chat_storage::app_root()?;
+    let root = root.to_path_buf();
     let locked = flow_store::unfinished_in(db, department)?.is_some();
     let pending = match (enabled, pending_id(db, department)?) {
         (true, Some(id)) => {
@@ -282,7 +303,8 @@ pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
                 let earlier = earlier_creates(b.changes.iter().take(c.idx as usize).map(|p| (p.kind.as_str(), &p.payload)));
                 let preview = exec.map(|e| e.describe_planned(db, &root, department, &c.payload, &earlier)).transpose()?;
                 let problems = exec.map(|e| e.problems_planned(db, &root, department, &c.payload, &earlier)).unwrap_or_default();
-                changes.push(json!({"id": c.id, "index": c.idx, "kind": c.kind, "label": c.label, "dependsOn": c.depends_on,
+                let flags = exec.map(|e| e.flags(db, &root, department, &c.payload)).unwrap_or_default();
+                changes.push(json!({"id": c.id, "index": c.idx, "kind": c.kind, "label": c.label, "dependsOn": c.depends_on, "flags": flags,
                     "text": preview.as_ref().map(|p| p.text.clone()), "meta": preview.as_ref().map(|p| p.meta.clone()).unwrap_or(Value::Null),
                     "problems": problems, "editable": exec.map(|e| e.editable()).unwrap_or(&[]), "before": preview.and_then(|p| p.before)}));
             }
@@ -295,7 +317,10 @@ pub(super) fn state_in(db: &Connection, department: &str) -> io::Result<Value> {
     let mut applied = Vec::new();
     for id in ids {
         let b = load_in(db, &id)?;
-        applied.push(json!({"id": b.id, "appliedAt": b.applied_at, "labels": b.changes.iter().filter(|c| c.applied).map(|c| c.label.clone()).collect::<Vec<_>>()}));
+        // Undo is refused when a target changed after Apply; then "Restore previous version" may still propose the old text back.
+        let undoable = undo_blocker(db, &root, &b)?.is_none();
+        let restorable = !undoable && !restore_changes(db, &root, &b).is_empty();
+        applied.push(json!({"id": b.id, "appliedAt": b.applied_at, "labels": b.changes.iter().filter(|c| c.applied).map(|c| c.label.clone()).collect::<Vec<_>>(), "undoable": undoable, "restorable": restorable}));
     }
     Ok(json!({"enabled": enabled, "pending": pending, "applied": applied, "locked": locked}))
 }
@@ -322,7 +347,9 @@ fn selection_in(b: &Batch, selected: &[String]) -> io::Result<Vec<usize>> {
 /// Applies the ticked changes of a pending batch, all or nothing. Refused while a flow is unfinished (`flow.locked`), when the
 /// switch is off, and when the team changed since the draft was written (`config.stale`; nothing is applied from an old proposal).
 /// If a change fails, the ones already applied are undone in reverse order and the batch stays pending.
-pub(super) fn apply_in(db: &mut Connection, root: &Path, department: &str, batch: &str, selected: &[String], now: i64) -> io::Result<Value> {
+/// `confirmed`: the changes whose detector warnings the user confirmed a second time; a ticked, flagged change that is not in it is
+/// refused (`config.needsConfirmation`).
+pub(super) fn apply_checked_in(db: &mut Connection, root: &Path, department: &str, batch: &str, selected: &[String], confirmed: &[String], now: i64) -> io::Result<Value> {
     let b = load_in(db, batch)?;
     if b.department != department { return Err(code("batchNotFound")); }
     if b.status != "pending" { return Err(code("notPending")); }
@@ -337,6 +364,7 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, department: &str, batch
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
         exec.validate_planned(db, root, department, &c.payload, &planned)?;
         if !exec.problems_planned(db, root, department, &c.payload, &earlier).is_empty() { return Err(code("hasProblems")); }
+        if !exec.flags(db, root, department, &c.payload).is_empty() && !confirmed.contains(&c.id) { return Err(code("needsConfirmation")); }
         let made = exec.creates(&c.payload);
         if !made.is_empty() { earlier.push(&c.payload); }
         planned.extend(made);
@@ -366,6 +394,36 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, department: &str, batch
     Ok(json!({"batchId": batch, "applied": done.len(), "skipped": b.changes.len() - done.len()}))
 }
 
+/// `apply_checked_in` with every ticked change confirmed (tests of kinds that have no detector).
+#[cfg(test)]
+pub(super) fn apply_in(db: &mut Connection, root: &Path, department: &str, batch: &str, selected: &[String], now: i64) -> io::Result<Value> { apply_checked_in(db, root, department, batch, selected, selected, now) }
+
+/// The first applied change whose target is not what Apply left (Undo would overwrite a later change), if any.
+fn undo_blocker<'a>(db: &Connection, root: &Path, b: &'a Batch) -> io::Result<Option<&'a Change>> {
+    for c in b.changes.iter().filter(|c| c.applied) {
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        if exec.state_hash(db, root, &b.department, &c.payload)? != c.after_hash.clone().unwrap_or_default() { return Ok(Some(c)); }
+    }
+    Ok(None)
+}
+
+/// The changes "Restore previous version" proposes for an applied batch: for each applied Skill edit whose Skill changed since, the text
+/// from before Apply against the text there is now. Other kinds are not restored this way (a creation would need a delete).
+fn restore_changes(db: &Connection, root: &Path, b: &Batch) -> Vec<ProposedChange> {
+    b.changes.iter().filter(|c| c.applied && c.kind == skill_kinds::SKILL_EDIT)
+        .filter_map(|c| skill_kinds::restore_change(db, root, &b.department, &c.label, c.undo.as_ref()?)).collect()
+}
+
+/// "Restore previous version…" after Undo was refused: a NEW pending batch (a normal card with a diff the user confirms) that puts back
+/// the text the batch replaced. Nothing is written here; the user's later work stays until they apply the new card.
+pub(super) fn restore_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -> io::Result<String> {
+    let b = load_in(db, batch)?;
+    if b.status != "applied" { return Err(code("notApplied")); }
+    let changes = restore_changes(db, root, &b);
+    if changes.is_empty() { return Err(code("nothingToRestore")); }
+    propose_in(db, root, &b.department, "restore", &changes, now)
+}
+
 /// Undoes a whole applied batch in reverse order. Refused while a flow is unfinished and when anything it touched is not what Apply
 /// left (`config.undoChanged`): nothing is overwritten silently.
 pub(super) fn undo_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -> io::Result<Value> {
@@ -374,10 +432,7 @@ pub(super) fn undo_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -
     if b.status != "applied" { return Err(code("notApplied")); }
     if flow_store::unfinished_in(db, &b.department)?.is_some() { return Err(io::Error::other("flow.locked")); }
     let applied: Vec<&Change> = b.changes.iter().filter(|c| c.applied).collect();
-    for c in &applied {
-        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
-        if exec.state_hash(db, root, &b.department, &c.payload)? != c.after_hash.clone().unwrap_or_default() { return Err(code("undoChanged")); }
-    }
+    if undo_blocker(db, root, &b)?.is_some() { return Err(code("undoChanged")); }
     for c in applied.iter().rev() {
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
         let a = Applied { before: c.before.clone().unwrap_or(Value::Null), after: c.after.clone().unwrap_or(Value::Null), undo: c.undo.clone().unwrap_or(Value::Null) };
@@ -438,7 +493,19 @@ pub(super) fn explain(error: &str) -> String {
         "config.unknownSource" => "copyFrom names an agent that does not exist here. It must be an agent of the department or one created by an EARLIER agent.create of this same proposal; otherwise leave copyFrom out.",
         "config.unknownAgent" => "A flow.layout names an agent that does not exist and that no earlier agent.create of this proposal creates.",
         "config.duplicateAgent" => "A flow.layout lists the same agent twice: each agent appears once.",
-        "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout and agent.create are allowed.",
+        "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout, agent.create, skill.create and skill.edit are allowed.",
+        "config.invalidSkillName" => "A Skill name is not valid: 1 to 64 lowercase letters, digits and single hyphens (no hyphen at either end).",
+        "config.invalidSkill" => return format!("A Skill's text is not valid ({}): it needs a one-line description (at most 1,024 characters) and a body (at most 12,000 characters).", error.split_once(':').map(|x| x.1.trim()).unwrap_or("")),
+        "config.skillExists" => "That agent already has a Skill with that name: pick another name, or use skill.edit (read it with skill_read first).",
+        "config.tooManySkills" => "That agent already has the maximum of 30 own Skills.",
+        "config.unknownSkill" => "That agent has no own Skill with that name. Only the agent's OWN Skills can be edited (not department or folder Skills); call skill_read to check.",
+        "config.skillUnreadable" => "That Skill's SKILL.md cannot be read or is malformed, so it cannot be edited here: tell the user to fix it in the agent's settings.",
+        "config.baseHashRequired" => "skill.edit needs \"baseHash\": call skill_read for that Skill and copy its baseHash.",
+        "config.baseHashMismatch" => "The Skill changed since you read it (baseHash does not match): call skill_read again and rewrite the change against the current text.",
+        "config.noChange" => "That skill.edit would not change anything.",
+        "config.duplicateTarget" => "Two changes of this proposal change the same Skill: merge them into one change.",
+        "config.tooMuchText" => "This proposal writes too much text at once (at most 40,000 characters): split it and propose the rest after the user applies this part.",
+        "config.notUserAsked" => "Skill changes can only be proposed when the user asks for them in this chat. Do not propose them now.",
         "config.invalidDependency" => "A change depends on itself or on a later one: order the changes so that each comes after what it needs.",
         "config.tooMany" => "A proposal has at most 10 changes: split it and propose the rest after the user applies this part.",
         "config.tooLarge" => "A change is too large: shorten its text.",
@@ -465,6 +532,36 @@ pub(super) fn demo_batch() -> Vec<ProposedChange> {
         ProposedChange { kind: "demo.setting".into(), label: "Demo: set greeting".into(), payload: json!({"key": "greeting", "value": "Hello from a demo change."}), depends_on: vec![] },
         ProposedChange { kind: "demo.setting".into(), label: "Demo: set farewell".into(), payload: json!({"key": "farewell", "value": "Goodbye from a demo change."}), depends_on: vec![0] },
     ]
+}
+
+#[path = "config_skills.rs"]
+mod skill_kinds;
+
+/// An agent's OWN Skill as it is on disk, for the coordinator's `skill_read` (None: no such own Skill; a department or folder Skill is
+/// not one).
+pub(super) fn read_own_skill(root: &Path, agent: &str, name: &str) -> io::Result<Option<String>> {
+    if !skill_catalog::valid_skill_name(name) { return Ok(None); }
+    skill_kinds::read_skill(root, agent, name)
+}
+pub(super) fn skill_hash(text: &str) -> String { skill_kinds::skill_hash(text) }
+
+/// A sample Skill batch for debug builds (the dev-only action with `sample: "skills"`), so the Skill rows of the card can be seen without a
+/// model: a new Skill for the first agent (with a link, so the detector flags it) and, when that agent has an own Skill, an edit of it.
+#[cfg(any(test, debug_assertions))]
+pub(super) fn demo_skill_batch(db: &Connection, root: &Path, department: &str) -> io::Result<Vec<ProposedChange>> {
+    let first = flow_store::order_in(db, department)?.into_iter().next().ok_or_else(|| code("unknownAgent"))?;
+    let mut out = vec![ProposedChange { kind: skill_kinds::SKILL_CREATE.into(), label: format!("Dev sample: new Skill for {}", first.name),
+        payload: json!({"agent": first.name, "name": "dev-sample", "description": "Sample Skill made by the dev action. Use when testing the card.", "body": "Check the style guide at https://example.com/style before writing.\nKeep answers short."}), depends_on: vec![] }];
+    let mut own: Vec<String> = std::fs::read_dir(skill_store::skills_dir(root, &first.agent_id)?).map(|d| d.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    own.sort();
+    if let Some(name) = own.into_iter().find(|n| n != "dev-sample" && skill_catalog::valid_skill_name(n)) {
+        if let Some(text) = skill_kinds::read_skill(root, &first.agent_id, &name)? {
+            let old = skill_catalog::parse_skill_md(&text).map_err(io::Error::other)?;
+            out.push(ProposedChange { kind: skill_kinds::SKILL_EDIT.into(), label: format!("Dev sample: edit {name}"),
+                payload: json!({"agent": first.name, "name": name, "body": format!("{}\nAlso add a test for every change.", old.body), "baseHash": skill_kinds::skill_hash(&text)}), depends_on: vec![] });
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -776,14 +873,14 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_has_only_the_phase_two_kinds_and_the_tables_are_created_twice_safely() {
+    fn the_registry_has_only_the_built_kinds_and_the_tables_are_created_twice_safely() {
         let db = database();
         ensure_config_batches(&db).unwrap();
         ensure_config_batches(&db).unwrap();
         assert!(executor("demo.setting").is_some(), "test builds only");
-        for kind in ["agent.delete", "agent.edit", "skill.create", "skill.edit", "guardrail.set", "switch.set"] {
-            assert!(executor(kind).is_none(), "{kind} is a phase 3 kind or forbidden, not part of phase 2");
+        for kind in ["agent.delete", "agent.edit", "agent.instructions", "agent.settings", "skill.delete", "guardrail.set", "switch.set"] {
+            assert!(executor(kind).is_none(), "{kind} is forbidden or not built yet");
         }
-        assert!(executor("flow.layout").is_some() && executor("agent.create").is_some());
+        assert!(executor("flow.layout").is_some() && executor("agent.create").is_some() && executor("skill.create").is_some() && executor("skill.edit").is_some());
     }
 }

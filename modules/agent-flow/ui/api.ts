@@ -42,7 +42,8 @@ export const adviceApply=(departmentId:string,signature:string,name:string,langu
 export const adviceUndo=(changeId:string)=>action<{agentTrashed:boolean}>("adviceUndo",{changeId});
 /** Configuration batches: only the user's clicks call these (see config_batch.rs). */
 export const setConfigWrites=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setConfigWrites",{departmentId,enabled});
-export const configApply=(departmentId:string,batchId:string,selected:string[])=>action<{batchId:string;applied:number;skipped:number}>("configApply",{departmentId,batchId,selected});
+export const configApply=(departmentId:string,batchId:string,selected:string[],confirmed:string[]=[])=>action<{batchId:string;applied:number;skipped:number}>("configApply",{departmentId,batchId,selected,confirmed});
+export const configRestore=(batchId:string)=>action<{batchId:string}>("configRestore",{batchId});
 export const configUndo=(batchId:string)=>action<{undone:number}>("configUndo",{batchId});
 export const configDismiss=(departmentId:string,batchId:string)=>action<{ok:boolean}>("configDismiss",{departmentId,batchId});
 export const configEdit=(departmentId:string,batchId:string,changeId:string,patch:Record<string,string|null>)=>action<{ok:boolean}>("configEdit",{departmentId,batchId,changeId,patch});
