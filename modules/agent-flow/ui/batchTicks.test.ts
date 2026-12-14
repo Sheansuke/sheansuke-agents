@@ -23,7 +23,7 @@ test("an unknown id changes nothing and the dependents are listed for the note",
 });
 test("the composition counts new agents, the flow order and Skills separately",()=>{
   const kinds=[{kind:"agent.create"},{kind:"agent.create"},{kind:"agent.create"},{kind:"flow.layout"}];
-  assert.deepEqual(compositionOf(kinds),{agents:3,flow:1,skills:0,settings:0,other:0});
-  assert.deepEqual(compositionOf([{kind:"skill.create"},{kind:"skill.edit"},{kind:"demo.setting"}]),{agents:0,flow:0,skills:2,settings:0,other:1});
-  assert.deepEqual(compositionOf([{kind:"agent.settings"},{kind:"agent.settings"}]),{agents:0,flow:0,skills:0,settings:2,other:0});
+  assert.deepEqual(compositionOf(kinds),{agents:3,flow:1,skills:0,settings:0,instructions:0,other:0});
+  assert.deepEqual(compositionOf([{kind:"skill.create"},{kind:"skill.edit"},{kind:"demo.setting"}]),{agents:0,flow:0,skills:2,settings:0,instructions:0,other:1});
+  assert.deepEqual(compositionOf([{kind:"agent.settings"},{kind:"agent.settings"}]),{agents:0,flow:0,skills:0,settings:2,instructions:0,other:0});
 });

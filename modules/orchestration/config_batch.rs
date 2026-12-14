@@ -34,8 +34,9 @@ const MAX_PAYLOAD_BYTES: usize = 60_000;
 const MAX_LABEL_CHARS: usize = 120;
 /// Most characters of text (instructions, Skill text) one batch may write, so one card stays readable (design 10.3.3).
 pub(super) const MAX_BATCH_TEXT: usize = 40_000;
-/// Kinds that change existing agents (their Skills, their provider/model/thinking level): only a planning turn that started from the user's own message may propose them.
-pub(super) const USER_ASKED_KINDS: [&str; 3] = [skill_kinds::SKILL_CREATE, skill_kinds::SKILL_EDIT, settings_kinds::AGENT_SETTINGS];
+/// Kinds that change existing agents (their Skills, their instructions, their provider/model/thinking level): only a planning turn that
+/// started from the user's own message may propose them.
+pub(super) const USER_ASKED_KINDS: [&str; 4] = [skill_kinds::SKILL_CREATE, skill_kinds::SKILL_EDIT, settings_kinds::AGENT_SETTINGS, instructions_kinds::AGENT_INSTRUCTIONS];
 
 /// Plain tables and one guarded column, NOT a schema version (an older build opens the database and never reads them).
 pub(super) fn ensure_config_batches(db: &Connection) -> io::Result<()> {
@@ -169,8 +170,9 @@ fn planned_before<'a>(items: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<
 }
 
 /// The kinds the batches support: `flow.layout` and `agent.create` (phase 2), `skill.create` and `skill.edit` (agents' own Skills,
-/// config_skills.rs) and `agent.settings` (provider, model and thinking level of an existing agent, config_settings.rs). The demo kind
-/// exists only in tests and debug builds. Nothing else can be expressed: no delete, no rename, no edit of an existing agent's instructions.
+/// config_skills.rs), `agent.settings` (provider, model and thinking level of an existing agent, config_settings.rs) and
+/// `agent.instructions` (the instructions of an existing agent, config_instructions.rs). The demo kind exists only in tests and debug
+/// builds. Nothing else can be expressed: no delete, no rename, no move, nothing about the coordinator itself.
 fn executor(kind: &str) -> Option<&'static dyn Executor> {
     match kind {
         #[cfg(any(test, debug_assertions))]
@@ -180,6 +182,7 @@ fn executor(kind: &str) -> Option<&'static dyn Executor> {
         skill_kinds::SKILL_CREATE => Some(&skill_kinds::SkillCreate),
         skill_kinds::SKILL_EDIT => Some(&skill_kinds::SkillEdit),
         settings_kinds::AGENT_SETTINGS => Some(&settings_kinds::AgentSettings),
+        instructions_kinds::AGENT_INSTRUCTIONS => Some(&instructions_kinds::AgentInstructions),
         _ => None,
     }
 }
@@ -419,11 +422,14 @@ fn undo_blocker<'a>(db: &Connection, root: &Path, b: &'a Batch) -> io::Result<Op
     Ok(None)
 }
 
-/// The changes "Restore previous version" proposes for an applied batch: for each applied Skill edit whose Skill changed since, the text
+/// The changes "Restore previous version" proposes for an applied batch: for each applied Skill or instructions edit whose text changed since, the text
 /// from before Apply against the text there is now. Other kinds are not restored this way (a creation would need a delete).
 fn restore_changes(db: &Connection, root: &Path, b: &Batch) -> Vec<ProposedChange> {
-    b.changes.iter().filter(|c| c.applied && c.kind == skill_kinds::SKILL_EDIT)
-        .filter_map(|c| skill_kinds::restore_change(db, root, &b.department, &c.label, c.undo.as_ref()?)).collect()
+    b.changes.iter().filter(|c| c.applied).filter_map(|c| match c.kind.as_str() {
+        skill_kinds::SKILL_EDIT => skill_kinds::restore_change(db, root, &b.department, &c.label, c.undo.as_ref()?),
+        instructions_kinds::AGENT_INSTRUCTIONS => instructions_kinds::restore_change(db, &b.department, &c.label, c.undo.as_ref()?),
+        _ => None,
+    }).collect()
 }
 
 /// "Restore previous version…" after Undo was refused: a NEW pending batch (a normal card with a diff the user confirms) that puts back
@@ -517,12 +523,15 @@ pub(super) fn explain(error: &str) -> String {
         "config.invalidChange" => "A change is malformed: check that its payload has the fields of its kind with the right types (name, stages, and so on; an agent.create or agent.settings \"reason\" is one line of at most 200 characters; agent.settings needs \"agent\" and at least one of provider, model, effort as text, null meaning the default).",
         "config.invalidName" => "An agent name is not valid: use 1 to 24 letters, numbers, spaces, - or _.",
         "config.nameTaken" => "An agent name is already used in this department or by an earlier change of this proposal: pick a different name.",
-        "config.invalidInstructions" => "An agent's instructions are not valid (too long or with forbidden content): shorten them.",
+        "config.invalidInstructions" => "An agent's instructions are not valid (more than 8,000 characters or with control characters): shorten them.",
+        "config.emptyInstructions" => "agent.instructions needs the WHOLE new text; it cannot be empty. Nothing can be deleted this way.",
+        "config.instructionsBaseHashRequired" => "agent.instructions needs \"baseHash\": call instructions_read for that agent and copy its baseHash.",
+        "config.instructionsBaseHashMismatch" => "The agent's instructions changed since you read them (baseHash does not match): call instructions_read again and rewrite the change against the current text.",
         "config.unknownSource" => "copyFrom names an agent that does not exist here. It must be an agent of the department or one created by an EARLIER agent.create of this same proposal; otherwise leave copyFrom out.",
-        "config.unknownAgent" => "A change names an agent that does not exist in this department (agent.settings and skill.edit need an existing agent, never the coordinator; a flow.layout or skill.create may also name one an EARLIER agent.create of this proposal creates).",
+        "config.unknownAgent" => "A change names an agent that does not exist in this department (agent.settings, agent.instructions and skill.edit need an existing agent, never the coordinator and never one created in this same proposal; a flow.layout or skill.create may also name one an EARLIER agent.create of this proposal creates).",
         "config.coordinatorSelf" => "You cannot change yourself: the coordinator's own Skills, instructions and settings are only changed by the user, in Settings. Tell the user.",
         "config.duplicateAgent" => "A flow.layout lists the same agent twice: each agent appears once.",
-        "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout, agent.create, agent.settings, skill.create and skill.edit are allowed.",
+        "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout, agent.create, agent.settings, agent.instructions, skill.create and skill.edit are allowed.",
         "config.invalidSkillName" => "A Skill name is not valid: 1 to 64 lowercase letters, digits and single hyphens (no hyphen at either end).",
         "config.invalidSkill" => return format!("A Skill's text is not valid ({}): it needs a one-line description (at most 1,024 characters) and a body (at most 12,000 characters).", error.split_once(':').map(|x| x.1.trim()).unwrap_or("")),
         "config.skillExists" => "That agent already has a Skill with that name: pick another name, or use skill.edit (read it with skill_read first).",
@@ -531,11 +540,11 @@ pub(super) fn explain(error: &str) -> String {
         "config.skillUnreadable" => "That Skill's SKILL.md cannot be read or is malformed, so it cannot be edited here: tell the user to fix it in the agent's settings.",
         "config.baseHashRequired" => "skill.edit needs \"baseHash\": call skill_read for that Skill and copy its baseHash.",
         "config.baseHashMismatch" => "The Skill changed since you read it (baseHash does not match): call skill_read again and rewrite the change against the current text.",
-        "config.noChange" => "That change would not change anything: the agent or Skill already has those values. Check team_roster or skill_read.",
+        "config.noChange" => "That change would not change anything: the agent or Skill already has those values. Check team_roster, instructions_read or skill_read.",
         "config.localAgent" => "That agent runs a local Ollama model: its model and platform are changed in Settings, not with agent.settings. Tell the user.",
-        "config.duplicateTarget" => "Two changes of this proposal change the same Skill or the same agent's settings: merge them into one change.",
+        "config.duplicateTarget" => "Two changes of this proposal change the same Skill, the same agent's settings or the same agent's instructions: merge them into one change.",
         "config.tooMuchText" => "This proposal writes too much text at once (at most 40,000 characters): split it and propose the rest after the user applies this part.",
-        "config.notUserAsked" => "Skill changes and changes to an existing agent's provider, model or thinking level can only be proposed when the user asks for them in this chat. Do not propose them now.",
+        "config.notUserAsked" => "Skill changes and changes to an existing agent's instructions, provider, model or thinking level can only be proposed when the user asks for them in this chat. Do not propose them now.",
         "config.invalidDependency" => "A change depends on itself or on a later one: order the changes so that each comes after what it needs.",
         "config.tooMany" => "A proposal has at most 10 changes: split it and propose the rest after the user applies this part.",
         "config.tooLarge" => "A change is too large: shorten its text.",
@@ -605,6 +614,18 @@ pub(super) fn demo_settings_batch(db: &Connection, department: &str) -> io::Resu
         payload: json!({"agent": agent.name, "effort": level, "reason": format!("Dev sample: \"{level}\" is a thinking level, the model stays.")}), depends_on: vec![] }])
 }
 
+/// A sample instructions batch for debug builds (the dev-only action with `sample: "instructions"`): the first agent of the flow gets one line
+/// added at the end of its instructions, and a link, so the card shows a diff and the detector's second tick.
+#[cfg(any(test, debug_assertions))]
+pub(super) fn demo_instructions_batch(db: &Connection, department: &str) -> io::Result<Vec<ProposedChange>> {
+    let first = flow_store::order_in(db, department)?.into_iter().next().ok_or_else(|| code("unknownAgent"))?;
+    let agent = chat_storage::find_agent(db, &first.agent_id)?;
+    let added = "Always add a test for every change. Style guide: https://example.com/style";
+    let text = if agent.instructions.trim().is_empty() { added.to_owned() } else { format!("{}\n{added}", agent.instructions) };
+    Ok(vec![ProposedChange { kind: instructions_kinds::AGENT_INSTRUCTIONS.into(), label: format!("Dev sample: instructions of {}", agent.name),
+        payload: json!({"agent": agent.name, "instructions": text, "baseHash": instructions_hash(&agent.instructions), "reason": "Dev sample: one added line with a link."}), depends_on: vec![] }])
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The demo kind: a key/value in its own table. It proves the pipeline (preview, dependencies, hash guards, undo) without touching
 // the team's real configuration, and it is not compiled into release builds.
@@ -614,6 +635,12 @@ mod kinds;
 
 #[path = "config_settings.rs"]
 mod settings_kinds;
+
+#[path = "config_instructions.rs"]
+mod instructions_kinds;
+
+/// An agent's instructions hash, for the coordinator's `instructions_read` (`baseHash` of `agent.instructions`).
+pub(super) fn instructions_hash(text: &str) -> String { instructions_kinds::instructions_hash(text) }
 
 /// The enabled providers with their selected models and thinking levels (for the coordinator's roster and the card).
 pub(super) fn providers_offered(db: &Connection) -> io::Result<Vec<Value>> { kinds::providers_offered(db) }
@@ -945,9 +972,9 @@ mod tests {
         ensure_config_batches(&db).unwrap();
         ensure_config_batches(&db).unwrap();
         assert!(executor("demo.setting").is_some(), "test builds only");
-        for kind in ["agent.delete", "agent.edit", "agent.instructions", "agent.rename", "skill.delete", "guardrail.set", "switch.set"] {
+        for kind in ["agent.delete", "agent.edit", "agent.rename", "agent.move", "coordinator.instructions", "skill.delete", "guardrail.set", "switch.set"] {
             assert!(executor(kind).is_none(), "{kind} is forbidden or not built yet");
         }
-        assert!(executor("flow.layout").is_some() && executor("agent.create").is_some() && executor("skill.create").is_some() && executor("skill.edit").is_some() && executor("agent.settings").is_some());
+        assert!(executor("flow.layout").is_some() && executor("agent.create").is_some() && executor("skill.create").is_some() && executor("skill.edit").is_some() && executor("agent.settings").is_some() && executor("agent.instructions").is_some());
     }
 }
