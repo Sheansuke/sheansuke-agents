@@ -1,8 +1,9 @@
 import React,{useEffect,useState} from "react";
 import type {Language} from "../../../web/types";
-import {configApply,configDismiss,configEdit,configUndo} from "./api";
+import {configApply,configDismiss,configEdit,configRestore,configUndo} from "./api";
 import {originOf} from "./agentOrigin";
 import {dependentsOf,toggleChange} from "./batchTicks";
+import {applyCheck,confirmedToSend,diffCounts,foldDiff,isSkillKind,type SkillMeta} from "./skillChange";
 import type {ConfigAgentMeta,ConfigPending} from "./types";
 import type {FlowState} from "./Flow";
 import {flowErrorText} from "./Flow";
@@ -21,8 +22,16 @@ const copy={
     locked:"Hay un flujo sin terminar: espera a que termine para aplicar.",
     provider:"Proveedor",model:"Modelo",effort:"Pensamiento",byDefault:"Por defecto",copies:(n:string,isNew:boolean)=>isNew?`Copia la configuración de ${n}, otro agente nuevo de esta propuesta.`:`Copia la configuración de ${n}.`,scratch:"Creado desde cero (no hay agente que copiar): elige su proveedor, modelo y nivel de pensamiento.",suggested:"Sugerido por el coordinador:",
     blocked:"No se puede aplicar mientras haya un problema.",
-    problem:(p:string)=>({providerUnavailable:"Este proveedor no está disponible en tu equipo.",modelUnavailable:"Este modelo no está entre los que elegiste para el proveedor.",effortNeedsModel:"El nivel de pensamiento necesita un modelo.",effortInvalid:"Ese nivel de pensamiento no existe para este proveedor."} as Record<string,string>)[p]??p,
+    problem:(p:string)=>({providerUnavailable:"Este proveedor no está disponible en tu equipo.",modelUnavailable:"Este modelo no está entre los que elegiste para el proveedor.",effortNeedsModel:"El nivel de pensamiento necesita un modelo.",effortInvalid:"Ese nivel de pensamiento no existe para este proveedor.",
+      agentBusy:"El agente está trabajando ahora: espera a que termine para aplicar este cambio (o desmárcalo y aplica el resto).",secretInText:"El texto nuevo contiene algo que parece una clave o un token. No se puede aplicar: desmárcalo y pide la Skill sin ese dato.",invalidSkill:"El texto de esta Skill no es válido."} as Record<string,string>)[p]??p,
     appliedTitle:"Lote de configuración aplicado",undo:"Deshacer",undoNote:"Deshace todo el lote. Se rechaza si algo cambió después de aplicarlo, para no pisar tus cambios.",
+    skillNew:(skill:string,agent:string,isNew:boolean)=>`Skill nueva «${skill}» para ${agent}${isNew?" (agente nuevo de esta propuesta)":""}`,skillEdit:(skill:string,agent:string)=>`Cambia la Skill «${skill}» de ${agent}`,
+    lines:(a:number,r:number)=>`+${a} / −${r} líneas`,rewrite:"Reescritura: cambia más de la mitad del texto.",unchanged:(n:number)=>n===1?"… 1 línea sin cambios":`… ${n} líneas sin cambios`,
+    fullText:"Ver el texto completo",outdated:"La Skill cambió desde esta propuesta: no se puede mostrar la diferencia.",
+    flag:(f:string)=>({url:"enlaces",command:"comandos",credentialFile:"archivos de credenciales o contraseñas",injection:"frases tipo «ignora las instrucciones»",encodedBlob:"texto codificado largo"} as Record<string,string>)[f]??f,
+    flagged:(list:string)=>`Atención: el texto nuevo añade ${list}. Puede venir de un archivo con instrucciones ocultas.`,confirmFlags:"Leí las líneas señaladas y quiero aplicarlas",needsConfirm:"Confirma las líneas señaladas de los cambios marcados, o desmárcalos.",
+    budget:(b:{limit:number;reducedBefore:number;reducedAfter:number})=>b.reducedAfter>b.reducedBefore?`Límite de Skills (${b.limit.toLocaleString("es")} caracteres): con este cambio ${b.reducedAfter-b.reducedBefore} Skill(s) más pasarían a enviarse solo con nombre y descripción cuando las Skills van en las instrucciones.`:`Cabe en el límite de Skills (${b.limit.toLocaleString("es")} caracteres).`,
+    undoBlocked:"No se puede deshacer: algo de este lote cambió después (por ejemplo editaste la Skill a mano).",restore:"Restaurar versión anterior…",restoreNote:"Crea una propuesta nueva que devuelve el texto anterior frente al actual; la revisas y la aplicas como cualquier otra.",
   },
   en:{
     title:"Configuration proposal",intro:"The coordinator proposes these changes. Tick the ones you want and press Apply; nothing is deleted.",
@@ -34,8 +43,16 @@ const copy={
     locked:"A flow is unfinished: wait for it to end before applying.",
     provider:"Provider",model:"Model",effort:"Thinking level",byDefault:"Default",copies:(n:string,isNew:boolean)=>isNew?`Copies the configuration of ${n}, another new agent of this proposal.`:`Copies the configuration of ${n}.`,scratch:"Created from scratch (there is no agent to copy): choose its provider, model and thinking level.",suggested:"Suggested by the coordinator:",
     blocked:"It cannot be applied while there is a problem.",
-    problem:(p:string)=>({providerUnavailable:"This provider is not available on your PC.",modelUnavailable:"This model is not among the ones you selected for the provider.",effortNeedsModel:"The thinking level needs a model.",effortInvalid:"That thinking level does not exist for this provider."} as Record<string,string>)[p]??p,
+    problem:(p:string)=>({providerUnavailable:"This provider is not available on your PC.",modelUnavailable:"This model is not among the ones you selected for the provider.",effortNeedsModel:"The thinking level needs a model.",effortInvalid:"That thinking level does not exist for this provider.",
+      agentBusy:"The agent is working right now: wait until it finishes to apply this change (or untick it and apply the rest).",secretInText:"The new text contains something that looks like a key or token. It cannot be applied: untick it and ask for the Skill without it.",invalidSkill:"This Skill's text is not valid."} as Record<string,string>)[p]??p,
     appliedTitle:"Configuration batch applied",undo:"Undo",undoNote:"Undoes the whole batch. Refused if anything changed after it was applied, so your changes are not overwritten.",
+    skillNew:(skill:string,agent:string,isNew:boolean)=>`New Skill "${skill}" for ${agent}${isNew?" (a new agent of this proposal)":""}`,skillEdit:(skill:string,agent:string)=>`Changes the Skill "${skill}" of ${agent}`,
+    lines:(a:number,r:number)=>`+${a} / −${r} lines`,rewrite:"Rewrite: more than half of the text changes.",unchanged:(n:number)=>n===1?"… 1 unchanged line":`… ${n} unchanged lines`,
+    fullText:"Show the full text",outdated:"The Skill changed since this proposal: the difference cannot be shown.",
+    flag:(f:string)=>({url:"links",command:"commands",credentialFile:"credential files or passwords",injection:"\"ignore the instructions\"-style phrases",encodedBlob:"long encoded text"} as Record<string,string>)[f]??f,
+    flagged:(list:string)=>`Careful: the new text adds ${list}. It may come from a file with hidden instructions.`,confirmFlags:"I read the flagged lines and want to apply them",needsConfirm:"Confirm the flagged lines of the ticked changes, or untick them.",
+    budget:(b:{limit:number;reducedBefore:number;reducedAfter:number})=>b.reducedAfter>b.reducedBefore?`Skills budget (${b.limit.toLocaleString("en")} characters): with this change ${b.reducedAfter-b.reducedBefore} more Skill(s) would be sent with name and description only when Skills go in the instructions.`:`Fits in the Skills budget (${b.limit.toLocaleString("en")} characters).`,
+    undoBlocked:"It cannot be undone: something in this batch changed afterwards (for example you edited the Skill by hand).",restore:"Restore previous version…",restoreNote:"Creates a new proposal that puts the previous text back against the current one; you review and apply it like any other.",
   },
 };
 const errorText=(e:unknown,language:Language)=>flowErrorText(e instanceof Error?e.message:String(e),language);
@@ -69,17 +86,40 @@ function AgentEditor({meta,disabled,language,onPatch}:{meta:ConfigAgentMeta;disa
   </div>;
 }
 
+/** A Skill change: who gets it, the line diff (edits) with a rewrite marker, detector warnings and the budget impact. */
+function SkillView({kind,meta,text,language}:{kind:string;meta:SkillMeta;text:string|null;language:Language}){
+  const c=copy[language];
+  const [full,setFull]=useState(false);
+  const diff=meta.diff??[];
+  const counts=diffCounts(diff);
+  return <div className="config-skill">
+    <small className="advice-small">{kind==="skill.create"?c.skillNew(meta.skill,meta.agent,!!meta.agentIsNew):c.skillEdit(meta.skill,meta.agent)}{diff.length>0&&<> · {c.lines(counts.added,counts.removed)}</>}</small>
+    {meta.rewrite&&<small className="config-warning" role="note">⚠ {c.rewrite}</small>}
+    {meta.outdated&&<small role="status">{c.outdated}</small>}
+    {meta.budget&&<small className="advice-small">{c.budget(meta.budget)}</small>}
+    {kind==="skill.edit"&&diff.length>0&&<pre className="config-diff" tabIndex={0}>{foldDiff(diff).map((l,i)=>l.op==="skip"
+      ?<span key={i} className="diff-skip">{c.unchanged(l.count)}{"\n"}</span>
+      :<span key={i} className={`diff-${l.op}`}>{l.op==="add"?"+ ":l.op==="del"?"− ":"  "}{l.text}{"\n"}</span>)}</pre>}
+    {(kind==="skill.create"||full)&&text!==null&&<pre className="config-text" tabIndex={0}>{text}</pre>}
+    {kind==="skill.edit"&&text!==null&&<button type="button" className="link-button" aria-expanded={full} onClick={()=>setFull(f=>!f)}>{c.fullText}</button>}
+  </div>;
+}
+
 function Pending({pending,state,language,departmentId}:{pending:ConfigPending;state:FlowState;language:Language;departmentId:string}){
   const c=copy[language];
   const all=pending.changes.map(ch=>ch.id);
   const [ticked,setTicked]=useState<Set<string>>(new Set(all));
+  // Flagged changes the user confirmed a second time ("I read the flagged lines"); never pre-ticked.
+  const [confirmed,setConfirmed]=useState<Set<string>>(new Set());
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  // A new draft (a different batch) starts with everything ticked.
-  useEffect(()=>{setTicked(new Set(pending.changes.map(ch=>ch.id)));setError("")},[pending.id]);
+  // A new draft (a different batch) starts with everything ticked and nothing confirmed.
+  useEffect(()=>{setTicked(new Set(pending.changes.map(ch=>ch.id)));setConfirmed(new Set());setError("")},[pending.id]);
   const locked=state.unfinished||!!state.coordinator?.configBatches?.locked;
-  // A ticked change with a problem (an unavailable provider or model) blocks Apply until the user picks another.
-  const blocked=pending.changes.some(ch=>ticked.has(ch.id)&&ch.problems.length>0);
+  // A ticked change with a problem (an unavailable provider or model, a busy agent, a key in the text) blocks Apply until it is fixed or unticked;
+  // a ticked, flagged change needs its second confirmation.
+  const check=applyCheck(pending.changes,ticked,confirmed);
+  const blocked=check.blocked;
   const run=async(f:()=>Promise<unknown>)=>{setBusy(true);setError("");try{await f();await state.refresh()}catch(e){setError(errorText(e,language))}finally{setBusy(false)}};
   return <section className="advice-notice config-batch" aria-label={c.title}>
     <p className="advice-head"><strong>{c.title}</strong></p>
@@ -91,12 +131,17 @@ function Pending({pending,state,language,departmentId}:{pending:ConfigPending;st
           <label className="config-change-head"><input type="checkbox" checked={ticked.has(ch.id)} disabled={busy} aria-label={`${c.keep}: ${ch.label}`}
             onChange={()=>setTicked(t=>toggleChange(pending.changes,t,ch.id))}/> <strong>{ch.label}</strong>{ch.problems.length>0&&<span role="img" aria-label={c.problem(ch.problems[0])}> ⚠</span>}</label>
           {ch.problems.map(p=><small key={p} role="alert" className="error">{c.problem(p)}</small>)}
+          {(ch.flags?.length??0)>0&&<div className="config-flags" role="note">
+            <small className="config-warning">⚠ {c.flagged((ch.flags??[]).map(c.flag).join(", "))}</small>
+            <label className="config-confirm"><input type="checkbox" checked={confirmed.has(ch.id)} disabled={busy||!ticked.has(ch.id)}
+              onChange={()=>setConfirmed(s=>{const n=new Set(s);if(n.has(ch.id))n.delete(ch.id);else n.add(ch.id);return n})}/> {c.confirmFlags}</label>
+          </div>}
           {ch.dependsOn.length>0&&<small className="advice-small">{c.belongs}</small>}
           {downstream>0&&<small className="advice-small">{c.needs(downstream)}</small>}
-          <details className="config-details" open={ch.problems.length>0}>
+          <details className="config-details" open={ch.problems.length>0||(ch.flags?.length??0)>0||isSkillKind(ch.kind)}>
             <summary>{ch.kind}</summary>
             {ch.kind==="agent.create"&&!!ch.meta&&<AgentEditor meta={ch.meta as ConfigAgentMeta} disabled={busy} language={language} onPatch={patch=>void run(()=>configEdit(departmentId,pending.id,ch.id,patch))}/>}
-            {ch.text===null?<small className="advice-small">{c.noText}</small>:<>
+            {isSkillKind(ch.kind)&&!!ch.meta?<SkillView kind={ch.kind} meta={ch.meta as SkillMeta} text={ch.text} language={language}/>:ch.text===null?<small className="advice-small">{c.noText}</small>:<>
               {ch.before!==null&&<><small className="advice-small">{c.replaces}</small><pre className="config-text is-before" tabIndex={0}>{ch.before}</pre></>}
               <small className="advice-small">{c.writes}</small><pre className="config-text" tabIndex={0}>{ch.text}</pre></>}
           </details>
@@ -106,9 +151,10 @@ function Pending({pending,state,language,departmentId}:{pending:ConfigPending;st
     {pending.stale&&<small role="status">{c.stale}</small>}
     {locked&&<small role="status">{c.locked}</small>}
     {blocked&&<small role="status">{c.blocked}</small>}
+    {!blocked&&check.unconfirmed.length>0&&<small role="status">{c.needsConfirm}</small>}
     <small className="advice-small">{c.count(ticked.size,pending.changes.length)}</small>
     <span className="inline-actions">
-      <button type="button" className="compact" disabled={busy||locked||pending.stale||ticked.size===0||blocked} onClick={()=>void run(()=>configApply(departmentId,pending.id,pending.changes.filter(ch=>ticked.has(ch.id)).map(ch=>ch.id)))}>{busy?c.working:c.apply}</button>
+      <button type="button" className="compact" disabled={busy||locked||pending.stale||ticked.size===0||blocked||check.unconfirmed.length>0} onClick={()=>void run(()=>configApply(departmentId,pending.id,pending.changes.filter(ch=>ticked.has(ch.id)).map(ch=>ch.id),confirmedToSend(pending.changes,ticked,confirmed)))}>{busy?c.working:c.apply}</button>
       <button type="button" className="alt compact" disabled={busy} onClick={()=>void run(()=>configDismiss(departmentId,pending.id))}>{c.dismiss}</button>
     </span>
     {error&&<small role="alert" className="error">{error}</small>}
@@ -122,13 +168,17 @@ export function ConfigBatches({state,language,departmentId}:{state:FlowState;lan
   const [error,setError]=useState("");
   const batches=state.coordinator?.configBatches;
   if(!batches)return null;
-  async function undo(id:string){setBusy(true);setError("");try{await configUndo(id);await state.refresh()}catch(e){setError(errorText(e,language))}finally{setBusy(false)}}
+  async function act(f:()=>Promise<unknown>){setBusy(true);setError("");try{await f();await state.refresh()}catch(e){setError(errorText(e,language))}finally{setBusy(false)}}
   return <>
     {batches.pending&&<Pending pending={batches.pending} state={state} language={language} departmentId={departmentId}/>}
     {batches.applied.map(b=><section key={b.id} className="advice-notice is-applied" aria-label={c.appliedTitle}>
       <p className="advice-head"><strong>{c.appliedTitle}</strong> <small>{b.labels.join(" · ")}</small></p>
-      <small className="advice-small">{c.undoNote}</small>
-      <span className="inline-actions"><button type="button" className="alt compact" disabled={busy||state.unfinished} onClick={()=>void undo(b.id)}>{c.undo}</button></span>
+      <small className="advice-small">{b.undoable===false?c.undoBlocked:c.undoNote}</small>
+      {b.restorable&&<small className="advice-small">{c.restoreNote}</small>}
+      <span className="inline-actions">
+        {b.undoable!==false&&<button type="button" className="alt compact" disabled={busy||state.unfinished} onClick={()=>void act(()=>configUndo(b.id))}>{c.undo}</button>}
+        {b.restorable&&<button type="button" className="alt compact" disabled={busy||!!batches.pending} onClick={()=>void act(()=>configRestore(b.id))}>{c.restore}</button>}
+      </span>
       {error&&<small role="alert" className="error">{error}</small>}
     </section>)}
   </>;

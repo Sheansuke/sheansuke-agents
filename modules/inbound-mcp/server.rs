@@ -811,7 +811,7 @@ where F: FnOnce(Value) -> Fut, Fut: std::future::Future<Output = Result<Value, S
     if coordinator::planning_busy(&item.department_id) { return Err("plan.busy".into()); }
     let (o, i) = (open.clone(), id.to_owned());
     let claimed = tokio::task::spawn_blocking(move || store::claim_in(&o()?, &i)).await.map_err(|_| "inbound.internal".to_owned())?.map_err(io_text)?;
-    let request = json!({"departmentId": claimed.item.department_id, "conversationId": claimed.conversation, "text": claimed.text, "references": claimed.item.references, "mode": mode, "language": language});
+    let request = json!({"departmentId": claimed.item.department_id, "conversationId": claimed.conversation, "text": claimed.text, "references": claimed.item.references, "mode": mode, "language": language, "origin": "inbound"});
     match start(request).await {
         Ok(_) => {
             agent_output::push(agent_output::Event::new("inbound", "inbound.accepted", "info").department(claimed.item.department_id.clone()).detail(&claimed.item.token_name));
@@ -1180,7 +1180,7 @@ mod tests {
         let ok = accept_via(&open, &item.id, "simulated", "es", { let (n, seen) = (started.clone(), seen.clone()); move |request| async move { n.fetch_add(1, Ordering::SeqCst); *seen.lock().unwrap() = request; Ok(json!({"planning": true})) } }).await.unwrap();
         assert_eq!(ok["item"]["status"], "accepted");
         let request = seen.lock().unwrap().clone();
-        assert_eq!((request["departmentId"].as_str(), request["conversationId"].as_str(), request["mode"].as_str()), (Some("d1"), Some("g1"), Some("simulated")));
+        assert_eq!((request["departmentId"].as_str(), request["conversationId"].as_str(), request["mode"].as_str(), request["origin"].as_str()), (Some("d1"), Some("g1"), Some("simulated"), Some("inbound")));
         assert_eq!(request["text"], "[via codex-laptop] Informe\n\nhaz el informe");
         assert_eq!(request["references"], json!(["resources/a.md"]));
         // A second accept is refused without starting anything.
