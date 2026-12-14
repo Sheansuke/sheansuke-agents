@@ -584,20 +584,20 @@ pub(super) fn read_own_skill(root: &Path, agent: &str, name: &str) -> io::Result
 }
 pub(super) fn skill_hash(text: &str) -> String { skill_kinds::skill_hash(text) }
 
-/// A sample Skill batch for debug builds (the dev-only action with `sample: "skills"`), so the Skill rows of the card can be seen without a
-/// model: a new Skill for the first agent (with a link, so the detector flags it) and, when that agent has an own Skill, an edit of it.
+/// A fictional content-studio Skill batch for debug builds (the dev-only action with `sample: "skills"`), so the Skill rows of the card can
+/// be seen without a model: a new Skill for the first agent (with a link, so the detector flags it) and, when that agent has an own Skill, an edit of it.
 #[cfg(any(test, debug_assertions))]
 pub(super) fn demo_skill_batch(db: &Connection, root: &Path, department: &str) -> io::Result<Vec<ProposedChange>> {
     let first = flow_store::order_in(db, department)?.into_iter().next().ok_or_else(|| code("unknownAgent"))?;
-    let mut out = vec![ProposedChange { kind: skill_kinds::SKILL_CREATE.into(), label: format!("Dev sample: new Skill for {}", first.name),
-        payload: json!({"agent": first.name, "name": "dev-sample", "description": "Sample Skill made by the dev action. Use when testing the card.", "body": "Check the style guide at https://example.com/style before writing.\nKeep answers short."}), depends_on: vec![] }];
+    let mut out = vec![ProposedChange { kind: skill_kinds::SKILL_CREATE.into(), label: format!("New Skill: short-form-storytelling for {}", first.name),
+        payload: json!({"agent": first.name, "name": "short-form-storytelling", "description": "Write concise launch videos with a clear hook and one main benefit.", "body": "Use the Daymark voice guide at https://daymark.example/voice-guide before drafting.\nKeep each line natural to say aloud."}), depends_on: vec![] }];
     let mut own: Vec<String> = std::fs::read_dir(skill_store::skills_dir(root, &first.agent_id)?).map(|d| d.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     own.sort();
-    if let Some(name) = own.into_iter().find(|n| n != "dev-sample" && skill_catalog::valid_skill_name(n)) {
+    if let Some(name) = own.into_iter().find(|n| n != "short-form-storytelling" && skill_catalog::valid_skill_name(n)) {
         if let Some(text) = skill_kinds::read_skill(root, &first.agent_id, &name)? {
             let old = skill_catalog::parse_skill_md(&text).map_err(io::Error::other)?;
-            out.push(ProposedChange { kind: skill_kinds::SKILL_EDIT.into(), label: format!("Dev sample: edit {name}"),
-                payload: json!({"agent": first.name, "name": name, "body": format!("{}\nAlso add a test for every change.", old.body), "baseHash": skill_kinds::skill_hash(&text)}), depends_on: vec![] });
+            out.push(ProposedChange { kind: skill_kinds::SKILL_EDIT.into(), label: format!("Update Skill: {name}"),
+                payload: json!({"agent": first.name, "name": name, "body": format!("{}\nLead with one clear benefit.", old.body), "baseHash": skill_kinds::skill_hash(&text)}), depends_on: vec![] });
         }
     }
     Ok(out)

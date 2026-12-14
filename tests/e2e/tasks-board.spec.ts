@@ -41,14 +41,19 @@ const card=(page:Page,id:string,title:string)=>column(page,id).locator(".tkb-car
 test.describe.serial("Tasks board",()=>{
   test.beforeAll(async()=>{
     api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken}});
-    const alpha=await department("Board Alpha","BoardAna","claude");
-    const beta=await department("Board Beta","BoardBeto","codex");
+    const alpha=await department("Lumen Campaign Studio","Script Editor","claude");
+    const beta=await department("Daymark Launch Lab","Campaign Reviewer","codex");
     Object.assign(made,{alpha:alpha.id,beta:beta.id,alphaAgent:alpha.agent,betaAgent:beta.agent,alphaChat:alpha.chat,betaChat:beta.chat});
-    // The page opens on another department: cards of Alpha and Beta are "other departments".
+    // The page opens on another department: the two sample departments appear as other workspaces.
     await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:"default"}});
   });
-  // Later specs expect the default department on screen.
-  test.afterAll(async()=>{await api?.fetch("/api/departments/active",{method:"PUT",data:{departmentId:"default"}}).catch(()=>{});await api?.dispose()});
+  // Later specs expect the default department on screen; remove the fictional fixture workspaces too.
+  test.afterAll(async()=>{
+    await api?.fetch("/api/departments/active",{method:"PUT",data:{departmentId:"default"}}).catch(()=>{});
+    for(const id of [made.alphaAgent,made.betaAgent])if(id)await api?.fetch("/api/agents/"+encodeURIComponent(id),{method:"DELETE"}).catch(()=>{});
+    for(const id of [made.alpha,made.beta])if(id)await api?.fetch("/api/departments/"+encodeURIComponent(id),{method:"DELETE"}).catch(()=>{});
+    await api?.dispose();
+  });
 
   test("shows every department's tasks in derived columns and moves cards live, without a reload",async({page})=>{
     await isolateProviders(page);
@@ -65,47 +70,47 @@ test.describe.serial("Tasks board",()=>{
     await expect(drawer.getByRole("heading",{name:"Inbox",exact:true})).toHaveCount(waiting>0?1:0);
     if(waiting>0)await expect(column(page,"inbox").locator(".tkb-card").first().getByRole("button",{name:"Review"})).toBeVisible();
 
-    // Alpha waits for an approval (a pause: "Needs you"); Beta runs and then finishes.
-    await start(made.alpha,made.alphaChat,"[sim:aprobar:BoardAna] Write the alpha report");
-    await start(made.beta,made.betaChat,"Draft the beta notes");
+    // The script waits for approval (a pause: "Needs you"); the campaign notes run and finish.
+    await start(made.alpha,made.alphaChat,"[sim:aprobar:Script Editor] Review the Daymark launch script");
+    await start(made.beta,made.betaChat,"Prepare the Daymark campaign notes");
     // A simulated step takes 2.5 s and the board reads every 3 s, so Running may be skipped: the card must end in Done.
-    const beta=page.locator(".tkb-column.is-running, .tkb-column.is-done").locator(".tkb-card",{hasText:"Draft the beta notes"});
+    const beta=page.locator(".tkb-column.is-running, .tkb-column.is-done").locator(".tkb-card",{hasText:"Prepare the Daymark campaign notes"});
     await expect(beta).toBeVisible({timeout:10_000});
-    await expect(beta).toContainText("Board Beta");
-    await expect(beta.locator(".tkb-lane")).toContainText("BoardBeto");
+    await expect(beta).toContainText("Launch Lab");
+    await expect(beta.locator(".tkb-lane")).toContainText("Campaign Reviewer");
     await expect(beta.getByRole("button",{name:"Stop"})).toHaveCount(0);
-    const alpha=card(page,"attention","Write the alpha report");
+    const alpha=card(page,"attention","Review the Daymark launch script");
     await expect(alpha).toBeVisible({timeout:15_000});
-    await expect(alpha).toContainText("Board Alpha");
-    await expect(alpha.locator(".tkb-lane.is-waitingApproval")).toContainText("BoardAna");
+    await expect(alpha).toContainText("Lumen Campaign Studio");
+    await expect(alpha.locator(".tkb-lane.is-waitingApproval")).toContainText("Script Editor");
     await expect(alpha.getByRole("button",{name:"Review the approval"})).toBeVisible();
     await page.screenshot({path:join(evidence,"tasks-board-light.png")});
-    await expect(card(page,"done","Draft the beta notes")).toBeVisible({timeout:15_000});
-    await expect(card(page,"running","Draft the beta notes")).toHaveCount(0);
-    await expect(card(page,"done","Draft the beta notes").locator(".tkb-lane.is-done")).toContainText("BoardBeto");
+    await expect(card(page,"done","Prepare the Daymark campaign notes")).toBeVisible({timeout:15_000});
+    await expect(card(page,"running","Prepare the Daymark campaign notes")).toHaveCount(0);
+    await expect(card(page,"done","Prepare the Daymark campaign notes").locator(".tkb-lane.is-done")).toContainText("Campaign Reviewer");
 
     // A failure is a pause with one action on the card: Retry runs the step again and the card goes on to Done.
-    await start(made.beta,made.betaChat,"[sim:fallo:BoardBeto] Break the beta build");
-    const failed=card(page,"attention","Break the beta build");
+    await start(made.beta,made.betaChat,"[sim:fallo:Campaign Reviewer] Check the Daymark storyboard");
+    const failed=card(page,"attention","Check the Daymark storyboard");
     await expect(failed).toBeVisible({timeout:15_000});
     await failed.getByRole("button",{name:"Retry",exact:true}).click();
-    await expect(card(page,"done","Break the beta build")).toBeVisible({timeout:15_000});
+    await expect(card(page,"done","Check the Daymark storyboard")).toBeVisible({timeout:15_000});
     expect(loads,"the page never reloaded").toBe(1);
 
     // The choice is remembered.
     await page.reload();
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     await expect(page.getByRole("complementary",{name:"Tasks"})).toHaveClass(/is-board/);
-    await expect(card(page,"attention","Write the alpha report")).toBeVisible();
+    await expect(card(page,"attention","Review the Daymark launch script")).toBeVisible();
 
     // A card opens the task's existing detail (another department's task, read with its own department), and Back returns to the board.
-    await card(page,"attention","Write the alpha report").locator(".tkb-card-main").click();
-    await expect(drawer.locator(".tk-detail-title")).toContainText("Write the alpha report");
+    await card(page,"attention","Review the Daymark launch script").locator(".tkb-card-main").click();
+    await expect(drawer.locator(".tk-detail-title")).toContainText("Review the Daymark launch script");
     await expect(drawer.locator(".tk-detail").getByRole("button",{name:"Review the approval"})).toBeVisible();
-    await expect(drawer.locator(".tk-step")).toContainText("BoardAna");
-    await expect(drawer.getByText("Board Alpha").first()).toBeVisible();
+    await expect(drawer.locator(".tk-step")).toContainText("Script Editor");
+    await expect(drawer.getByText("Lumen Campaign Studio").first()).toBeVisible();
     await drawer.getByRole("button",{name:"Back to the board"}).click();
-    await expect(card(page,"attention","Write the alpha report")).toBeVisible();
+    await expect(card(page,"attention","Review the Daymark launch script")).toBeVisible();
   });
 
   test("dark mode and a narrow window show one column at a time",async({page})=>{
@@ -113,7 +118,7 @@ test.describe.serial("Tasks board",()=>{
     await page.addInitScript(()=>{localStorage.setItem("department-theme","dark");localStorage.setItem("tasks-view","board")});
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
-    await expect(card(page,"attention","Write the alpha report")).toBeVisible();
+    await expect(card(page,"attention","Review the Daymark launch script")).toBeVisible();
     await page.waitForTimeout(400);
     await page.screenshot({path:join(evidence,"tasks-board-dark.png")});
     await page.setViewportSize({width:700,height:900});
@@ -122,7 +127,7 @@ test.describe.serial("Tasks board",()=>{
     await expect(tabs.getByRole("tab",{name:/Needs you/})).toHaveAttribute("aria-selected","true");
     await expect(page.locator(".tkb-column")).toHaveCount(1);
     await tabs.getByRole("tab",{name:/Done/}).click();
-    await expect(card(page,"done","Draft the beta notes")).toBeVisible();
+    await expect(card(page,"done","Prepare the Daymark campaign notes")).toBeVisible();
     await page.mouse.move(690,890);await page.waitForTimeout(300);
     await page.screenshot({path:join(evidence,"tasks-board-narrow-dark.png")});
     const width=await page.locator("#tasks-drawer").evaluate(el=>el.getBoundingClientRect().width);
@@ -134,7 +139,7 @@ test.describe.serial("Tasks board",()=>{
     await page.addInitScript(()=>localStorage.setItem("tasks-view","board"));
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
-    await card(page,"attention","Write the alpha report").getByRole("button",{name:"Review the approval"}).click();
+    await card(page,"attention","Review the Daymark launch script").getByRole("button",{name:"Review the approval"}).click();
     await expect(page.getByRole("complementary",{name:"Tasks"})).toBeHidden();
     await expect(page.locator("#tasks-drawer"),"the old department's drawer is gone after the switch").toHaveCount(1);
     await expect.poll(async()=>(await apiJson<{departmentId:string}>("/api/departments/active")).departmentId).toBe(made.alpha);
@@ -143,6 +148,6 @@ test.describe.serial("Tasks board",()=>{
     // Allow it: the task goes on and finishes on the board.
     await page.locator(".file-approval-bubble").first().getByRole("button").first().click();
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
-    await expect(card(page,"done","Write the alpha report")).toBeVisible({timeout:15_000});
+    await expect(card(page,"done","Review the Daymark launch script")).toBeVisible({timeout:15_000});
   });
 });
