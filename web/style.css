@@ -2066,7 +2066,7 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .tk-state { display: grid; gap: 8px; justify-items: start; padding: 8px 16px; }
 .tk-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 10px; border-bottom: 1px solid var(--tk-line); }
 .tk-drawer .tk-filter { padding: 4px 10px; border: 1px solid var(--tk-line); border-radius: 999px; background: var(--surface); color: var(--text); font-size: .78rem; font-weight: 600; cursor: pointer; }
-.tk-drawer .tk-filter:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+.tk-drawer .tk-filter:not(:disabled):hover { border-color: var(--accent); background: var(--muted-surface); color: var(--text); }
 .tk-drawer .tk-filter.is-on, .tk-drawer .tk-filter.is-on:not(:disabled):hover { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
 .tk-list { list-style: none; margin: 0; padding: 0; }
 .tk-row { border-bottom: 1px solid var(--tk-line); }
@@ -2608,6 +2608,8 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 :root[data-theme="dark"] .ib-auto-chip { background: #3a2d0b; color: #ffd98a; }
 .autorun-toggle { display: inline-flex; align-items: center; gap: 5px; font: inherit; cursor: pointer; }
 .autorun-toggle small { font-size: .62rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; padding: 0; background: none; border: 0; color: inherit; }
+.flow-mode-chat .autorun-toggle-chat:hover { background: var(--accent-soft); color: var(--text); }
+.flow-mode-chat .autorun-toggle-chat.is-on:hover { background: #ffca60; color: #4a2d00; }
 .autorun-toggle:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .autorun-toggle[aria-disabled=true] { opacity: .55; cursor: not-allowed; }
 .autorun-toggle-chat { padding: 3px 8px; font-size: .74rem; font-weight: 650; color: var(--text); background: var(--muted-surface); border: 1px solid transparent; border-radius: 999px; box-shadow: none; }

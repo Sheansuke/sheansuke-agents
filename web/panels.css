@@ -186,3 +186,30 @@
   .settings-section > .settings-row :is(select, .settings-scale) { width: 100%; min-width: 0; }
   .settings-content .provider-config { padding: var(--ui-space-3); }
 }
+
+/* Conversation picker shares the drawer spacing scale within the chat header. */
+.chat-header-top .conversation-drawer {
+  box-sizing: border-box;
+  width: min(400px, 100%);
+  top: calc(100% + var(--ui-space-2));
+  padding: var(--ui-space-4);
+  border-radius: var(--ui-radius);
+  background: var(--ui-panel);
+}
+.conversation-drawer .conversation-search {
+  min-height: 40px;
+  margin-bottom: var(--ui-space-3);
+  padding-inline: var(--ui-space-3);
+  font-size: var(--ui-body);
+}
+.conversation-drawer section { margin-bottom: var(--ui-space-1); }
+.conversation-drawer .conversation-row + .conversation-row { margin-top: var(--ui-space-1); }
+.conversation-drawer :is(.conversation-item, .conversation-group-toggle) {
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-3);
+}
+.conversation-drawer .conversation-avatar { width: 32px; height: 32px; font-size: var(--ui-caption); }
+.conversation-drawer .conversation-text { gap: var(--ui-space-1); }
+.conversation-drawer .conversation-line strong { font-size: var(--ui-body); }
+.conversation-drawer .conversation-line time { font-size: var(--ui-caption); }
+.conversation-drawer .conversation-preview { font-size: var(--ui-secondary); }
