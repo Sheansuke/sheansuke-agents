@@ -124,6 +124,15 @@ pub(super) fn remember(session: &ChatSession, thread_id: String, fingerprint: u6
 pub(super) fn forget(key: &(String, String)) { sessions().remove(key); }
 /// Drops the saved session of this chat and agent (a turn the user stopped is not resumed).
 pub(super) fn discard(conversation: &str, agent: &str) { forget(&(conversation.to_owned(), agent.to_owned())); }
+/// Drops every saved session of an agent, in all chats (its provider, model or thinking level was changed by a configuration batch:
+/// even a later switch back must not resume a session that missed what it said under the other setup).
+pub(crate) fn forget_agent(agent: &str) { sessions().retain(|(_, a), _| a != agent); }
+#[cfg(test)]
+pub(crate) fn test_remember(conversation: &str, agent: &str) {
+    sessions().insert((conversation.to_owned(), agent.to_owned()), Session { thread_id: "t".into(), fingerprint: 0, last_rowid: 0, cwd: PathBuf::new(), used: Instant::now(), totals: TokenUsage::default(), too_big: false });
+}
+#[cfg(test)]
+pub(crate) fn test_has(conversation: &str, agent: &str) -> bool { sessions().contains_key(&(conversation.to_owned(), agent.to_owned())) }
 /// Forgets every agent's session of a chat (the chat went to the trash: a restored chat starts fresh sessions).
 pub(super) fn discard_conversation(conversation: &str) { sessions().retain(|(c, _), _| c != conversation); }
 

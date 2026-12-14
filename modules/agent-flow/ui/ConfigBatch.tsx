@@ -4,6 +4,7 @@ import {configAccept,configApply,configDismiss,configEdit,configRestore,configUn
 import {originOf} from "./agentOrigin";
 import {compositionOf,dependentsOf,toggleChange,type BatchComposition} from "./batchTicks";
 import {applyCheck,confirmedToSend,diffCounts,foldDiff,isSkillKind,type SkillMeta} from "./skillChange";
+import {fieldRows,isSeriousRisk,isSettingsKind,type SettingsMeta,type SettingsRisk} from "./settingsChange";
 import type {ConfigAgentMeta,ConfigPending} from "./types";
 import type {FlowState} from "./Flow";
 import {flowErrorText} from "./Flow";
@@ -18,14 +19,14 @@ const copy={
     needs:(n:number)=>n===1?"Desmarcarlo desmarca 1 cambio que depende de él.":`Desmarcarlo desmarca ${n} cambios que dependen de él.`,
     belongs:"Depende de otro cambio.",
     count:(n:number,t:number)=>`${n} de ${t} cambios marcados`,
-    makeup:(m:BatchComposition)=>[m.agents>0&&(m.agents===1?"1 agente nuevo":`${m.agents} agentes nuevos`),m.flow>0&&"orden del flujo",m.skills>0&&(m.skills===1?"1 Skill":`${m.skills} Skills`),m.other>0&&(m.other===1?"1 cambio más":`${m.other} cambios más`)].filter(Boolean).join(" + "),
+    makeup:(m:BatchComposition)=>[m.agents>0&&(m.agents===1?"1 agente nuevo":`${m.agents} agentes nuevos`),m.flow>0&&"orden del flujo",m.skills>0&&(m.skills===1?"1 Skill":`${m.skills} Skills`),m.settings>0&&(m.settings===1?"ajustes de 1 agente":`ajustes de ${m.settings} agentes`),m.other>0&&(m.other===1?"1 cambio más":`${m.other} cambios más`)].filter(Boolean).join(" + "),
     why:"Por qué:",apply:"Aplicar los marcados",working:"Aplicando…",dismiss:"Descartar",
     stale:"El equipo cambió desde que se escribió esta propuesta: no se puede aplicar. Descártala y pídela de nuevo.",
     locked:"Hay un flujo sin terminar: espera a que termine para aplicar.",
     provider:"Proveedor",model:"Modelo",effort:"Pensamiento",byDefault:"Por defecto",copies:(n:string,isNew:boolean)=>isNew?`Copia la configuración de ${n}, otro agente nuevo de esta propuesta.`:`Copia la configuración de ${n}.`,scratch:"Creado desde cero (no hay agente que copiar): elige su proveedor, modelo y nivel de pensamiento.",suggested:"Sugerido por el coordinador:",
     blocked:"No se puede aplicar mientras haya un problema.",
     problem:(p:string)=>({providerUnavailable:"Este proveedor no está disponible en tu equipo.",modelUnavailable:"Este modelo no está entre los que elegiste para el proveedor.",effortNeedsModel:"El nivel de pensamiento necesita un modelo.",effortInvalid:"Ese nivel de pensamiento no existe para este proveedor.",
-      agentBusy:"El agente está trabajando ahora: espera a que termine para aplicar este cambio (o desmárcalo y aplica el resto).",secretInText:"El texto nuevo contiene algo que parece una clave o un token. No se puede aplicar: desmárcalo y pide la Skill sin ese dato.",invalidSkill:"El texto de esta Skill no es válido."} as Record<string,string>)[p]??p,
+      agentBusy:"El agente está trabajando ahora: espera a que termine para aplicar este cambio (o desmárcalo y aplica el resto).",secretInText:"El texto nuevo contiene algo que parece una clave o un token. No se puede aplicar: desmárcalo y pide la Skill sin ese dato.",invalidSkill:"El texto de esta Skill no es válido.",agentGone:"El agente ya no existe."} as Record<string,string>)[p]??p,
     appliedTitle:"Lote de configuración aplicado",undo:"Deshacer",undoNote:"Deshacer revierte todo el lote (se rechaza si algo cambió después, para no pisar tus cambios). Aceptar lo da por bueno: la tarjeta se cierra y ya no se puede deshacer.",
     accept:"Aceptar",acceptOnly:"Aceptar lo da por bueno y cierra esta tarjeta.",
     skillNew:(skill:string,agent:string,isNew:boolean)=>`Skill nueva «${skill}» para ${agent}${isNew?" (agente nuevo de esta propuesta)":""}`,skillEdit:(skill:string,agent:string)=>`Cambia la Skill «${skill}» de ${agent}`,
@@ -34,7 +35,13 @@ const copy={
     flag:(f:string)=>({url:"enlaces",command:"comandos",credentialFile:"archivos de credenciales o contraseñas",injection:"frases tipo «ignora las instrucciones»",encodedBlob:"texto codificado largo"} as Record<string,string>)[f]??f,
     flagged:(list:string)=>`Atención: el texto nuevo añade ${list}. Puede venir de un archivo con instrucciones ocultas.`,confirmFlags:"Leí las líneas señaladas y quiero aplicarlas",needsConfirm:"Confirma las líneas señaladas de los cambios marcados, o desmárcalos.",
     budget:(b:{limit:number;reducedBefore:number;reducedAfter:number})=>b.reducedAfter>b.reducedBefore?`Límite de Skills (${b.limit.toLocaleString("es")} caracteres): con este cambio ${b.reducedAfter-b.reducedBefore} Skill(s) más pasarían a enviarse solo con nombre y descripción cuando las Skills van en las instrucciones.`:`Cabe en el límite de Skills (${b.limit.toLocaleString("es")} caracteres).`,
-    undoBlocked:"No se puede deshacer: algo de este lote cambió después (por ejemplo editaste la Skill a mano).",restore:"Restaurar versión anterior…",restoreNote:"Crea una propuesta nueva que devuelve el texto anterior frente al actual; la revisas y la aplicas como cualquier otra.",
+    settingsOf:(agent:string)=>`Cambia los ajustes de ${agent} (agente existente)`,from:"Ahora",to:"Después",unchangedField:"sin cambio",inFlowNote:"Está en el flujo: los próximos flujos usarán estos ajustes.",
+    gone:"Este agente ya no existe en el departamento.",
+    risk:(r:SettingsRisk)=>({newSession:"Su próxima respuesta en el chat empieza una sesión nueva (con el historial reciente como texto); no se pierde el chat.",
+      providerSwitch:"Cambia de proveedor: cambian las herramientas, cómo maneja archivos, las aprobaciones y el coste. El historial no pasa a una sesión del otro proveedor.",
+      effortUp:"Sube el nivel de pensamiento: más coste y respuestas más lentas.",quotaLow:"Al proveedor elegido le queda poca cuota (última lectura de la app, puede estar desactualizada).",
+      quotaExhausted:"El proveedor elegido no tiene cuota según la última lectura: sus turnos pueden fallar hasta que se reinicie."} as Record<string,string>)[r]??r,
+    undoBlocked:"No se puede deshacer: algo de este lote cambió después (por ejemplo editaste la Skill o los ajustes a mano).",restore:"Restaurar versión anterior…",restoreNote:"Crea una propuesta nueva que devuelve el texto anterior frente al actual; la revisas y la aplicas como cualquier otra.",
   },
   en:{
     title:"Configuration proposal",intro:"The coordinator proposes these changes. Tick the ones you want and press Apply; nothing is deleted.",
@@ -42,14 +49,14 @@ const copy={
     needs:(n:number)=>n===1?"Unticking it unticks 1 change that depends on it.":`Unticking it unticks ${n} changes that depend on it.`,
     belongs:"Depends on another change.",
     count:(n:number,t:number)=>`${n} of ${t} changes ticked`,
-    makeup:(m:BatchComposition)=>[m.agents>0&&(m.agents===1?"1 new agent":`${m.agents} new agents`),m.flow>0&&"flow order",m.skills>0&&(m.skills===1?"1 Skill":`${m.skills} Skills`),m.other>0&&(m.other===1?"1 more change":`${m.other} more changes`)].filter(Boolean).join(" + "),
+    makeup:(m:BatchComposition)=>[m.agents>0&&(m.agents===1?"1 new agent":`${m.agents} new agents`),m.flow>0&&"flow order",m.skills>0&&(m.skills===1?"1 Skill":`${m.skills} Skills`),m.settings>0&&(m.settings===1?"settings of 1 agent":`settings of ${m.settings} agents`),m.other>0&&(m.other===1?"1 more change":`${m.other} more changes`)].filter(Boolean).join(" + "),
     why:"Why:",apply:"Apply ticked changes",working:"Applying…",dismiss:"Dismiss",
     stale:"The team changed since this proposal was written: it cannot be applied. Dismiss it and ask again.",
     locked:"A flow is unfinished: wait for it to end before applying.",
     provider:"Provider",model:"Model",effort:"Thinking level",byDefault:"Default",copies:(n:string,isNew:boolean)=>isNew?`Copies the configuration of ${n}, another new agent of this proposal.`:`Copies the configuration of ${n}.`,scratch:"Created from scratch (there is no agent to copy): choose its provider, model and thinking level.",suggested:"Suggested by the coordinator:",
     blocked:"It cannot be applied while there is a problem.",
     problem:(p:string)=>({providerUnavailable:"This provider is not available on your PC.",modelUnavailable:"This model is not among the ones you selected for the provider.",effortNeedsModel:"The thinking level needs a model.",effortInvalid:"That thinking level does not exist for this provider.",
-      agentBusy:"The agent is working right now: wait until it finishes to apply this change (or untick it and apply the rest).",secretInText:"The new text contains something that looks like a key or token. It cannot be applied: untick it and ask for the Skill without it.",invalidSkill:"This Skill's text is not valid."} as Record<string,string>)[p]??p,
+      agentBusy:"The agent is working right now: wait until it finishes to apply this change (or untick it and apply the rest).",secretInText:"The new text contains something that looks like a key or token. It cannot be applied: untick it and ask for the Skill without it.",invalidSkill:"This Skill's text is not valid.",agentGone:"The agent no longer exists."} as Record<string,string>)[p]??p,
     appliedTitle:"Configuration batch applied",undo:"Undo",undoNote:"Undo reverts the whole batch (refused if anything changed afterwards, so your changes are not overwritten). Accept keeps it: the card closes and it can no longer be undone.",
     accept:"Accept",acceptOnly:"Accept keeps it and closes this card.",
     skillNew:(skill:string,agent:string,isNew:boolean)=>`New Skill "${skill}" for ${agent}${isNew?" (a new agent of this proposal)":""}`,skillEdit:(skill:string,agent:string)=>`Changes the Skill "${skill}" of ${agent}`,
@@ -58,25 +65,26 @@ const copy={
     flag:(f:string)=>({url:"links",command:"commands",credentialFile:"credential files or passwords",injection:"\"ignore the instructions\"-style phrases",encodedBlob:"long encoded text"} as Record<string,string>)[f]??f,
     flagged:(list:string)=>`Careful: the new text adds ${list}. It may come from a file with hidden instructions.`,confirmFlags:"I read the flagged lines and want to apply them",needsConfirm:"Confirm the flagged lines of the ticked changes, or untick them.",
     budget:(b:{limit:number;reducedBefore:number;reducedAfter:number})=>b.reducedAfter>b.reducedBefore?`Skills budget (${b.limit.toLocaleString("en")} characters): with this change ${b.reducedAfter-b.reducedBefore} more Skill(s) would be sent with name and description only when Skills go in the instructions.`:`Fits in the Skills budget (${b.limit.toLocaleString("en")} characters).`,
-    undoBlocked:"It cannot be undone: something in this batch changed afterwards (for example you edited the Skill by hand).",restore:"Restore previous version…",restoreNote:"Creates a new proposal that puts the previous text back against the current one; you review and apply it like any other.",
+    settingsOf:(agent:string)=>`Changes the settings of ${agent} (an existing agent)`,from:"Now",to:"After",unchangedField:"unchanged",inFlowNote:"It is in the flow: the next flows use these settings.",
+    gone:"This agent no longer exists in the department.",
+    risk:(r:SettingsRisk)=>({newSession:"Its next chat reply starts a new session (with the recent history as text); the chat is not lost.",
+      providerSwitch:"Switches provider: tools, file handling, approvals and cost change. The history does not move into a session of the other provider.",
+      effortUp:"Raises the thinking level: more cost and slower replies.",quotaLow:"The chosen provider has little quota left (the app's last reading, may be out of date).",
+      quotaExhausted:"The chosen provider has no quota left in the last reading: its turns may fail until the reset."} as Record<string,string>)[r]??r,
+    undoBlocked:"It cannot be undone: something in this batch changed afterwards (for example you edited the Skill or the settings by hand).",restore:"Restore previous version…",restoreNote:"Creates a new proposal that puts the previous text back against the current one; you review and apply it like any other.",
   },
 };
 const errorText=(e:unknown,language:Language)=>flowErrorText(e instanceof Error?e.message:String(e),language);
 
-/** Editable provider, model and thinking level of a new agent. The coordinator only suggests; the options are what the user enabled. */
-function AgentEditor({meta,disabled,language,onPatch}:{meta:ConfigAgentMeta;disabled:boolean;language:Language;onPatch:(p:Record<string,string|null>)=>void}){
+/** The provider, model and thinking level dropdowns (new agents and settings of existing ones). The options are what the user enabled. */
+function SetupFields({setup:meta,available,disabled,language,onPatch}:{setup:{provider:string;model:string|null;effort:string|null};available:ConfigAgentMeta["available"];disabled:boolean;language:Language;onPatch:(p:Record<string,string|null>)=>void}){
   const c=copy[language];
-  const current=meta.available.find(p=>p.id===meta.provider);
+  const current=available.find(p=>p.id===meta.provider);
   const models=current?.models??null;
-  const asked=meta.suggested;
-  const origin=originOf(meta);
-  return <div className="config-editor">
-    <small className="advice-small">{origin.kind==="copy"?c.copies(origin.from,origin.isNew):c.scratch}</small>
-    {(asked.provider||asked.model||asked.effort)&&<small className="advice-small">{c.suggested} {[asked.provider,asked.model,asked.effort].filter(Boolean).join(" · ")}</small>}
-    {meta.reason&&<small className="advice-small">{c.why} {meta.reason}</small>}
+  return <>
     <label>{c.provider} <select value={meta.provider} disabled={disabled} onChange={e=>onPatch({provider:e.target.value,model:null,effort:null})}>
       {!current&&<option value={meta.provider}>{meta.provider} ⚠</option>}
-      {meta.available.map(p=><option key={p.id} value={p.id}>{p.id}</option>)}
+      {available.map(p=><option key={p.id} value={p.id}>{p.id}</option>)}
     </select></label>
     <label>{c.model} {models?
       <select value={meta.model??""} disabled={disabled} onChange={e=>onPatch({model:e.target.value||null,effort:null})}>
@@ -88,8 +96,44 @@ function AgentEditor({meta,disabled,language,onPatch}:{meta:ConfigAgentMeta;disa
     </label>
     <label>{c.effort} <select value={meta.effort??""} disabled={disabled||!meta.model} onChange={e=>onPatch({effort:e.target.value||null})}>
       <option value="">{c.byDefault}</option>
+      {meta.effort&&!(current?.efforts??[]).includes(meta.effort)&&<option value={meta.effort}>{meta.effort} ⚠</option>}
       {(current?.efforts??[]).map(x=><option key={x} value={x}>{x}</option>)}
     </select></label>
+  </>;
+}
+
+/** Editable provider, model and thinking level of a new agent. The coordinator only suggests; the options are what the user enabled. */
+function AgentEditor({meta,disabled,language,onPatch}:{meta:ConfigAgentMeta;disabled:boolean;language:Language;onPatch:(p:Record<string,string|null>)=>void}){
+  const c=copy[language];
+  const asked=meta.suggested;
+  const origin=originOf(meta);
+  return <div className="config-editor">
+    <small className="advice-small">{origin.kind==="copy"?c.copies(origin.from,origin.isNew):c.scratch}</small>
+    {(asked.provider||asked.model||asked.effort)&&<small className="advice-small">{c.suggested} {[asked.provider,asked.model,asked.effort].filter(Boolean).join(" · ")}</small>}
+    {meta.reason&&<small className="advice-small">{c.why} {meta.reason}</small>}
+    <SetupFields setup={meta} available={meta.available} disabled={disabled} language={language} onPatch={onPatch}/>
+  </div>;
+}
+
+/** A settings change of an existing agent: "from X to Y" per field, the coordinator's reason, the risks, and the same dropdowns as a new
+ * agent (the user may change the values before Apply). */
+function SettingsView({meta,disabled,language,onPatch}:{meta:SettingsMeta;disabled:boolean;language:Language;onPatch:(p:Record<string,string|null>)=>void}){
+  const c=copy[language];
+  if(meta.gone||!meta.to)return <small role="status">{c.gone}</small>;
+  const label={provider:c.provider,model:c.model,effort:c.effort};
+  const show=(v:string|null)=>v??c.byDefault;
+  return <div className="config-editor config-settings">
+    <small className="advice-small">{c.settingsOf(meta.agent)}</small>
+    <table className="config-setup-diff">
+      <thead><tr><th scope="col"></th><th scope="col">{c.from}</th><th scope="col">{c.to}</th></tr></thead>
+      <tbody>{fieldRows(meta).map(r=><tr key={r.field} className={r.changed?"is-changed":undefined}>
+        <th scope="row">{label[r.field]}</th><td>{show(r.from)}</td><td>{r.changed?<strong>{show(r.to)}</strong>:<span className="advice-small">{c.unchangedField}</span>}</td>
+      </tr>)}</tbody>
+    </table>
+    {meta.reason&&<small className="advice-small">{c.why} {meta.reason}</small>}
+    {(meta.risks??[]).map(r=><small key={r} className={isSeriousRisk(r)?"config-warning":"advice-small"} role={isSeriousRisk(r)?"note":undefined}>{isSeriousRisk(r)?"⚠ ":""}{c.risk(r)}</small>)}
+    {meta.inFlow&&<small className="advice-small">{c.inFlowNote}</small>}
+    <SetupFields setup={meta.to} available={meta.available} disabled={disabled} language={language} onPatch={onPatch}/>
   </div>;
 }
 
@@ -145,10 +189,11 @@ function Pending({pending,state,language,departmentId}:{pending:ConfigPending;st
           </div>}
           {ch.dependsOn.length>0&&<small className="advice-small">{c.belongs}</small>}
           {downstream>0&&<small className="advice-small">{c.needs(downstream)}</small>}
-          <details className="config-details" open={ch.problems.length>0||(ch.flags?.length??0)>0||isSkillKind(ch.kind)}>
+          <details className="config-details" open={ch.problems.length>0||(ch.flags?.length??0)>0||isSkillKind(ch.kind)||isSettingsKind(ch.kind)}>
             <summary>{ch.kind}</summary>
             {ch.kind==="agent.create"&&!!ch.meta&&<AgentEditor meta={ch.meta as ConfigAgentMeta} disabled={busy} language={language} onPatch={patch=>void run(()=>configEdit(departmentId,pending.id,ch.id,patch))}/>}
-            {isSkillKind(ch.kind)&&!!ch.meta?<SkillView kind={ch.kind} meta={ch.meta as SkillMeta} text={ch.text} language={language}/>:ch.text===null?<small className="advice-small">{c.noText}</small>:<>
+            {isSettingsKind(ch.kind)&&!!ch.meta?<SettingsView meta={ch.meta as SettingsMeta} disabled={busy} language={language} onPatch={patch=>void run(()=>configEdit(departmentId,pending.id,ch.id,patch))}/>:
+             isSkillKind(ch.kind)&&!!ch.meta?<SkillView kind={ch.kind} meta={ch.meta as SkillMeta} text={ch.text} language={language}/>:ch.text===null?<small className="advice-small">{c.noText}</small>:<>
               {ch.before!==null&&<><small className="advice-small">{c.replaces}</small><pre className="config-text is-before" tabIndex={0}>{ch.before}</pre></>}
               <small className="advice-small">{c.writes}</small><pre className="config-text" tabIndex={0}>{ch.text}</pre></>}
           </details>

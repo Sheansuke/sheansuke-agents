@@ -35,13 +35,14 @@ export function dependentsOf(changes:BatchChange[],id:string):string[]{
 }
 
 /** What a batch is made of, so the card can say "3 new agents + flow order" instead of only "4 changes" (a flow.layout is a change too). */
-export type BatchComposition={agents:number;flow:number;skills:number;other:number};
+export type BatchComposition={agents:number;flow:number;skills:number;settings:number;other:number};
 export function compositionOf(changes:{kind:string}[]):BatchComposition{
-  const out:BatchComposition={agents:0,flow:0,skills:0,other:0};
+  const out:BatchComposition={agents:0,flow:0,skills:0,settings:0,other:0};
   for(const c of changes){
     if(c.kind==="agent.create")out.agents++;
     else if(c.kind==="flow.layout")out.flow++;
     else if(c.kind==="skill.create"||c.kind==="skill.edit")out.skills++;
+    else if(c.kind==="agent.settings")out.settings++;
     else out.other++;
   }
   return out;

@@ -34,8 +34,8 @@ const MAX_PAYLOAD_BYTES: usize = 60_000;
 const MAX_LABEL_CHARS: usize = 120;
 /// Most characters of text (instructions, Skill text) one batch may write, so one card stays readable (design 10.3.3).
 pub(super) const MAX_BATCH_TEXT: usize = 40_000;
-/// Kinds that change existing agents' Skills: only a planning turn that started from the user's own message may propose them.
-pub(super) const USER_ASKED_KINDS: [&str; 2] = [skill_kinds::SKILL_CREATE, skill_kinds::SKILL_EDIT];
+/// Kinds that change existing agents (their Skills, their provider/model/thinking level): only a planning turn that started from the user's own message may propose them.
+pub(super) const USER_ASKED_KINDS: [&str; 3] = [skill_kinds::SKILL_CREATE, skill_kinds::SKILL_EDIT, settings_kinds::AGENT_SETTINGS];
 
 /// Plain tables and one guarded column, NOT a schema version (an older build opens the database and never reads them).
 pub(super) fn ensure_config_batches(db: &Connection) -> io::Result<()> {
@@ -162,8 +162,8 @@ fn planned_before<'a>(items: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<
 }
 
 /// The kinds the batches support: `flow.layout` and `agent.create` (phase 2), `skill.create` and `skill.edit` (agents' own Skills,
-/// config_skills.rs). The demo kind exists only in tests and debug builds. Nothing else can be expressed: no delete, no edit of an
-/// existing agent's instructions or settings.
+/// config_skills.rs) and `agent.settings` (provider, model and thinking level of an existing agent, config_settings.rs). The demo kind
+/// exists only in tests and debug builds. Nothing else can be expressed: no delete, no rename, no edit of an existing agent's instructions.
 fn executor(kind: &str) -> Option<&'static dyn Executor> {
     match kind {
         #[cfg(any(test, debug_assertions))]
@@ -172,6 +172,7 @@ fn executor(kind: &str) -> Option<&'static dyn Executor> {
         kinds::AGENT_CREATE => Some(&kinds::AgentCreate),
         skill_kinds::SKILL_CREATE => Some(&skill_kinds::SkillCreate),
         skill_kinds::SKILL_EDIT => Some(&skill_kinds::SkillEdit),
+        settings_kinds::AGENT_SETTINGS => Some(&settings_kinds::AgentSettings),
         _ => None,
     }
 }
@@ -506,14 +507,14 @@ pub(super) fn dismiss_in(db: &Connection, department: &str, batch: &str) -> io::
 pub(super) fn explain(error: &str) -> String {
     let code = error.split(':').next().unwrap_or(error).trim();
     let text = match code {
-        "config.invalidChange" => "A change is malformed: check that its payload has the fields of its kind with the right types (name, stages, and so on; an agent.create \"reason\" is one line of at most 200 characters).",
+        "config.invalidChange" => "A change is malformed: check that its payload has the fields of its kind with the right types (name, stages, and so on; an agent.create or agent.settings \"reason\" is one line of at most 200 characters; agent.settings needs \"agent\" and at least one of provider, model, effort as text, null meaning the default).",
         "config.invalidName" => "An agent name is not valid: use 1 to 24 letters, numbers, spaces, - or _.",
         "config.nameTaken" => "An agent name is already used in this department or by an earlier change of this proposal: pick a different name.",
         "config.invalidInstructions" => "An agent's instructions are not valid (too long or with forbidden content): shorten them.",
         "config.unknownSource" => "copyFrom names an agent that does not exist here. It must be an agent of the department or one created by an EARLIER agent.create of this same proposal; otherwise leave copyFrom out.",
-        "config.unknownAgent" => "A flow.layout names an agent that does not exist and that no earlier agent.create of this proposal creates.",
+        "config.unknownAgent" => "A change names an agent that does not exist in this department (agent.settings and skill.edit need an existing agent, never the coordinator; a flow.layout or skill.create may also name one an EARLIER agent.create of this proposal creates).",
         "config.duplicateAgent" => "A flow.layout lists the same agent twice: each agent appears once.",
-        "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout, agent.create, skill.create and skill.edit are allowed.",
+        "config.unsupportedKind" => "That kind of change does not exist. Only flow.layout, agent.create, agent.settings, skill.create and skill.edit are allowed.",
         "config.invalidSkillName" => "A Skill name is not valid: 1 to 64 lowercase letters, digits and single hyphens (no hyphen at either end).",
         "config.invalidSkill" => return format!("A Skill's text is not valid ({}): it needs a one-line description (at most 1,024 characters) and a body (at most 12,000 characters).", error.split_once(':').map(|x| x.1.trim()).unwrap_or("")),
         "config.skillExists" => "That agent already has a Skill with that name: pick another name, or use skill.edit (read it with skill_read first).",
@@ -522,10 +523,11 @@ pub(super) fn explain(error: &str) -> String {
         "config.skillUnreadable" => "That Skill's SKILL.md cannot be read or is malformed, so it cannot be edited here: tell the user to fix it in the agent's settings.",
         "config.baseHashRequired" => "skill.edit needs \"baseHash\": call skill_read for that Skill and copy its baseHash.",
         "config.baseHashMismatch" => "The Skill changed since you read it (baseHash does not match): call skill_read again and rewrite the change against the current text.",
-        "config.noChange" => "That skill.edit would not change anything.",
-        "config.duplicateTarget" => "Two changes of this proposal change the same Skill: merge them into one change.",
+        "config.noChange" => "That change would not change anything: the agent or Skill already has those values. Check team_roster or skill_read.",
+        "config.localAgent" => "That agent runs a local Ollama model: its model and platform are changed in Settings, not with agent.settings. Tell the user.",
+        "config.duplicateTarget" => "Two changes of this proposal change the same Skill or the same agent's settings: merge them into one change.",
         "config.tooMuchText" => "This proposal writes too much text at once (at most 40,000 characters): split it and propose the rest after the user applies this part.",
-        "config.notUserAsked" => "Skill changes can only be proposed when the user asks for them in this chat. Do not propose them now.",
+        "config.notUserAsked" => "Skill changes and changes to an existing agent's provider, model or thinking level can only be proposed when the user asks for them in this chat. Do not propose them now.",
         "config.invalidDependency" => "A change depends on itself or on a later one: order the changes so that each comes after what it needs.",
         "config.tooMany" => "A proposal has at most 10 changes: split it and propose the rest after the user applies this part.",
         "config.tooLarge" => "A change is too large: shorten its text.",
@@ -584,12 +586,26 @@ pub(super) fn demo_skill_batch(db: &Connection, root: &Path, department: &str) -
     Ok(out)
 }
 
+/// A sample settings batch for debug builds (the dev-only action with `sample: "settings"`): the first agent of the flow moves to another
+/// thinking level ("medium", or "low" when it already has medium), keeping its model, the way the coordinator reads "put it on medium".
+#[cfg(any(test, debug_assertions))]
+pub(super) fn demo_settings_batch(db: &Connection, department: &str) -> io::Result<Vec<ProposedChange>> {
+    let first = flow_store::order_in(db, department)?.into_iter().next().ok_or_else(|| code("unknownAgent"))?;
+    let agent = chat_storage::find_agent(db, &first.agent_id)?;
+    let level = if agent.default_effort.as_deref() == Some("medium") { "low" } else { "medium" };
+    Ok(vec![ProposedChange { kind: settings_kinds::AGENT_SETTINGS.into(), label: format!("Dev sample: {} thinking level {level}", agent.name),
+        payload: json!({"agent": agent.name, "effort": level, "reason": format!("Dev sample: \"{level}\" is a thinking level, the model stays.")}), depends_on: vec![] }])
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The demo kind: a key/value in its own table. It proves the pipeline (preview, dependencies, hash guards, undo) without touching
 // the team's real configuration, and it is not compiled into release builds.
 
 #[path = "config_kinds.rs"]
 mod kinds;
+
+#[path = "config_settings.rs"]
+mod settings_kinds;
 
 /// The enabled providers with their selected models and thinking levels (for the coordinator's roster and the card).
 pub(super) fn providers_offered(db: &Connection) -> io::Result<Vec<Value>> { kinds::providers_offered(db) }
@@ -921,9 +937,9 @@ mod tests {
         ensure_config_batches(&db).unwrap();
         ensure_config_batches(&db).unwrap();
         assert!(executor("demo.setting").is_some(), "test builds only");
-        for kind in ["agent.delete", "agent.edit", "agent.instructions", "agent.settings", "skill.delete", "guardrail.set", "switch.set"] {
+        for kind in ["agent.delete", "agent.edit", "agent.instructions", "agent.rename", "skill.delete", "guardrail.set", "switch.set"] {
             assert!(executor(kind).is_none(), "{kind} is forbidden or not built yet");
         }
-        assert!(executor("flow.layout").is_some() && executor("agent.create").is_some() && executor("skill.create").is_some() && executor("skill.edit").is_some());
+        assert!(executor("flow.layout").is_some() && executor("agent.create").is_some() && executor("skill.create").is_some() && executor("skill.edit").is_some() && executor("agent.settings").is_some());
     }
 }

@@ -228,6 +228,8 @@ pub(super) fn has_live(conversation: &str, agent: &str) -> bool { live().get(&(c
 
 /// Drops the live processes of a chat that went to the trash (they would only sit idle until the reaper).
 pub(super) fn drop_conversation(conversation: &str) { live().retain(|(c, _), _| c != conversation); }
+/// Drops the live processes of an agent in every chat (its setup was changed by a configuration batch; see `codex_sessions::forget_agent`).
+pub(crate) fn drop_agent(agent: &str) { live().retain(|(_, a), _| a != agent); }
 
 fn reap() {
     let mut map = live();

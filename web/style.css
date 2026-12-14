@@ -2712,6 +2712,11 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .config-warning { font-weight: 650; color: var(--text); background: rgba(214, 160, 26, .18); padding: 2px 6px; border-radius: 6px; }
 .config-flags { display: grid; gap: 4px; }
 .config-confirm { display: flex; align-items: center; gap: 6px; font-size: .82rem; }
+/* Settings of an existing agent: from/to per field (the changed value is bold and the others say "unchanged", not colour alone). */
+.config-setup-diff { border-collapse: collapse; font-size: .82rem; width: 100%; max-width: 28rem; }
+.config-setup-diff th, .config-setup-diff td { text-align: left; padding: 2px 8px 2px 0; overflow-wrap: anywhere; }
+.config-setup-diff thead th { font-weight: 600; opacity: .75; }
+.config-setup-diff tr.is-changed td:last-child { background: rgba(46, 160, 67, .14); border-radius: 4px; padding-left: 4px; }
 .ollama-model{display:grid;gap:4px}
 .ollama-model-row{display:flex;gap:6px;align-items:center}
 .ollama-model-row select{flex:1;min-width:0}

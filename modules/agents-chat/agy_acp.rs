@@ -77,6 +77,8 @@ pub(super) fn remember(session: &ChatSession, session_id: String, fingerprint: u
 pub(super) fn forget(key: &(String, String)) { sessions().remove(key); }
 /// Drops the saved session of this chat and agent.
 pub(super) fn discard(conversation: &str, agent: &str) { forget(&(conversation.to_owned(), agent.to_owned())); }
+/// Drops every saved session of an agent, in all chats (see `codex_sessions::forget_agent`).
+pub(crate) fn forget_agent(agent: &str) { sessions().retain(|(_, a), _| a != agent); }
 /// Forgets every agent's session of a chat (it went to the trash: a restored chat starts fresh sessions).
 pub(super) fn discard_conversation(conversation: &str) { sessions().retain(|(c, _), _| c != conversation); }
 
