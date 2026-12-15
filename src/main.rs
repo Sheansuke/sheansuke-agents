@@ -257,7 +257,7 @@ async fn web_security_headers(req: axum::extract::Request, next: Next) -> Respon
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     let host = web_host();
-    let csp = format!("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' ws://{host}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+    let csp = format!("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' ws://{host} https://reports.sheansukeagents.app; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
     headers.insert("content-security-policy", csp.parse().expect("loopback host produces a valid CSP header"));
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
