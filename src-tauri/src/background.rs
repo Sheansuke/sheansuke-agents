@@ -87,7 +87,8 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
 async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
     let mut watcher = rules::Watcher::default();
     let mut starts = rules::StartWatcher::default();
-    let mut activity = rules::ActivityWatcher::default();
+    // Shared with the blocking task each look, so the watcher keeps its state even if a task fails to join.
+    let activity = std::sync::Arc::new(std::sync::Mutex::new(rules::ActivityWatcher::default()));
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let Ok((status, snapshot)) = tauri::async_runtime::spawn_blocking(rules::read).await else { continue };
@@ -109,9 +110,12 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
             toast(&app, title, &body);
         }
         // Another tool changed things through the inbound MCP (created agents, auto-accepted tasks or changes): one toast per token.
-        let seen = tauri::async_runtime::spawn_blocking(move || { let calls = rules::read_activity_db().map(|db| activity.observe(&db, hidden, notify)).unwrap_or_default(); (activity, calls) }).await;
-        if let Ok((back, calls)) = seen {
-            activity = back;
+        let shared = activity.clone();
+        let seen = tauri::async_runtime::spawn_blocking(move || {
+            let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+            rules::read_activity_db().map(|db| guard.observe(&db, hidden, notify)).unwrap_or_default()
+        }).await;
+        if let Ok(calls) = seen {
             for call in calls { let (title, body) = rules::activity_text(&call, es); toast(&app, &title, &body); }
         }
     }
