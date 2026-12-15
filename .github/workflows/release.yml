@@ -1,14 +1,14 @@
 name: Release
 
 # Builds the unsigned installers from the pushed tag and attaches them to a DRAFT release.
-# Works with any tag starting with "v" (for example v1.0.0-beta.1 or v0.1.0).
+# Works with any tag starting with "v" (for example v0.2.0-beta.1 or v0.1.0).
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build (for example v1.0.0-beta.1)'
+        description: 'Existing tag to build (for example v0.2.0-beta.1)'
         required: true
 
 permissions:

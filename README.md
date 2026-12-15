@@ -195,8 +195,8 @@ Go to this repository's [**Releases**](https://github.com/Sheansuke/sheansuke-ag
 
 | System | File | Status |
 | --- | --- | --- |
-| Windows 10/11 (64-bit) | `Sheansuke-Agents_<version>_x64-setup.exe` | **Verified** |
-| macOS | `.dmg` | **Verified** (not signed or notarized) |
+| Windows 10/11 (64-bit) | `Sheansuke Agents_<version>_x64-setup.exe` (GitHub may show spaces as dots) | **Verified** |
+| macOS (Apple Silicon only) | `Sheansuke Agents_<version>_aarch64.dmg` | **Verified** (not signed or notarized) |
 | Linux | `.AppImage` / `.deb` | Coming; not built or verified yet |
 
 Each release lists a SHA-256 checksum for the files so you can verify your download. Beta testers: see the [tester guide](docs/TESTERS.md).

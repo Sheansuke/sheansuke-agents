@@ -195,8 +195,8 @@ Ve a la página de [**Releases**](https://github.com/Sheansuke/sheansuke-agents/
 
 | Sistema | Archivo | Estado |
 | --- | --- | --- |
-| Windows 10/11 (64 bits) | `Sheansuke-Agents_<versión>_x64-setup.exe` | **Verificado** |
-| macOS | `.dmg` | **Verificado** (sin firmar ni notarizar) |
+| Windows 10/11 (64 bits) | `Sheansuke Agents_<versión>_x64-setup.exe` | **Verificado** |
+| macOS (solo Apple Silicon) | `Sheansuke Agents_<versión>_aarch64.dmg` | **Verificado** (sin firmar ni notarizar) |
 | Linux | `.AppImage` / `.deb` | Próximamente; aún sin compilar ni verificar |
 
 Cada versión incluye la suma SHA-256 de los archivos para que verifiques tu descarga.
