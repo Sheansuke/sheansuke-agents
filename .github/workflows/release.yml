@@ -10,33 +10,46 @@ on:
       tag:
         description: 'Existing tag to build (for example v0.2.0-beta.1)'
         required: true
+      only_linux:
+        description: 'Build only the Linux files and add them to the existing release (leaves Windows and macOS files untouched)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Choose platforms
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          ONLY_LINUX: ${{ github.event.inputs.only_linux }}
+        run: |
+          # Experimental Linux: built on 22.04 on purpose, an AppImage needs a glibc at least as new as the build machine's.
+          cat > all.json <<'JSON'
+          [
+            {"name": "Windows (NSIS)", "os": "windows-latest", "bundle": "nsis", "artifact": "nsis",
+             "pattern": "src-tauri/target/release/bundle/nsis/*_x64-setup.exe"},
+            {"name": "macOS (dmg, Apple Silicon)", "os": "macos-latest", "bundle": "dmg", "artifact": "dmg",
+             "pattern": "src-tauri/target/release/bundle/dmg/*.dmg"},
+            {"name": "Linux (AppImage + deb, experimental)", "os": "ubuntu-22.04", "bundle": "appimage,deb", "artifact": "linux",
+             "pattern": "src-tauri/target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/deb/*.deb"}
+          ]
+          JSON
+          if [ "$ONLY_LINUX" = "true" ]; then FILTER='map(select(.artifact=="linux"))'; else FILTER='.'; fi
+          echo "include=$(jq -c "$FILTER" all.json)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     name: Build ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows (NSIS)
-            os: windows-latest
-            bundle: nsis
-            artifact: nsis
-            pattern: 'src-tauri/target/release/bundle/nsis/*_x64-setup.exe'
-          - name: macOS (dmg, Apple Silicon)
-            os: macos-latest
-            bundle: dmg
-            artifact: dmg
-            pattern: 'src-tauri/target/release/bundle/dmg/*.dmg'
-          # Experimental. Built on 22.04 on purpose: an AppImage needs a glibc at least as new as the build machine's.
-          - name: Linux (AppImage + deb, experimental)
-            os: ubuntu-22.04
-            bundle: appimage,deb
-            artifact: linux
-            pattern: 'src-tauri/target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/deb/*.deb'
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
