@@ -21,7 +21,7 @@ const copy={
     stepStatus:{pending:"Pendiente",running:"Trabajando…",waitingApproval:"Espera tu aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} satisfies Record<FlowStepStatus,string>,
     stop:"Detener flujo",stopAll:"Detener todo",retry:"Reintentar paso",skip:"Pasar al siguiente",retryAll:"Reintentar los que fallaron",accept:"Continuar igual",acceptOne:(name:string)=>`Continuar igual con ${name}`,noFilesTag:"sin archivos",skipAll:"Pasar todos al siguiente",retryOne:(name:string)=>`Reintentar a ${name}`,skipOne:(name:string)=>`Pasar a ${name} al siguiente`,
     stageOf:(n:number,k:number)=>`etapa ${n}/${k}`,parallelTag:"a la vez",stillWorking:(names:string)=>`${names} sigue${names.includes(",")?"n":""} trabajando.`,details:"Ver detalles",hideDetails:"Ocultar detalles",close:"Cerrar",
-    failedAt:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedAt:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
+    resumeIn:(s:number)=>`La app se cerró mientras trabajaba. El flujo continuará solo en ${s} s.`,resumeCancel:"Cancelar",resumeHeld:(names:string)=>`${names} espera tu decisión: ejecutó comandos o ya se reintentó varias veces.`,failedAt:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedAt:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
     consolidationPending:(name:string)=>`La síntesis de ${name} empezará al terminar la etapa.`,consolidating:(name:string)=>`${name} está comparando las entregas en modo de solo lectura.`,consolidationDone:"El coordinador guardó la síntesis en el chat.",consolidationFailed:(name:string)=>`Falló la consolidación de ${name}. Puedes reintentarla o terminar el flujo y revisar las entregas por separado.`,consolidationSkipped:"Terminó sin la síntesis del coordinador; revisa las entregas por separado.",
     request:"Petición",attempts:(n:number)=>n===1?"1 intento":`${n} intentos`,model:"Modelo",defaultModel:"predeterminado del cliente",indications:"Tus indicaciones",
     skipHint:"«Pasar al siguiente» da a la siguiente etapa los resultados disponibles.",
@@ -40,7 +40,7 @@ const copy={
     stepStatus:{pending:"Pending",running:"Working…",waitingApproval:"Waiting for your approval",done:"Done",failed:"Failed",skipped:"Skipped",stopped:"Stopped"} satisfies Record<FlowStepStatus,string>,
     stop:"Stop flow",stopAll:"Stop all",retry:"Retry step",skip:"Pass to the next",retryAll:"Retry the failed ones",accept:"Continue anyway",acceptOne:(name:string)=>`Continue anyway with ${name}`,noFilesTag:"no files",skipAll:"Pass them all on",retryOne:(name:string)=>`Retry ${name}`,skipOne:(name:string)=>`Pass ${name} on`,
     stageOf:(n:number,k:number)=>`stage ${n}/${k}`,parallelTag:"at once",stillWorking:(names:string)=>`${names} ${names.includes(",")?"are":"is"} still working.`,details:"View details",hideDetails:"Hide details",close:"Close",
-    failedAt:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedAt:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
+    resumeIn:(s:number)=>`The app was closed while this worked. The flow will continue by itself in ${s} s.`,resumeCancel:"Cancel",resumeHeld:(names:string)=>`${names} waits for your decision: it ran commands or was already retried several times.`,failedAt:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedAt:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
     consolidationPending:(name:string)=>`${name}'s synthesis will start when the stage ends.`,consolidating:(name:string)=>`${name} is comparing the deliveries in read-only mode.`,consolidationDone:"The coordinator saved the synthesis in chat.",consolidationFailed:(name:string)=>`${name}'s consolidation failed. Retry it or finish the flow and review the deliveries separately.`,consolidationSkipped:"The flow ended without coordinator synthesis; review the deliveries separately.",
     request:"Request",attempts:(n:number)=>n===1?"1 attempt":`${n} attempts`,model:"Model",defaultModel:"client default",indications:"Your indications",
     skipHint:"“Pass to the next” gives the next stage the results available.",
@@ -191,7 +191,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async editPlan(planId:string,edits:PlanTaskEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits);await refresh();return true}))??false},
     async discardPlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{await discardPlan(planId);await refresh();return true}))??false},
     /** position: one failed step of a parallel stage; without it, every failed step. */
-    async command(kind:"stop"|"retry"|"skip"|"accept",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},
+    async command(kind:"stop"|"retry"|"skip"|"accept"|"cancelResume",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},
   };
 }
 export type FlowState=ReturnType<typeof useFlow>;
@@ -244,6 +244,7 @@ export function FlowPanel({state,language,isDeletedAgent,closedId,onClose}:{stat
       {flow.steps.filter(s=>s.attempts>0||s.error||s.steering).map(s=><p key={s.position}><b>{s.position}. {s.agentName}</b>{!chainOnly&&<> · {c.stageOf(stageOfStep(s),stages)}</>} · {c.attempts(s.attempts)} · {c.model}: {s.snapshot?.model??c.defaultModel}{s.summary&&<><br/><small>{s.summary}</small></>}{s.error&&<><br/><code>{flowErrorText(s.error,language)}</code></>}{s.steering&&<><br/><small>{c.indications}:</small> {s.steering}</>}</p>)}
       {paused&&<small>{c.skipHint}</small>}
     </div>}
+    {flow.autoResume&&<AutoResumeNotice state={state} flow={flow} language={language}/>}
     {state.error&&<small role="alert" className="error">{flowErrorText(state.error,language)}</small>}
     <div className="flow-panel-actions">
       {flow.status==="running"&&<button type="button" className="compact danger" disabled={state.busy} onClick={()=>void state.command("stop")}>{c.stop}</button>}
@@ -252,6 +253,17 @@ export function FlowPanel({state,language,isDeletedAgent,closedId,onClose}:{stat
       {!state.unfinished&&<button type="button" className="alt compact" onClick={()=>setClosed(flow.id)}>{c.close}</button>}
     </div>
   </section>;
+}
+
+/** The flow was interrupted by the app closing and continues by itself after a short count: Cancel keeps it paused (Retry, Pass on and Stop stay available). */
+function AutoResumeNotice({state,flow,language}:{state:FlowState;flow:Flow;language:Language}){
+  const c=copy[language];
+  const at=flow.autoResume?.at??0;
+  const [left,setLeft]=useState(()=>Math.max(0,Math.ceil((at-Date.now())/1000)));
+  useEffect(()=>{const tick=()=>setLeft(Math.max(0,Math.ceil((at-Date.now())/1000)));tick();const id=window.setInterval(tick,500);return()=>window.clearInterval(id)},[at]);
+  const held=(flow.autoResume?.held??[]).map(p=>flow.steps.find(s=>s.position===p)?.agentName).filter(Boolean).join(", ");
+  return <div className="flow-panel-error" role="status"><p>{c.resumeIn(left)}{held&&<> {c.resumeHeld(held)}</>}</p>
+    <span className="flow-panel-step-actions"><button type="button" className="alt compact" disabled={state.busy} onClick={()=>void state.command("cancelResume")}>{c.resumeCancel}</button></span></div>
 }
 
 /** Bubble over the desk of an agent whose step failed (instead of its thought bubble). Its buttons act on that step

@@ -180,9 +180,10 @@ async fn probe_mcp(port: u16, token: &str) -> Value {
 fn instructions_for(who: &Principal) -> String {
     let mut text = String::from("Inbox of a department's coordinator in Sheansuke Agents. Call list_departments first and SUGGEST the target department to the user; call submit_task only after the user confirms. submit_task puts a request in the user's Inbox: nothing starts until the user accepts it in the app, and the coordinator's plan needs the user's approval too.");
     if who.config.can_write() {
-        text.push_str(" This token may also configure departments: create_agent (and create_department for an all-departments token) apply at once and make EMPTY items; the propose_* tools only file a proposal the user applies in the app. To make an agent the department's coordinator call propose_set_coordinator; for a NEW coordinator, call create_agent first (provider claude, codex or antigravity) and then propose_set_coordinator with the agentId it returned. The read tools (list_agents, get_agent, get_flow, get_coordinator, get_proposal_status) only read.");
+        text.push_str(" BEFORE creating or changing anything: read the department (list_agents, get_flow, get_coordinator) and list_providers, and reuse what exists. Create only the agents the work really needs (often one or two; tell the user the count and why), give each a distinct role, pick the provider per role (mix providers when sensible, avoid exhausted or low quota, do not default to one provider), and send role-specific instructions (propose_set_instructions) and skills (propose_add_skill) for each. Model and thinking level are set by the user in the app.");
+        text.push_str(" This token may also configure departments: create_agent (and create_department for an all-departments token) apply at once and make EMPTY items; the propose_* tools only file a proposal the user applies in the app. To make an agent the department's coordinator call propose_set_coordinator; for a NEW coordinator, call create_agent first (provider claude, codex or antigravity) and then propose_set_coordinator with the agentId it returned. The read tools (list_agents, get_agent, get_flow, get_coordinator, get_proposal_status, list_providers) only read.");
     } else if who.config.can_read() {
-        text.push_str(" This token may also read the departments' configuration (list_agents, get_agent, get_flow, get_coordinator, get_proposal_status) but cannot create agents or change the coordinator: the user can give the token write access in the app. The other tools only read.");
+        text.push_str(" This token may also read the departments' configuration (list_agents, get_agent, get_flow, get_coordinator, get_proposal_status, list_providers) but cannot create agents or change the coordinator: the user can give the token write access in the app. The other tools only read.");
     } else {
         text.push_str(" The other tools only read. This token cannot see or change agents or the coordinator: the user can give it configuration access in the app.");
     }
@@ -221,6 +222,7 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
         tools.push(tool("get_flow", &format!("The ordered flow of a department: stages (agents of one stage work at the same time), inactive agents, and whether a flow is running (then the order is locked). {DATA_NOTE}"), schema(dept, &[]), true));
         tools.push(tool("get_coordinator", &format!("Who the department's coordinator is (null when it has none), whether planning with it is on, whether a flow is unfinished (then it cannot change) and which agents could become the coordinator. {DATA_NOTE}"), schema(json!({"department": {"type": "string", "description": "Optional for a single-department token. Otherwise the department id or exact name from list_departments."}}), &[]), true));
         tools.push(tool("get_proposal_status", &format!("Status of a proposal this token made: pending, applied, rejected, expired, stale or failed, with the reason. {DATA_NOTE}"), schema(json!({"id": {"type": "string"}}), &["id"]), true));
+        tools.push(tool("list_providers", &format!("The enabled providers with the app's last reading of the user's plan limits (quota status ok, low, exhausted or unknown). Call it BEFORE create_agent to pick a provider per role and avoid one that ran out. {DATA_NOTE}"), schema(json!({}), &[]), true));
     }
     if who.config.can_write() {
         let dept = json!({"type": "string", "description": "Optional for a single-department token. Otherwise the department id or exact name."});
@@ -228,8 +230,8 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
         if who.own_department().is_none() {
             tools.push(tool("create_department", &format!("Creates an EMPTY department (no agents, no instructions, no skills, no extra folders). Applied at once. Only for an all-departments token. {limits}"), schema(json!({"name": {"type": "string"}}), &["name"]), false));
         }
-        tools.push(tool("create_agent", &format!("Creates an agent with EMPTY instructions and no skills; it stays INACTIVE in the department's flow. Applied at once. {limits} Everything that steers the agent goes through the propose_* tools. To create the department's COORDINATOR, create the agent here (claude, codex or antigravity) and then call propose_set_coordinator with the agentId this returns."),
-            schema(json!({"department": dept, "name": {"type": "string"}, "provider": {"type": "string", "description": "claude, codex, antigravity, grok or cursor (must be enabled in the app)."}}), &["name", "provider"]), false));
+        tools.push(tool("create_agent", &format!("Creates an agent with EMPTY instructions and no skills; it stays INACTIVE in the department's flow. Applied at once. FIRST call list_agents and list_providers: reuse existing agents, create only the ones the work needs, and choose the provider that fits this role (vary providers across roles, respect quota). {limits} Everything that steers the agent goes through the propose_* tools. To create the department's COORDINATOR, create the agent here (claude, codex or antigravity) and then call propose_set_coordinator with the agentId this returns."),
+            schema(json!({"department": dept, "name": {"type": "string"}, "provider": {"type": "string", "description": "Chosen for this agent's role, not the same for all: claude, codex, antigravity, grok or cursor (must be enabled in the app; see list_providers for quota)."}}), &["name", "provider"]), false));
         let proposal = if who.auto.is_some() {
             "Creates a proposal. This token has auto-accept enabled, so the app attempts to apply it immediately; if application fails, the proposal remains visible in the app. A proposal may be refused if its target changed meanwhile. A refusal for too many calls or pending proposals says to wait or to ask the user.".to_owned()
         } else {
@@ -304,7 +306,7 @@ fn app_context(who: &Principal) -> String {
         "product": "Sheansuke Agents is a local workspace to organize and coordinate teams of AI agents from supported providers. This MCP connection is local.",
         "concepts": {
             "department": "A workspace containing agents, conversations and assigned working folders.",
-            "agent": "A reusable role with a provider, instructions and skills; creating one can choose an enabled provider but does not activate it in a flow. The current provider and model can be read, but MCP cannot change an existing provider or set the model.",
+            "agent": "A reusable role with a provider, instructions and skills; one agent per distinct role the work needs, reusing existing ones, with the provider chosen per role (see list_providers); creating one can choose an enabled provider but does not activate it in a flow. The current provider and model can be read, but MCP cannot change an existing provider or set the model.",
             "coordinator": "An agent assigned to plan work for the department; planning can be enabled or disabled.",
             "flow": "Ordered stages of participating agents; agents in a stage work in parallel. Unlisted agents are inactive.",
             "skills": "MCP can propose a new skill from SKILL.md name, description and body; other YAML front-matter fields are not supported. It cannot upload resources, reference files, assets or scripts, nor list or read skills already in the app. Department skills are shared with agents unless shadowed by a same-name agent skill.",
@@ -314,7 +316,7 @@ fn app_context(who: &Principal) -> String {
         "configuration_capabilities": {
             "direct_when_available": ["Create an empty department (all-departments token only).", "Create an empty agent with a supported provider in a reachable department; it starts inactive in the flow."],
             "proposals_when_available": ["Replace one agent's instructions.", "Add one SKILL.md-text skill to an agent or shared department skills.", "Set coordinator and planning mode.", "Set ordered flow stages, including parallel agents in a stage.", "Move an agent between departments (all-departments token only)."],
-            "read_when_available": ["List agents and read their instructions (not skills).", "Read department flow, coordinator and this token's proposal statuses."],
+            "read_when_available": ["List agents and read their instructions (not skills).", "List enabled providers with plan quota (list_providers).", "Read department flow, coordinator and this token's proposal statuses."],
             "source_access": "This MCP cannot inspect another app or service. The calling assistant must read the source only with the user's granted access and pass the desired text in tool arguments."
         },
         "content_limits": {
@@ -389,6 +391,7 @@ fn run_tool(ctx: &Ctx, who: &Principal, name: &str, args: &Value) -> Result<Stri
         "get_flow" => config::get_flow(&db, who, args),
         "get_coordinator" => config::get_coordinator(&db, who, args),
         "get_proposal_status" => config::get_proposal_status(&db, who, args),
+        "list_providers" => config::list_providers(&db, who),
         "create_department" => config::create_department(&mut db, who, args, store::unix_now()).map(|(text, department)| { notify_config(who, "inbound.created", &department); text }),
         "create_agent" => config::create_agent(&mut db, who, args, store::unix_now()).map(|(text, department)| { notify_config(who, "inbound.created", &department); text }),
         "propose_set_instructions" | "propose_add_skill" | "propose_set_flow" | "propose_move_agent" | "propose_set_coordinator" => {
@@ -406,7 +409,7 @@ fn run_tool(ctx: &Ctx, who: &Principal, name: &str, args: &Value) -> Result<Stri
         _ => Err("inbound.unknownTool".into()),
     };
     match &result {
-        Ok(_) => store::log_in(&db, who, name, "ok", ""),
+        Ok(_) => store::log_in(&db, who, name, "ok", if who.auto.is_some() { store::AUTO_DETAIL } else { "" }),
         Err(e) => {
             store::log_in(&db, who, name, "refused", e.split(':').next().unwrap_or_default());
             if name == "submit_task" {

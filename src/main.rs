@@ -951,6 +951,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _shared_engine_lock = chat_storage::lock_engine_in(&chat_storage::app_root()?)?;
     chat_storage::initialize()?;
+    // Flows the closing interrupted continue after a short notice (cancellable from the chat).
+    tokio::spawn(schedule_auto_resume());
     app_mcp_store::harden_existing_file();
     // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).
     tokio::spawn(inbound_mcp::autostart());

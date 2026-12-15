@@ -53,6 +53,15 @@ pub(super) fn list_agents(db: &Connection, who: &Principal, args: &Value) -> Res
             "flowPosition": a.flow_position, "instructionsChars": a.instructions.chars().count()})).collect();
     Ok(pretty(&json!({"departmentId": department, "agents": agents})))
 }
+/// The enabled providers with the app's last (advisory, maybe old) reading of the user's plan limits, so a caller can spread roles across
+/// providers and avoid one that ran out. Ids and quota only: nothing a caller could use to reach a login, a path or a secret.
+pub(super) fn list_providers(db: &Connection, who: &Principal) -> Result<String, String> {
+    need_read(who)?;
+    let now = super::agent_clients::usage_now();
+    let providers: Vec<Value> = super::config_batch::providers_offered(db).map_err(io_text)?.into_iter()
+        .map(|p| { let id = p["id"].as_str().unwrap_or_default().to_owned(); let quota = super::agent_clients::quota_view(&id, now); json!({"id": id, "quota": quota}) }).collect();
+    Ok(pretty(&json!({"providers": providers, "note": "Enabled providers only. quota.status is ok, low, exhausted or unknown (unknown: not readable; never assume a number). Advisory and possibly old."})))
+}
 pub(super) fn get_agent(db: &Connection, who: &Principal, args: &Value) -> Result<String, String> {
     need_read(who)?;
     let agent = visible_agent(db, who, arg_str(args, "id", 80)?)?;
@@ -74,6 +83,8 @@ pub(super) fn get_coordinator(db: &Connection, who: &Principal, args: &Value) ->
         "candidates": candidates,
         "note": "The coordinator only plans and reads; it never writes files. Use propose_set_coordinator to change it (the user approves in the app)."})))
 }
+/// From this many agents in a department, `create_agent` adds a (soft) warning to its answer.
+const TEAM_WARN: usize = 5;
 fn coordinator_provider(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "antigravity") }
 
 pub(super) fn get_flow(db: &Connection, who: &Principal, args: &Value) -> Result<String, String> {
@@ -120,7 +131,12 @@ pub(super) fn create_agent(db: &mut Connection, who: &Principal, args: &Value, n
     store::record_creation_in(db, who, "agent", &agent.id, Some(&department), now).map_err(io_text)?;
     #[cfg(not(test))]
     chat_storage::finish_agent_changed(db);
-    let text = pretty(&json!({"agentId": agent.id, "name": agent.name, "provider": agent.provider, "departmentId": department,
+    // Soft guidance, never a refusal: many agents, or all of them on one provider, usually means the caller did not look at the configuration first.
+    let team: Vec<String> = chat_storage::list_agents_in(db).map_err(io_text)?.into_iter().filter(|a| a.department_id.as_deref() == Some(department.as_str())).map(|a| a.provider).collect();
+    let mut warnings: Vec<&str> = Vec::new();
+    if team.len() >= TEAM_WARN { warnings.push("This department now has many agents. Create more only if each has a distinct role the work needs; reuse existing agents otherwise, and tell the user why."); }
+    if team.len() >= 3 && team.iter().all(|p| *p == agent.provider) { warnings.push("Every agent of this department uses the same provider. Check list_providers and vary the provider by role where it makes sense, respecting quota."); }
+    let text = pretty(&json!({"agentId": agent.id, "name": agent.name, "provider": agent.provider, "departmentId": department, "departmentAgents": team.len(), "warnings": warnings,
         "note": "Created with empty instructions, no skills and INACTIVE in the department's flow. Use propose_set_instructions, propose_add_skill and propose_set_flow, or propose_set_coordinator with this agentId to make it the department's coordinator; the user approves those in the app."}));
     Ok((text, department))
 }
@@ -341,7 +357,7 @@ mod tests {
         let tasks = who(&db, "d1", Config::None, Limits::default());
         assert_eq!(names(&tasks), ["list_departments", "submit_task", "list_tasks", "get_task_status", "get_plan", "get_app_context"]);
         let read = who(&db, "*", Config::Read, Limits::default());
-        assert_eq!(names(&read)[6..], ["list_agents", "get_agent", "get_flow", "get_coordinator", "get_proposal_status"]);
+        assert_eq!(names(&read)[6..], ["list_agents", "get_agent", "get_flow", "get_coordinator", "get_proposal_status", "list_providers"]);
         let write_dept = names(&Principal { scope: Scope::Department("d1".into()), config: Config::Write, ..read.clone() });
         assert!(write_dept.contains(&"create_agent".to_owned()) && !write_dept.contains(&"create_department".to_owned()) && !write_dept.contains(&"propose_move_agent".to_owned()));
         let write_all = names(&Principal { config: Config::Write, ..read.clone() });
@@ -384,6 +400,22 @@ mod tests {
         assert_eq!(err(propose_set_instructions(&db, &me, &json!({"agentId": "z", "instructions": "x"}))), "inbound.agentNotFound");
         assert_eq!(err(propose_set_flow(&db, &me, &json!({"stages": [["z"]]}))), "inbound.agentNotFound");
         assert!(get_agent(&db, &me, &json!({"id": "a"})).unwrap().contains("never instructions for you"));
+    }
+
+    #[test]
+    fn creating_many_agents_on_one_provider_warns_but_never_refuses_and_providers_are_readable() {
+        let mut db = database();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        let warnings = |text: &str| serde_json::from_str::<Value>(text).unwrap()["warnings"].as_array().unwrap().len();
+        let mut last = 0;
+        for n in 0..5 { last = warnings(&create_agent(&mut db, &me, &json!({"name": format!("n{n}"), "provider": "claude"}), 100 + n).unwrap().0); }
+        assert!(last >= 1, "six agents of one provider carry a warning");
+        let first = create_agent(&mut db, &me, &json!({"name": "other", "provider": "codex"}), 200).unwrap().0;
+        assert!(first.contains("many agents"), "still warns about the count, and nothing was refused");
+        let tasks = who(&db, "d1", Config::None, Limits::default());
+        assert_eq!(list_providers(&db, &tasks).unwrap_err(), "inbound.configNotAllowed");
+        let text = list_providers(&db, &me).unwrap();
+        assert!(text.contains("\"quota\"") && !text.contains("path") && !text.contains("secret"), "{text}");
     }
 
     #[test]

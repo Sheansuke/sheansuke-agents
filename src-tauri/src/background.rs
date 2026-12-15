@@ -87,6 +87,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
 async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
     let mut watcher = rules::Watcher::default();
     let mut starts = rules::StartWatcher::default();
+    let mut activity = rules::ActivityWatcher::default();
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let Ok((status, snapshot)) = tauri::async_runtime::spawn_blocking(rules::read).await else { continue };
@@ -96,7 +97,8 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
         if let Some(tray) = app.tray_by_id("main") { let _ = tray.set_tooltip(Some(format!("Sheansuke Agents · {line}"))); }
         // Every notice here (approval, Inbox request, flow end, start) follows the page's desktop-notifications switch.
         let notify = rules::notify_enabled();
-        for notice in watcher.observe(snapshot, window_out_of_sight(&app), notify) {
+        let hidden = window_out_of_sight(&app);
+        for notice in watcher.observe(snapshot, hidden, notify) {
             let (title, body) = rules::notice_text(notice, es);
             toast(&app, title, &body);
         }
@@ -105,6 +107,12 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
         for department in starts.observe(&started, window_out_of_sight(&app), notify) {
             let (title, body) = rules::start_text(&department, es);
             toast(&app, title, &body);
+        }
+        // Another tool changed things through the inbound MCP (created agents, auto-accepted tasks or changes): one toast per token.
+        let seen = tauri::async_runtime::spawn_blocking(move || { let calls = rules::read_activity_db().map(|db| activity.observe(&db, hidden, notify)).unwrap_or_default(); (activity, calls) }).await;
+        if let Ok((back, calls)) = seen {
+            activity = back;
+            for call in calls { let (title, body) = rules::activity_text(&call, es); toast(&app, &title, &body); }
         }
     }
 }

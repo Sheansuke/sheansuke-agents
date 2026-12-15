@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {maskSecret,TOKEN_PLACEHOLDER,waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach} from "./logic.ts";
+import {maskSecret,TOKEN_PLACEHOLDER,waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach,newActivity} from "./logic.ts";
 
 const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,configRevision:0,dataFingerprint:"x",proposalsPending:[],defaults:{cooldownSecs:0,burstDepartments:10,burstAgents:30,callsPerMin:0,maxProposals:0},log:[]}) as any;
 
@@ -89,4 +89,12 @@ test("Antigravity and Claude Desktop snippets are valid JSON with the url, and t
   for(const text of Object.values(e))assert.ok(!maskSecret(text,"shg_abc").includes("shg_abc"));
   assert.equal(maskSecret("x","") ,"x");
   assert.ok(clientExamples("u",TOKEN_PLACEHOLDER).claude.includes("YOUR_TOKEN"));
+});
+
+test("another tool's activity: creations always, tasks and changes only when applied on their own, never reads or refusals",()=>{
+  const row=(id:number,tool:string,outcome="ok",detail="")=>({id,tokenName:"claude",tool,outcome,detail});
+  const log=[row(6,"propose_add_skill","ok","auto"),row(5,"submit_task","ok",""),row(4,"create_agent"),row(3,"create_agent"),row(2,"list_agents"),row(1,"create_agent","refused","inbound.cooldown")];
+  assert.deepEqual(newActivity(0,log),{last:6,groups:[{token:"claude",created:2,tasks:0,changes:1}]});
+  assert.deepEqual(newActivity(6,log),{last:6,groups:[]},"already seen");
+  assert.deepEqual(newActivity(3,log).groups,[{token:"claude",created:1,tasks:0,changes:1}]);
 });
