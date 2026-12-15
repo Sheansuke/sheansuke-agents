@@ -11,7 +11,7 @@ on:
         description: 'Existing tag to build (for example v0.2.0-beta.1)'
         required: true
       only_linux:
-        description: 'Build only the Linux files and add them to the existing release (leaves Windows and macOS files untouched)'
+        description: 'Build only the Linux files (desktop + web mode) and add them to the existing release (leaves Windows and macOS files untouched)'
         type: boolean
         default: false
 
@@ -87,9 +87,56 @@ jobs:
           path: release-files/*
           if-no-files-found: error
 
+  web-linux:
+    name: Build Linux web mode (portable, static)
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install stable Rust with the musl target
+        run: |
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Build the static server
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Package
+        run: scripts/package-web-linux.sh "${TAG#v}" release-files
+      - name: Smoke test the tarball
+        env:
+          SHEANSUKE_NO_BROWSER: '1'
+          SHEANSUKE_WEB_PORT: '4391'
+        run: |
+          export HOME="$(mktemp -d)"
+          dir="$(mktemp -d)"
+          tar -C "$dir" -xzf release-files/*.tar.gz
+          "$dir"/*/start.sh > "$dir/server.log" 2>&1 &
+          server=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:4391/ >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:4391/ >/dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4391/api/providers)" = 401
+          kill "$server"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-web-linux
+          path: release-files/*
+          if-no-files-found: error
+
   publish:
     name: Draft release
-    needs: build
+    needs: [build, web-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

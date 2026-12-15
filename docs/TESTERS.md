@@ -49,6 +49,33 @@ What is different or does not work on Linux (known from the code, not from testi
 - **Notifications and opening folders** use the desktop's standard services (libnotify and `xdg-open`); if they do nothing, say which desktop you use.
 - Wayland/GNOME window decorations, HiDPI scaling and the system theme are untested.
 
+## Linux, web mode (any distro, no .deb or AppImage needed)
+
+For distros where the `.deb` / AppImage do not work (Arch, Fedora without WebKitGTK 4.1, Alpine, older Debian, a server or a VM). It is the same app, but it runs as a small local server and you use it in your normal browser. No desktop window, no GTK or WebKit needed.
+
+**Experimental:** CI builds it and it was started and checked with `curl` in a clean Linux container (page loads, API refuses requests without the token, port bound to `127.0.0.1`). Nobody has used the full UI with a real browser and a real provider on a desktop Linux yet.
+
+Requirements: Linux **x86_64** (64-bit Intel/AMD). The binary is static (musl), so it does not depend on your glibc. Claude Code and/or Codex installed and signed in, with `claude` / `codex` working in the terminal you start it from. A browser.
+
+Steps:
+
+1. Download `sheansuke-agents-web-<version>-linux-x86_64.tar.gz` and its `.sha256` from the release, then check it: `sha256sum -c sheansuke-agents-web-<version>-linux-x86_64.tar.gz.sha256`
+2. Extract it anywhere: `tar -xzf sheansuke-agents-web-<version>-linux-x86_64.tar.gz`
+3. Start it: `cd sheansuke-agents-web-<version>-linux-x86_64 && ./start.sh`
+4. It prints a link like `http://127.0.0.1:4380/?token=...` and tries to open your browser (needs `xdg-open`). If nothing opens, copy the **full** link into your browser. The code in the link changes on every start and only that link works.
+5. Stop it with `Ctrl+C`. Closing the terminal also stops it.
+
+Options (environment variables): `SHEANSUKE_WEB_PORT=4390` changes the port, `SHEANSUKE_NO_BROWSER=1` only prints the link (useful over SSH, then forward the port: `ssh -L 4380:127.0.0.1:4380 host`).
+
+Differences and limits:
+
+- **Local only.** It listens on `127.0.0.1`. Do not expose the port to the network; there is no remote-access mode yet.
+- **No folder picker.** Adding a folder to a department needs the full path typed by hand (for example `/home/you/project`).
+- **No tray or background mode.** The app runs only while the terminal command runs.
+- **MCP secrets are plain text** (file readable only by your user), same as the desktop Linux build. Do not use important tokens while testing.
+- Your data lives in `~/.sheansukeagents/`, shared with the desktop app if you also install it.
+- x86_64 only. ARM64 (Raspberry Pi, ARM servers) is not built yet.
+
 ## What to try
 
 Start in **simulated** mode (no quota used), then switch to **live**. Create a department, add agents, ask the coordinator for a plan, and run a flow.
