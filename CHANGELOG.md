@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] — first beta notes for `v1.0.0-beta`
+## [Unreleased] — first beta notes for `v0.2.0-beta.1`
 
 ### A team of agents you can shape around the work
 
