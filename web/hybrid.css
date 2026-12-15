@@ -41,10 +41,11 @@
 @media (min-width: 761px) {
   .dashboard-grid { grid-template-columns: minmax(0, 1.12fr) minmax(380px, .98fr); column-gap: var(--ui-space-2); height: calc(100vh - 54px); height: calc(100dvh - 54px); min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
   .dashboard-grid > .department-column { min-height: 0; overflow-y: auto; }
-  .dashboard-grid > .department-column > .department { flex: 1 1 auto; min-height: 0; }
+  .dashboard-grid > .department-column > .department { flex: 1 0 auto; min-height: 0; }
   .dashboard-grid > .department-column > .department { display: flex; flex-direction: column; }
-  .dashboard-grid > .department-column .department-scene { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-  .dashboard-grid > .department-column .department-floor { flex: 1 1 0%; }
+  .dashboard-grid > .department-column .department-scene { display: flex; flex-direction: column; flex: 1 0 auto; min-height: 0; }
+  .dashboard-grid > .department-column .department-wall { flex: 0 0 auto; }
+  .dashboard-grid > .department-column .department-floor { flex: 1 0 auto; }
   .dashboard-grid:not(.focus-chat) > .chat-panel { height: auto; min-height: 0; align-self: stretch; }
   .dashboard-grid > .chat-panel .chat-messages { min-height: 0; }
   .dashboard-grid > .chat-panel.messages-sized .chat-messages { flex: 0 1 auto; }
@@ -70,7 +71,7 @@
 
 /* The coordinator gets a compact right-hand cubicle; the main floor stays available to the team. */
 .department-floor { display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 24%, 280px); align-items: stretch; gap: 0; }
-.department-floor.is-sized { display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 24%, 280px); grid-template-rows: minmax(0, 1fr); flex-direction: initial; justify-content: stretch; }
+.department-floor.is-sized { display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 24%, 280px); grid-template-rows: auto; flex-direction: initial; justify-content: stretch; }
 .department-floor > .department-desks:not(.coordinator-desks) { grid-column: 1; grid-row: 1; width: 100%; align-content: start; justify-content: center; column-gap: clamp(20px, 3vw, 52px); row-gap: clamp(16px, 2vh, 28px); padding: 6px clamp(10px, 2vw, 28px) 18px; }
 .department-floor > .department-desks:not(.coordinator-desks) > .workstation { padding-top: 30px; }
 .department-floor > .department-desks:not(.coordinator-desks) .usage-control { top: 49px; }
