@@ -3,7 +3,7 @@ import {useJoyride,type Step} from "react-joyride";
 import type {Language} from "./types";
 
 const DISMISSED_KEY="app-tour-dismissed-v1";
-export type AppTourStep="departments"|"providers"|"add-agent"|"coordinator"|"chats"|"tasks"|"files"|"mcp";
+export type AppTourStep="departments"|"providers"|"add-agent"|"coordinator"|"chats"|"tasks"|"output"|"files"|"mcp";
 
 function positionTourAnchor(id:string,target:HTMLElement|null){
   if(!target)return null;
@@ -49,6 +49,7 @@ const copy={
       ["Coordinador","El coordinador entiende tu petición, propone quién participa y cómo trabajar. Tú revisas el plan antes de empezar, salvo que el modo automático esté activado."],
       ["Chat general y privado","Habla con el coordinador en el chat general o menciona a un agente. También puedes abrir su conversación privada y elegir modelo y nivel de pensamiento."],
       ["Tasks y tablero","Sigue planes y ejecuciones en curso, pendientes o terminadas. El tablero agrupa las tareas por estado; desde aquí no se arrastran ni se crean tareas nuevas."],
+      ["Actividad en Output","Consulta eventos registrados por la aplicación para seguir la actividad de los agentes y detectar problemas. El registro no incluye necesariamente todas sus operaciones internas."],
       ["Archivos del departamento","Explora los archivos y abre las pestañas Cambios, Worktrees y Fuentes para revisar el trabajo y el contexto del proyecto."],
       ["MCP de Sheansuke Agents","TIP 🤫: Pídele a otra herramienta compatible que migre aquí la estructura de tu equipo por MCP: departamentos, agentes, instrucciones y skills."],
     ] as const,
@@ -62,6 +63,7 @@ const copy={
       ["Coordinator","The coordinator reads your request and proposes who should take part and how to work. You review the plan before it starts, unless automatic mode is on."],
       ["General and private chats","Talk to the coordinator in general chat or mention an agent. You can also open a private conversation and choose the model and thinking level."],
       ["Tasks and Board","Follow plans and runs that are waiting, active, or finished. Board groups tasks by status; it does not support dragging or creating tasks."],
+      ["Activity in Output","Review events recorded by the app to follow agent activity and spot problems. The log does not necessarily include every internal operation."],
       ["Department files","Browse files and open Changes, Worktrees, and Sources to review project work and context."],
       ["Sheansuke Agents MCP","TIP 🤫: Ask another compatible tool to migrate your team setup here through MCP: departments, agents, instructions, and skills."],
     ] as const,
@@ -79,7 +81,7 @@ export function AppTour({language,ready,replaySignal,settingsDialog,onPrepareSte
   const replayedSignal=useRef(0);
   const [portalToSettings,setPortalToSettings]=useState(false);
   const steps=useMemo<Step[]>(()=>{
-    const ids:AppTourStep[]=["departments","providers","add-agent","coordinator","chats","tasks","files","mcp"];
+    const ids:AppTourStep[]=["departments","providers","add-agent","coordinator","chats","tasks","output","files","mcp"];
     return ids.map((id,index)=>({id,target:id==="add-agent"?()=>document.querySelector<HTMLElement>('[data-tour="add-agent-slot"]')??document.querySelector<HTMLElement>('[data-tour="add-agent"]'):id==="providers"?()=>document.getElementById("app-tour-provider-anchor") as HTMLElement|null:id==="mcp"?()=>document.getElementById("app-tour-mcp-anchor") as HTMLElement|null:`[data-tour="${id === "tasks" ? "tasks-board" : id === "files" ? "files-tabs" : id}"]`,title:text.steps[index][0],content:text.steps[index][1],placement:id==="mcp"||id==="providers"?"left":"bottom",skipBeacon:true,skipScroll:id==="mcp"||id==="providers",targetWaitTimeout:2500,before:async()=>{await prepare.current(id);if(id==="providers")await prepareProviderTourAnchor();if(id==="mcp")await prepareMcpTourAnchor()}}));
   },[text]);
   const {controls,on,Tour}=useJoyride({

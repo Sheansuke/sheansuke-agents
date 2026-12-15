@@ -227,18 +227,21 @@ function App(){
   const {focus,setFocus}=usePanelFocus(useRef(()=>menuOpen.current).current);
   const [tourReplaySignal,setTourReplaySignal]=useState(0);
   const [tourBoard,setTourBoard]=useState(false);
+  const [tourOutput,setTourOutput]=useState(false);
   const focusBeforeTour=useRef<typeof focus|null>(null);
   const panelsBeforeTour=useRef<{tasks:boolean;explorer:boolean}|null>(null);
   const settingsSectionBeforeTour=useRef<SettingsSection|null>(null);
   const onTourActive=useCallback((active:boolean)=>{
     if(active){setDashboardOpen(false);focusBeforeTour.current=focus;panelsBeforeTour.current={tasks:tasksOpen,explorer:explorerOpen};settingsSectionBeforeTour.current=settingsSection;setFocus("split");setTasksOpen(false);setExplorerOpen(false);setTourBoard(false);return}
+    setTourOutput(false);
     if(settingsDialog.current?.open)settingsDialog.current.close();
     if(settingsSectionBeforeTour.current){setSettingsSection(settingsSectionBeforeTour.current);settingsSectionBeforeTour.current=null}
     setTourBoard(false);setTasksOpen(panelsBeforeTour.current?.tasks??false);setExplorerOpen(panelsBeforeTour.current?.explorer??false);setFocus(focusBeforeTour.current??"split");focusBeforeTour.current=null;panelsBeforeTour.current=null;
   },[focus,tasksOpen,explorerOpen,settingsSection,setFocus]);
   const prepareTourStep=useCallback(async(step:AppTourStep)=>{
+    setTourOutput(step==="output");
     if(step==="providers"||step==="mcp"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(false);setSettingsSection(step==="providers"?"providers":"mcps");if(!settingsDialog.current?.open)settingsDialog.current?.showModal();setFocus("split")}
-    else{if(settingsDialog.current?.open)settingsDialog.current.close();if(step==="chats"){setTourBoard(false);setExplorerOpen(false);setTasksOpen(false);setFocus("split")}else if(step==="tasks"){setExplorerOpen(false);setTasksIntent("list");setTasksOpen(true);setTourBoard(true)}else if(step==="files"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(true)}}
+    else{if(settingsDialog.current?.open)settingsDialog.current.close();if(step==="chats"||step==="output"){setTourBoard(false);setExplorerOpen(false);setTasksOpen(false);setFocus("split")}else if(step==="tasks"){setExplorerOpen(false);setTasksIntent("list");setTasksOpen(true);setTourBoard(true)}else if(step==="files"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(true)}}
     await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
   },[setFocus]);
   // Chat messages that arrived while only the department is shown (badge on the "Show chat" tab).
@@ -307,7 +310,7 @@ function App(){
       <AgentsChat headerAction={<PanelFocusButton panel="chat" focus={focus} setFocus={setFocus} language={language}/>} composerHint={<FlowHint state={flow} language={language} coordinatorName={coordinatorAgent?.name}/>} composerTabs={activeDepartment?<FlowModeTabs state={flow} language={language} variant="chat" disabled={savingAgent} sceneOrder={agents.filter(agent=>!agent.isCoordinator).map(agent=>agent.id)}/>:null} messageFooter={m=>activeDepartment?<>{isDeliveryMessage(flow,m)?<ChatDelivery state={flow} message={m} departmentId={activeDepartment} language={language}/>:<ReplyReferences text={m.text} departmentId={activeDepartment} language={language}/>}{m.role==="assistant"&&m.turnId&&<UndoButton departmentId={activeDepartment} scope={{kind:"turn",turnId:m.turnId}} language={language}/>}{m.role==="assistant"&&m.flowId&&m.flowStep!==undefined&&<UndoButton departmentId={activeDepartment} scope={{kind:"steps",flowId:m.flowId,steps:[m.flowStep]}} language={language}/>}</>:null} pendingTail={activeDepartment&&flow.coordinator?.busy&&coordinatorAgent?{key:"coordinator",node:<CoordinatorTyping state={flow} language={language} name={coordinatorAgent.name}/>}:null} notices={<>{activeDepartment&&<PlanCard state={flow} language={language} departmentId={activeDepartment} view="draft"/>}{activeDepartment&&<StatusDock state={flow} language={language} departmentId={activeDepartment} isDeletedAgent={isDeletedAgent} approvalCount={fileApprovals.items.length} approvalText={fileApprovals.items[0]?approvalSentence(fileApprovals.items[0],language):undefined} onReviewApproval={requestOpenApproval} approvals={<ApprovalNotices state={fileApprovals} language={language}/>}/>}</>} isDeletedAgent={isDeletedAgent} agentProvider={id=>allAgents.find(agent=>agent.id===id)?.provider} showNerdMetrics={showNerdMetrics} problem={problem} t={t} language={language} chat={chat} catalog={visibleCatalog} catalogError={catalogError} agents={agents} active={active}/>
     </div>
     <HiddenPanelTab focus={focus} setFocus={setFocus} language={language} unseen={unseenMessages}/>
-  </main><BottomPanel language={language} departmentId={activeDepartment||null} dark={theme==="dark"} outputCount={agentOutput.entries.at(-1)?.seq??0} outputLog={()=>outputLogLines(agentOutput,language,departmentName,activeDepartment||null)} output={<OutputLog state={agentOutput} language={language} departmentId={activeDepartment||null} departmentName={departmentName}/>}/><AppTour language={language} ready={!!activeDepartment&&departments.some(department=>department.id===activeDepartment)&&!agentsLoading} replaySignal={tourReplaySignal} settingsDialog={settingsDialog.current} onPrepareStep={prepareTourStep} onTourActive={onTourActive}/></>;
+  </main><BottomPanel language={language} departmentId={activeDepartment||null} dark={theme==="dark"} tourOutput={tourOutput} outputCount={agentOutput.entries.at(-1)?.seq??0} outputLog={()=>outputLogLines(agentOutput,language,departmentName,activeDepartment||null)} output={<OutputLog state={agentOutput} language={language} departmentId={activeDepartment||null} departmentName={departmentName}/>}/><AppTour language={language} ready={!!activeDepartment&&departments.some(department=>department.id===activeDepartment)&&!agentsLoading} replaySignal={tourReplaySignal} settingsDialog={settingsDialog.current} onPrepareStep={prepareTourStep} onTourActive={onTourActive}/></>;
 }
 /** Preferences saved before offices became departments keep working: copy each old "office-…" key once. */
 const sourcesTabLabel=(language:Language)=>language==="es"?"Fuentes":"Sources";
