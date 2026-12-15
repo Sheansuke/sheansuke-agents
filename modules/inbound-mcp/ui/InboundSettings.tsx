@@ -262,7 +262,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
         <button type="submit" className="alt compact" disabled={busy||!port||port===data.port}>{c.savePort}</button>
         <small id="ib-port-hint">{c.portHint}</small>
       </form>
-      <details className="ib-tools" open><summary>{c.toolsTitle}</summary>
+      <details className="ib-tools"><summary>{c.toolsTitle}</summary>
         <div className="ib-tools-scroll" role="region" aria-label={c.toolsTitle} tabIndex={0}>
         <table><thead><tr>{c.toolsCols.map(h=><th key={h} scope="col">{h}</th>)}</tr></thead>
           <tbody>{MCP_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`}</td><td>{c.toolInfo[t.name][0]}</td><td>{c.toolInfo[t.name][1]}</td></tr>)}{CONFIG_TOOLS.map(t=><tr key={t.name}><th scope="row"><code>{t.name}</code></th><td>{t.write?`✏️ ${c.kindWrite}`:`👁 ${c.kindRead}`} · {t.level==="read"?c.configBadge.read:c.configBadge.write}</td><td>{c.configToolInfo[t.name][0]}</td><td>{c.configToolInfo[t.name][1]}</td></tr>)}</tbody></table></div>
