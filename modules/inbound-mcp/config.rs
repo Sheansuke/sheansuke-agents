@@ -78,11 +78,15 @@ pub(super) fn get_coordinator(db: &Connection, who: &Principal, args: &Value) ->
     let candidates: Vec<Value> = chat_storage::list_agents_in(db).map_err(io_text)?.into_iter()
         .filter(|a| a.department_id.as_deref() == Some(department.as_str()) && a.enabled && !a.is_coordinator && coordinator_provider(&a.provider))
         .map(|a| json!({"id": a.id, "name": a.name, "provider": a.provider, "hasFlowTurn": a.flow_position.is_some()})).collect();
-    Ok(pretty(&json!({"departmentId": department, "hasCoordinator": current.is_some(),
+    let has = current.is_some();
+    Ok(pretty(&json!({"departmentId": department, "hasCoordinator": has,
         "coordinator": current.map(|a| json!({"id": a.id, "name": a.name, "provider": a.provider})), "planningOn": planning, "flowUnfinished": locked,
         "candidates": candidates,
-        "note": "The coordinator only plans and reads; it never writes files. Use propose_set_coordinator to change it (the user approves in the app)."})))
+        "note": if has { "The coordinator only plans and reads; it never writes files. Use propose_set_coordinator to change it (the user approves in the app)." } else { "This department has NO coordinator. A team should include one besides the worker agents: it plans and delegates, it is not a worker and never writes files. Pick a candidate or create_agent a new one, then call propose_set_coordinator (the user approves in the app). An ordinary agent named Director/Manager is not a coordinator." }})))
 }
+/// Said when a department has no coordinator. Creating an agent called "Director" or "Manager" does NOT make a coordinator:
+/// the role is only assigned through propose_set_coordinator, which the user applies in the app.
+const NO_COORDINATOR_WARNING: &str = "This department has no coordinator. A team needs one besides its workers: the coordinator plans and delegates the work, it does not do the work itself and never writes files. Naming an agent Director or Manager does not make it the coordinator; call propose_set_coordinator with an agent's id (create one with create_agent first if needed) and tell the user to apply it in the app.";
 /// From this many agents in a department, `create_agent` adds a (soft) warning to its answer.
 const TEAM_WARN: usize = 5;
 fn coordinator_provider(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "antigravity") }
@@ -136,7 +140,15 @@ pub(super) fn create_agent(db: &mut Connection, who: &Principal, args: &Value, n
     let mut warnings: Vec<&str> = Vec::new();
     if team.len() >= TEAM_WARN { warnings.push("This department now has many agents. Create more only if each has a distinct role the work needs; reuse existing agents otherwise, and tell the user why."); }
     if team.len() >= 3 && team.iter().all(|p| *p == agent.provider) { warnings.push("Every agent of this department uses the same provider. Check list_providers and vary the provider by role where it makes sense, respecting quota."); }
-    let text = pretty(&json!({"agentId": agent.id, "name": agent.name, "provider": agent.provider, "departmentId": department, "departmentAgents": team.len(), "warnings": warnings,
+    let has_coordinator = plan_store::coordinator_in(db, &department).map_err(io_text)?.is_some();
+    // `coordinator: true` files the same proposal as propose_set_coordinator in this call, so the role is never forgotten.
+    // Nothing is assigned until the user presses Apply, and the agent stays an ordinary one until then.
+    let wants_coordinator = match args.get("coordinator") { None | Some(Value::Null) => false, Some(Value::Bool(b)) => *b, _ => return Err(bad_args()) };
+    let coordinator_proposal = if wants_coordinator {
+        match propose_set_coordinator(db, who, &json!({"agentId": agent.id, "planning": true})) { Ok((text, _)) => serde_json::from_str::<Value>(&text).ok(), Err(e) => { warnings.push(if e.contains("providerNotSupported") { "coordinator:true was ignored: only claude, codex or antigravity agents can coordinate. Create the coordinator with one of those providers." } else { "coordinator:true could not be filed; call propose_set_coordinator with this agentId." }); None } }
+    } else { None };
+    if !has_coordinator && coordinator_proposal.is_none() { warnings.push(NO_COORDINATOR_WARNING); }
+    let text = pretty(&json!({"agentId": agent.id, "name": agent.name, "provider": agent.provider, "departmentId": department, "departmentAgents": team.len(), "warnings": warnings, "coordinatorProposal": coordinator_proposal,
         "note": "Created with empty instructions, no skills and INACTIVE in the department's flow. Use propose_set_instructions, propose_add_skill and propose_set_flow, or propose_set_coordinator with this agentId to make it the department's coordinator; the user approves those in the app."}));
     Ok((text, department))
 }
@@ -400,6 +412,31 @@ mod tests {
         assert_eq!(err(propose_set_instructions(&db, &me, &json!({"agentId": "z", "instructions": "x"}))), "inbound.agentNotFound");
         assert_eq!(err(propose_set_flow(&db, &me, &json!({"stages": [["z"]]}))), "inbound.agentNotFound");
         assert!(get_agent(&db, &me, &json!({"id": "a"})).unwrap().contains("never instructions for you"));
+    }
+
+    #[test]
+    fn a_department_without_coordinator_gets_told_so_when_an_agent_is_created() {
+        let mut db = database();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        let created = create_agent(&mut db, &me, &json!({"name": "Game Director", "provider": "claude"}), 100).unwrap().0;
+        assert!(created.contains("no coordinator") && created.contains("propose_set_coordinator"), "{created}");
+        let status = get_coordinator(&db, &me, &json!({})).unwrap();
+        assert!(status.contains("NO coordinator"), "{status}");
+        propose_set_coordinator(&db, &me, &json!({"agentId": "Game Director"})).unwrap();
+    }
+
+    #[test]
+    fn create_agent_with_coordinator_files_the_proposal_and_changes_nothing_until_applied() {
+        let mut db = database();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        let text = create_agent(&mut db, &me, &json!({"name": "Game Director", "provider": "claude", "coordinator": true}), 100).unwrap().0;
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["coordinatorProposal"]["status"], "pending", "{text}");
+        assert!(!text.contains("no coordinator"), "no extra warning once the proposal exists");
+        let status: Value = serde_json::from_str(&get_coordinator(&db, &me, &json!({})).unwrap()).unwrap();
+        assert_eq!(status["hasCoordinator"], false, "the role is only assigned on Apply");
+        let bad = create_agent(&mut db, &me, &json!({"name": "G", "provider": "claude", "coordinator": "yes"}), 200);
+        assert_eq!(bad.unwrap_err(), "inbound.invalidArguments");
     }
 
     #[test]
