@@ -1022,6 +1022,8 @@ button.danger:not(:disabled):hover{background:#912018}
 :root[data-theme="dark"] .file-approval-bubble-actions button.alt{color:#433b48}
 :root[data-theme="dark"] .file-approval-close{color:var(--muted)}
 :root[data-theme="dark"] .file-approval-dialog.is-command-approval{background:#f4edda;color:#263246}
+:root[data-theme="dark"] .is-command-approval .file-approval-head.panel-head{background:#f4edda;color:#263246}
+:root[data-theme="dark"] .is-command-approval :is(.file-approval-preview small,.file-approval-preview p,.file-approval-expiry,.file-approval-close){color:#34465b}
 :root[data-theme="dark"] .file-activity-badge{background:#123b2e;color:#8ee0bd}
 :root[data-theme="dark"] .file-activity-badge.is-failed,:root[data-theme="dark"] .file-activity-badge.is-rejected{background:#4a1d14;color:#f8b4a2}
 :root[data-theme="dark"] .file-activity-badge.is-expired{background:#3d3420;color:#e9d39b}
