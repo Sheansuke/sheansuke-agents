@@ -17,7 +17,7 @@ function load():Saved{
 
 /** The panel under the department scene: the user's own terminals and the agents' Output log.
  * `outputCount` is the number of Output entries, to show how many arrived while another tab was open. */
-export function BottomPanel({language,departmentId,dark,output,outputCount,outputLog}:{language:Language;departmentId:string|null;dark:boolean;output:ReactNode;outputCount:number;outputLog:()=>{lines:LogOutputLine[];dropped:boolean;scope:string;fileScope:string}}){
+export function BottomPanel({language,departmentId,dark,output,outputCount,outputLog,tourOutput=false}:{language:Language;departmentId:string|null;dark:boolean;output:ReactNode;outputCount:number;tourOutput?:boolean;outputLog:()=>{lines:LogOutputLine[];dropped:boolean;scope:string;fileScope:string}}){
   const text=terminalText(language);
   // "Copy log" / "Download .log": the selected tab only (Output, or the selected terminal) as it is at the click.
   const [logNote,setLogNote]=useState("");
@@ -50,6 +50,16 @@ export function BottomPanel({language,departmentId,dark,output,outputCount,outpu
     }catch{setLogNote(text.logFailed)}finally{setLogBusy(false)}
   }
   const [saved,setSaved]=useState(load);
+  const savedRef=useRef(saved);savedRef.current=saved;
+  const beforeTour=useRef<Saved|null>(null);
+  useEffect(()=>{
+    if(tourOutput){
+      if(!beforeTour.current)beforeTour.current=savedRef.current;
+      setSaved(current=>({...current,open:true,tab:"output"}));
+    }else if(beforeTour.current){
+      const previous=beforeTour.current;beforeTour.current=null;setSaved(previous);
+    }
+  },[tourOutput]);
   const {tab,open,height}=saved;
   useEffect(()=>{try{localStorage.setItem(KEY,JSON.stringify(saved))}catch{/* storage unavailable */}},[saved]);
   const update=(change:Partial<Saved>)=>setSaved(current=>({...current,...change}));
@@ -77,7 +87,7 @@ export function BottomPanel({language,departmentId,dark,output,outputCount,outpu
       onKeyDown={e=>{if(e.key==="ArrowUp"){e.preventDefault();update({height:Math.min(MAX,height+24)})}else if(e.key==="ArrowDown"){e.preventDefault();update({height:Math.max(MIN,height-24)})}}}/>}
     <div className="bottom-panel-bar">
       <div role="tablist" aria-label={text.panel} className="bottom-panel-tabs" onKeyDown={onTabKey}>
-        {tabs.map(t=><button key={t.id} ref={el=>{tabRefs.current[t.id]=el}} type="button" role="tab" id={`bottom-tab-${t.id}`} aria-controls={`bottom-pane-${t.id}`} aria-selected={open&&tab===t.id} tabIndex={tab===t.id?0:-1}
+        {tabs.map(t=><button key={t.id} data-tour={t.id==="output"?"output":undefined} ref={el=>{tabRefs.current[t.id]=el}} type="button" role="tab" id={`bottom-tab-${t.id}`} aria-controls={`bottom-pane-${t.id}`} aria-selected={open&&tab===t.id} tabIndex={tab===t.id?0:-1}
           onClick={()=>update({tab:t.id,open:true})}>
           {t.label}{t.id==="output"&&unseen>0&&!(open&&tab==="output")&&<><span className="bottom-panel-badge" aria-hidden="true">{unseen>99?"99+":unseen}</span><span className="visually-hidden">{language==="es"?`, ${unseen} nuevas`:`, ${unseen} new`}</span></>}
           {t.id==="terminal"&&!!terminals.list?.length&&<span className="bottom-panel-count" aria-hidden="true">{terminals.list.length}</span>}
