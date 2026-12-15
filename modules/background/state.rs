@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// app_state key of the "desktop notifications" switch of the page (the window sends it; the engine has no other copy).
 pub const NOTIFY_KEY: &str = "background_notify";
+pub const SOUND_KEY: &str = "background_sound";
 /// app_state key of the language of the tray and the toasts (the window sends it; the engine has no other copy).
 pub const LANGUAGE_KEY: &str = "background_language";
 
@@ -138,8 +139,29 @@ pub fn set_language(language: &str) -> Result<(), String> {
     super::chat_storage::set_app_value(LANGUAGE_KEY, language).map_err(|e| e.to_string())
 }
 
-/// Whether the user has desktop notifications on in the page's settings (off until the window says so).
-pub fn notify_enabled() -> bool { super::chat_storage::app_value(NOTIFY_KEY).ok().flatten().as_deref() == Some("on") }
+/// Whether desktop notifications are on. The desktop app starts with them on: only an explicit "off" the window
+/// mirrored from the user's settings turns them off (nothing saved yet means the default, on).
+pub fn notify_enabled() -> bool { notify_value_enabled(super::chat_storage::app_value(NOTIFY_KEY).ok().flatten().as_deref()) }
+pub fn notify_value_enabled(saved: Option<&str>) -> bool { saved != Some("off") }
+/// Whether the notification sound is on (same default rule as the switch).
+pub fn sound_enabled() -> bool { notify_value_enabled(super::chat_storage::app_value(SOUND_KEY).ok().flatten().as_deref()) }
+pub fn set_sound(enabled: bool) -> Result<(), String> { super::chat_storage::set_app_value(SOUND_KEY, if enabled { "on" } else { "off" }).map_err(|e| e.to_string()) }
+
+/// The system sound of a toast the engine sends while the window is in the tray: a distinct one for a finished flow, a
+/// failure and an approval (Inbox requests count as approvals). `os` is std::env::consts::OS. None: no sound is requested.
+pub fn notice_sound(kind: NoticeKind, os: &str) -> &'static str {
+    match (os, kind) {
+        ("windows", NoticeKind::FlowDone) => "Mail",
+        ("windows", NoticeKind::FlowFailed) => "SMS",
+        ("windows", _) => "Reminder",
+        ("macos", NoticeKind::FlowDone) => "Glass",
+        ("macos", NoticeKind::FlowFailed) => "Basso",
+        ("macos", _) => "Ping",
+        (_, NoticeKind::FlowDone) => "complete",
+        (_, NoticeKind::FlowFailed) => "dialog-error",
+        (_, _) => "message-new-instant",
+    }
+}
 pub fn set_notify(enabled: bool) -> Result<(), String> { super::chat_storage::set_app_value(NOTIFY_KEY, if enabled { "on" } else { "off" }).map_err(|e| e.to_string()) }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -262,6 +284,24 @@ mod tests {
     fn busy() -> Status { Status { flows_running: 1, ..Default::default() } }
     fn snap(approvals: &[&str], inbox: usize, flows: &[(&str, &str)]) -> Snapshot {
         Snapshot { approval_ids: approvals.iter().map(|s| s.to_string()).collect(), inbox_pending: inbox, flows: flows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+    }
+
+    #[test]
+    fn notifications_and_sound_default_on_until_the_user_turns_them_off() {
+        assert!(notify_value_enabled(None));
+        assert!(notify_value_enabled(Some("on")));
+        assert!(!notify_value_enabled(Some("off")));
+    }
+
+    #[test]
+    fn each_kind_of_notice_has_its_own_sound_on_every_os() {
+        for os in ["windows", "macos", "linux"] {
+            let done = notice_sound(NoticeKind::FlowDone, os);
+            let failed = notice_sound(NoticeKind::FlowFailed, os);
+            let approval = notice_sound(NoticeKind::Approval, os);
+            assert!(done != failed && failed != approval && done != approval, "{os}");
+            assert_eq!(notice_sound(NoticeKind::Inbox, os), approval, "{os}");
+        }
     }
 
     #[test]
