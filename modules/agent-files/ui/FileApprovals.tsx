@@ -8,8 +8,8 @@ import {backgroundPollAllowed} from "../../notifications/ui/notify";
 
 const copy={
   es:{
-    waiting:"Espero tu aprobación.",accept:"Aceptar",reject:"Rechazar",details:"Ver detalles",close:"Cerrar",
-    commandTitle:"quiere ejecutar un comando",commandLabel:"Comando completo",commandFolder:"Carpeta",commandShell:"Shell y sistema",commandRisk:"Se ejecutará sin sandbox y con los permisos de tu usuario: puede leer o modificar otros archivos y usar la red. Los scripts del proyecto pueden ejecutar código arbitrario. El comando y su salida se guardan en la base de datos local; sus cambios no pasan por el control de archivos ni se pueden revertir con Undo.",commandSimulation:"Simulación: no se ejecutará ningún comando.",commandOnce:"Aprobar una vez",commandRemember:"Aprobar este comando para esta tarea",
+    waiting:"Espero tu aprobación.",accept:"Aceptar",reject:"Rechazar",details:"Revisar y aprobar",close:"Cerrar",
+    commandTitle:"quiere ejecutar un comando",runCommand:(agent:string,cmd:string)=>`${agent} quiere ejecutar un comando: ${cmd}`,review:"Revisar y aprobar",commandLabel:"Comando completo",commandFolder:"Carpeta",commandShell:"Shell y sistema",commandRisk:"Se ejecutará sin sandbox y con los permisos de tu usuario: puede leer o modificar otros archivos y usar la red. Los scripts del proyecto pueden ejecutar código arbitrario. El comando y su salida se guardan en la base de datos local; sus cambios no pasan por el control de archivos ni se pueden revertir con Undo.",commandSimulation:"Simulación: no se ejecutará ningún comando.",commandOnce:"Aprobar una vez",commandRemember:"Aprobar este comando para esta tarea",
     wants:(agent:string,op:string)=>`${agent} quiere ${op}`,to:"a",reasonsTitle:"Por qué pide permiso",expires:(min:number)=>min<=1?"Se rechaza sola en menos de 1 min":`Se rechaza sola en ${min} min`,
     pendingTitle:(n:number)=>n===1?"1 operación espera tu aprobación":`${n} operaciones esperan tu aprobación`,
     content:"Contenido que escribiría",current:"Contenido actual",before:"Texto que reemplaza",after:"Texto nuevo",cut:"Vista previa recortada.",
@@ -26,8 +26,8 @@ const copy={
     previous:"versión anterior en la papelera",inTrash:"en la papelera",
   },
   en:{
-    waiting:"Waiting for your approval.",accept:"Accept",reject:"Reject",details:"View details",close:"Close",
-    commandTitle:"wants to run a command",commandLabel:"Full command",commandFolder:"Folder",commandShell:"Shell and system",commandRisk:"It runs without a sandbox and with your user permissions: it can read or modify other files and use the network. Project scripts can execute arbitrary code. The command and its output are stored in the local database; its changes bypass file controls and cannot be reverted with Undo.",commandSimulation:"Simulation: no command will run.",commandOnce:"Approve once",commandRemember:"Approve this command for this task",
+    waiting:"Waiting for your approval.",accept:"Accept",reject:"Reject",details:"Review and approve",close:"Close",
+    commandTitle:"wants to run a command",runCommand:(agent:string,cmd:string)=>`${agent} wants to run a command: ${cmd}`,review:"Review and approve",commandLabel:"Full command",commandFolder:"Folder",commandShell:"Shell and system",commandRisk:"It runs without a sandbox and with your user permissions: it can read or modify other files and use the network. Project scripts can execute arbitrary code. The command and its output are stored in the local database; its changes bypass file controls and cannot be reverted with Undo.",commandSimulation:"Simulation: no command will run.",commandOnce:"Approve once",commandRemember:"Approve this command for this task",
     wants:(agent:string,op:string)=>`${agent} wants to ${op}`,to:"to",reasonsTitle:"Why it asks",expires:(min:number)=>min<=1?"Rejected automatically in under 1 min":`Rejected automatically in ${min} min`,
     pendingTitle:(n:number)=>n===1?"1 operation is waiting for your approval":`${n} operations are waiting for your approval`,
     content:"Content it would write",current:"Current content",before:"Text it replaces",after:"New text",cut:"Preview cut.",
@@ -72,6 +72,19 @@ export function useFileApprovals(departmentId:string|null){
   return {items,decide,error,forAgent:(agentId:string)=>items.filter(item=>item.agentId===agentId)};
 }
 export type FileApprovalsState=ReturnType<typeof useFileApprovals>;
+
+/** Plain-words line for an approval: a command says so and shows its start; the rest keeps "wants to <op> <path>". */
+export function approvalSentence(item:FileApproval,language:Language):string{
+  const c=copy[language];
+  if(item.command)return c.runCommand(item.agentName,shortCommand(item.command.command));
+  return c.wants(item.agentName,c.ops[item.op]);
+}
+export function shortCommand(command:string,max=80):string{const one=command.replace(/\s+/g," ").trim();return one.length>max?one.slice(0,max-1)+"…":one}
+
+/** Any "approval waiting" indicator (dock, board, notification) asks the one mounted ApprovalNotices to open the
+ * approval modal, so every path ends in the same dialog. */
+const OPEN_EVENT="sheansuke:open-approval";
+export function requestOpenApproval(){window.dispatchEvent(new CustomEvent(OPEN_EVENT))}
 
 function minutesLeft(item:FileApproval){return Math.max(0,Math.ceil((item.expiresAt-Date.now())/60000))}
 function size(language:Language,n?:number){return n===undefined?"":copy[language].bytes(n)}
@@ -120,9 +133,9 @@ export function ApprovalBubble({items,language,onDecide}:{items:FileApproval[];l
   const item=items[0];
   if(!item)return null;
   const shown=details.open?items.find(i=>i.id===details.open):undefined;
-  return <span className="thought file-approval-bubble" role="group" aria-label={`${c.waiting} ${c.wants(item.agentName,c.ops[item.op])}`}>
+  return <span className="thought file-approval-bubble" role="group" aria-label={`${c.waiting} ${approvalSentence(item,language)}`}>
     <span>{c.waiting}{items.length>1&&<b> ×{items.length}</b>}</span>
-    <span className="file-approval-bubble-op" title={item.path}>{c.ops[item.op]}: {item.op==="mcp"||item.op==="ask"?item.path:item.path.split(/[\\/]/).pop()}</span>
+    <span className="file-approval-bubble-op" title={item.command?item.command.command:item.path}>{item.command?`${c.commandTitle}: ${shortCommand(item.command.command,40)}`:`${c.ops[item.op]}: ${item.op==="mcp"||item.op==="ask"?item.path:item.path.split(/[\\/]/).pop()}`}</span>
     <span className="file-approval-bubble-actions">{!item.command&&<><button type="button" onClick={()=>onDecide(item.id,true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(item.id,false)}>{c.reject}</button></>}<button type="button" className="alt" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
     {shown&&<ApprovalDetails item={shown} language={language} onClose={()=>details.setOpen(null)} onDecide={approve=>{details.setOpen(null);onDecide(shown.id,approve)}}/>}
   </span>;
@@ -132,12 +145,22 @@ export function ApprovalBubble({items,language,onDecide}:{items:FileApproval[];l
 export function ApprovalNotices({state,language}:{state:FileApprovalsState;language:Language}){
   const c=copy[language];
   const details=useDetails();
+  // A request to open the modal can arrive before the list has loaded (switching department): keep it a few seconds.
+  const wanted=useRef(0);
+  const {open:openId,setOpen}=details;
+  const first=state.items[0]?.id;
+  useEffect(()=>{
+    const ask=()=>{if(first){wanted.current=0;setOpen(first)}else wanted.current=Date.now()+8000};
+    window.addEventListener(OPEN_EVENT,ask);
+    return()=>window.removeEventListener(OPEN_EVENT,ask);
+  },[first,setOpen]);
+  useEffect(()=>{if(first&&!openId&&wanted.current>Date.now()){wanted.current=0;setOpen(first)}},[first,openId,setOpen]);
   if(!state.items.length&&!state.error)return null;
   const shown=details.open?state.items.find(i=>i.id===details.open):undefined;
   return <div className="file-approval-notices" role="region" aria-label={c.pendingTitle(state.items.length)} aria-live="polite">
     {state.items.length>0&&<strong className="file-approval-notices-title">🔐 {c.pendingTitle(state.items.length)}</strong>}
     {state.items.map(item=><div key={item.id} className="file-approval-notice">
-      <span className="file-approval-notice-text"><b>{c.wants(item.agentName,c.ops[item.op])}</b> <code title={item.path}>{item.path}</code>{item.to&&<> {c.to} <code title={item.to}>{item.to}</code></>}<small>{item.reasons.map(r=>c.reasons[r]).join(" ")}</small></span>
+      <span className="file-approval-notice-text"><b>{approvalSentence(item,language)}</b>{!item.command&&<> <code title={item.path}>{item.path}</code></>}{item.to&&<> {c.to} <code title={item.to}>{item.to}</code></>}<small>{item.reasons.map(r=>c.reasons[r]).join(" ")}</small></span>
       <span className="file-approval-notice-actions">{!item.command&&<><button type="button" className="compact" onClick={()=>void state.decide(item.id,true)}>{c.accept}</button><button type="button" className="alt compact" onClick={()=>void state.decide(item.id,false)}>{c.reject}</button></>}<button type="button" className="alt compact" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
     </div>)}
     {state.error&&<small role="alert" className="error">{c.decideFailed}</small>}

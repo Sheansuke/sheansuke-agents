@@ -83,7 +83,7 @@ test.describe.serial("Tasks board",()=>{
     await expect(alpha).toBeVisible({timeout:15_000});
     await expect(alpha).toContainText("Lumen Campaign Studio");
     await expect(alpha.locator(".tkb-lane.is-waitingApproval")).toContainText("Script Editor");
-    await expect(alpha.getByRole("button",{name:"Review the approval"})).toBeVisible();
+    await expect(alpha.getByRole("button",{name:"Review and approve"})).toBeVisible();
     await page.screenshot({path:join(evidence,"tasks-board-light.png")});
     await expect(card(page,"done","Prepare the Daymark campaign notes")).toBeVisible({timeout:15_000});
     await expect(card(page,"running","Prepare the Daymark campaign notes")).toHaveCount(0);
@@ -106,7 +106,7 @@ test.describe.serial("Tasks board",()=>{
     // A card opens the task's existing detail (another department's task, read with its own department), and Back returns to the board.
     await card(page,"attention","Review the Daymark launch script").locator(".tkb-card-main").click();
     await expect(drawer.locator(".tk-detail-title")).toContainText("Review the Daymark launch script");
-    await expect(drawer.locator(".tk-detail").getByRole("button",{name:"Review the approval"})).toBeVisible();
+    await expect(drawer.locator(".tk-detail").getByRole("button",{name:"Review and approve"})).toBeVisible();
     await expect(drawer.locator(".tk-step")).toContainText("Script Editor");
     await expect(drawer.getByText("Lumen Campaign Studio").first()).toBeVisible();
     await drawer.getByRole("button",{name:"Back to the board"}).click();
@@ -139,14 +139,16 @@ test.describe.serial("Tasks board",()=>{
     await page.addInitScript(()=>localStorage.setItem("tasks-view","board"));
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
-    await card(page,"attention","Review the Daymark launch script").getByRole("button",{name:"Review the approval"}).click();
+    await card(page,"attention","Review the Daymark launch script").getByRole("button",{name:"Review and approve"}).click();
     await expect(page.getByRole("complementary",{name:"Tasks"})).toBeHidden();
     await expect(page.locator("#tasks-drawer"),"the old department's drawer is gone after the switch").toHaveCount(1);
     await expect.poll(async()=>(await apiJson<{departmentId:string}>("/api/departments/active")).departmentId).toBe(made.alpha);
-    await expect(page.locator(".file-approval-bubble").first()).toBeVisible({timeout:10_000});
-    await page.locator(".file-approval-bubble").first().screenshot({path:join(evidence,"agent-file-approval.png")});
+    // The button leads straight to the approval dialog (it used to point at a card hidden in the closed status panel).
+    const dialog=page.getByRole("dialog");
+    await expect(dialog).toBeVisible({timeout:10_000});
+    await dialog.screenshot({path:join(evidence,"agent-file-approval.png")});
     // Allow it: the task goes on and finishes on the board.
-    await page.locator(".file-approval-bubble").first().getByRole("button").first().click();
+    await dialog.getByRole("button",{name:"Accept"}).click();
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     await expect(card(page,"done","Review the Daymark launch script")).toBeVisible({timeout:15_000});
   });

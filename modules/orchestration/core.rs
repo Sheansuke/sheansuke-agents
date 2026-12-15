@@ -669,7 +669,8 @@ pub(super) fn waiting_approvals(department: &str) -> Vec<task_store::Waiting> {
     file_gate::pending(department).into_iter().filter_map(|a| {
         let flow_id = a.flow_id.clone()?;
         let op = serde_json::to_value(a.op).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        Some(task_store::Waiting { flow_id, agent_id: a.agent_id, agent_name: a.agent_name, op, path: a.path })
+        let command = a.command.as_ref().map(|c| c.command.chars().take(300).collect::<String>());
+        Some(task_store::Waiting { flow_id, agent_id: a.agent_id, agent_name: a.agent_name, op, path: a.path, command })
     }).collect()
 }
 

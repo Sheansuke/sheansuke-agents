@@ -3,6 +3,7 @@ import {modelDisplay,providerLabel} from "../../../web/types";
 import type {Language} from "../../../web/types";
 import {flowCommand,flowErrorText,openReference} from "../../agent-flow";
 import {UndoButton,shortPath} from "../../agent-files";
+import {shortCommand} from "../../agent-files/ui/FileApprovals";
 import {backgroundPollAllowed} from "../../notifications";
 import {Inbox,Proposals} from "../../inbound-mcp";
 import {RunDetails} from "../../run-details";
@@ -27,12 +28,12 @@ const copy={
     reason:{
       planDraft:"Esperando que apruebes el plan",starting:"El plan se aprobó, pero el flujo no llegó a empezar",
       running:(stage:number,stages:number,who:string[])=>`${stages>1?`Etapa ${stage} de ${stages}`:"Trabajando"}${who.length?`: ${who.join(", ")}`:""}`,
-      approval:(who:string,verb:string,path:string)=>`${who} quiere ${verb} ${path}`,
+      approval:(who:string,verb:string,path:string)=>`${who} quiere ${verb} ${path}`,command:(who:string,cmd:string)=>`${who} quiere ejecutar un comando: ${cmd}`,
       error:(who:string,text:string)=>`${who} falló: ${text}`,noFiles:(who:string)=>`${who} terminó sin crear los archivos que el plan pedía`,interrupted:"La app se cerró mientras esto trabajaba",
       done:(steps:number)=>steps===1?"1 paso":`${steps} pasos`,stopped:"Detenida por ti",discarded:"Plan descartado: no se ejecutó",superseded:"Reemplazado por un plan más nuevo: no se ejecutó",unknown:"Sin estado",
     },
     ops:{list:"ver",read:"leer",find:"buscar en",write:"escribir en",edit:"editar",createFolder:"crear la carpeta",move:"mover",delete:"borrar",restore:"restaurar",mcp:"usar la herramienta",ask:"hacer"} as Record<string,string>,
-    action:{retry:"Reintentar",retryAll:"Reintentar todos",skip:"Pasar al siguiente",accept:"Continuar igual",stop:"Detener",openPlan:"Abrir el plan",openApproval:"Revisar la aprobación",reviewPlan:"Revisar y aprobar"},
+    action:{retry:"Reintentar",retryAll:"Reintentar todos",skip:"Pasar al siguiente",accept:"Continuar igual",stop:"Detener",openPlan:"Abrir el plan",openApproval:"Revisar y aprobar",reviewPlan:"Revisar y aprobar"},
     actionHint:{retry:"Vuelve a ejecutar este paso con la tarea original y los resultados anteriores. No continúa la conversación del agente.",skip:"Deja este paso sin resultado y sigue con la etapa siguiente.",accept:"Da por bueno lo que entregó, aunque no creó los archivos pedidos, y sigue.",stop:"Termina la tarea: los pasos que faltan no se ejecutan."},
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"No se pudo hacer.",
     viewResult:"Ver resultado",shared:(names:string[])=>`También trabaja en ${names.join(", ")}: comparten una carpeta asignada, así que podrían pisarse los archivos.`,
@@ -65,12 +66,12 @@ const copy={
     reason:{
       planDraft:"Waiting for your approval of the plan",starting:"The plan was approved, but its flow never started",
       running:(stage:number,stages:number,who:string[])=>`${stages>1?`Stage ${stage} of ${stages}`:"Working"}${who.length?`: ${who.join(", ")}`:""}`,
-      approval:(who:string,verb:string,path:string)=>`${who} wants to ${verb} ${path}`,
+      approval:(who:string,verb:string,path:string)=>`${who} wants to ${verb} ${path}`,command:(who:string,cmd:string)=>`${who} wants to run a command: ${cmd}`,
       error:(who:string,text:string)=>`${who} failed: ${text}`,noFiles:(who:string)=>`${who} finished without creating the files the plan asked for`,interrupted:"The app was closed while this ran",
       done:(steps:number)=>steps===1?"1 step":`${steps} steps`,stopped:"Stopped by you",discarded:"Plan discarded: it did not run",superseded:"Replaced by a newer plan: it did not run",unknown:"No status",
     },
     ops:{list:"list",read:"read",find:"search in",write:"write to",edit:"edit",createFolder:"create the folder",move:"move",delete:"delete",restore:"restore",mcp:"use the tool",ask:"do"} as Record<string,string>,
-    action:{retry:"Retry",retryAll:"Retry all",skip:"Pass to next",accept:"Continue anyway",stop:"Stop",openPlan:"Open the plan",openApproval:"Review the approval",reviewPlan:"Review and approve"},
+    action:{retry:"Retry",retryAll:"Retry all",skip:"Pass to next",accept:"Continue anyway",stop:"Stop",openPlan:"Open the plan",openApproval:"Review and approve",reviewPlan:"Review and approve"},
     actionHint:{retry:"Runs this step again with the original task and the earlier results. It does not continue the agent's conversation.",skip:"Leaves this step without a result and goes on with the next stage.",accept:"Accepts what it delivered, even without the files it was asked to create, and goes on.",stop:"Ends the task: the steps that are left do not run."},
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"It could not be done.",
     viewResult:"View result",shared:(names:string[])=>`Also working in ${names.join(", ")}: they share an assigned folder, so their files could overwrite each other.`,
@@ -113,7 +114,7 @@ function reasonText(task:TaskItem,c:Copy,language:Language):string{
   const first=task.paused[0];
   switch(task.reason){
     case "running":return c.reason.running(task.currentStage??1,task.stages,task.working);
-    case "approval":{const w=task.waiting[0];return w?c.reason.approval(w.agentName,c.ops[w.op]??w.op,shortPath(w.path)):c.status.pausedApproval}
+    case "approval":{const w=task.waiting[0];return w?w.command?c.reason.command(w.agentName,shortCommand(w.command)):c.reason.approval(w.agentName,c.ops[w.op]??w.op,shortPath(w.path)):c.status.pausedApproval}
     case "error":return c.reason.error(first?.agentName??"",errorText(first?.error??task.detail??"",language));
     case "noFiles":return c.reason.noFiles(first?.agentName??"");
     case "interrupted":return c.reason.interrupted;

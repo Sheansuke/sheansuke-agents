@@ -736,11 +736,17 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
         "proposals" => {
             let department = text(&body, "departmentId")?.to_owned();
             let (d1, d2, d3) = (department.clone(), department.clone(), department.clone());
-            let proposals = blocking(move |db| store::proposals_in(db, &d1, None)).await?;
+            // Pending ones also say whether they are already in effect or outdated (read-only; the user still decides).
+            let proposals = blocking(move |db| store::proposals_in(db, &d1, None).map(|list| list.into_iter().map(|p| {
+                let note = if p.status == "pending" { config::obsolescence(db, &p) } else { None };
+                let mut value = serde_json::to_value(&p).unwrap_or(Value::Null);
+                if let (Some(note), Some(map)) = (note, value.as_object_mut()) { map.insert("obsolete".into(), json!(note)); }
+                value
+            }).collect::<Vec<Value>>())).await?;
             let created = blocking(move |db| store::created_in(db, &d2)).await?;
             // The folders the department's agents can work in: what an instructions or skill proposal would steer.
             let folders = tokio::task::spawn_blocking(move || chat_storage::list_department_folders(&d3).map(|f| f.into_iter().map(|f| f.path).collect::<Vec<_>>()).unwrap_or_default()).await.unwrap_or_default();
-            let ids: Vec<String> = proposals.iter().map(|p| p.id.clone()).collect();
+            let ids: Vec<String> = proposals.iter().filter_map(|p| p["id"].as_str().map(str::to_owned)).collect();
             let auto_ids = blocking(move |db| plan_store::auto_refs_in(db, &ids)).await?;
             Ok(json!({"proposals": proposals, "created": created, "folders": folders, "autoIds": auto_ids}))
         }
