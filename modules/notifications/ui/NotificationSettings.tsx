@@ -3,13 +3,16 @@ import {isTauri} from "@tauri-apps/api/core";
 import type {Language} from "../../../web/types";
 import {NOTIFICATION_EVENTS,lastNotifyAttempt,notificationPrefs,notificationSupport,onNotificationPrefs,requestNotificationPermission,saveNotificationPrefs,sendTestNotification,type NotificationEvent,type NotifyOutcome,type PermissionState} from "./notify";
 
+const isMac=typeof navigator!=="undefined"&&/Mac/i.test(navigator.userAgent);
 const copy={
   es:{
     title:"Notificaciones de escritorio",enable:"Avisarme cuando la app no está en primer plano",
     hint:"Solo avisan si la ventana o pestaña no tiene el foco: lo que ves en la app no se repite. Se vigila el departamento activo.",
     events:{reply:"Un agente responde en el chat (o no pudo responder)",flowDone:"Un flujo termina y entrega el resultado",flowFailed:"Un flujo se detiene por un fallo",approval:"Un agente espera tu aprobación (archivos, MCP o un paso del flujo) o llega una petición de otra herramienta a la bandeja",inbound:"Otra herramienta (MCP entrante) crea agentes o envía tareas y cambios que se aplican solos"} satisfies Record<NotificationEvent,string>,
+    sound:"Sonido corto al terminar un flujo, al fallar y al pedir aprobación (no por cada paso)",
+    soundHint:isTauri()?"El sonido es el de las notificaciones del sistema; en Windows, si ya suena el aviso por defecto, ese lo controlas en Configuración › Sistema › Notificaciones.":"En el navegador el sonido se genera aquí y solo suena si ya interactuaste con la página.",
     excerpt:"Mostrar un extracto (respuesta, ruta o herramienta)",tab:"Marcar la pestaña: contador en el título y un punto en el icono (rojo si necesita tu atención)",test:"Enviar una de prueba",testTitle:"Sheansuke Agents",testBody:"Las notificaciones de escritorio funcionan.",
-    denied:isTauri()?"Windows bloquea las notificaciones de esta app: actívalas en Configuración de Windows › Sistema › Notificaciones.":"El navegador bloqueó las notificaciones de este sitio. Permítelas en el candado de la barra de direcciones (Configuración del sitio › Notificaciones) y recarga.",
+    denied:isTauri()?(isMac?"macOS bloquea las notificaciones de esta app: actívalas en Ajustes del Sistema › Notificaciones › Sheansuke Agents.":"Windows bloquea las notificaciones de esta app: actívalas en Configuración de Windows › Sistema › Notificaciones."):"El navegador bloqueó las notificaciones de este sitio. Permítelas en el candado de la barra de direcciones (Configuración del sitio › Notificaciones) y recarga.",
     unsupported:"Este navegador no permite notificaciones aquí. Abre la app en http://127.0.0.1:4380 o localhost (no por la IP de la red).",
     asking:"Acepta el permiso que muestra el navegador.",granted:"Permiso concedido.",
     diagnostic:"Diagnóstico",testButton:"Enviar notificación de prueba",
@@ -25,8 +28,10 @@ const copy={
     title:"Desktop notifications",enable:"Notify me when the app is not in the foreground",
     hint:"They only appear when the window or tab is not focused: what you see in the app is not repeated. The active department is watched.",
     events:{reply:"An agent replies in the chat (or could not reply)",flowDone:"A flow finishes and delivers its result",flowFailed:"A flow stops on a failure",approval:"An agent waits for your approval (files, MCP or a flow step) or another tool leaves a request in the Inbox",inbound:"Another tool (inbound MCP) creates agents or sends tasks and changes that apply on their own"} satisfies Record<NotificationEvent,string>,
+    sound:"Short sound when a flow finishes, fails or needs approval (not on every step)",
+    soundHint:isTauri()?"The sound is the one of the system notifications; on Windows, if the default notice sound already plays, you control that one in Settings › System › Notifications.":"In the browser the sound is generated here and only plays once you have interacted with the page.",
     excerpt:"Show an excerpt (reply, path or tool)",tab:"Mark the tab: unread counter in the title and a dot on the icon (red when it needs your attention)",test:"Send a test one",testTitle:"Sheansuke Agents",testBody:"Desktop notifications work.",
-    denied:isTauri()?"Windows blocks this app's notifications: turn them on in Windows Settings › System › Notifications.":"The browser blocked notifications for this site. Allow them from the padlock in the address bar (Site settings › Notifications) and reload.",
+    denied:isTauri()?(isMac?"macOS blocks this app's notifications: turn them on in System Settings › Notifications › Sheansuke Agents.":"Windows blocks this app's notifications: turn them on in Windows Settings › System › Notifications."):"The browser blocked notifications for this site. Allow them from the padlock in the address bar (Site settings › Notifications) and reload.",
     unsupported:"This browser does not allow notifications here. Open the app at http://127.0.0.1:4380 or localhost (not through the network IP).",
     asking:"Accept the permission the browser shows.",granted:"Permission granted.",
     diagnostic:"Diagnostics",testButton:"Send a test notification",
@@ -92,6 +97,8 @@ export function NotificationSettings({language}:{language:Language}){
     <fieldset className="notify-events" disabled={!on}>
       {NOTIFICATION_EVENTS.map(event=><label key={event}><input type="checkbox" checked={prefs.events[event]} onChange={e=>saveNotificationPrefs({...notificationPrefs(),events:{...notificationPrefs().events,[event]:e.target.checked}})}/><span>{c.events[event]}</span></label>)}
       <label><input type="checkbox" checked={prefs.excerpt} onChange={e=>saveNotificationPrefs({...notificationPrefs(),excerpt:e.target.checked})}/><span>{c.excerpt}</span></label>
+      <label><input type="checkbox" checked={prefs.sound} onChange={e=>saveNotificationPrefs({...notificationPrefs(),sound:e.target.checked})}/><span>{c.sound}</span></label>
+      <p className="notify-hint">{c.soundHint}</p>
       <label><input type="checkbox" checked={prefs.tab} onChange={e=>saveNotificationPrefs({...notificationPrefs(),tab:e.target.checked})}/><span>{c.tab}</span></label>
     </fieldset>
   </section>;

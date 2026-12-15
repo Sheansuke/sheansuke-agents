@@ -1,25 +1,21 @@
 import {isTauri} from "@tauri-apps/api/core";
 import faviconUrl from "../../../web/assets/favicon.png?inline";
+import {NATIVE_SOUNDS,NOTIFICATION_EVENTS,desktopOs,parsePrefs,soundToPlay,type NotificationEvent,type NotificationPrefs} from "./prefs";
+import {playTone} from "./sound";
+export {NOTIFICATION_EVENTS,type NotificationEvent,type NotificationPrefs};
 
 /** Desktop notifications: the browser's Notification API in local web mode; in the desktop app the Tauri notification
  * plugin replaces window.Notification with a bridge to the system notifications, so the same calls work in both. */
-export type NotificationEvent="reply"|"flowDone"|"flowFailed"|"approval"|"inbound";
-export const NOTIFICATION_EVENTS:NotificationEvent[]=["reply","flowDone","flowFailed","approval","inbound"];
-export type NotificationPrefs={enabled:boolean;events:Record<NotificationEvent,boolean>;
-  /** Show an excerpt of the reply or of the operation; off shows only who and what happened. */
-  excerpt:boolean;
-  /** Also mark the browser tab (unread counter in the title and a dot on the icon) while the app is not in focus. */
-  tab:boolean};
 const KEY="department-notifications";
-const DEFAULTS:NotificationPrefs={enabled:false,events:{reply:true,flowDone:true,flowFailed:true,approval:true,inbound:true},excerpt:true,tab:true};
 const listeners=new Set<()=>void>();
 let cached:NotificationPrefs|null=null;
 
 export function notificationPrefs():NotificationPrefs{
   if(cached)return cached;
-  try{const saved=JSON.parse(localStorage.getItem(KEY)??"null") as Partial<NotificationPrefs>|null;
-    cached=saved&&typeof saved==="object"?{enabled:saved.enabled===true,events:{...DEFAULTS.events,...(saved.events??{})},excerpt:saved.excerpt!==false,tab:saved.tab!==false}:DEFAULTS;
-  }catch{cached=DEFAULTS}
+  let raw:string|null=null;
+  try{raw=localStorage.getItem(KEY)}catch{/* no storage: defaults */}
+  // Nothing saved: the desktop app starts with everything on, the browser with notifications off. The default is not written.
+  cached=parsePrefs(raw,isTauri());
   return cached;
 }
 export function saveNotificationPrefs(next:NotificationPrefs){
@@ -47,7 +43,11 @@ export async function requestNotificationPermission():Promise<PermissionState>{
   try{const r=await window.Notification.requestPermission();return r==="granted"||r==="denied"?r:"default"}catch{return notificationSupport()}
 }
 /** Desktop app: asks the bridge once per launch (no prompt) so notifications work without opening the settings. */
-export function primeDesktopPermission(){if(isTauri()&&notificationPrefs().enabled&&notificationSupport()!=="granted")void requestNotificationPermission()}
+let primed=false;
+export function primeDesktopPermission(){
+  if(primed||!isTauri()||!notificationPrefs().enabled||notificationSupport()==="granted")return;
+  primed=true;void requestNotificationPermission();
+}
 
 /** True while the user is looking at the app: then nothing is notified (the bubbles and the chat already show it). */
 export function appInFocus():boolean{return document.visibilityState==="visible"&&document.hasFocus()}
@@ -122,7 +122,12 @@ export function notify(event:NotificationEvent,title:string,body:string,options:
     const tag=options.tag??event;
     // A same-tag notification replaces the previous one silently unless renotify is set. The previous one is NOT closed
     // by hand: Chrome derives the notification id from origin + tag, so a late close() could dismiss the new toast.
-    const n=new window.Notification(title||"Sheansuke Agents",{body:body.slice(0,240),tag,renotify:true} as NotificationOptions) as Notification|undefined;
+    // Sound only for the end of a flow, a failure and an approval. Desktop app: the OS notification plays its own system
+    // sound (the plugin passes `sound` on). Browser: the notification is made silent and a generated tone plays instead.
+    const kind=options.force?null:soundToPlay(prefs,event);
+    const sound=kind&&isTauri()?{sound:NATIVE_SOUNDS[desktopOs(navigator.userAgent)][kind]}:{};
+    const n=new window.Notification(title||"Sheansuke Agents",{body:body.slice(0,240),tag,renotify:true,...(kind&&!isTauri()?{silent:true}:{}),...sound} as unknown as NotificationOptions) as Notification|undefined;
+    if(kind&&!isTauri())playTone(kind);
     if(n){
       n.onshow=()=>{console.debug("[notify] shown",tag);record(event,"shown")};
       n.onerror=()=>{console.warn("[notify] the browser or the OS refused to show",tag,"permission:",window.Notification.permission);record(event,"error","the browser or the system refused it")};
@@ -143,7 +148,9 @@ export async function sendTestNotification(title:string,body:string):Promise<"sh
   return new Promise(resolve=>{
     let done=false;const finish=(result:"shown"|"unconfirmed"|"error")=>{if(!done){done=true;resolve(result)}};
     try{
-      const n=new window.Notification(title,{body,tag:`test-${Date.now()}`} as NotificationOptions);
+      const withSound=notificationPrefs().sound;
+      const n=new window.Notification(title,{body,tag:`test-${Date.now()}`,...(withSound&&isTauri()?{sound:NATIVE_SOUNDS[desktopOs(navigator.userAgent)].done}:{}),...(withSound&&!isTauri()?{silent:true}:{})} as NotificationOptions);
+      if(withSound&&!isTauri())playTone("done");
       n.onshow=()=>{record("reply","shown","test");finish("shown")};
       n.onerror=()=>{record("reply","error","test");finish("error")};
       window.setTimeout(()=>finish("unconfirmed"),3000);

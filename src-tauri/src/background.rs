@@ -24,6 +24,12 @@ pub fn show_main(app: &AppHandle) {
 }
 
 fn toast(app: &AppHandle, title: &str, body: &str) { let _ = app.notification().builder().title(title).body(body).show(); }
+/// A toast with the distinct system sound of its kind (flow finished, failed, needs approval); the sound switch is read each time.
+fn toast_with_sound(app: &AppHandle, title: &str, body: &str, kind: rules::NoticeKind) {
+    let mut builder = app.notification().builder().title(title).body(body);
+    if rules::sound_enabled() { builder = builder.sound(rules::notice_sound(kind, std::env::consts::OS)); }
+    let _ = builder.show();
+}
 
 /// Whether the page is out of sight (hidden to the tray or minimized): only then the engine notifies, so the page's own
 /// notices and these never repeat.
@@ -101,7 +107,7 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
         let hidden = window_out_of_sight(&app);
         for notice in watcher.observe(snapshot, hidden, notify) {
             let (title, body) = rules::notice_text(notice, es);
-            toast(&app, title, &body);
+            toast_with_sound(&app, title, &body, notice.kind);
         }
         // One notice per request that began on its own (inbound MCP auto-accept + department auto-run), only with notifications on.
         let started = tauri::async_runtime::spawn_blocking(rules::read_auto_starts).await.unwrap_or_default();

@@ -42,6 +42,8 @@ function App(){
   useEffect(()=>{if(isTauri())void invoke("set_background_language",{language}).catch(()=>{})},[language]);
   // The notifications switch of the settings also gates the engine's start notice while the window is hidden.
   useEffect(()=>{if(!isTauri())return;const send=()=>{void invoke("set_background_notify",{enabled:notificationPrefs().enabled}).catch(()=>{})};send();return onNotificationPrefs(send)},[]);
+  // Same for the sound: the engine plays it with the toast it sends while the window is in the tray.
+  useEffect(()=>{if(!isTauri())return;const send=()=>{void invoke("set_background_sound",{enabled:notificationPrefs().sound}).catch(()=>{})};send();return onNotificationPrefs(send)},[]);
   const [problem,setProblem]=useState("");
   const settingsDialog=useRef<HTMLDialogElement>(null);
   const settingsToggle=useRef<HTMLButtonElement>(null);
