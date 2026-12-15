@@ -51,3 +51,9 @@ jobs:
       - name: Install stable Rust
         run: rustup default stable
       - run: cargo test --locked
+      - name: Check the desktop (Tauri) crate compiles
+        shell: bash
+        run: |
+          # The Tauri build script needs the frontend folder to exist; a stub is enough to type-check the Rust code.
+          mkdir -p dist && [ -f dist/index.html ] || echo '<html></html>' > dist/index.html
+          cargo check --locked --manifest-path src-tauri/Cargo.toml
