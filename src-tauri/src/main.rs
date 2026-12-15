@@ -187,6 +187,8 @@ mod engine {
             lock.try_lock().map_err(|_| io::Error::other("La aplicación ya está abierta."))?;
             let shared_lock = chat_storage::lock_engine_in(&chat_storage::app_root()?)?;
             chat_storage::initialize()?;
+            // Flows the closing interrupted continue after a short notice (cancellable from the chat).
+            tauri::async_runtime::spawn(schedule_auto_resume());
             app_mcp_store::harden_existing_file();
             exec_path::warm();
             // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).

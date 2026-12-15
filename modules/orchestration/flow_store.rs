@@ -458,6 +458,77 @@ pub(super) fn recover_in(db: &Connection) -> io::Result<usize> {
     Ok(ids.len())
 }
 
+/// A step that the app's closing interrupted is resumed on its own at most this many times (a step that keeps killing
+/// the app, or that the user keeps closing it on, then waits for a click like before).
+pub(super) const MAX_AUTO_ATTEMPTS: i64 = 3;
+
+/// What the app does on its own after a restart for one interrupted flow: `resume` are the steps it takes up again,
+/// `held` the interrupted steps that wait for the user instead (they ran a terminal command, or were already tried
+/// too many times). `consolidation` is true when the coordinator's final pass was the interrupted part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResumePlan { pub flow_id: String, pub language: String, pub resume: Vec<i64>, pub held: Vec<i64>, pub consolidation: bool }
+
+/// Whether the step's agent started a terminal command in this flow during the step's latest attempt that did not end
+/// (the engine closed in the middle of it): running it again could repeat its effects, so the user decides.
+/// Approvals do not count: they live in memory, nothing was done before the user answered, and the resumed step asks again.
+fn ran_commands_in(db: &Connection, flow: &str, step: &Step) -> bool {
+    let Some(started) = step.started_at.as_deref() else { return false };
+    db.query_row("SELECT EXISTS(SELECT 1 FROM command_runs WHERE status IN ('running','interrupted') AND json_extract(payload,'$.flowId')=?1 AND json_extract(payload,'$.agentId')=?2 AND created_at >= CAST(strftime('%s', ?3) AS INTEGER) - 2)", params![flow, step.agent_id, started], |r| r.get(0))
+        // Not knowing is not a reason to repeat a command.
+        .unwrap_or(true)
+}
+
+/// Looks at the flows `recover_in` just interrupted and says which steps can continue by themselves.
+pub(super) fn resumable_in(db: &Connection) -> io::Result<Vec<ResumePlan>> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='flows')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { return Ok(Vec::new()); }
+    let ids: Vec<String> = {
+        let mut q = db.prepare("SELECT id FROM flows WHERE status IN ('interrupted','failed') AND (error IN ('flow.interrupted','flow.consolidationInterrupted') OR EXISTS(SELECT 1 FROM flow_steps s WHERE s.flow_id=flows.id AND s.status='failed' AND s.error='flow.interrupted')) ORDER BY rowid").map_err(db_err)?;
+        let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+    };
+    let mut plans = Vec::new();
+    for id in ids {
+        let flow = load_in(db, &id)?;
+        let interrupted: Vec<&Step> = flow.steps.iter().filter(|s| s.status == "failed" && s.error.as_deref() == Some("flow.interrupted")).collect();
+        let consolidation = interrupted.is_empty() && flow.error.as_deref() == Some("flow.consolidationInterrupted") && flow.consolidation.as_ref().is_some_and(|c| c.status == "failed");
+        if interrupted.is_empty() && !consolidation { continue; }
+        let (mut resume, mut held) = (Vec::new(), Vec::new());
+        for step in interrupted {
+            // A step that never started (it was only waiting for its stage) has nothing to repeat.
+            if step.attempts == 0 || step.started_at.is_none() { resume.push(step.position); }
+            else if step.attempts >= MAX_AUTO_ATTEMPTS || ran_commands_in(db, &id, step) { held.push(step.position); }
+            else { resume.push(step.position); }
+        }
+        if resume.is_empty() && !consolidation { continue; }
+        plans.push(ResumePlan { flow_id: id, language: flow.language, resume, held, consolidation });
+    }
+    Ok(plans)
+}
+
+/// The indication the resumed step receives (as steering): it is not starting fresh.
+pub(super) fn resume_note(language: &str) -> &'static str {
+    if language == "en" { "AUTOMATIC NOTE: the app was closed while you were working on this step, so it starts again. Before redoing anything, check what you already wrote or changed in your folders (list and read them) and continue from there instead of repeating or overwriting finished work." }
+    else { "NOTA AUTOMÁTICA: la app se cerró mientras trabajabas en este paso, así que empieza de nuevo. Antes de rehacer algo, revisa lo que ya escribiste o cambiaste en tus carpetas (lístalas y léelas) y continúa desde ahí en vez de repetir o sobrescribir trabajo terminado." }
+}
+
+/// Takes up the planned steps again (the same as the user pressing Retry on them, with the note above). Steps of the
+/// plan that are no longer waiting (the user decided first) are left alone. Returns how many were resumed.
+pub(super) fn auto_resume_in(db: &Connection, plan: &ResumePlan) -> io::Result<usize> {
+    let mut resumed = 0;
+    if plan.consolidation {
+        if resume_in(db, &plan.flow_id, None, false).is_ok() { resumed += 1; }
+        return Ok(resumed);
+    }
+    for position in &plan.resume {
+        let Some(step) = load_in(db, &plan.flow_id)?.step(*position).cloned() else { continue };
+        if step.status != "failed" || step.error.as_deref() != Some("flow.interrupted") { continue; }
+        if step.attempts > 0 { let _ = add_steering_in(db, &plan.flow_id, *position, resume_note(&plan.language)); }
+        if resume_in(db, &plan.flow_id, Some(*position), false).is_ok() { resumed += 1; }
+    }
+    Ok(resumed)
+}
+
 /// Results of the steps of the stages before the one of `position` (for the agents' flow_results tool): done steps
 /// with their result, skipped or failed ones with their state. Agents of the same stage never read each other.
 pub(super) fn previous_results(flow: &str, position: i64) -> io::Result<Vec<Step>> { previous_results_in(&super::chat_storage::open_db()?, flow, position) }
@@ -736,5 +807,41 @@ mod tests {
         let f = load_in(&db, &flow.id).unwrap();
         assert_eq!(f.steps.iter().map(|s| s.status.as_str()).collect::<Vec<_>>(), vec!["done", "failed", "failed"]);
         assert_eq!(resume_in(&db, &flow.id, None, false).unwrap().steps.iter().filter(|s| s.status == "pending").count(), 2);
+    }
+
+    #[test]
+    fn after_a_restart_interrupted_steps_resume_on_their_own_unless_they_ran_commands_or_were_tried_too_often() {
+        let mut db = database();
+        set_order_in(&mut db, "d1", &ids(&["a", "b", "c"])).unwrap();
+        let flow = create_in(&mut db, &new("d1", "g1", "pedido")).unwrap();
+        step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        step_done_in(&mut db, &flow.id, 1, "uno", None).unwrap();
+        step_started_in(&db, &flow.id, 2, &serde_json::json!({})).unwrap();
+        recover_in(&db).unwrap();
+        let plans = resumable_in(&db).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!((plans[0].resume.clone(), plans[0].held.clone()), (vec![2], vec![]));
+        // Taking it up again is a Retry with the note; the step before it keeps its result.
+        assert_eq!(auto_resume_in(&db, &plans[0]).unwrap(), 1);
+        let after = load_in(&db, &flow.id).unwrap();
+        assert_eq!((after.status.as_str(), after.steps[0].status.as_str(), after.steps[1].status.as_str()), ("running", "done", "pending"));
+        assert!(after.steps[1].steering.starts_with("NOTA AUTOMÁTICA"));
+        // Nothing left to do a second time (the user may have decided first).
+        assert_eq!(auto_resume_in(&db, &plans[0]).unwrap(), 0);
+
+        // A step that started a command that never ended waits for the user.
+        step_started_in(&db, &flow.id, 2, &serde_json::json!({})).unwrap();
+        db.execute("INSERT INTO command_runs(id,department_id,status,payload) VALUES('r1','d1','running',?1)", [serde_json::json!({"flowId": flow.id, "agentId": "b"}).to_string()]).unwrap();
+        recover_in(&db).unwrap();
+        assert!(resumable_in(&db).unwrap().is_empty(), "held steps are not resumed");
+        let held = load_in(&db, &flow.id).unwrap();
+        assert_eq!((held.status.as_str(), held.steps[1].status.as_str()), ("interrupted", "failed"));
+        // A command of another agent does not hold it.
+        db.execute("UPDATE command_runs SET payload=?1", [serde_json::json!({"flowId": flow.id, "agentId": "c"}).to_string()]).unwrap();
+        assert_eq!(resumable_in(&db).unwrap()[0].resume, vec![2]);
+
+        // Too many attempts: back to a click.
+        db.execute("UPDATE flow_steps SET attempts=?2 WHERE flow_id=?1 AND position=2", params![flow.id, MAX_AUTO_ATTEMPTS]).unwrap();
+        assert!(resumable_in(&db).unwrap().is_empty());
     }
 }

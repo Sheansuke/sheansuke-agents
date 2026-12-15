@@ -73,6 +73,54 @@ pub(super) fn spawn_driver(flow: String) {
     });
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Resuming after the app was closed
+
+/// Time the user has to press Cancel before interrupted flows continue by themselves.
+const RESUME_GRACE: Duration = Duration::from_secs(15);
+
+/// What the engine will resume on its own for a flow, and when (ms since the epoch). Shown to the UI until it happens.
+#[derive(Clone)]
+struct ResumeEntry { at_ms: u64, resume: Vec<i64>, held: Vec<i64> }
+fn resumes() -> &'static std::sync::Mutex<HashMap<String, ResumeEntry>> {
+    static RESUMES: OnceLock<std::sync::Mutex<HashMap<String, ResumeEntry>>> = OnceLock::new();
+    RESUMES.get_or_init(Default::default)
+}
+/// Whatever the user decides about the flow (cancel, retry, pass on, stop) replaces the automatic resume. True if one was waiting.
+fn cancel_resume(flow: &str) -> bool { resumes().lock().unwrap_or_else(|e| e.into_inner()).remove(flow).is_some() }
+
+/// Called once when the engine starts, after `recover_in`: the flows the closing interrupted continue after a short
+/// notice (the UI shows it with a Cancel button), except the steps that wait for the user (see flow_store::resumable_in).
+pub(super) async fn schedule_auto_resume() {
+    let plans = match tokio::task::spawn_blocking(|| flow_store::db().and_then(|db| flow_store::resumable_in(&db))).await.unwrap_or_else(|e| Err(io::Error::other(e))) {
+        Ok(plans) if !plans.is_empty() => plans,
+        Ok(_) => return,
+        Err(e) => { eprintln!("[sheansuke] No se pudo preparar la reanudación de flujos: {e}"); return; }
+    };
+    let at_ms = now_ms() + RESUME_GRACE.as_millis() as u64;
+    { let mut all = resumes().lock().unwrap_or_else(|e| e.into_inner()); for p in &plans { all.insert(p.flow_id.clone(), ResumeEntry { at_ms, resume: p.resume.clone(), held: p.held.clone() }); } }
+    {
+        tokio::time::sleep(RESUME_GRACE).await;
+        for plan in plans {
+            // Cancelled (or decided by hand) meanwhile: nothing to do.
+            if !cancel_resume(&plan.flow_id) { continue; }
+            let p = plan.clone();
+            let resumed = tokio::task::spawn_blocking(move || flow_store::auto_resume_in(&flow_store::db()?, &p)).await;
+            match resumed {
+                Ok(Ok(n)) if n > 0 => {
+                    if let Ok(flow) = flow_store::load(&plan.flow_id) {
+                        agent_output::push(agent_output::Event::new("flow", "flow.autoResumed", "info").department(flow.department_id.clone()).detail(format!("{n}")));
+                    }
+                    spawn_driver(plan.flow_id.clone());
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => eprintln!("[sheansuke] No se pudo reanudar el flujo {}: {e}", plan.flow_id),
+                Err(e) => eprintln!("[sheansuke] No se pudo reanudar el flujo {}: {e}", plan.flow_id),
+            }
+        }
+    }
+}
+
 enum StepEnd { Done(String), Failed(String) }
 
 /// Output log of the bottom panel: which step of which department's flow is working or ended.
@@ -609,6 +657,7 @@ fn flow_failure(e: io::Error) -> Failure {
 pub(super) fn view(flow: Flow) -> Value {
     let waiting: Vec<String> = file_gate::pending(&flow.department_id).into_iter().filter(|a| a.flow_id.as_deref() == Some(flow.id.as_str())).map(|a| a.agent_id).collect();
     let mut value = serde_json::to_value(&flow).unwrap_or(Value::Null);
+    if let Some(entry) = resumes().lock().unwrap_or_else(|e| e.into_inner()).get(&flow.id) { value["autoResume"] = json!({"at": entry.at_ms, "positions": entry.resume, "held": entry.held}); }
     if let Some(steps) = value["steps"].as_array_mut() {
         for step in steps { if step["status"] == "running" && step["agentId"].as_str().is_some_and(|id| waiting.iter().any(|w| w == id)) { step["status"] = json!("waitingApproval"); } }
     }
@@ -773,8 +822,15 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             spawn_driver(flow.id.clone());
             Ok(json!({"flow": view(flow)}))
         }
+        "cancelResume" => {
+            // The user keeps the flow paused (the usual Retry / Pass on / Stop choices stay).
+            let id = text_field(&body, "flowId")?.to_owned();
+            cancel_resume(&id);
+            Ok(json!({"flow": view(blocking_store(move || flow_store::load(&id)).await?)}))
+        }
         "stop" | "retry" | "skip" | "accept" => {
             let id = text_field(&body, "flowId")?.to_owned();
+            cancel_resume(&id);
             let current = { let id = id.clone(); blocking_store(move || flow_store::load(&id)).await? };
             match action {
                 "stop" => {
