@@ -1,0 +1,21 @@
+name: Sync published release to landing
+
+on:
+  release:
+    types: [published, edited]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify the landing repository
+        env:
+          GH_TOKEN: ${{ secrets.LANDING_RELEASE_SYNC_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          test -n "$GH_TOKEN" || { echo "LANDING_RELEASE_SYNC_TOKEN is not configured"; exit 1; }
+          gh api repos/Sheansuke/sheansuke-agents-landing/dispatches \
+            -f event_type=app_release_published \
+            -f client_payload[tag]="$TAG_NAME"
