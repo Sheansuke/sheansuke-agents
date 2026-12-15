@@ -33,11 +33,11 @@ fn db_err(e: rusqlite::Error) -> io::Error { io::Error::other(e) }
 
 /// An approval a step of this department waits for (in memory, see file_gate::pending): it is live status, not history.
 #[derive(Debug, Clone)]
-pub(super) struct Waiting { pub flow_id: String, pub agent_id: String, pub agent_name: String, pub op: String, pub path: String }
+pub(super) struct Waiting { pub flow_id: String, pub agent_id: String, pub agent_name: String, pub op: String, pub path: String, pub command: Option<String> }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WaitingView { pub agent_name: String, pub op: String, pub path: String }
+pub(super) struct WaitingView { pub agent_name: String, pub op: String, pub path: String, #[serde(skip_serializing_if = "Option::is_none")] pub command: Option<String> }
 
 /// A step that waits for the user's decision (failed, ended without files, or interrupted by a restart).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -247,7 +247,7 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
         let flow_id = flow.map(|f| f.id.clone());
         let steps = flow_id.as_deref().and_then(|f| aggregates.get(f));
         let subs = flow_id.as_deref().and_then(|f| subtask_counts.get(f));
-        let waits: Vec<WaitingView> = flow_id.as_deref().map(|f| waiting.iter().filter(|w| w.flow_id == f).map(|w| WaitingView { agent_name: w.agent_name.clone(), op: w.op.clone(), path: w.path.clone() }).collect()).unwrap_or_default();
+        let waits: Vec<WaitingView> = flow_id.as_deref().map(|f| waiting.iter().filter(|w| w.flow_id == f).map(|w| WaitingView { agent_name: w.agent_name.clone(), op: w.op.clone(), path: w.path.clone(), command: w.command.clone() }).collect()).unwrap_or_default();
         let flow_status = flow.map(|f| f.status.as_str());
         let paused_steps = if matches!(flow_status, Some("failed" | "interrupted")) { flow_id.as_deref().and_then(|f| paused.get(f)).cloned().unwrap_or_default() } else { Vec::new() };
         let state = derive(plan.map(|p| p.1), flow_status, &paused_steps, &waits);
@@ -434,7 +434,7 @@ mod tests {
     fn all(db: &Connection) -> Vec<Item> { items_in(db, "d1", &[], &[]).unwrap() }
 
     fn paused(kind: &'static str) -> PausedStep { PausedStep { position: 1, stage: 1, agent_name: "ana".into(), kind, error: None, actions: paused_actions(kind) } }
-    fn waiting_view() -> Vec<WaitingView> { vec![WaitingView { agent_name: "ana".into(), op: "delete".into(), path: "x.md".into() }] }
+    fn waiting_view() -> Vec<WaitingView> { vec![WaitingView { agent_name: "ana".into(), op: "delete".into(), path: "x.md".into(), command: None }] }
 
     #[test]
     fn only_what_agents_reported_counts_as_subtask_progress_and_a_retry_starts_clean() {
@@ -511,7 +511,7 @@ mod tests {
         // d2: a running flow whose agent waits for an approval.
         let running = flow_store::create_in(&mut db, &new("d2", "g2", "en marcha")).unwrap();
         flow_store::step_started_in(&db, &running.id, 1, &json!({"model": "gpt-x", "effort": "high"})).unwrap();
-        let waits = vec![Waiting { flow_id: running.id.clone(), agent_id: "z".into(), agent_name: "zoe".into(), op: "delete".into(), path: "x.md".into() }];
+        let waits = vec![Waiting { flow_id: running.id.clone(), agent_id: "z".into(), agent_name: "zoe".into(), op: "delete".into(), path: "x.md".into(), command: None }];
         let before: i64 = db.query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
 
         let board = board_in(&db, &[board_department("d1", "Uno", Vec::new()), board_department("d2", "Dos", waits.clone())], 20, 20).unwrap();
@@ -570,7 +570,7 @@ mod tests {
         flow_store::step_started_in(&db, &flow.id, 1, &json!({})).unwrap();
         flow_store::step_started_in(&db, &flow.id, 2, &json!({})).unwrap();
         flow_store::step_failed_in(&db, &flow.id, 1, "boom: la herramienta tardó demasiado").unwrap();
-        let waits = vec![Waiting { flow_id: flow.id.clone(), agent_id: "b".into(), agent_name: "beto".into(), op: "delete".into(), path: "x.md".into() }];
+        let waits = vec![Waiting { flow_id: flow.id.clone(), agent_id: "b".into(), agent_name: "beto".into(), op: "delete".into(), path: "x.md".into(), command: None }];
         let items = items_in(&db, "d1", &waits, &[]).unwrap();
         let task = item(&items, &flow.id);
         assert_eq!((task.state.status, task.state.pause, task.attention), ("paused", Some("error"), true));
@@ -734,7 +734,7 @@ mod tests {
         flow_store::step_failed_in(&db, &flow.id, 2, "boom").unwrap();
         flow_store::resume_in(&db, &flow.id, None, false).unwrap();
         flow_store::step_started_in(&db, &flow.id, 2, &json!({})).unwrap();
-        let waits = vec![Waiting { flow_id: flow.id.clone(), agent_id: "b".into(), agent_name: "beto".into(), op: "delete".into(), path: "x.md".into() }];
+        let waits = vec![Waiting { flow_id: flow.id.clone(), agent_id: "b".into(), agent_name: "beto".into(), op: "delete".into(), path: "x.md".into(), command: None }];
         let detail = detail_in(&db, "d1", &plan.id, &waits, &[]).unwrap();
         assert_eq!(detail["task"]["id"], plan.id.as_str());
         assert_eq!((detail["task"]["status"].as_str(), detail["task"]["pause"].as_str()), (Some("paused"), Some("approval")));

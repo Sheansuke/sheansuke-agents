@@ -9,7 +9,7 @@ export type StepAction="retry"|"skip"|"accept";
 export type TaskFilter="all"|"attention"|"running"|"done";
 /** A step that waits for the user's decision. */
 export type PausedStep={position:number;stage:number;agentName:string;kind:"error"|"noFiles"|"interrupted";error:string|null;actions:StepAction[]};
-export type WaitingApproval={agentName:string;op:string;path:string};
+export type WaitingApproval={agentName:string;op:string;path:string;command?:string};
 export type TaskItem={
   /** plan.id when the coordinator made a plan, else flow.id. */
   id:string;source:"plan"|"flow";departmentId:string;title:string;mode:"simulated"|"live";

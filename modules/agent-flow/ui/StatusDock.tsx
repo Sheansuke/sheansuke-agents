@@ -16,7 +16,7 @@ import {coordinatorStepText,elapsedText} from "./coordinatorStep";
  * hosts the existing cards. A draft plan waiting for approval keeps its own card in the chat. */
 const copy={
   es:{
-    region:"Estado del flujo",open:"Ver detalles",hide:"Ocultar detalles",title:"Estado del flujo",close:"Cerrar",stop:"Detener",stopTitle:"Detener el flujo",more:(n:number)=>`${n} más`,
+    region:"Estado del flujo",open:"Ver detalles",hide:"Ocultar detalles",title:"Estado del flujo",close:"Cerrar",stop:"Detener",review:"Revisar y aprobar",stopTitle:"Detener el flujo",more:(n:number)=>`${n} más`,
     approvals:(n:number)=>n===1?"1 aprobación pendiente":`${n} aprobaciones pendientes`,
     flow:(done:number,total:number)=>`Flujo ${done}/${total}`,
     failed:(names:string)=>names?`${names} falló`:"detenido por un fallo",noFiles:(names:string)=>names?`${names} terminó sin archivos`:"terminó sin archivos",interrupted:"interrumpido",
@@ -28,7 +28,7 @@ const copy={
     tone:{urgent:"Requiere tu atención",busy:"En curso",calm:"Sin pendientes"},
   },
   en:{
-    region:"Flow status",open:"View details",hide:"Hide details",title:"Flow status",close:"Close",stop:"Stop",stopTitle:"Stop the flow",more:(n:number)=>`${n} more`,
+    region:"Flow status",open:"View details",hide:"Hide details",title:"Flow status",close:"Close",stop:"Stop",review:"Review and approve",stopTitle:"Stop the flow",more:(n:number)=>`${n} more`,
     approvals:(n:number)=>n===1?"1 approval waiting":`${n} approvals waiting`,
     flow:(done:number,total:number)=>`Flow ${done}/${total}`,
     failed:(names:string)=>names?`${names} failed`:"stopped by a failure",noFiles:(names:string)=>names?`${names} ended without files`:"ended without files",interrupted:"interrupted",
@@ -57,9 +57,11 @@ export function dockText(item:DockItem,language:Language):string{
 }
 const GLYPH={urgent:"⚠",busy:"◐",calm:"✓"} as const;
 
-export function StatusDock({state,language,departmentId,isDeletedAgent,approvalCount,approvals}:{state:FlowState;language:Language;departmentId:string;isDeletedAgent?:(id:string)=>boolean;
+export function StatusDock({state,language,departmentId,isDeletedAgent,approvalCount,approvals,approvalText,onReviewApproval}:{state:FlowState;language:Language;departmentId:string;isDeletedAgent?:(id:string)=>boolean;
   /** Pending file approvals of the department and the notice that lists them (it lives in agent-files). */
-  approvalCount:number;approvals?:React.ReactNode}){
+  approvalCount:number;approvals?:React.ReactNode;
+  /** Plain-words line for the first waiting approval (e.g. "Ana wants to run a command: …") and the way to open its dialog. */
+  approvalText?:string;onReviewApproval?:()=>void}){
   const c=copy[language];
   const [open,setOpen]=useState(false);
   const [closedFlow,setClosedFlow]=useState<string|null>(null);
@@ -81,7 +83,7 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
   },[open]);
   // A pending configuration proposal needs the user even when the flow has nothing to say: it keeps its own card.
   if(!summary)return hasConfigBatches(state)?<div className="status-dock-config"><ConfigBatches state={state} language={language} departmentId={departmentId}/></div>:null;
-  const text=dockText(summary.primary,language);
+  const text=summary.primary.kind==="approvals"&&approvalText?(approvalCount>1?`${approvalText} · ${c.more(approvalCount-1)}`:approvalText):dockText(summary.primary,language);
   const running=state.flow?.status==="running";
   const elapsed=summary.primary.kind==="planning"?elapsedText(summary.primary.elapsed):"";
   return <>
@@ -108,6 +110,7 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
         <span className="status-dock-chevron" aria-hidden="true">{open?"▾":"▴"}</span>
       </button>
       <span className="visually-hidden" role="status" aria-live={summary.tone==="urgent"?"assertive":"polite"} aria-atomic="true">{text}</span>
+      {approvalCount>0&&onReviewApproval&&<button type="button" className="compact status-dock-review" onClick={onReviewApproval}>{c.review}</button>}
       {running&&<button type="button" className="compact danger status-dock-stop" disabled={state.busy} title={c.stopTitle} onClick={()=>void state.command("stop")}>{c.stop}</button>}
     </div>
   </div>

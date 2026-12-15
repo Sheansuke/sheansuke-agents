@@ -257,6 +257,43 @@ fn coordinator_hash(db: &Connection, department: &str, agent: Option<&chat_stora
     let on = plan_store::coordinator_enabled_in(db, department).unwrap_or(false);
     store::hash_text(&format!("{current}:{on}:{:?}", agent.map(|a| (a.id.clone(), a.flow_position))))
 }
+/// Read-only look at a PENDING proposal against what the department is now: "inEffect" when its change is already the
+/// current state (agents were created and ordered some other way, the coordinator is already set), "changed" when what it
+/// was based on moved so Apply would fail as stale. None when it still applies cleanly. The UI marks these cards; nothing is
+/// written or decided here (the user still rejects, or applies and gets the engine's own stale check).
+pub(super) fn obsolescence(db: &Connection, p: &store::Proposal) -> Option<&'static str> {
+    let target = p.target_id.as_deref();
+    match p.kind.as_str() {
+        "instructions" => {
+            let Some(agent) = target.and_then(|id| chat_storage::find_agent(db, id).ok()) else { return Some("changed") };
+            let wanted = p.payload.get("instructions").and_then(Value::as_str).unwrap_or_default();
+            if agent.instructions.trim() == wanted.trim() { Some("inEffect") }
+            else if store::hash_text(&agent.instructions) != p.base_hash { Some("changed") } else { None }
+        }
+        "flow" => {
+            let Ok(now) = current_stages(db, &p.department_id) else { return None };
+            if p.payload.get("stages") == Some(&now) { Some("inEffect") }
+            else if store::hash_text(&now.to_string()) != p.base_hash { Some("changed") } else { None }
+        }
+        "move" => {
+            let Some(agent) = target.and_then(|id| chat_storage::find_agent(db, id).ok()) else { return Some("changed") };
+            let to = p.payload.get("toDepartmentId").and_then(Value::as_str).unwrap_or_default();
+            if agent.department_id.as_deref() == Some(to) { Some("inEffect") }
+            else if store::hash_text(&format!("{:?}:{}", agent.department_id, agent.name)) != p.base_hash { Some("changed") } else { None }
+        }
+        "coordinator" => {
+            let agent = match target { Some(id) => match chat_storage::find_agent(db, id) { Ok(a) => Some(a), Err(_) => return Some("changed") }, None => None };
+            let current = plan_store::coordinator_in(db, &p.department_id).ok().flatten().map(|c| c.id);
+            let on = plan_store::coordinator_enabled_in(db, &p.department_id).unwrap_or(false);
+            let remove = p.payload.get("remove").and_then(Value::as_bool).unwrap_or(false);
+            let who_ok = if remove { current.is_none() } else { agent.as_ref().map_or(true, |a| current.as_deref() == Some(a.id.as_str())) };
+            let planning_ok = p.payload.get("planning").and_then(Value::as_bool).map_or(true, |v| v == on);
+            if who_ok && planning_ok { Some("inEffect") }
+            else if coordinator_hash(db, &p.department_id, agent.as_ref()) != p.base_hash { Some("changed") } else { None }
+        }
+        _ => None,
+    }
+}
 pub(super) fn get_proposal_status(db: &Connection, who: &Principal, args: &Value) -> Result<String, String> {
     need_read(who)?;
     let p = store::own_proposal_in(db, who, arg_str(args, "id", 80)?).map_err(io_text)?;
@@ -637,6 +674,20 @@ mod tests {
         assert_eq!(apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap().status, "applied");
         let gone: Value = serde_json::from_str(&get_coordinator(&db, &reader, &json!({})).unwrap()).unwrap();
         assert_eq!((gone["hasCoordinator"].as_bool(), gone["planningOn"].as_bool()), (Some(false), Some(false)));
+    }
+
+    #[test]
+    fn a_pending_coordinator_proposal_is_marked_when_already_in_effect_or_outdated() {
+        let mut db = database();
+        db.execute_batch("INSERT INTO agents(id,department_id,name,provider) VALUES('b','d1','bea','codex');").unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        propose_set_coordinator(&db, &me, &json!({"agentId": "ana"})).unwrap();
+        let pending = |db: &Connection| store::proposals_in(db, "d1", None).unwrap().remove(0);
+        assert_eq!(obsolescence(&db, &pending(&db)), None, "still applies cleanly");
+        plan_store::set_coordinator_in(&mut db, "d1", Some("a")).unwrap();
+        assert_eq!(obsolescence(&db, &pending(&db)), Some("inEffect"), "the coordinator is already ana");
+        plan_store::set_coordinator_in(&mut db, "d1", Some("b")).unwrap();
+        assert_eq!(obsolescence(&db, &pending(&db)), Some("changed"), "someone else became coordinator meanwhile");
     }
 
     #[test]

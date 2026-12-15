@@ -11,7 +11,7 @@ const copy={
   es:{
     auto:"automático",autoTitle:"La aplicó la propia app porque activaste el modo automático para esta herramienta",
     title:"Cambios propuestos",hint:"Otras herramientas piden cambiar agentes o departamentos. Nada cambia hasta que pulses Aplicar; ves el texto completo antes.",
-    empty:"No hay cambios esperando.",loadFailed:"No se pudieron leer los cambios propuestos.",from:"De",provenance:"Este texto viene de otra herramienta, no de ti.",
+    empty:"No hay cambios esperando.",loadFailed:"No se pudieron leer los cambios propuestos.",from:"Enviado por la herramienta externa",obsInEffect:"Ya está así: este cambio ya se aplicó o se hizo a mano. Puedes rechazarlo para quitarlo de la lista.",obsChanged:"Desactualizada: lo que cambiaba ya cambió desde que se propuso, así que Aplicar fallaría. Recházala y pide una nueva si aún la quieres.",provenance:"Este texto viene de otra herramienta, no de ti.",
     steer:(folders:string[])=>folders.length?`Si lo aplicas, este texto guiará a agentes que pueden editar archivos en: ${folders.join(", ")}.`:"Si lo aplicas, este texto guiará a los agentes de este departamento (que pueden editar archivos en su carpeta).",
     apply:"Aplicar",reject:"Rechazar",working:"Aplicando…",now:"Ahora",proposed:"Propuesto",
     kind:{instructions:"Instrucciones",skill:"Skill nueva",flow:"Orden del flujo",move:"Mover agente",coordinator:"Coordinador"} as Record<string,string>,
@@ -22,7 +22,7 @@ const copy={
   en:{
     auto:"automatic",autoTitle:"The app applied it by itself because you turned on automatic mode for this tool",
     title:"Proposed changes",hint:"Other tools ask to change agents or departments. Nothing changes until you press Apply; you see the full text first.",
-    empty:"No changes are waiting.",loadFailed:"The proposed changes could not be read.",from:"From",provenance:"This text came from another tool, not from you.",
+    empty:"No changes are waiting.",loadFailed:"The proposed changes could not be read.",from:"Sent by external tool",obsInEffect:"Already in effect: this change was already applied or done by hand. You can reject it to clear the list.",obsChanged:"Outdated: what it changes has changed since it was proposed, so Apply would fail. Reject it and ask for a new one if you still want it.",provenance:"This text came from another tool, not from you.",
     steer:(folders:string[])=>folders.length?`If you apply it, this text will guide agents that can edit files in: ${folders.join(", ")}.`:"If you apply it, this text will guide this department's agents (which can edit files in its folder).",
     apply:"Apply",reject:"Reject",working:"Applying…",now:"Now",proposed:"Proposed",
     kind:{instructions:"Instructions",skill:"New skill",flow:"Flow order",move:"Move agent",coordinator:"Coordinator"} as Record<string,string>,
@@ -65,13 +65,14 @@ function Card({p,c,language,folders,busy,onApply,onReject}:{p:InboundProposal;c:
   const id=`ib-prop-${p.id}`;
   const steers=p.kind==="instructions"||p.kind==="skill";
   return <li className="ib-card" aria-labelledby={`${id}-who`}>
-    <div className="ib-card-head"><b id={`${id}-who`}>{c.from}: {p.tokenName}</b><small>{timeLabel(p.createdAt,language)}</small></div>
+    <div className="ib-card-head"><b id={`${id}-who`}>{c.from}: “{p.tokenName}”</b><small>{timeLabel(p.createdAt,language)}</small></div>
     <strong className="ib-card-title">{c.kind[p.kind]??p.kind}: {p.summary}</strong>
+    {p.obsolete&&<p className="ib-warn" role="note"><b>{p.obsolete==="inEffect"?c.obsInEffect:c.obsChanged}</b></p>}
     <p className="ib-warn" role="note">{c.provenance}</p>
     <Diff p={p} c={c}/>
     {steers&&<small className="ib-why">{c.steer(folders)}</small>}
     <div className="ib-actions">
-      <button type="button" disabled={busy} onClick={onApply}>{busy?c.working:c.apply}</button>
+      <button type="button" disabled={busy||!!p.obsolete} onClick={onApply}>{busy?c.working:c.apply}</button>
       <button type="button" className="alt" disabled={busy} onClick={onReject}>{c.reject}</button>
     </div>
   </li>;
@@ -101,7 +102,7 @@ export function Proposals({departmentId,language,open,pending,onApplied}:{depart
     }catch(e){if(alive.current)setError(inboundErrorText(e,language))}
     finally{if(alive.current)setWorking(null);inboundChanged();void load()}
   }
-  const waiting=(data?.proposals??[]).filter(p=>p.status==="pending");
+  const waiting=(data?.proposals??[]).filter(p=>p.status==="pending").sort((a,b)=>Number(!!a.obsolete)-Number(!!b.obsolete));
   const decided=(data?.proposals??[]).filter(p=>p.status!=="pending");
   const created=data?.created??[];
   if(data!==null&&data.proposals.length===0&&created.length===0&&!failed&&!notice&&!error)return null;

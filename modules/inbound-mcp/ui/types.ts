@@ -18,5 +18,7 @@ export type InboundMode="simulated"|"live";
 export type InboundProposalKind="instructions"|"skill"|"flow"|"move"|"coordinator";
 export type InboundProposalStatus="pending"|"applying"|"applied"|"rejected"|"expired"|"stale"|"failed";
 /** A change an outside tool asked for; it waits for the user's Apply. `payload`/`before` hold plain text the tool wrote or what is there now. */
-export type InboundProposal={id:string;departmentId:string;tokenId:string;tokenName:string;kind:InboundProposalKind;targetId:string|null;summary:string;payload:Record<string,unknown>;before:Record<string,unknown>|unknown[]|null;status:InboundProposalStatus;error:string|null;createdAt:string;decidedAt:string|null};
+/** Pending only: "inEffect" = the change is already how things are; "changed" = what it was based on moved, so Apply would fail as outdated. */
+export type InboundObsolete="inEffect"|"changed";
+export type InboundProposal={obsolete?:InboundObsolete;id:string;departmentId:string;tokenId:string;tokenName:string;kind:InboundProposalKind;targetId:string|null;summary:string;payload:Record<string,unknown>;before:Record<string,unknown>|unknown[]|null;status:InboundProposalStatus;error:string|null;createdAt:string;decidedAt:string|null};
 export type InboundCreated={tokenName:string;kind:"department"|"agent";objectId:string;name:string;createdAt:string};

@@ -58,7 +58,9 @@ test("simulated command approval is isolated from generic file approval and neve
   expect(generic.ok()).toBe(false);
 
   await noProviders(page);await page.setViewportSize({width:1280,height:900});await page.goto("/?token="+token);
-  const details=page.getByRole("button",{name:"View details"}).first();
+  // Plain words: it says a command is asked, shows it, and the dock names where to approve.
+  await expect(page.locator(".status-dock-text")).toContainText("wants to run a command: npm run test");
+  const details=page.locator(".status-dock-review");
   await expect(details).toBeVisible();await details.click();
   const dialog=page.getByRole("dialog");
   await expect(dialog).toContainText("Simulation: no command will run.");
