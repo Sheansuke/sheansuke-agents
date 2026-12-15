@@ -82,3 +82,24 @@ export function parsePort(text:string):number|null{
   const n=Number(text);
   return n>=1024&&n<=65535?n:null;
 }
+
+export type InboundActivity={token:string;created:number;tasks:number;changes:number};
+const CREATES=["create_department","create_agent"],PROPOSES=["propose_set_instructions","propose_add_skill","propose_set_flow","propose_move_agent","propose_set_coordinator"];
+/** State-changing calls of the log newer than `after`, grouped by token. Creating a department or an agent always counts; a task or a proposal only
+ *  when its token has automatic accepting on (detail "auto"), because otherwise it waits in the Inbox, which has its own notification. Reads and
+ *  refused calls never count. `last` is the newest id seen (carry it to the next call). */
+export function newActivity(after:number,log:{id:number;tokenName:string;tool:string;outcome:string;detail:string}[]):{last:number;groups:InboundActivity[]}{
+  const groups:InboundActivity[]=[];
+  let last=after;
+  for(const row of [...log].sort((a,b)=>a.id-b.id)){
+    if(row.id<=after)continue;
+    last=Math.max(last,row.id);
+    if(row.outcome!=="ok")continue;
+    const create=CREATES.includes(row.tool),task=row.tool==="submit_task",change=PROPOSES.includes(row.tool);
+    if(!create&&!((task||change)&&row.detail==="auto"))continue;
+    let g=groups.find(x=>x.token===row.tokenName);
+    if(!g){g={token:row.tokenName,created:0,tasks:0,changes:0};groups.push(g)}
+    if(create)g.created++;else if(task)g.tasks++;else g.changes++;
+  }
+  return {last,groups};
+}

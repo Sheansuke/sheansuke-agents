@@ -183,6 +183,49 @@ pub fn start_text(department: &str, es: bool) -> (&'static str, String) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Activity notice: another tool (an inbound MCP token) changed things in the app
+
+/// What one token did between two looks (the token's name is the label the user chose, never its secret).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Activity { pub token: String, pub created: usize, pub tasks: usize, pub changes: usize }
+
+/// Watches the inbound log. Like `Watcher`, it consumes what it sees also while the window is visible or the switch is
+/// off, so nothing old is announced later. One entry per token per look, so a burst of calls is one toast.
+#[derive(Default)]
+pub struct ActivityWatcher { last: Option<i64> }
+impl ActivityWatcher {
+    pub fn observe(&mut self, db: &rusqlite::Connection, window_hidden: bool, notifications_on: bool) -> Vec<Activity> {
+        let Some(after) = self.last else { self.last = Some(super::inbound_store::log_max_id_in(db)); return Vec::new() };
+        let rows = super::inbound_store::activity_since_in(db, after);
+        self.last = Some(rows.last().map_or(after, |r| r.id).max(after));
+        if !window_hidden || !notifications_on { return Vec::new(); }
+        group_activity(rows.iter().map(|r| (r.token_name.as_str(), r.tool.as_str())))
+    }
+}
+/// Groups calls by token (first seen first): created departments/agents, tasks sent and changes proposed.
+pub fn group_activity<'a>(calls: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<Activity> {
+    let mut out: Vec<Activity> = Vec::new();
+    for (token, tool) in calls {
+        let at = match out.iter().position(|a| a.token == token) { Some(i) => i, None => { out.push(Activity { token: token.to_owned(), ..Default::default() }); out.len() - 1 } };
+        match tool { "create_department" | "create_agent" => out[at].created += 1, "submit_task" => out[at].tasks += 1, _ => out[at].changes += 1 }
+    }
+    out
+}
+pub fn read_activity_db() -> Option<rusqlite::Connection> { super::chat_storage::open_db().ok() }
+
+/// The toast: the token's name and what it did, in counts. No agent names, paths or message text.
+pub fn activity_text(a: &Activity, es: bool) -> (String, String) {
+    let name: String = a.token.chars().take(NAME_MAX).collect();
+    let mut parts: Vec<String> = Vec::new();
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {many}") };
+    if a.created > 0 { parts.push(if es { plural(a.created, "departamento o agente creado", "departamentos o agentes creados") } else { plural(a.created, "department or agent created", "departments or agents created") }); }
+    if a.tasks > 0 { parts.push(if es { plural(a.tasks, "tarea enviada", "tareas enviadas") } else { plural(a.tasks, "task sent", "tasks sent") }); }
+    if a.changes > 0 { parts.push(if es { plural(a.changes, "cambio propuesto", "cambios propuestos") } else { plural(a.changes, "change proposed", "changes proposed") }); }
+    let title = if es { format!("Otra herramienta dio órdenes · {name}") } else { format!("Another tool sent commands · {name}") };
+    (title, parts.join(" · "))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Readings from the engine
 
 fn count_flows(snapshot: &Snapshot) -> usize { snapshot.flows.values().filter(|s| s.as_str() == "running").count() }
@@ -414,5 +457,33 @@ mod tests {
         let read = auto_starts_in(&db);
         assert_eq!(read.values().collect::<Vec<_>>(), vec!["Marketing"]);
         assert!(start_text(&"x".repeat(500), false).1.len() < 140, "a very long name is cut");
+    }
+
+    #[test]
+    fn activity_groups_by_token_and_counts_what_it_did() {
+        let a = group_activity([("claude", "create_agent"), ("claude", "create_agent"), ("bot", "submit_task"), ("claude", "propose_add_skill")].into_iter());
+        assert_eq!(a, vec![Activity { token: "claude".into(), created: 2, tasks: 0, changes: 1 }, Activity { token: "bot".into(), created: 0, tasks: 1, changes: 0 }]);
+        let (title, body) = activity_text(&a[0], false);
+        assert_eq!((title.as_str(), body.as_str()), ("Another tool sent commands · claude", "2 departments or agents created · 1 change proposed"));
+        assert!(activity_text(&a[1], true).1.contains("tarea enviada"));
+    }
+
+    #[test]
+    fn activity_watcher_skips_old_rows_reads_and_waiting_items() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE inbound_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, token_id TEXT, token_name TEXT, department_id TEXT, tool TEXT, outcome TEXT, detail TEXT NOT NULL DEFAULT '');").unwrap();
+        let add = |tool: &str, outcome: &str, detail: &str| db.execute("INSERT INTO inbound_log(token_name, tool, outcome, detail) VALUES('claude', ?1, ?2, ?3)", [tool, outcome, detail]).unwrap();
+        add("create_agent", "ok", "");
+        let mut w = ActivityWatcher::default();
+        assert!(w.observe(&db, true, true).is_empty(), "the first look is only the starting point");
+        add("list_agents", "ok", ""); add("create_agent", "refused", "inbound.cooldown"); add("submit_task", "ok", ""); add("propose_set_flow", "ok", "");
+        assert!(w.observe(&db, true, true).is_empty(), "reads, refusals and items waiting in the Inbox are not announced");
+        add("create_agent", "ok", ""); add("create_agent", "ok", ""); add("submit_task", "ok", "auto");
+        assert!(w.observe(&db, false, true).is_empty(), "consumed while the window is visible");
+        add("create_agent", "ok", ""); add("create_agent", "ok", ""); add("submit_task", "ok", "auto");
+        assert_eq!(w.observe(&db, true, false), vec![], "and while the switch is off");
+        add("create_agent", "ok", ""); add("create_agent", "ok", ""); add("submit_task", "ok", "auto"); add("propose_add_skill", "ok", "auto");
+        assert_eq!(w.observe(&db, true, true), vec![Activity { token: "claude".into(), created: 2, tasks: 1, changes: 1 }], "a burst is one entry");
+        assert!(w.observe(&db, true, true).is_empty());
     }
 }

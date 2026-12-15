@@ -489,7 +489,7 @@ pub(super) fn reject_in(db: &Connection, id: &str) -> io::Result<Item> {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct LogRow { pub at: String, pub token_name: String, pub department_id: String, pub tool: String, pub outcome: String, pub detail: String }
+pub(super) struct LogRow { pub id: i64, pub at: String, pub token_name: String, pub department_id: String, pub tool: String, pub outcome: String, pub detail: String }
 
 /// One line per tool call (and per refused one): who (the token's name), where, what and how it ended. Never a token or message text.
 pub(super) fn log_in(db: &Connection, who: &Principal, tool: &str, outcome: &str, detail: &str) {
@@ -498,9 +498,29 @@ pub(super) fn log_in(db: &Connection, who: &Principal, tool: &str, outcome: &str
     let _ = db.execute("DELETE FROM inbound_log WHERE id <= (SELECT MAX(id) FROM inbound_log) - ?1", [LOG_KEEP]);
 }
 pub(super) fn log_list_in(db: &Connection, limit: i64) -> io::Result<Vec<LogRow>> {
-    let mut q = db.prepare("SELECT at, token_name, department_id, tool, outcome, detail FROM inbound_log ORDER BY id DESC LIMIT ?1").map_err(db_err)?;
-    let rows = q.query_map([limit], |r| Ok(LogRow { at: r.get(0)?, token_name: r.get(1)?, department_id: r.get(2)?, tool: r.get(3)?, outcome: r.get(4)?, detail: r.get(5)? })).map_err(db_err)?;
+    let mut q = db.prepare("SELECT id, at, token_name, department_id, tool, outcome, detail FROM inbound_log ORDER BY id DESC LIMIT ?1").map_err(db_err)?;
+    let rows = q.query_map([limit], |r| Ok(LogRow { id: r.get(0)?, at: r.get(1)?, token_name: r.get(2)?, department_id: r.get(3)?, tool: r.get(4)?, outcome: r.get(5)?, detail: r.get(6)? })).map_err(db_err)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+
+/// Marker in `inbound_log.detail` of a successful call made by a token with automatic accepting on.
+pub(super) const AUTO_DETAIL: &str = "auto";
+
+/// One state-changing call that succeeded, for the "another tool is commanding the app" notices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity { pub id: i64, pub token_name: String, pub tool: String }
+
+/// Newest log id (0 when empty): the starting point of a watcher.
+pub fn log_max_id_in(db: &Connection) -> i64 { db.query_row("SELECT COALESCE(MAX(id), 0) FROM inbound_log", [], |r| r.get(0)).unwrap_or(0) }
+
+/// Successful state-changing calls after `after`. Creating a department or an agent always counts. A task or a proposal counts only
+/// when the token has automatic accepting on, because otherwise it waits in the user's Inbox, which already has its own notice.
+/// Reads, refused calls and calls that only wait for the user never appear. Errors read as none.
+pub fn activity_since_in(db: &Connection, after: i64) -> Vec<Activity> {
+    let Ok(mut q) = db.prepare("SELECT id, token_name, tool FROM inbound_log WHERE id > ?1 AND outcome = 'ok' AND (tool IN ('create_department','create_agent') \
+        OR (detail = ?2 AND tool IN ('submit_task','propose_set_instructions','propose_add_skill','propose_set_flow','propose_move_agent','propose_set_coordinator'))) ORDER BY id LIMIT 200") else { return Vec::new() };
+    let Ok(rows) = q.query_map(params![after, AUTO_DETAIL], |r| Ok(Activity { id: r.get(0)?, token_name: r.get(1)?, tool: r.get(2)? })) else { return Vec::new() };
+    rows.flatten().collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------

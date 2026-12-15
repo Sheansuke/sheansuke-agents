@@ -3,15 +3,15 @@ import faviconUrl from "../../../web/assets/favicon.png?inline";
 
 /** Desktop notifications: the browser's Notification API in local web mode; in the desktop app the Tauri notification
  * plugin replaces window.Notification with a bridge to the system notifications, so the same calls work in both. */
-export type NotificationEvent="reply"|"flowDone"|"flowFailed"|"approval";
-export const NOTIFICATION_EVENTS:NotificationEvent[]=["reply","flowDone","flowFailed","approval"];
+export type NotificationEvent="reply"|"flowDone"|"flowFailed"|"approval"|"inbound";
+export const NOTIFICATION_EVENTS:NotificationEvent[]=["reply","flowDone","flowFailed","approval","inbound"];
 export type NotificationPrefs={enabled:boolean;events:Record<NotificationEvent,boolean>;
   /** Show an excerpt of the reply or of the operation; off shows only who and what happened. */
   excerpt:boolean;
   /** Also mark the browser tab (unread counter in the title and a dot on the icon) while the app is not in focus. */
   tab:boolean};
 const KEY="department-notifications";
-const DEFAULTS:NotificationPrefs={enabled:false,events:{reply:true,flowDone:true,flowFailed:true,approval:true},excerpt:true,tab:true};
+const DEFAULTS:NotificationPrefs={enabled:false,events:{reply:true,flowDone:true,flowFailed:true,approval:true,inbound:true},excerpt:true,tab:true};
 const listeners=new Set<()=>void>();
 let cached:NotificationPrefs|null=null;
 
