@@ -9,6 +9,7 @@ import {openReference} from "./api";
 import type {Plan,PlanStatus} from "./types";
 import {isStaleAutoPlanConflict} from "./dock";
 import {AdviceNotices} from "./Advice";
+import {sameStages} from "./turns";
 import {coordinatorStepText,coordinatorWorkingText} from "./coordinatorStep";
 import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
@@ -33,7 +34,7 @@ const copy={
     direct:"Plan directo",stage:(n:number)=>`Etapa ${n}`,parallel:"a la vez",skipped:"No participa",expected:"Resultado esperado",makesFiles:"📄 crea archivos",noFiles:"💬 solo texto",uses:"Usa",
     planDetails:"Detalles del plan",assumptions:"Supuestos",risks:"Riesgos",suggestions:"Sugerencias",suggestionsNote:"Solo se muestran: no cambian tu configuración.",file:"Archivo del plan",showFile:"Mostrar en carpeta",openFailed:"No se pudo abrir.",
     approve:"Aprobar y empezar",edit:"Editar tareas",changes:"Pedir cambios",discard:"Descartar",save:"Guardar cambios",
-    approveBlocked:"Hay un flujo sin terminar: espera a que termine para aprobar.",discardConfirm:"¿Descartar este plan?",discardYes:"Sí, descartar",
+    approveBlocked:"Hay un flujo sin terminar: espera a que termine para aprobar.",stale:"Las etapas del flujo cambiaron después de hacer este plan (por ejemplo, aplicaste un cambio de configuración). Pide al coordinador que lo rehaga con las etapas actuales.",revise:"Revisar con las etapas actuales",reviseText:"Las etapas del flujo cambiaron después de tu plan. Revisa el plan con las etapas y los agentes activos actuales, y conserva el resto del objetivo.",discardConfirm:"¿Descartar este plan?",discardYes:"Sí, descartar",
     editTask:(name:string)=>`Tarea de ${name}`,editOutput:(name:string)=>`Resultado esperado de ${name}`,editSkip:"No participa en esta petición",editReason:"Motivo",
     problems:{nobodyWorks:"Alguien tiene que trabajar: no saltes a todos.",missingTask:"Cada agente que participa necesita su tarea.",missingReason:"Cada agente que no participa necesita un motivo."},
     runningNote:"El flujo del plan está en curso; al terminar se añade el resultado al archivo del plan.",doneNote:"Terminado: el resultado se añadió al archivo del plan.",close:"Cerrar",
@@ -61,7 +62,7 @@ const copy={
     direct:"Direct plan",stage:(n:number)=>`Stage ${n}`,parallel:"at once",skipped:"Not taking part",expected:"Expected output",makesFiles:"📄 creates files",noFiles:"💬 text only",uses:"Uses",
     planDetails:"Plan details",assumptions:"Assumptions",risks:"Risks",suggestions:"Suggestions",suggestionsNote:"Only shown: they do not change your setup.",file:"Plan file",showFile:"Show in folder",openFailed:"It could not be opened.",
     approve:"Approve and start",edit:"Edit tasks",changes:"Ask for changes",discard:"Discard",save:"Save changes",
-    approveBlocked:"A flow is unfinished: wait for it to end before approving.",discardConfirm:"Discard this plan?",discardYes:"Yes, discard",
+    approveBlocked:"A flow is unfinished: wait for it to end before approving.",stale:"The flow stages changed after this plan was made (for example you applied a configuration change). Ask the coordinator to redo it with the current stages.",revise:"Revise with current stages",reviseText:"The flow stages changed after your plan. Revise the plan with the current stages and active agents, keeping the rest of the goal.",discardConfirm:"Discard this plan?",discardYes:"Yes, discard",
     editTask:(name:string)=>`Task of ${name}`,editOutput:(name:string)=>`Expected output of ${name}`,editSkip:"Does not take part in this request",editReason:"Reason",
     problems:{nobodyWorks:"Somebody has to work: do not skip everyone.",missingTask:"Every agent that takes part needs its task.",missingReason:"Every agent that does not take part needs a reason."},
     runningNote:"The plan's flow is running; when it ends the result is added to the plan file.",doneNote:"Done: the result was added to the plan file.",close:"Close",
@@ -323,12 +324,14 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   if(!plan&&!(settled&&(co?.busy||error)))return null;
   const problem=editing?draftProblem(drafts):null;
   const rows=plan?planRows(plan):[];
-  const approvable=canApprove(plan,state.unfinished);
+  const stale=!!plan&&plan.status==="draft"&&state.order.length>0&&!sameStages(state.stages,plan.layout.map(stage=>stage.map(a=>a.agentId)));
+  const approvable=canApprove(plan,state.unfinished)&&!stale;
   const busy=state.busy;
   async function approve(){if(plan&&approvable&&!busy&&await state.approvePlan(plan.id))onChanged?.()}
   async function discard(){if(plan&&await state.discardPlan(plan.id))onChanged?.()}
   function startEditing(){if(!plan)return;setDrafts(draftsOf(plan));setEditing(true);setConfirmDiscard(false)}
   async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts);if(edits.length===0){setEditing(false);return}if(await state.editPlan(plan.id,edits)){setEditing(false);onChanged?.()}}
+  async function revise(){if(!plan||busy||co?.busy)return;try{await state.sendToCoordinator({conversationId:plan.conversationId,text:c.reviseText,references:plan.references,mode:plan.mode,language});onChanged?.()}catch(e){setNote(planErrorText(e instanceof Error?e.message:String(e),language))}}
   function changes(){if(onAskChanges){onAskChanges();return}const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
   function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
   const patch=(agentId:string,change:Partial<TaskDraft>)=>setDrafts(current=>({...current,[agentId]:{...current[agentId],...change}}));
@@ -364,9 +367,11 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
       {plan.status==="done"&&<small role="status">{c.doneNote}</small>}
       {note&&<small role="alert" className="error">{note}</small>}
       {!settled&&state.planError&&<small role="alert" className="error">{planErrorText(state.planError,language)}</small>}
+      {stale&&!editing&&<p className="plan-error" role="alert">{c.stale}</p>}
       {plan.status==="draft"&&<div className="plan-actions">
         {!editing&&!confirmDiscard&&<>
-          <button type="button" className="compact" disabled={!approvable||busy} title={state.unfinished?c.approveBlocked:undefined} onClick={()=>void approve()}>{c.approve}</button>
+          {stale&&<button type="button" className="compact" disabled={busy||!!co?.busy} onClick={()=>void revise()}>{c.revise}</button>}
+          <button type="button" className={stale?"alt compact":"compact"} disabled={!approvable||busy} title={state.unfinished?c.approveBlocked:stale?c.stale:undefined} onClick={()=>void approve()}>{c.approve}</button>
           <button type="button" className="alt compact" disabled={busy} onClick={startEditing}>{c.edit}</button>
           <button type="button" className="alt compact" onClick={changes}>{c.changes}</button>
           <button type="button" className="alt compact danger" disabled={busy} onClick={()=>setConfirmDiscard(true)}>{c.discard}</button>
