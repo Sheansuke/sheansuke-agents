@@ -10,6 +10,10 @@ on:
       tag:
         description: 'Existing tag to build (for example v0.2.0-beta.1)'
         required: true
+      only_linux:
+        description: 'Build only the Linux files and add them to the existing release (leaves Windows and macOS files untouched)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,6 +41,7 @@ jobs:
             bundle: appimage,deb
             artifact: linux
             pattern: 'src-tauri/target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/deb/*.deb'
+    if: ${{ github.event.inputs.only_linux != 'true' || matrix.artifact == 'linux' }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -77,6 +82,7 @@ jobs:
   publish:
     name: Draft release
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
