@@ -3,12 +3,12 @@
 //! The block says what a bug report needs: app version and mode, operating system, the version of each agent program, and the
 //! last few error entries of the Output log. Chat and file content are never read into it, and every piece of free text goes
 //! through `redact`, which tries to remove keys, tokens, addresses, the user's name and folder paths. That is a best effort,
-//! not a promise: the page shows the whole text first and the user decides what to copy and send, nothing is sent from here.
+//! not a promise: the UI shows the whole text and the user decides whether to send it.
 //! It is built here, not in the page, so the same text comes out in the desktop app and in the web mode.
 use super::*;
 
-/// The public form (a Notion form). One place for the address: the pages ask the engine for it.
-pub(super) const BUG_REPORT_URL: &str = "https://sheansuke.notion.site/430c8c6daf9d81929ca5dc577c75a1d6";
+/// The public report form. One place for the address: the app asks the engine for it.
+pub(super) const BUG_REPORT_URL: &str = "https://sheansukeagents.app/reportar/";
 /// The project's public repository, where the license, terms and FAQ are read.
 const REPOSITORY_URL: &str = "https://github.com/Sheansuke/sheansuke-agents";
 /// The legal pages by the name the page may ask for; anything else is refused. Fixed addresses only.

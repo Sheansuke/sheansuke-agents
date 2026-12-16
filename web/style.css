@@ -1985,6 +1985,15 @@ a.button{display:inline-block;text-decoration:none}
 .bug-note { min-width: 0; flex: 1; }
 .bug-note .bug-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .report-toggle-note { max-height: calc(100vh - 170px); overflow: auto; }
+.bug-field { display: grid; gap: 5px; width: 100%; font-weight: 650; }
+.bug-field input, .bug-field select, .bug-field textarea { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.bug-field textarea { resize: vertical; }
+.bug-note form { display: grid; gap: 10px; width: 100%; }
+.bug-field-error { color: #b42318; font-size: .8rem; font-weight: 600; }
+.bug-note form > .bug-actions { margin: 4px 0 0; }
+.bug-review { display: flex; align-items: flex-start; gap: 8px; }
+.bug-review input { margin-top: 3px; flex: 0 0 auto; }
+.bug-actions button:disabled { opacity: .55; cursor: not-allowed; }
 .bug-report { display: grid; gap: 6px; justify-items: start; }
 .bug-hint { margin: 0; font-size: .82rem; color: var(--muted, #6b7785); max-width: 60ch; }
 .settings-nav-footer { margin-top: auto; padding-top: 12px; }

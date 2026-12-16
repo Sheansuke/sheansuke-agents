@@ -240,6 +240,58 @@ web local usan el mismo motor. Los agentes llegan a los archivos solo por las he
 las carpetas del departamento, piden aprobación cuando hace falta, guardan una papelera y registran cada cambio. Tus datos
 viven en `%USERPROFILE%\.sheansukeagents` (ver las [preguntas frecuentes](docs/FAQ.es.md)).
 
+### Un turno de agente en vivo
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor User as Usuario
+  participant UI as Interfaz React
+  participant Engine as Motor local en Rust
+  participant Store as SQLite y carpetas de agentes
+  participant Client as Cliente/runtime del proveedor
+  participant Model as Servicio del proveedor u Ollama local
+  participant Gate as Herramientas MCP locales por turno
+  participant Approval as Interfaz de aprobación
+
+  User->>UI: Envía un mensaje o aprueba un plan
+  UI->>Engine: Envía el turno (IPC o HTTP local)
+  Engine->>Store: Lee el perfil del agente y el contexto guardado
+  Store-->>Engine: Instrucciones, Skills, guardrails y ajustes
+  Engine->>Client: Inicia el cliente configurado con el contexto del turno
+  Client->>Model: Envía la petición con la sesión del proveedor del usuario
+  opt El agente solicita una herramienta de la app
+    Model-->>Client: Solicitud de herramienta
+    Client->>Gate: Llama una herramienta MCP local para este turno
+    Gate->>Engine: Valida el token y la operación solicitada
+    Engine->>Approval: Pide aprobación si la operación la requiere
+    Approval-->>Engine: Decisión del usuario (cuando hace falta)
+    Engine-->>Gate: Resultado o rechazo de la herramienta
+    Gate-->>Client: Devuelve el resultado
+    Client->>Model: Continúa la conversación con el proveedor
+  end
+  Model-->>Client: Datos de respuesta
+  Client-->>Engine: Transmite la salida/eventos disponibles e informa el fin
+  Engine->>Store: Guarda el chat/detalles de ejecución y el estado del flujo si aplica
+  Engine-->>UI: Devuelve la respuesta por la API local
+  opt El turno pertenece a un flujo activo
+    loop Mientras el flujo siga activo
+      UI->>Engine: Actualiza periódicamente el estado del flujo
+      Engine-->>UI: Pasos, aprobaciones y resultados actuales
+    end
+  end
+  UI-->>User: Muestra la respuesta y el progreso
+```
+
+El motor en Rust coordina la ejecución; el cliente instalado del proveedor se comunica con el modelo. El coordinador
+es un rol de agente que se ejecuta mediante un cliente proveedor, mientras el motor controla el estado del flujo e
+inicia los pasos del plan. Para proveedores en la nube, el cliente usa la sesión del usuario. Ollama se ejecuta
+localmente. Cuando un agente llama herramientas de la app, el cliente del proveedor usa un endpoint MCP distinto para
+ese turno y el motor aplica sus reglas de archivos y aprobación. Esto es distinto del MCP entrante (otras herramientas
+envían trabajo a Sheansuke) y del relay para los servidores MCP que configura el usuario. La interfaz actualiza
+periódicamente el estado del flujo; no es una conexión persistente del proveedor. Consulta el [mapa de módulos](modules/README.md)
+para ver las responsabilidades de cada parte del motor.
+
 ## Proveedores compatibles
 
 | Proveedor | Estado |

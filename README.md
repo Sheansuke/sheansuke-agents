@@ -241,6 +241,57 @@ the same engine. Agents reach files only through the engine's tools, which enfor
 approval when needed, keep a trash and log every change. Your data lives in `%USERPROFILE%\.sheansukeagents` (see the
 [FAQ](docs/FAQ.md)).
 
+### A live agent turn
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor User
+  participant UI as React UI
+  participant Engine as Local Rust engine
+  participant Store as SQLite and agent folders
+  participant Client as Provider client/runtime
+  participant Model as Provider service or local Ollama
+  participant Gate as Per-turn local MCP tools
+  participant Approval as Approval UI
+
+  User->>UI: Send a message or approve a plan
+  UI->>Engine: Submit the turn (IPC or local HTTP)
+  Engine->>Store: Read the agent profile and saved context
+  Store-->>Engine: Instructions, Skills, guardrails and settings
+  Engine->>Client: Start the configured provider client with the turn context
+  Client->>Model: Send the request using the user's provider session
+  opt The agent requests an app tool
+    Model-->>Client: Tool request
+    Client->>Gate: Call a local MCP tool for this turn
+    Gate->>Engine: Validate the token and requested operation
+    Engine->>Approval: Ask the user if the operation needs approval
+    Approval-->>Engine: User decision (when needed)
+    Engine-->>Gate: Tool result or refusal
+    Gate-->>Client: Return the tool result
+    Client->>Model: Continue the provider conversation
+  end
+  Model-->>Client: Response data
+  Client-->>Engine: Stream available output/events and report completion
+  Engine->>Store: Save chat/run details and applicable flow state
+  Engine-->>UI: Return the reply through the local app API
+  opt The turn belongs to an active flow
+    loop While the flow is active
+      UI->>Engine: Refresh flow status periodically
+      Engine-->>UI: Current steps, approvals and results
+    end
+  end
+  UI-->>User: Show the reply and progress
+```
+
+The Rust engine coordinates execution; the installed provider client communicates with the model. The coordinator is
+an agent role run through a provider client, while the engine owns flow state and starts the planned steps. For cloud
+providers, the client uses the user's provider session. Ollama runs locally. When an agent calls app tools, the provider
+client uses a separate per-turn MCP endpoint and the engine applies its file and approval rules. This is distinct from
+the inbound MCP server (other tools submitting work to Sheansuke) and the relay for MCP servers configured by the user.
+Flow status is refreshed periodically by the UI; it is not a persistent push connection to the provider. See the
+[module map](modules/README.md) for the engine modules and their responsibilities.
+
 ## Supported providers
 
 | Provider | Status |

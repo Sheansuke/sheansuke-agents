@@ -2,6 +2,8 @@
 
 ## [Unreleased] — first beta notes for `v0.2.0-beta.1`
 
+- **Send reviewed beta reports from the app:** prepare a report in Help, review its fields and technical diagnostics, and confirm before sending it to the private Notion database through the Cloudflare Worker. Diagnostic redaction is best effort; inspect the contents before submitting. The web form remains available.
+
 ### A team of agents you can shape around the work
 
 Bring agents with their own roles, instructions, and skills into departments you can adapt. Choose who takes part and how they collaborate, then keep the setup ready for the next task.
