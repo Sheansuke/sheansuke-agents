@@ -150,6 +150,9 @@ jobs:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/download-artifact@v7
         with:
           path: release-files
@@ -158,11 +161,14 @@ jobs:
         run: |
           ls -l release-files
           PRE=""
+          NOTES_FILE=".github/release-notes/$TAG.md"
           case "$TAG" in *-*) PRE="--prerelease";; esac
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release-files/* --clobber --repo "$GITHUB_REPOSITORY"
+            if [ -f "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES_FILE"
+            fi
           else
-            NOTES_FILE=".github/release-notes/$TAG.md"
             if [ -f "$NOTES_FILE" ]; then
               gh release create "$TAG" release-files/* --repo "$GITHUB_REPOSITORY" --draft $PRE \
                 --title "$TAG" --notes-file "$NOTES_FILE"
