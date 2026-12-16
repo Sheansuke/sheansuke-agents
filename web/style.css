@@ -1986,7 +1986,8 @@ a.button{display:inline-block;text-decoration:none}
 .bug-note .bug-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .report-toggle-note { max-height: calc(100vh - 170px); overflow: auto; }
 .bug-field { display: grid; gap: 5px; width: 100%; font-weight: 650; }
-.bug-field input, .bug-field select, .bug-field textarea { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.bug-field input, .bug-field select, .bug-field textarea { box-sizing: border-box; width: 100%; min-width: 0; color: var(--text); background: var(--muted-surface); border: 1px solid var(--border, #8ca3ab); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.bug-field :is(input, select, textarea):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .bug-field textarea { resize: vertical; }
 .bug-note form { display: grid; gap: 10px; width: 100%; }
 .bug-field-error { color: #b42318; font-size: .8rem; font-weight: 600; }
@@ -2008,6 +2009,7 @@ a.button{display:inline-block;text-decoration:none}
 .bug-note .bug-actions { gap: 8px; }
 .bug-note .bug-actions button { min-height: 34px; }
 .bug-note a { overflow-wrap: anywhere; }
+:root[data-theme="dark"] .bug-field :is(input, select, textarea) { background: var(--input-surface); border-color: var(--border-strong); }
 @media (max-width: 680px) {
   .report-toggle-note { top: min(174px, 30vh); max-height: calc(100vh - min(174px, 30vh) - 12px); }
 }
