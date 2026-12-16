@@ -1,8 +1,10 @@
 # Changelog
 
-## [Unreleased] — first beta notes for `v0.2.0-beta.1`
+## [Unreleased]
 
 - **Send reviewed beta reports from the app:** prepare a report in Help, review its fields and technical diagnostics, and confirm before sending it to the private Notion database through the Cloudflare Worker. Diagnostic redaction is best effort; inspect the contents before submitting. The web form remains available.
+
+## [0.2.0-beta.1] — 2026-12-15
 
 ### A team of agents you can shape around the work
 
@@ -27,5 +29,3 @@ Bring agents with their own roles, instructions, and skills into departments you
 - Windows and macOS have been tested; Linux has not. Not every provider and feature combination has been verified.
 - Sheansuke Agents runs on your computer and uses provider programs and accounts you configure. Provider limits and terms still apply.
 - The Windows installer is unsigned; see [Install](README.md#install) for the SmartScreen note and [Features](FEATURES.md) for capability boundaries.
-
-When the beta is published, replace **Unreleased** with the release version and publication date. This entry is a draft for the planned beta, not a published release.
