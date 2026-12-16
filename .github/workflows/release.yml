@@ -162,7 +162,13 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release-files/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" release-files/* --repo "$GITHUB_REPOSITORY" --draft $PRE \
-              --title "$TAG" \
-              --notes "Unsigned beta build. See docs/TESTERS.md for install steps (SmartScreen / Gatekeeper)."
+            NOTES_FILE=".github/release-notes/$TAG.md"
+            if [ -f "$NOTES_FILE" ]; then
+              gh release create "$TAG" release-files/* --repo "$GITHUB_REPOSITORY" --draft $PRE \
+                --title "$TAG" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" release-files/* --repo "$GITHUB_REPOSITORY" --draft $PRE \
+                --title "$TAG" \
+                --notes "Unsigned beta build. See docs/TESTERS.md for install steps (SmartScreen / Gatekeeper)."
+            fi
           fi
