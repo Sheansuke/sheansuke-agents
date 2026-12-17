@@ -1,6 +1,6 @@
 # Beta tester guide
 
-Thanks for trying Sheansuke Agents. This is an **unsigned beta**: it works, but Windows and macOS will warn you the first time. Only install files from this repository's [Releases](https://github.com/Sheansuke/sheansuke-agents/releases) page.
+Thanks for trying Sheansuke Agents. Beta builds may trigger operating system warnings. Windows builds are unsigned. Starting with beta.4, macOS builds are signed and notarized. Only install files from this repository's [Releases](https://github.com/Sheansuke/sheansuke-agents/releases) page.
 
 ## Before you install
 
@@ -21,7 +21,7 @@ Thanks for trying Sheansuke Agents. This is an **unsigned beta**: it works, but 
 Intel Macs are not supported by this build.
 
 1. Download `Sheansuke Agents_<version>_aarch64.dmg`, open it and drag the app to **Applications**.
-2. The first launch is blocked because the app is not notarized. Try this order:
+2. For beta.4 and newer, open the app from Applications. For older, unnotarized builds, try this order:
    - macOS 15 and newer: open the app once, then go to **System Settings › Privacy & Security** and choose **Open Anyway**.
    - Older macOS: right-click the app and choose **Open**.
    - If macOS says the app is "damaged", run this once in Terminal and open it again:
