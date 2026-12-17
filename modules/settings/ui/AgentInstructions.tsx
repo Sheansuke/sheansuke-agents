@@ -60,7 +60,7 @@ export function countInstructions(text:string){return Array.from(normalizeInstru
  */
 export function AgentInstructionsEditor(props:{agent:DepartmentAgent;language:Language;disabled?:boolean;onSave:(id:string,instructions:string)=>Promise<void>;onClose?:()=>void;variant?:"scene"|"settings"}){
   // A department's coordinator has a policy instead of an instructions box (docs/design/coordinator-policy.md).
-  if(props.agent.isCoordinator&&props.agent.departmentId)return <CoordinatorPolicyEditor agent={props.agent} language={props.language} disabled={props.disabled} onClose={props.onClose} variant={props.variant}/>;
+  if(props.agent.isCoordinator&&props.agent.departmentId)return <CoordinatorPolicyEditor departmentId={props.agent.departmentId} subject={props.agent.name} language={props.language} disabled={props.disabled} onClose={props.onClose} variant={props.variant}/>;
   return <PlainInstructionsEditor {...props}/>;
 }
 function PlainInstructionsEditor({agent,language,disabled=false,onSave,onClose,variant="settings"}:{agent:DepartmentAgent;language:Language;disabled?:boolean;

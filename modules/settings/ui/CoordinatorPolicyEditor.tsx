@@ -1,5 +1,5 @@
 import React,{useEffect,useId,useMemo,useRef,useState} from "react";
-import type {DepartmentAgent,Language} from "../../../web/types";
+import type {Language} from "../../../web/types";
 import {DEFAULT_POLICY,countPolicyText,draftFor,overLimit,policyGet,policyPreview,policyRestore,policySave,samePolicy,type CoordinatorPolicy,type PolicyScope,type PolicyState} from "./coordinatorPolicy";
 
 const copy={
@@ -48,9 +48,9 @@ const copy={
  * with a preview of the assembled prompt. The engine validates and stores it; the free text goes through the same detector as
  * agent instructions.
  */
-export function CoordinatorPolicyEditor({agent,language,disabled=false,onClose,variant="settings"}:{agent:DepartmentAgent;language:Language;disabled?:boolean;onClose?:()=>void;variant?:"scene"|"settings"}){
+export function CoordinatorPolicyEditor({departmentId,subject,language,disabled=false,onClose,variant="settings"}:{departmentId:string;subject:string;language:Language;disabled?:boolean;onClose?:()=>void;variant?:"scene"|"settings"}){
   const c=copy[language];
-  const department=agent.departmentId??"";
+  const department=departmentId;
   const id=useId();
   const [state,setState]=useState<PolicyState|null>(null);
   const [scope,setScope]=useState<PolicyScope>("department");
@@ -107,7 +107,7 @@ export function CoordinatorPolicyEditor({agent,language,disabled=false,onClose,v
   return <section className={`agent-instructions coordinator-policy is-${variant}`} aria-labelledby={`${id}-title`}
     onKeyDown={e=>{if(e.key==="Escape"&&onClose){e.preventDefault();e.stopPropagation();if(confirming)setConfirming(false);else requestClose()}}}>
     <div className={"agent-instructions-header"+(onClose?" panel-head":"")}>
-      <strong id={`${id}-title`}>{c.of} {agent.name}</strong>
+      <strong id={`${id}-title`}>{c.of} {subject}</strong>
       {onClose&&<button type="button" className="agent-instructions-close" aria-label={c.close} onClick={requestClose}>×</button>}
     </div>
     <p className="agent-instructions-hint">{c.hint}</p>
