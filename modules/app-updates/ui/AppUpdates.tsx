@@ -7,8 +7,8 @@ type UpdateInfo={configured:boolean;version:string|null;notes:string|null};
 const SNOOZE="app-update-remind-after";
 const CHECK_EVENT="app-check-updates";
 const copy={
-  es:{title:"Nueva actualización",now:"Actualizar ahora",later:"Recordarme después",checking:"Buscando actualizaciones…",current:"Tienes la versión más reciente.",unconfigured:"La firma de actualizaciones aún no está configurada.",error:"No se pudo comprobar o instalar la actualización. Finaliza las tareas activas e inténtalo de nuevo.",installing:"Descargando y verificando…",warning:"La app se reiniciará al terminar. Finaliza tus tareas y guarda tu trabajo.",check:"Buscar actualizaciones",close:"Cerrar"},
-  en:{title:"New update available",now:"Update now",later:"Remind me later",checking:"Checking for updates…",current:"You have the latest version.",unconfigured:"Update signing is not configured yet.",error:"Could not check or install the update. Finish active work and try again.",installing:"Downloading and verifying…",warning:"The app will restart when finished. Complete tasks and save your work first.",check:"Check for updates",close:"Close"}
+  es:{title:"Nueva actualización",now:"Actualizar ahora",later:"Recordarme después",checking:"Buscando actualizaciones…",current:"Tienes la versión más reciente.",unconfigured:"Las actualizaciones automáticas aún no están disponibles.",error:"No se pudo comprobar o instalar la actualización. Finaliza las tareas activas e inténtalo de nuevo.",installing:"Descargando y verificando…",warning:"La app se reiniciará al terminar. Finaliza tus tareas y guarda tu trabajo.",check:"Buscar actualizaciones",close:"Cerrar"},
+  en:{title:"New update available",now:"Update now",later:"Remind me later",checking:"Checking for updates…",current:"You have the latest version.",unconfigured:"Automatic updates are not available yet.",error:"Could not check or install the update. Finish active work and try again.",installing:"Downloading and verifying…",warning:"The app will restart when finished. Complete tasks and save your work first.",check:"Check for updates",close:"Close"}
 };
 
 export function CheckUpdatesButton({language}:{language:Language}){
