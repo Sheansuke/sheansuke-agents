@@ -67,17 +67,53 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev libxdo-dev patchelf file xdg-utils
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check updater signing configuration
+        id: updates
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ONLY_LINUX: ${{ github.event.inputs.only_linux }}
+        run: |
+          public_key=$(node -p "require('./src-tauri/tauri.conf.json').plugins?.updater?.pubkey?.trim() || ''")
+          if [ -n "$public_key" ]; then
+            test -n "$SIGNING_KEY" || { echo "Missing updater signing secret"; exit 1; }
+            test "$ONLY_LINUX" != "true" || { echo "Signed updates require a full release build"; exit 1; }
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            test -z "$SIGNING_KEY" || { echo "Missing updater public key"; exit 1; }
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build installer
+        shell: bash
         env:
           NO_STRIP: 'true' # linuxdeploy's bundled strip fails on newer toolchains (ignored elsewhere)
-        run: npx tauri build --bundles ${{ matrix.bundle }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SIGN_UPDATES: ${{ steps.updates.outputs.enabled }}
+        run: |
+          if [ "$SIGN_UPDATES" = "true" ]; then
+            npx tauri build --bundles ${{ matrix.bundle }} --config scripts/updater-build.json
+          else
+            npx tauri build --bundles ${{ matrix.bundle }}
+          fi
       - name: Collect files and checksums
         shell: bash
+        env:
+          SIGN_UPDATES: ${{ steps.updates.outputs.enabled }}
+          ARTIFACT: ${{ matrix.artifact }}
         run: |
           mkdir -p release-files
           cp ${{ matrix.pattern }} release-files/
+          if [ "$SIGN_UPDATES" = "true" ]; then
+            case "$ARTIFACT" in
+              nsis) cp src-tauri/target/release/bundle/nsis/*_x64-setup.exe.sig release-files/ ;;
+              dmg) cp src-tauri/target/release/bundle/macos/*.app.tar.gz src-tauri/target/release/bundle/macos/*.app.tar.gz.sig release-files/ ;;
+              linux) cp src-tauri/target/release/bundle/appimage/*.AppImage.sig release-files/ ;;
+            esac
+          fi
           cd release-files
           for f in *; do
+            case "$f" in *.sig) continue ;; esac
             if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
           done
           ls -l
@@ -157,6 +193,13 @@ jobs:
         with:
           path: release-files
           merge-multiple: true
+      - name: Create signed update manifest
+        if: ${{ github.event.inputs.only_linux != 'true' }}
+        run: |
+          public_key=$(node -p "require('./src-tauri/tauri.conf.json').plugins?.updater?.pubkey?.trim() || ''")
+          if [ -n "$public_key" ]; then
+            python3 scripts/create-update-manifest.py release-files "$TAG" "$GITHUB_REPOSITORY"
+          fi
       - name: Create or update draft release
         run: |
           ls -l release-files

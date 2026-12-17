@@ -1,0 +1,12 @@
+.app-update-dialog {
+  color: var(--text, CanvasText);
+  background: var(--surface);
+  border: 1px solid var(--hybrid-line);
+  border-radius: 12px;
+  width: min(34rem, calc(100vw - 3rem));
+  max-height: 80vh;
+  padding: 1.5rem;
+}
+.app-update-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.app-update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35vh; overflow: auto; font: inherit; }
+.app-update-actions { display: flex; gap: .75rem; flex-wrap: wrap; justify-content: flex-end; }
