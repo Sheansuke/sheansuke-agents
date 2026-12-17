@@ -1,6 +1,16 @@
 # Design: editable coordinator policy
 
-Status: DESIGN ONLY, nothing built. Verified against `main` (beff9ff, 2026-12-17). Line numbers refer to `modules/orchestration/coordinator.rs` unless stated.
+Status: built in three PRs (#101 refactor + golden test, #102 engine, #103 UI), 2026-12-17. Verified against `main` (beff9ff) before building. Line numbers refer to `modules/orchestration/coordinator.rs` at that commit.
+
+## Decisions taken (2026-12-17) and deviations from the first draft
+
+- **Global with a per-department override** (scope `global` or a department id; a department without its own row follows the global one).
+- **The policy replaces the coordinator's `instructions` field**; the old text migrates into the free text (`legacy`), the old column is kept.
+- **v1 selectors**: ask mode (balanced / plan first), max questions (1-3), trivial threshold (default / strict / generous), team use (start simple / whole team), parallel hints (suggestions only), and the free text. Tone and provider/model criteria are left for later (no migration needed: new fields have defaults).
+- **Quota warnings stay locked.**
+- **Deviation in assembly**: the selectors replace their default sentence *in place* (that is what makes the default byte-identical to the old prompt); only the free text is a separate block, placed after the engine's rules and before CAPABILITIES (`<user_policy>` wrapper, closing tag escaped).
+- **Deviation in storage**: no schema version bump; `coordinator_policy` is created by an idempotent `ensure` and the previous version lives in a `previous` column (not a `#prev` row). Parallelism is a *hint in suggestions* because the plan cannot change the flow structure.
+- **Inbound MCP turns** get the choices but not the free text.
 
 ## 1. Goal
 
