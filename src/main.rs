@@ -38,6 +38,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/task_store.rs"] mod task_store;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
 #[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
+#[path = "../modules/orchestration/coordinator_policy.rs"] mod coordinator_policy;
 #[path = "../modules/orchestration/advice.rs"] mod advice;
 #[path = "../modules/orchestration/config_batch.rs"] mod config_batch;
 #[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
