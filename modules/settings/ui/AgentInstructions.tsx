@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from "react";
 import {MAX_AGENT_INSTRUCTIONS,type DepartmentAgent,type Language} from "../../../web/types";
 import {useFileDrop} from "../../../web/useFileDrop";
-import {CoordinatorPolicyEditor} from "./CoordinatorPolicy";
+import {CoordinatorPolicyEditor} from "./CoordinatorPolicyEditor";
 import {checkDroppedMarkdown,combineInstructions,countText,decodeMarkdown,normalizeText} from "./instructionsFile";
 
 const copy={
