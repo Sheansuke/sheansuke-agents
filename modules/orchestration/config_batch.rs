@@ -38,6 +38,14 @@ pub(super) const MAX_BATCH_TEXT: usize = 40_000;
 /// started from the user's own message may propose them.
 pub(super) const USER_ASKED_KINDS: [&str; 4] = [skill_kinds::SKILL_CREATE, skill_kinds::SKILL_EDIT, settings_kinds::AGENT_SETTINGS, instructions_kinds::AGENT_INSTRUCTIONS];
 
+/// The detector of Skills and agent instructions (links, commands, credential files, injection phrases, keys) applied to a whole new text:
+/// (flags, looks_like_a_secret). Shared with the coordinator policy's free text.
+pub(super) fn scan_text(text: &str) -> (Vec<String>, bool) {
+    let lines: Vec<(skill_kinds::Op, String)> = text.lines().map(|l| (skill_kinds::Op::Add, l.to_owned())).collect();
+    let scan = skill_kinds::scan_added(&lines);
+    (scan.flags, scan.secret)
+}
+
 /// Plain tables and one guarded column, NOT a schema version (an older build opens the database and never reads them).
 pub(super) fn ensure_config_batches(db: &Connection) -> io::Result<()> {
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('departments') WHERE name='config_writes')", [], |r| r.get(0)).map_err(db_err)?;

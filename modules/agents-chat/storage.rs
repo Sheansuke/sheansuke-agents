@@ -205,6 +205,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     super::advice::ensure_advice(db)?;
     super::config_batch::ensure_config_batches(db)?;
     ensure_message_order_index(db)?;
+    super::coordinator_policy::ensure(db)?;
     Ok(())
 }
 
