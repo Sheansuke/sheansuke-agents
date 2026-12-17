@@ -1,0 +1,84 @@
+/* Coordinator policy editor (reuses the agent instructions look). */
+.editor fieldset.scope{border:0;margin:.4rem 0;padding:0;display:flex;flex-direction:column;gap:.2rem}
+.editor fieldset.scope legend{font-weight:600;padding:0;margin-bottom:.2rem}
+.editor .source,.editor .legacy{display:block;margin:.2rem 0;opacity:.85}
+.editor .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.6rem;margin:.5rem 0}
+.editor .grid label{display:flex;flex-direction:column;gap:.2rem;font-weight:600}
+.editor .grid select{font-weight:400;max-width:100%}
+.editor .check{display:flex;gap:.4rem;align-items:flex-start;margin:.4rem 0}
+.editor :global(.agent-instructions-actions){flex-wrap:wrap}
+.editor .preview pre{max-height:18rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:.8rem;padding:.5rem;border:1px solid var(--border,#8884);border-radius:6px;margin:.3rem 0 0}
+
+/* Coordinator policy in Settings */
+.settings > h2 { margin-bottom: var(--ui-space-1); }
+.settings > :global(.agent-instructions-hint) { margin-bottom: var(--ui-space-4); }
+.settings .department select { max-width: 100%; min-width: 0; }
+.settings .editor {
+  container: policy-editor / inline-size;
+  margin-top: var(--ui-space-5);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-2);
+}
+.settings :global(.agent-instructions-header),
+.settings .heading { font-size: var(--ui-heading); overflow-wrap: anywhere; }
+.settings .heading { margin-top: var(--ui-space-3); }
+.settings :is(.context, .grid, .check) {
+  padding: var(--ui-space-4);
+  background: var(--ui-card);
+  border-radius: var(--ui-radius);
+  box-shadow: var(--ui-elevation);
+  margin: 0;
+}
+.settings .context .scope {
+  flex-direction: row;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: var(--ui-space-2);
+  margin: 0 0 var(--ui-space-2);
+}
+.settings .scope legend { margin-bottom: var(--ui-space-2); }
+.settings .scope label {
+  flex: 1 1 14rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ui-space-2);
+  padding: 9px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--ui-radius);
+  cursor: pointer;
+}
+.settings .scope label:has(:checked) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+  font-weight: 600;
+}
+.settings .scope label:has(:disabled) { cursor: default; }
+.settings .scope input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.settings .scope label:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+.settings .grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ui-space-4);
+}
+@container policy-editor (max-width: 500px) {
+  .settings .grid { grid-template-columns: minmax(0, 1fr); }
+}
+.settings .grid label { min-width: 0; gap: var(--ui-space-2); }
+.settings .grid select { width: 100%; min-height: 38px; }
+.settings .check { justify-content: space-between; align-items: center; font-weight: 600; cursor: pointer; }
+.settings :is(.grid small, .check small, .source, .legacy, :global(.agent-instructions-hint)) {
+  display: block;
+  color: var(--muted);
+  font-size: var(--ui-secondary);
+  line-height: 1.5;
+  font-weight: 400;
+  opacity: 1;
+}
+.settings .editor textarea {
+  font-size: var(--ui-body);
+  padding: var(--ui-space-4);
+  line-height: 1.65;
+}
+.settings :global(.agent-instructions-actions) { margin-top: var(--ui-space-2); gap: var(--ui-space-2); }

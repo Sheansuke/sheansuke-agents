@@ -1,0 +1,49 @@
+/* A remembered height is a preference. Only the desks may force the column to scroll. */
+.office > .scene { --wall-height: 105px; --frame: 7px; border-width: var(--frame); }
+.scene > :global(.department-wall) { height: var(--wall-height); }
+@media (max-width: 680px) {
+  .office > .scene { --wall-height: 125px; }
+}
+@media (min-width: 761px) {
+  .office {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 0;
+    min-height: min-content;
+  }
+  .office > .scene {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: min-content;
+  }
+  .office > .scene.sized {
+    max-height: calc(var(--preferred-floor-height) + var(--wall-height) + 2 * var(--frame));
+  }
+  .scene > :global(.department-wall), .office > :not(.scene) { flex-shrink: 0; }
+  .scene > .floor { flex: 1 0 auto; }
+}
+@media (max-width: 760px) {
+  .sized > .floor { min-height: min(var(--preferred-floor-height), 55dvh); }
+}
+
+/* The coordinator gets a compact right-hand cubicle; the main floor stays available to the team. */
+.floor { display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 24%, 280px); align-items: stretch; gap: 0; }
+.floor > :global(.department-desks):not(:global(.coordinator-desks)) { grid-column: 1; grid-row: 1; width: 100%; align-content: start; justify-content: center; column-gap: clamp(20px, 3vw, 52px); row-gap: clamp(16px, 2vh, 28px); padding: 6px clamp(10px, 2vw, 28px) 18px; }
+.floor > :global(.department-desks):not(:global(.coordinator-desks)) > :global(.workstation) { padding-top: 30px; }
+.floor > :global(.department-desks):not(:global(.coordinator-desks)) :global(.usage-control) { top: 49px; }
+.floor > :global(.coordinator-desks) { grid-column: 2; grid-row: 1; align-content: start; align-self: stretch; justify-content: center; gap: 12px; margin: 0; padding: 18px 14px; border-left: 3px dotted rgba(255, 255, 255, .42); border-bottom: 0; }
+.floor > :global(.coordinator-desks) :global(.workstation):global(.is-coordinator) { flex: 0 1 220px; width: 100%; max-width: 220px; margin-inline: auto; }
+.floor > :global(.coordinator-desks) :global(.coordinator-badge) { right: 2px; }
+.floor > :global(.coordinator-desks) :global(.coordinator-slot) { flex: 0 1 220px; width: 100%; min-width: 0; margin: auto; }
+@media (max-width: 680px) {
+  .floor { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
+  .floor > :global(.coordinator-desks) { grid-column: 1; grid-row: 1; margin: 0; padding: 4px 0 12px; border-left: 0; border-bottom: 3px dotted rgba(255, 255, 255, .42); }
+  .floor > :global(.department-desks):not(:global(.coordinator-desks)) { grid-column: 1; grid-row: 2; padding-inline: 8px; }
+}
+
+/* Scene height: drag bar under the scene (one remembered height for split view, another for the expanded department). */
+.resize { height: 12px; margin: 2px 0 -4px; cursor: ns-resize; touch-action: none; position: relative; border-radius: 6px; }
+.resize::after { content: ""; position: absolute; left: 50%; top: 4px; width: 48px; height: 4px; margin-left: -24px; border-radius: 3px; background: var(--border-strong, #b7c4cb); opacity: .7; }
+.resize:hover::after, .resize:focus-visible::after { background: var(--accent, #3b9e9b); opacity: 1; }
+.resize:focus-visible { outline: 2px solid var(--focus, #1f6f8b); outline-offset: -2px; }
