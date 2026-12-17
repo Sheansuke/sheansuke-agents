@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the unsigned installers from the pushed tag and attaches them to a DRAFT release.
+# Builds installers from the pushed tag and attaches them to a DRAFT release.
 # Works with any tag starting with "v" (for example v0.2.0-beta.1 or v0.1.0).
 on:
   push:
@@ -83,10 +83,31 @@ jobs:
             test -z "$SIGNING_KEY" || { echo "Missing updater public key"; exit 1; }
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check Apple signing and notarization credentials
+        if: matrix.artifact == 'dmg'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required secret: $name"
+              exit 1
+            fi
+          done
       - name: Build installer
         shell: bash
         env:
           NO_STRIP: 'true' # linuxdeploy's bundled strip fails on newer toolchains (ignored elsewhere)
+          APPLE_CERTIFICATE: ${{ matrix.artifact == 'dmg' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.artifact == 'dmg' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ matrix.artifact == 'dmg' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ matrix.artifact == 'dmg' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.artifact == 'dmg' && secrets.APPLE_TEAM_ID || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           SIGN_UPDATES: ${{ steps.updates.outputs.enabled }}
@@ -96,6 +117,15 @@ jobs:
           else
             npx tauri build --bundles ${{ matrix.bundle }}
           fi
+      - name: Verify macOS signature
+        if: matrix.artifact == 'dmg'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          apps=(src-tauri/target/release/bundle/macos/*.app)
+          test "${#apps[@]}" -eq 1 || { echo 'Expected one macOS app bundle'; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "${apps[0]}"
+          codesign --display --verbose=4 "${apps[0]}" 2>&1 | grep -q 'Authority=Developer ID Application:'
       - name: Collect files and checksums
         shell: bash
         env:
