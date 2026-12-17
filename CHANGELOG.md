@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.3]
+
 - Desktop builds with update signing configured can check for new releases, postpone installation and verify updates before restarting.
 - Coordinator settings distinguish department policies from the global default and show guidance alongside planning options.
 - The office now adapts a remembered scene height to smaller windows so the resize handle stays reachable.
