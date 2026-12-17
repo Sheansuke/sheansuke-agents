@@ -2764,3 +2764,14 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 @keyframes coordinator-dots{0%,80%,100%{opacity:.35;transform:none}40%{opacity:1;transform:translateY(-2px)}}
 @media(prefers-reduced-motion:reduce){.typing-dots i{animation:none;opacity:.7}}
 .status-dock-elapsed{flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:.78rem;opacity:.8}
+
+/* Coordinator policy editor (reuses the agent instructions look). */
+.coordinator-policy fieldset.policy-scope{border:0;margin:.4rem 0;padding:0;display:flex;flex-direction:column;gap:.2rem}
+.coordinator-policy fieldset.policy-scope legend{font-weight:600;padding:0;margin-bottom:.2rem}
+.coordinator-policy .policy-source,.coordinator-policy .policy-legacy{display:block;margin:.2rem 0;opacity:.85}
+.coordinator-policy .policy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.6rem;margin:.5rem 0}
+.coordinator-policy .policy-grid label{display:flex;flex-direction:column;gap:.2rem;font-weight:600}
+.coordinator-policy .policy-grid select{font-weight:400;max-width:100%}
+.coordinator-policy .policy-check{display:flex;gap:.4rem;align-items:flex-start;margin:.4rem 0}
+.coordinator-policy .agent-instructions-actions{flex-wrap:wrap}
+.coordinator-policy .policy-preview pre{max-height:18rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:.8rem;padding:.5rem;border:1px solid var(--border,#8884);border-radius:6px;margin:.3rem 0 0}
