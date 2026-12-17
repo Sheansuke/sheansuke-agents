@@ -1,0 +1,34 @@
+---
+name: ui-design-standards
+description: Design, implement or review Sheansuke Agents desktop and local web UI, UX, CSS, themes, layout, responsive behavior, forms, dialogs and interactions. Use for visual regressions and features with visible changes. Skip backend-only changes and the separate marketing site.
+---
+
+# Sheansuke Agents UI and UX
+
+Use repository-relative paths. Read AGENTS.md and the relevant module entry in modules/README.md. For a review-only request, report findings without editing.
+
+## Before changing a screen
+
+- Identify the user's task, the primary action and the behavior to preserve. Inspect a nearby working screen and trace the component's other render locations, including portals. The coordinator editor appears in Settings and in the office. Check both when changing shared markup.
+- Trace the layout from the panel down to the control. Check the imports in web/main.tsx, inherited styles, CSS specificity, saved sizes and real data. Reproduce bugs with the reported window dimensions when possible. Distinguish an empty department from hidden content.
+- Keep the change in the owning module. For visual-only requests preserve existing actions, persistence, shortcuts and layout outside the requested area.
+
+## Style boundaries
+
+- Put feature styles next to the component in Component.module.css. Import the class map into React. Anchor every selector in a local class. Scope shared component variants to their host. A portal needs a local class on its rendered root.
+- Use :global(...) only beneath a local root for an existing shared or third-party hook. Avoid page-wide element rules, broad descendants, overrides by import order and !important. Remove the superseded rule when moving styles. Keep stable hooks used by tests, tours or focus logic.
+- Keep shared scales in web/design-tokens.css. Reuse --ui-space-*, --ui-caption, --ui-secondary, --ui-body, --ui-heading, --ui-title, --ui-radius, --ui-card, --ui-elevation and semantic theme colors from web/hybrid.css. Keep pixel art in the office and readable, restrained surfaces in working panels.
+- Treat web/style.css, web/hybrid.css and web/panels.css as shared dependencies. Change them only for a shared concern or a scoped migration. Identify affected screens and verify them. The stylesheet check covers new files, not edits inside old files.
+
+## Interaction and sizing
+
+- Group controls by decision. Make the primary action and current scope explicit. Use short option labels, adjacent help and associated descriptions. Keep English and Spanish copy in the existing localization structure.
+- Size to the available panel. Prefer container queries for resizable panes. Allow grid and flex children to shrink where appropriate. Choose a scroll owner per region. Preserve access to actions, desk labels, menus and resize handles without obscuring content.
+- Treat remembered sizes as preferences. Check default, oversized saved values, resizing down, keyboard resizing and reset. Allow scrolling when content genuinely exceeds the available space. Check split and expanded modes when relevant.
+- Use native controls, visible focus, meaningful accessible names, keyboard navigation and focus return. Preserve unsaved-change handling. Check relevant loading, empty, disabled, success and error states. Convey status beyond color, maintain contrast in both themes and respect reduced motion.
+
+## Verify the change
+
+- Run node scripts/check-ui-styles.mjs and the affected tests. Use npm run build for frontend changes. For browser tests follow .agents/skills/playwright-evidence-standards/SKILL.md. Use isolated fixtures and simulated providers only. Respect restrictions on Computer Use.
+- For workspace or shared layout changes run npm run test:e2e -- tests/e2e/hybrid-layout.spec.ts. For settings also select the relevant editor tests. Cover the original failure with an observable assertion, such as a visible resize handle, reachable action, or absence of unwanted overflow.
+- Check representative wide and narrow panels, both themes and longer translations where relevant. Inspect the affected screen and a neighboring consumer when permitted. Report exactly what was checked and any unverified states. A successful build alone cannot establish visual correctness.

@@ -18,6 +18,8 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Check feature stylesheet boundaries
+        run: node scripts/check-ui-styles.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
       - name: Run TypeScript tests
