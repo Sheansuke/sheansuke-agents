@@ -5,6 +5,7 @@ import openaiIcon from "../../../web/assets/openai.png";
 import antigravityIcon from "../../../web/assets/antigravity.png";
 import type {ModelChoice,Language,Provider} from "../../../web/types";
 import {AgentsManager,type AgentsManagerProps} from "./AgentsManager";
+import {CoordinatorSettings} from "./CoordinatorSettings";
 import {CodexPersonalConfig} from "./CodexPersonalConfig";
 import {AntigravityPersonalConfig} from "./AntigravityPersonalConfig";
 import {ProviderExecutable} from "./ProviderExecutable";
@@ -46,7 +47,7 @@ export function useSettings(){
   useEffect(()=>{document.documentElement.style.fontFamily=fontStacks[fontChoice];localStorage.setItem("department-font",fontChoice)},[fontChoice]);
   return {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice};
 }
-export type SettingsSection="general"|"personalization"|"notifications"|"agents"|"providers"|"mcps";
+export type SettingsSection="general"|"personalization"|"notifications"|"agents"|"coordinator"|"providers"|"mcps";
 export function Settings({t,language,onChange,theme,themePref,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,onReplayTour,ollama,...agentProps}:{ollama:ReturnType<typeof useOllamaStatus>;t:UIStrings;language:Language;onChange:(language:Language)=>void;theme:Theme;themePref:ThemePref;onThemeChange:(theme:ThemePref)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>;onReplayTour:()=>void}&AgentsManagerProps) {
   const setSection=onSectionChange;
   const content=useRef<HTMLDivElement>(null);
@@ -57,13 +58,14 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
       <button type="button" aria-current={section==="general"?"page":undefined} onClick={()=>setSection("general")}><NavIcon d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/>General</button>
       <button type="button" aria-current={section==="providers"?"page":undefined} onClick={()=>setSection("providers")}><NavIcon d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-5 1v4"/>{language==="es"?"Proveedores":"Providers"}</button>
       <button type="button" aria-current={section==="agents"?"page":undefined} onClick={()=>setSection("agents")}><NavIcon d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m6-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm7-3h5m-2.5-2.5v5"/>{language==="es"?"Agentes":"Agents"}</button>
+      <button type="button" aria-current={section==="coordinator"?"page":undefined} onClick={()=>setSection("coordinator")}><NavIcon d="M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z"/>{language==="es"?"Coordinador":"Coordinator"}</button>
       <button type="button" aria-current={section==="mcps"?"page":undefined} onClick={()=>setSection("mcps")}><McpIcon className="settings-nav-icon"/>MCPs</button>
       <button type="button" aria-current={section==="personalization"?"page":undefined} onClick={()=>setSection("personalization")}><NavIcon d="M4 4h16v16H4zM8 8h8m-8 4h5m-5 4h8"/>{language==="es"?"Personalización":"Personalization"}</button>
       <button type="button" aria-current={section==="notifications"?"page":undefined} onClick={()=>setSection("notifications")}><NavIcon d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12h4"/>{language==="es"?"Notificaciones":"Notifications"}</button>
       <div className="settings-nav-footer"><ReportBugButton language={language} compact/></div>
     </nav>
     <div ref={content} className="settings-content">
-      <header className="settings-content-header"><span>{t.settings}</span><span aria-hidden="true">/</span><strong>{section==="general"?"General":section==="providers"?(language==="es"?"Proveedores":"Providers"):section==="mcps"?"MCPs":section==="personalization"?(language==="es"?"Personalización":"Personalization"):section==="notifications"?(language==="es"?"Notificaciones":"Notifications"):(language==="es"?"Agentes":"Agents")}</strong></header>
+      <header className="settings-content-header"><span>{t.settings}</span><span aria-hidden="true">/</span><strong>{section==="general"?"General":section==="providers"?(language==="es"?"Proveedores":"Providers"):section==="mcps"?"MCPs":section==="personalization"?(language==="es"?"Personalización":"Personalization"):section==="notifications"?(language==="es"?"Notificaciones":"Notifications"):section==="coordinator"?(language==="es"?"Coordinador":"Coordinator"):(language==="es"?"Agentes":"Agents")}</strong></header>
       {section==="general"?<div className="settings-section">
         <h2>General</h2>
         <div className="settings-row"><label htmlFor="language-setting">{t.language}</label><select id="language-setting" value={language} onChange={e=>onChange(e.target.value as Language)}><option value="en">English</option><option value="es">Español</option></select></div>
@@ -95,7 +97,7 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
         <OllamaProviderCard language={language} ollama={ollama}/>
         </div>
         <ComingSoonProviders language={language}/>
-      </div>:section==="mcps"?<><McpServers language={language}/><div className="settings-section ib-wrap"><InboundSettings language={language} departments={agentProps.departments}/></div></>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} ollamaEnabled={ollama.status.enabled} ollamaPlatform={ollama.status.platform} {...agentProps}/>}
+      </div>:section==="coordinator"?<CoordinatorSettings language={language} departments={agentProps.departments} agents={agentProps.agents} activeDepartmentId={agentProps.activeDepartmentId}/>:section==="mcps"?<><McpServers language={language}/><div className="settings-section ib-wrap"><InboundSettings language={language} departments={agentProps.departments}/></div></>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} ollamaEnabled={ollama.status.enabled} ollamaPlatform={ollama.status.platform} {...agentProps}/>}
     </div>
   </div>;
 }
