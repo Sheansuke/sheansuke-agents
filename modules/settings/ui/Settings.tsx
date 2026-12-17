@@ -11,6 +11,7 @@ import {AntigravityPersonalConfig} from "./AntigravityPersonalConfig";
 import {ProviderExecutable} from "./ProviderExecutable";
 import {ReportBugButton,helpTitle} from "./ReportBug";
 import {AboutLegal} from "./AboutLegal";
+import {CheckUpdatesButton} from "../../app-updates/ui/AppUpdates";
 import {AntigravityAccount} from "./AntigravityAccount";
 import {OllamaProviderCard,type useOllamaStatus} from "../../ollama";
 import {ComingSoonProviders} from "./ComingSoonProviders";
@@ -74,6 +75,7 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
         <div className="settings-row"><label htmlFor="scale-setting">{language==="es"?"Tamaño de la interfaz":"Interface size"}</label><span className="settings-scale"><input id="scale-setting" type="range" min={MIN_SCALE} max={MAX_SCALE} step={5} value={uiScale} onChange={e=>onUiScaleChange(Number(e.target.value))} aria-valuetext={`${uiScale}%`}/><output htmlFor="scale-setting">{uiScale}%</output><button type="button" className="alt compact" onClick={()=>onUiScaleChange(DEFAULT_SCALE)} disabled={uiScale===DEFAULT_SCALE}>{language==="es"?"Restablecer":"Reset"}</button></span></div>
         <section className="settings-help" aria-label={helpTitle(language)}><h3>{helpTitle(language)}</h3><div className="settings-help-actions"><button type="button" className="alt compact" onClick={onReplayTour}>{language==="es"?"Ver el recorrido de nuevo":"Replay the app tour"}</button><ReportBugButton language={language}/></div></section>
         <AboutLegal language={language}/>
+        <CheckUpdatesButton language={language}/>
       </div>:section==="personalization"?<div className="settings-section"><h2>{language==="es"?"Personalización":"Personalization"}</h2><div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" className="theme-switch" type="checkbox" role="switch" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div></div>
       :section==="notifications"?<div className="settings-section"><h2>{language==="es"?"Notificaciones":"Notifications"}</h2><NotificationSettings language={language}/></div>
       :section==="providers"?<div className="settings-section"><h2 data-tour="providers-heading">{language==="es"?"Proveedores":"Providers"}</h2>

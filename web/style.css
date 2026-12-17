@@ -10,8 +10,8 @@ h1,h2,h3,p{margin:0 0 10px}header h1,header p{margin:0}header p,p,small{color:#b
 
 .department{margin-top:12px;padding:20px;border:1px solid #2c3a50;border-radius:14px;background:#162132}
 .department-heading{display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap}.department-heading h2{margin-bottom:2px}.department-heading p{font-size:.85rem}.department-status{font-size:.78rem;color:#9aeae4;background:#22384a;padding:5px 10px;border-radius:6px}
-.department-scene{overflow:hidden;border:7px solid #3f344b;border-radius:4px;background:#eadfbb;box-shadow:inset 0 0 0 3px #a79686;image-rendering:pixelated}
-.department-wall{height:125px;position:relative;display:flex;justify-content:space-evenly;align-items:center;gap:14px;padding:15px 20px 9px;background:repeating-linear-gradient(90deg,transparent 0 5px,#dfd5b2 5px 7px),#f3e9c9;border-bottom:9px solid #9b886f;box-shadow:inset 0 -5px #c4ad87}
+.department-scene{overflow:hidden;border-style:solid;border-color: #3f344b;border-radius:4px;background:#eadfbb;box-shadow:inset 0 0 0 3px #a79686;image-rendering:pixelated}
+.department-wall{position:relative;display:flex;justify-content:space-evenly;align-items:center;gap:14px;padding:15px 20px 9px;background:repeating-linear-gradient(90deg,transparent 0 5px,#dfd5b2 5px 7px),#f3e9c9;border-bottom:9px solid #9b886f;box-shadow:inset 0 -5px #c4ad87}
 .wall-shelf{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;width:86px;height:86px;padding:6px;background:#5c3a42;border:5px solid #443343;box-shadow:4px 4px 0 #a58a77}.wall-shelf i{background:repeating-linear-gradient(90deg,#d77557 0 5px,#e8bc6c 5px 9px,#528c9b 9px 14px,#756394 14px 19px);border-bottom:3px solid #92624e}
 .wall-picture{width:58px;height:51px;background:#f8eed7;border:5px solid #ac745d;box-shadow:3px 3px 0 #c3b59c;padding:6px;display:grid;gap:3px}.wall-picture i{background:#69af9e}.wall-picture i:nth-child(2){background:#e7a862;width:75%}.wall-picture i:nth-child(3){background:#d67b60;width:60%}
 .wall-board{width:145px;height:72px;background:#398883;border:6px solid #5f5469;box-shadow:3px 3px 0 #b6a994;padding:5px 9px;color:#d7f1d8;font:700 9px monospace;letter-spacing:2px}.wall-board i{display:block;margin-top:5px;height:3px;width:70%;background:#9fdbb9}.wall-board i:nth-child(3){width:48%}.wall-board i:nth-child(4){width:60%;background:#e2b878}
@@ -123,7 +123,6 @@ button:focus-visible, summary:focus-visible, select:focus-visible, textarea:focu
   .runs-panel { min-height: 0; }
   .runs-list { max-height: clamp(150px, 23vh, 340px); }
   .department-heading { margin-bottom: 12px; }
-  .department-wall { height: 105px; }
   .department-floor { min-height: 240px; padding: 12px 22px 14px; }
   .workstation { flex-basis: 150px; padding-top: 43px; }
   .department-caption { margin-top: 12px; }
@@ -1587,13 +1586,6 @@ fieldset.codex-login .provider-model{align-items:flex-start}
 @media (max-width:760px) { .dashboard-grid.focus-chat > .chat-panel { height: calc(100vh - 110px); min-height: 360px; } }
 @media (max-width:680px) { .hidden-panel-tab { top: 22px; right: 12px; } }
 
-/* Scene height: drag bar under the scene (one remembered height for split view, another for the expanded department). */
-.scene-resize { height: 12px; margin: 2px 0 -4px; cursor: ns-resize; touch-action: none; position: relative; border-radius: 6px; }
-.scene-resize::after { content: ""; position: absolute; left: 50%; top: 4px; width: 48px; height: 4px; margin-left: -24px; border-radius: 3px; background: var(--border-strong, #b7c4cb); opacity: .7; }
-.scene-resize:hover::after, .scene-resize:focus-visible::after { background: var(--accent, #3b9e9b); opacity: 1; }
-.scene-resize:focus-visible { outline: 2px solid var(--focus, #1f6f8b); outline-offset: -2px; }
-.department-floor.is-sized { display: flex; flex-direction: column; justify-content: center; }
-.department-floor.is-sized > .department-desks { width: 100%; }
 
 /* Composer send / busy icon button */
 .composer > button.composer-send { min-width: 0; width: 44px; height: 44px; padding: 0; display: grid; place-items: center; align-self: flex-end; border-radius: 12px; }
@@ -1632,12 +1624,8 @@ fieldset.codex-login .provider-model{align-items:flex-start}
 .coordinator-toggle-scene:focus-visible { outline: 3px solid #1f6f8b; outline-offset: 1px; }
 @media (max-width: 680px) { .coordinator-toggle-scene { padding: 3px 5px; font-size: .66rem; } .coordinator-toggle-scene .coordinator-toggle-glyph, .coordinator-toggle-scene small { display: none; } }
 
-/* The coordinator sits high and to the right; the empty top of its desk box (badge row) may lie over the wall, so the floor needs less height. */
-.coordinator-desks { position: relative; z-index: 3; justify-content: flex-end; margin: -60px 6% 4px 0; padding-bottom: 4px; border-bottom: 4px dotted rgba(255, 255, 255, .3); }
 .coordinator-desks .coordinator-slot .coordinator-slot-button { min-height: 92px; }
-.coordinator-desks .coordinator-slot { margin-top: 40px; }
 .department-floor { min-height: 215px; }
-@media (max-width: 680px) { .coordinator-desks { margin-right: 2%; margin-top: -52px; } }
 .workstation.is-coordinator .agent-label { background: #5b4a73; border-color: #3f3252; }
 .coordinator-badge { position: absolute; top: 47px; right: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; color: #382f40; background: #d3c0f5; border: 3px solid #514052; box-shadow: 3px 3px 0 #273b3d80, inset -2px -2px 0 #9d86cf; font: 800 .7rem/1.1 ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .coordinator-slot { position: relative; flex: 0 1 230px; min-width: 170px; }
@@ -2764,14 +2752,3 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 @keyframes coordinator-dots{0%,80%,100%{opacity:.35;transform:none}40%{opacity:1;transform:translateY(-2px)}}
 @media(prefers-reduced-motion:reduce){.typing-dots i{animation:none;opacity:.7}}
 .status-dock-elapsed{flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:.78rem;opacity:.8}
-
-/* Coordinator policy editor (reuses the agent instructions look). */
-.coordinator-policy fieldset.policy-scope{border:0;margin:.4rem 0;padding:0;display:flex;flex-direction:column;gap:.2rem}
-.coordinator-policy fieldset.policy-scope legend{font-weight:600;padding:0;margin-bottom:.2rem}
-.coordinator-policy .policy-source,.coordinator-policy .policy-legacy{display:block;margin:.2rem 0;opacity:.85}
-.coordinator-policy .policy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.6rem;margin:.5rem 0}
-.coordinator-policy .policy-grid label{display:flex;flex-direction:column;gap:.2rem;font-weight:600}
-.coordinator-policy .policy-grid select{font-weight:400;max-width:100%}
-.coordinator-policy .policy-check{display:flex;gap:.4rem;align-items:flex-start;margin:.4rem 0}
-.coordinator-policy .agent-instructions-actions{flex-wrap:wrap}
-.coordinator-policy .policy-preview pre{max-height:18rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:.8rem;padding:.5rem;border:1px solid var(--border,#8884);border-radius:6px;margin:.3rem 0 0}

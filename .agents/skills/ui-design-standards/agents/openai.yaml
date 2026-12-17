@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sheansuke Agents UI and UX"
+  short_description: "Keep app layouts, interactions and styles consistent"
+  default_prompt: "Use $ui-design-standards to implement and verify this Sheansuke Agents UI change."

@@ -8,6 +8,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Getting started
 
+- Desktop builds configured for signed updates check GitHub Releases at startup. In Settings, choose **Check for updates** to check manually. Save your work before installing and restarting, or choose **Remind me later** to pause automatic checks for 24 hours. Web and Debian package users should update manually.
+
 - Follow the optional first-run tour to find departments, agents, the coordinator, chats, Tasks, files, and MCP. Replay it from Settings → General → Help.
 
 ### Departments and reusable agents
@@ -65,6 +67,8 @@ Esta guía describe las capacidades del producto y sus límites prácticos. Es u
 Windows y macOS se han probado; Linux no. No se han verificado todas las combinaciones de proveedor y función.
 
 ### Primeros pasos
+
+- Las versiones de escritorio con firma de actualizaciones configurada consultan GitHub Releases al iniciar. En Ajustes, usa **Buscar actualizaciones** para comprobarlo manualmente. Guarda tu trabajo antes de instalar y reiniciar o elige **Recordarme después** para pausar las comprobaciones automáticas durante 24 horas. Si usas la versión web o el paquete Debian, actualiza manualmente.
 
 - Recorre la guía opcional del primer inicio para conocer departamentos, agentes, coordinador, chats, Tasks, archivos y MCP. Puedes volver a abrirla desde Ajustes → General → Ayuda.
 

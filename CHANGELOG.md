@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Desktop builds with update signing configured can check for new releases, postpone installation and verify updates before restarting.
+- Coordinator settings distinguish department policies from the global default and show guidance alongside planning options.
+- The office now adapts a remembered scene height to smaller windows so the resize handle stays reachable.
+
 - **Send reviewed beta reports from the app:** prepare a report in Help, review its fields and technical diagnostics, and confirm before sending it to the private Notion database through the Cloudflare Worker. Diagnostic redaction is best effort; inspect the contents before submitting. The web form remains available.
 
 ## [0.2.0-beta.1] — 2026-12-15

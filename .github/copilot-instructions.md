@@ -1,0 +1,1 @@
+Follow [AGENTS.md](../AGENTS.md). For app UI, UX, interaction or style work, read and apply [the UI design standards](../.agents/skills/ui-design-standards/SKILL.md) before editing or reviewing. Use local CSS Modules for new feature styles and verify affected layouts.

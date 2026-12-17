@@ -3,7 +3,7 @@ import {expect,test} from "@playwright/test";
 const token="playwright-fixture-token-not-a-secret";
 
 // The test server uses an isolated home and a test-mode UI build; never call real providers.
-test("workspace panels fit the viewport and keep their controls in light and dark themes",async({page},testInfo)=>{
+test.beforeEach(async ({page}, testInfo)=>{
   await page.route("**/*",async route=>{
     const url=new URL(route.request().url());
     if(url.origin!==new URL(testInfo.project.use.baseURL as string).origin)return route.abort();
@@ -11,6 +11,9 @@ test("workspace panels fit the viewport and keep their controls in light and dar
     if(url.pathname==="/api/chat"||url.pathname==="/api/chat/steer")return route.fulfill({status:503,body:"Provider calls are disabled in this test."});
     return route.continue();
   });
+});
+
+test("workspace panels fit the viewport and keep their controls in light and dark themes",async({page},testInfo)=>{
   await page.addInitScript(()=>localStorage.setItem("department-theme","light"));
   await page.goto("/?token="+token);
   const office=page.locator(".department-column");
@@ -76,4 +79,28 @@ test("workspace panels fit the viewport and keep their controls in light and dar
   await expect(page.locator(".coordinator-slot-button").first()).toHaveCSS("color","rgb(56, 47, 64)");
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(901);
   await page.screenshot({path:testInfo.outputPath("workspace-dark.png"),fullPage:true});
+});
+
+test("a large remembered height keeps the office resize handle in view",async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem("department-scene-height","1200"));
+  await page.goto("/?token="+token);
+  const office=page.locator(".department-column");
+  const handle=office.getByRole("separator",{name:"Resize the scene height"});
+  await expect(handle).toBeVisible();
+  for(const height of [900,740]){
+    await page.setViewportSize({width:1910,height});
+    await expect(handle).toBeInViewport({ratio:1});
+    expect(await office.evaluate(el=>el.scrollHeight-el.clientHeight)).toBeLessThanOrEqual(1);
+  }
+  const before=await handle.boundingBox();
+  await handle.press("ArrowUp");
+  expect((await handle.boundingBox())!.y).toBeLessThan(before!.y);
+  await handle.press("Home");
+  await expect(handle).toBeInViewport({ratio:1});
+  expect(await page.evaluate(()=>localStorage.getItem("department-scene-height"))).toBeNull();
+  await page.setViewportSize({width:1100,height:400});
+  await handle.scrollIntoViewIfNeeded();
+  await expect(handle).toBeInViewport();
+  const team=await office.locator(".department-team").boundingBox();
+  expect(team!.y).toBeGreaterThan((await handle.boundingBox())!.y);
 });

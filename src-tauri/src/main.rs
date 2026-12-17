@@ -3,6 +3,7 @@ use std::fs;
 use tauri::Manager;
 
 mod background;
+mod updater;
 
 mod engine {
     include!("../../src/main.rs");
@@ -489,6 +490,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app,_args,_cwd| background::show_main(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let root = app.path().app_local_data_dir()?;
             fs::create_dir_all(root.join("demo"))?;
@@ -502,7 +504,7 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window,event| background::on_window_event(window,event))
-        .invoke_handler(tauri::generate_handler![ollama_model_tools, dashboard_activity, set_background_language, set_background_notify, set_background_sound, background_status, git_overview, git_active_worktree, git_set_active_worktree, git_status, git_diff, git_create_worktree, git_remove_worktree, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, guardrails, set_guardrails, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, decide_command_approval, command_runs, cancel_command, command_rules, revoke_command_rule, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, ollama_models, set_ollama_settings, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
+        .invoke_handler(tauri::generate_handler![updater::check_update, updater::install_update, ollama_model_tools, dashboard_activity, set_background_language, set_background_notify, set_background_sound, background_status, git_overview, git_active_worktree, git_set_active_worktree, git_status, git_diff, git_create_worktree, git_remove_worktree, undo_preview, undo_apply, undo_summary, bug_report, open_bug_report, about_info, open_legal_link, save_chat_attachment, cancel_chat_attachment, chat_steer, chat_stop, agent_deletion, app_mcp, inbound_mcp, codex_login, agy_login, provider_settings, update_provider_settings, update_department_agent, set_agent_instructions, guardrails, set_guardrails, skills_budget, set_skills_budget, agent_skills, create_agent_skill, update_agent_skill, delete_agent_skill, switch_agent_skill, copy_agent_skill, promote_agent_skill, department_skills, create_department_skill, update_department_skill, delete_department_skill, copy_department_skill, preview_skill_import, commit_skill_import, cancel_skill_import, open_agent_folder, department_agents, add_department_agent, move_department_agent, duplicate_department_agent, departments, create_department, rename_department, open_department_folder, department_folders, department_references, check_department_references, explorer_list, explorer_preview, explorer_open, explorer_delete, explorer_editors, file_approvals, decide_file_approval, decide_command_approval, command_runs, cancel_command, command_rules, revoke_command_rule, file_activity, restore_file, add_department_folder, remove_department_folder, active_department, set_active_department, chat_conversations, create_chat_conversation, rename_chat_conversation, chat_trash, chat_messages, save_chat_message, list_runs, agent_flow, chat_agent, models_for_agent, ollama_models, set_ollama_settings, usage_for_agent, terminal_shells, terminals, terminal_create, terminal_rename, terminal_close, terminal_input, terminal_resize, terminal_attach, terminal_detach, terminal_texts, agent_output])
         .build(tauri::generate_context!())
         .expect("No se pudo iniciar Sheansuke Agents")
         .run(|_app, event| match event {

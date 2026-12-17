@@ -11,6 +11,8 @@ These principles adapt relevant ideas from the GPS project's `.agents` guidance 
 
 ## Visual and interaction principles
 
+Before designing, editing or reviewing app UI, UX, layout, themes, interactions or CSS, read and apply [.agents/skills/ui-design-standards/SKILL.md](.agents/skills/ui-design-standards/SKILL.md), even if your client does not load skills automatically. Use component-local CSS Modules for new feature styles. Verify affected consumers and report any untested visual states. Run `node scripts/check-ui-styles.mjs` for style changes.
+
 - Preserve the app's existing visual identity and playful department scene. Use consistent spacing, typography, surfaces, and existing style values; extract shared tokens when repetition makes that useful. Do not import GPS's palette or framework-specific component stack by default.
 - Give each region a clear purpose and primary action. Keep status, controls, agent names, and supporting text readable; use labels or icons in addition to color to communicate meaning.
 - Design for the actual task and available window size. Keep the department, monitor, chat, and settings usable at narrower sizes without hiding essential controls or letting panels overlap.

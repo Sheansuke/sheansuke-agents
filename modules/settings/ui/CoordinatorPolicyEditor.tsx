@@ -1,18 +1,35 @@
+import styles from "./CoordinatorPolicy.module.css";
 import React,{useEffect,useId,useMemo,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {DEFAULT_POLICY,countPolicyText,draftFor,overLimit,policyGet,policyPreview,policyRestore,policySave,samePolicy,type CoordinatorPolicy,type PolicyScope,type PolicyState} from "./coordinatorPolicy";
 
 const copy={
   en:{title:"Coordinator policy",of:"Policy of",close:"Close",
-    hint:"How the coordinator decides and writes plans. What the app itself enforces (plan and change formats, safety rules, quota rules, never changing itself) cannot be changed here. Changing it can lower the quality of its plans: if something goes wrong, use Restore default.",
-    scope:"Applies to",scopeLocked:"Save or discard your changes to switch.",scopeDepartment:"This department",scopeGlobal:"Every department without its own policy",
+    hint:"The app always enforces its safety rules, quotas and plan format. Restore defaults if plan quality drops.",
+    scope:"Scope",scopeLocked:"Save or discard your changes to switch scope.",scopeDepartment:"This department",scopeGlobal:"Global default",
+    labels:{
+      globalHint:"Only departments without their own policy use this default.",
+      planning:"Planning",
+      max:"Questions per round",
+      simple:"Simple requests",
+      team:"Team selection",
+      parallel:"Suggest parallel stages",
+      parallelHint:"For independent tasks. The workflow stays unchanged.",
+      rulesHint:"Set the tone or specify what every plan should include. App rules take priority.",
+      balanced:"Ask if needed",
+      plan_first:"Draft first",
+      default:"Default",
+      strict:"Strict",
+      generous:"Flexible",
+      start_simple:"Start small",
+      whole_team:"Whole team"
+    },
     source:{department:"This department has its own policy.",global:"This department follows the global policy.",default:"No policy saved yet: the built-in behavior applies."},
     legacy:"Your previous instructions for the coordinator were moved to “Your own rules”. Nothing was lost.",
-    askMode:"Questions",ask:{balanced:"Balanced: decide, ask only when it changes the plan",plan_first:"Plan first: assume and propose a draft"},
-    maxQuestions:"Most questions at a time",trivial:"Trivial requests",triv:{default:"Default: one short step skips the full plan",strict:"Strict: only one short step of one agent",generous:"Generous: small requests one agent can finish"},
-    team:"Team use",teams:{start_simple:"Start simple: one agent when it can do it well",whole_team:"Whole team: a task for every active agent"},
-    parallel:"Suggest parallel stages when parts are independent (it can only suggest, never change the flow)",
-    rules:"Your own rules",rulesHint:"Plain instructions in your words, for example tone or what to always include in a plan. They never override the app's rules.",
+    askMode:"Questions",ask:{balanced:"Ask only when the answer changes the plan.",plan_first:"Make assumptions and propose a draft."},
+    triv:{default:"Skip the full plan for one short step.",strict:"Skip only for one short step by one agent.",generous:"Skip for small requests one agent can finish."},
+    teams:{start_simple:"Use one agent when that is enough.",whole_team:"Assign a task to every active agent."},
+    rules:"Your own rules",
     count:(n:number,max:number)=>`${n.toLocaleString("en")} / ${max.toLocaleString("en")} characters`,over:(n:number)=>`${n.toLocaleString("en")} characters over the limit. Shorten the text to save it.`,
     save:"Save policy",saving:"Saving…",saveAnyway:"Save anyway",discard:"Discard changes",restoreDefault:"Restore default",restorePrevious:"Restore previous",
     preview:"Preview the full prompt",hidePreview:"Hide preview",previewing:"Preparing…",previewNote:(chars:number,tokens:number)=>`${chars.toLocaleString("en")} characters, about ${tokens.toLocaleString("en")} tokens, with a placeholder for the team and the chat.`,
@@ -23,15 +40,31 @@ const copy={
     errors:{"policy.tooLong":"The text is too long.","policy.invalid":"Some value is not valid.","policy.secret":"The text looks like it contains a key or token. Remove it: policies are stored in plain text.","policy.noPrevious":"There is no previous version.","plan.departmentNotFound":"This department no longer exists."} as Record<string,string>,
     failed:"The policy could not be saved. Check that the app is still running and try again."},
   es:{title:"Política del coordinador",of:"Política de",close:"Cerrar",
-    hint:"Cómo decide y redacta planes el coordinador. Lo que la propia app exige (formatos de plan y de cambios, reglas de seguridad y de cuota, no modificarse a sí mismo) no se puede cambiar aquí. Cambiarla puede bajar la calidad de sus planes: si algo sale mal, usa Restaurar valores por defecto.",
-    scope:"Se aplica a",scopeLocked:"Guarda o descarta los cambios para cambiar de ámbito.",scopeDepartment:"Este departamento",scopeGlobal:"Todos los departamentos sin política propia",
+    hint:"La app mantiene sus reglas de seguridad, cuotas y formato del plan. Si baja la calidad, restaura los valores por defecto.",
+    scope:"Ámbito",scopeLocked:"Guarda o descarta los cambios para cambiar de ámbito.",scopeDepartment:"Este departamento",scopeGlobal:"Política global",
+    labels:{
+      globalHint:"Solo se aplica a departamentos sin política propia.",
+      planning:"Planificación",
+      max:"Preguntas por ronda",
+      simple:"Peticiones simples",
+      team:"Equipo",
+      parallel:"Sugerir etapas en paralelo",
+      parallelHint:"Para tareas independientes. El flujo se mantiene sin cambios.",
+      rulesHint:"Indica el tono o qué debe incluir cada plan. Las reglas de la app tienen prioridad.",
+      balanced:"Si hace falta",
+      plan_first:"Borrador primero",
+      default:"Por defecto",
+      strict:"Estricto",
+      generous:"Flexible",
+      start_simple:"Equipo mínimo",
+      whole_team:"Todo el equipo"
+    },
     source:{department:"Este departamento tiene su propia política.",global:"Este departamento sigue la política global.",default:"Aún no hay política guardada: se usa el comportamiento integrado."},
     legacy:"Tus instrucciones anteriores del coordinador se movieron a «Tus propias reglas». No se perdió nada.",
-    askMode:"Preguntas",ask:{balanced:"Equilibrado: decide y pregunta solo si cambia el plan",plan_first:"Plan primero: asume y propone un borrador"},
-    maxQuestions:"Máximo de preguntas a la vez",trivial:"Peticiones triviales",triv:{default:"Por defecto: un paso corto salta el plan completo",strict:"Estricto: solo un paso corto de un agente",generous:"Generoso: peticiones pequeñas que un agente termina"},
-    team:"Uso del equipo",teams:{start_simple:"Empezar simple: un agente si puede hacerlo bien",whole_team:"Todo el equipo: una tarea para cada agente activo"},
-    parallel:"Sugerir etapas en paralelo cuando las partes son independientes (solo sugiere, nunca cambia el flujo)",
-    rules:"Tus propias reglas",rulesHint:"Instrucciones en tus palabras, por ejemplo el tono o qué incluir siempre en un plan. Nunca pasan por encima de las reglas de la app.",
+    askMode:"Preguntas",ask:{balanced:"Pregunta solo si la respuesta cambia el plan.",plan_first:"Parte de supuestos y propone un borrador."},
+    triv:{default:"Omite el plan completo si basta un paso corto.",strict:"Omite el plan solo para un paso corto de un agente.",generous:"Omite el plan para tareas pequeñas que resuelve un agente."},
+    teams:{start_simple:"Usa un solo agente cuando sea suficiente.",whole_team:"Asigna una tarea a cada agente activo."},
+    rules:"Tus propias reglas",
     count:(n:number,max:number)=>`${n.toLocaleString("es")} / ${max.toLocaleString("es")} caracteres`,over:(n:number)=>`Sobran ${n.toLocaleString("es")} caracteres. Acorta el texto para poder guardarlo.`,
     save:"Guardar política",saving:"Guardando…",saveAnyway:"Guardar de todos modos",discard:"Descartar cambios",restoreDefault:"Restaurar valores por defecto",restorePrevious:"Restaurar la anterior",
     preview:"Ver el prompt completo",hidePreview:"Ocultar vista previa",previewing:"Preparando…",previewNote:(chars:number,tokens:number)=>`${chars.toLocaleString("es")} caracteres, unos ${tokens.toLocaleString("es")} tokens, con marcadores para el equipo y el chat.`,
@@ -65,7 +98,7 @@ export function CoordinatorPolicyEditor({departmentId,subject,language,disabled=
   const area=useRef<HTMLTextAreaElement>(null);
 
   async function load(nextScope:PolicyScope=scope){
-    try{const s=await policyGet(department);setState(s);setScope(nextScope);setDraft(draftFor(nextScope,s));setError("")}
+    try{const s=await policyGet(department);setState(s);setScope(nextScope);setPreview(null);if(nextScope!==scope)setStatus("");setDraft(draftFor(nextScope,s));setError("")}
     catch(e){setError(message(e))}
   }
   const message=(e:unknown)=>{const m=(e instanceof Error?e.message:String(e)).trim();return c.errors[m]??c.failed};
@@ -104,37 +137,42 @@ export function CoordinatorPolicyEditor({departmentId,subject,language,disabled=
   function requestClose(){if(!onClose)return;if(dirty&&!confirming){setConfirming(true);return}onClose()}
   const flagText=useMemo(()=>flags?c.flagged(flags.map(f=>c.flagNames[f]??f)):"",[flags,language]);
 
-  return <section className={`agent-instructions coordinator-policy is-${variant}`} aria-labelledby={`${id}-title`}
+  return <section className={`agent-instructions ${styles.editor} is-${variant}`} aria-labelledby={`${id}-title`}
     onKeyDown={e=>{if(e.key==="Escape"&&onClose){e.preventDefault();e.stopPropagation();if(confirming)setConfirming(false);else requestClose()}}}>
     <div className={"agent-instructions-header"+(onClose?" panel-head":"")}>
-      <strong id={`${id}-title`}>{c.of} {subject}</strong>
+      <strong id={`${id}-title`}>{scope==="global"?c.scopeGlobal:c.of+" "+subject}</strong>
       {onClose&&<button type="button" className="agent-instructions-close" aria-label={c.close} onClick={requestClose}>×</button>}
     </div>
-    <p className="agent-instructions-hint">{c.hint}</p>
+
     {!state&&!error&&<small role="status">{c.loading}</small>}
+    {!state&&error&&<small className="error" role="alert">{error}</small>}
     {state&&<>
-      <fieldset className="policy-scope"><legend>{c.scope}</legend>
-        <label><input type="radio" name={`${id}-scope`} checked={scope==="department"} disabled={busy||dirty} onChange={()=>void load("department")}/> {c.scopeDepartment}</label>
-        <label><input type="radio" name={`${id}-scope`} checked={scope==="global"} disabled={busy||dirty} onChange={()=>void load("global")}/> {c.scopeGlobal}</label>
+      <div className={styles.context}>
+      <fieldset className={styles.scope}><legend>{c.scope}</legend>
+        <label><input type="radio" name={`${id}-scope`} checked={scope==="department"} disabled={busy||dirty||previewing} onChange={()=>void load("department")}/> {c.scopeDepartment}</label>
+        <label><input type="radio" name={`${id}-scope`} checked={scope==="global"} disabled={busy||dirty||previewing} onChange={()=>void load("global")}/> {c.scopeGlobal}</label>
       </fieldset>
-      {dirty&&<small className="policy-source">{c.scopeLocked}</small>}
-      <small className="policy-source">{c.source[state.source]}</small>
-      {(stored?.legacy||(!stored&&state.effective.legacy&&scope==="department"))&&<small className="policy-legacy" role="note">ℹ {c.legacy}</small>}
-      <div className="policy-grid">
-        <label>{c.askMode}<select value={draft.askMode} disabled={disabled||busy} onChange={e=>set({askMode:e.target.value as CoordinatorPolicy["askMode"]})}>{(["balanced","plan_first"] as const).map(v=><option key={v} value={v}>{c.ask[v]}</option>)}</select></label>
-        <label>{c.maxQuestions}<select value={draft.maxQuestions} disabled={disabled||busy||draft.askMode==="plan_first"} onChange={e=>set({maxQuestions:Number(e.target.value)})}>{[1,2,3].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
-        <label>{c.trivial}<select value={draft.trivial} disabled={disabled||busy} onChange={e=>set({trivial:e.target.value as CoordinatorPolicy["trivial"]})}>{(["default","strict","generous"] as const).map(v=><option key={v} value={v}>{c.triv[v]}</option>)}</select></label>
-        <label>{c.team}<select value={draft.team} disabled={disabled||busy} onChange={e=>set({team:e.target.value as CoordinatorPolicy["team"]})}>{(["start_simple","whole_team"] as const).map(v=><option key={v} value={v}>{c.teams[v]}</option>)}</select></label>
+      <small className={styles.source}>{scope==="global"?c.labels.globalHint:c.source[state.source]}</small>
       </div>
-      <label className="policy-check"><input type="checkbox" checked={draft.parallelHints} disabled={disabled||busy} onChange={e=>set({parallelHints:e.target.checked})}/> {c.parallel}</label>
-      <label htmlFor={`${id}-rules`}><strong>{c.rules}</strong></label>
-      <small id={`${id}-rules-hint`} className="agent-instructions-hint">{c.rulesHint}</small>
+      {dirty&&<small className={styles.source}>{c.scopeLocked}</small>}
+      <strong className={styles.heading}>{c.labels.planning}</strong>
+      <div className={styles.grid}>
+        <label>{c.askMode}<select aria-label={c.askMode} aria-describedby={`${id}-askMode`} value={draft.askMode} disabled={disabled||busy} onChange={e=>set({askMode:e.target.value as CoordinatorPolicy["askMode"]})}>{(["balanced","plan_first"] as const).map(v=><option key={v} value={v}>{c.labels[v]}</option>)}</select><small id={`${id}-askMode`}>{c.ask[draft.askMode]}</small></label>
+        <label>{c.labels.max}<select value={draft.maxQuestions} disabled={disabled||busy||draft.askMode==="plan_first"} onChange={e=>set({maxQuestions:Number(e.target.value)})}>{[1,2,3].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+        <label>{c.labels.simple}<select aria-label={c.labels.simple} aria-describedby={`${id}-trivial`} value={draft.trivial} disabled={disabled||busy} onChange={e=>set({trivial:e.target.value as CoordinatorPolicy["trivial"]})}>{(["default","strict","generous"] as const).map(v=><option key={v} value={v}>{c.labels[v]}</option>)}</select><small id={`${id}-trivial`}>{c.triv[draft.trivial]}</small></label>
+        <label>{c.labels.team}<select aria-label={c.labels.team} aria-describedby={`${id}-team`} value={draft.team} disabled={disabled||busy} onChange={e=>set({team:e.target.value as CoordinatorPolicy["team"]})}>{(["start_simple","whole_team"] as const).map(v=><option key={v} value={v}>{c.labels[v]}</option>)}</select><small id={`${id}-team`}>{c.teams[draft.team]}</small></label>
+      </div>
+      <label className={variant==="settings"?`${styles.check} settings-row`:styles.check}><span>{c.labels.parallel}<small>{c.labels.parallelHint}</small></span><input className={variant==="settings"?"theme-switch":undefined} role="switch" type="checkbox" checked={draft.parallelHints} disabled={disabled||busy} onChange={e=>set({parallelHints:e.target.checked})}/></label>
+      <label className={styles.heading} htmlFor={`${id}-rules`}><strong>{c.rules}</strong></label>
+      {(stored?.legacy||(!stored&&state.effective.legacy&&scope==="department"))&&<small className={styles.legacy} role="note">{c.legacy}</small>}
+      <small id={`${id}-rules-hint`} className="agent-instructions-hint">{c.labels.rulesHint}</small>
       <textarea ref={area} id={`${id}-rules`} value={draft.customRules} rows={variant==="scene"?8:6} spellCheck disabled={disabled} readOnly={busy} aria-invalid={over||!!error} aria-describedby={`${id}-rules-hint ${id}-count`}
         onChange={e=>set({customRules:e.target.value})} onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();void save()}}}/>
       <div className="agent-instructions-meta">
         <small id={`${id}-count`} className={"agent-instructions-count"+(over?" error":"")} aria-live="polite">{over?c.over(count-limit):c.count(count,limit)}</small>
         {dirty&&!over&&<small className="agent-instructions-dirty">● {c.unsaved}</small>}
       </div>
+      <small className="agent-instructions-hint">{c.hint}</small>
       {flags&&<div className="agent-instructions-confirm" role="alert"><span>{flagText}</span>
         <span className="inline-actions"><button type="button" className="compact danger" disabled={busy} onClick={()=>void save(true)}>{c.saveAnyway}</button><button type="button" className="alt compact" onClick={()=>{setFlags(null);area.current?.focus()}}>{c.keepEditing}</button></span></div>}
       {error&&<small className="error" role="alert">{error}</small>}
@@ -143,12 +181,12 @@ export function CoordinatorPolicyEditor({departmentId,subject,language,disabled=
         <span className="inline-actions"><button type="button" className="compact danger" onClick={()=>onClose?.()}>{c.discardClose}</button><button type="button" className="alt compact" onClick={()=>setConfirming(false)}>{c.keepEditing}</button></span></div>
       :<div className="agent-instructions-actions">
         <button type="button" className="compact" disabled={disabled||busy||over||!dirty} onClick={()=>void save()}>{busy?c.saving:c.save}</button>
-        <button type="button" className="alt compact" disabled={busy||!dirty} onClick={()=>{setDraft(base);setFlags(null);setError("")}}>{c.discard}</button>
+        <button type="button" className="alt compact" disabled={busy||!dirty} onClick={()=>{setDraft(base);setFlags(null);setError("");setPreview(null)}}>{c.discard}</button>
         <button type="button" className="alt compact" disabled={busy||disabled||!canRestoreDefault} onClick={()=>void restore("default")}>{c.restoreDefault}</button>
         <button type="button" className="alt compact" disabled={busy||disabled||!hasPrevious} onClick={()=>void restore("previous")}>{c.restorePrevious}</button>
         <button type="button" className="alt compact" disabled={previewing||busy} aria-expanded={!!preview} onClick={()=>void togglePreview()}>{previewing?c.previewing:preview?c.hidePreview:c.preview}</button>
       </div>}
-      {preview&&<div className="policy-preview"><small>{c.previewNote(preview.chars,preview.approxTokens)}</small><pre tabIndex={0} aria-label={c.preview}>{preview.prompt}</pre></div>}
+      {preview&&<div className={styles.preview}><small>{c.previewNote(preview.chars,preview.approxTokens)}</small><pre tabIndex={0} aria-label={c.preview}>{preview.prompt}</pre></div>}
     </>}
   </section>;
 }

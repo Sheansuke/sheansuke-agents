@@ -2,6 +2,7 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import {startWebSession} from "./session";
+import {AppUpdates} from "../modules/app-updates/ui/AppUpdates";
 import {UndoButton} from "../modules/agent-files/ui/UndoDialog";
 import {ReportBugToggle} from "../modules/settings/ui/ReportBug";
 import {DEFAULT_DEPARTMENT,PROVIDERS,type CatalogKey,type Runtime,type DepartmentAgent,type DepartmentInfo,type Language,type Provider,type ModelChoice} from "./types";
@@ -284,6 +285,7 @@ function App(){
   /** Writes "#ref" at the end of the visible chat's draft (the chat panel is shown again if it was hidden). */
   function bringToChat(ref:string){if(focus==="department")setFocus("split");const next=insertReference(chat.draft,chat.draft.length,ref);chat.setDraft(next.draft);chat.placeCaret(next.caret)}
   return <>
+    <AppUpdates language={language}/>
     <button className="sidebar-toggle home-toggle" type="button" aria-label={language==="es"?"Ir a la oficina":"Go to the office"} title={language==="es"?"Oficina":"Office"} onClick={goHome}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 10 9-7 9 7"/><path d="M5 9v12h14V9M9 21v-7h6v7"/></svg></button>
     <button ref={settingsToggle} className="sidebar-toggle settings-toggle" type="button" aria-label={t.settings} title={t.settings} aria-haspopup="dialog" onClick={()=>openSettings()}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M10.59 4.74 10.89 2.26h2.22l.3 2.48 2.73 1.13 1.96-1.54 1.57 1.57-1.54 1.96 1.13 2.73 2.48.3v2.22l-2.48.3-1.13 2.73 1.54 1.96-1.57 1.57-1.96-1.54-2.73 1.13-.3 2.48h-2.22l-.3-2.48-2.73-1.13-1.96 1.54-1.57-1.57 1.54-1.96-1.13-2.73-2.48-.3v-2.22l2.48-.3 1.13-2.73-1.54-1.96 1.57-1.57 1.96 1.54z"/></svg></button>
     <ReportBugToggle language={language}/>
