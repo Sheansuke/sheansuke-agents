@@ -107,6 +107,10 @@ departamento. Adjunta archivos con el botón **+** o arrastrándolos al chat:
 
 ### Flujos, etapas en paralelo y coordinador
 
+En Ajustes → Coordinador puedes elegir una política global o personalizarla por departamento. Ajusta cómo pregunta el coordinador, cómo trata las solicitudes simples y cómo utiliza el equipo. Puedes previsualizar el prompt completo y restaurar los valores predeterminados. Las reglas protegidas de la app siguen vigentes.
+
+La oficina se adapta a la altura disponible de la ventana. Arrastra el control bajo la escena para redimensionarla o pulsa Inicio cuando tenga el foco para restablecer su tamaño.
+
 Pon agentes en un orden para ejecutar un **flujo**: cada paso entrega su resultado al siguiente, y los agentes pueden
 pedir tu aprobación en medio. Las etapas pueden correr **en paralelo**. Un departamento puede tener un **coordinador** que
 lee tu petición, propone un plan (etapas y tareas) y, cuando lo editas y apruebas, lo convierte en un flujo.
@@ -173,6 +177,8 @@ Herramientas añadidas solo para esas llaves: `list_agents`, `get_agent`, `get_f
   el modelo por defecto, llaves, iniciar o detener flujos.
 
 ## Instalar
+
+El soporte de actualizaciones de escritorio está en preparación. Las actualizaciones automáticas requieren una clave de firma configurada y una versión firmada. Mientras tanto, descarga los instaladores desde [Releases](https://github.com/Sheansuke/sheansuke-agents/releases). Consulta la [configuración de firmas](scripts/UPDATER.md) si mantienes el proyecto.
 
 No necesitas Node.js, npm ni Rust para usar la app. Eso es solo para [desarrolladores](#para-desarrolladores).
 
