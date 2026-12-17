@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.4]
+
+- Configure macOS release signing and notarization.
+- Clarify update availability and report submission messages.
+
 ## [0.2.0-beta.3]
 
 - Desktop builds with update signing configured can check for new releases, postpone installation and verify updates before restarting.
