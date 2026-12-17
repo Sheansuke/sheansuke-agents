@@ -111,6 +111,10 @@ Put agents in an order to run a **flow**: each step hands its result to the next
 in the middle. Stages can run **in parallel**. A department can have a **coordinator** that reads your request, proposes
 a plan (stages and tasks) and, once you edit and approve it, turns it into a flow.
 
+In Settings → Coordinator, choose a global default policy or set a policy for an individual department. Adjust how the coordinator asks questions, handles simple requests and uses the team. Preview the full prompt and restore the default when needed. The app's protected rules remain in force.
+
+The office adapts to the available window height. Drag the handle below the scene to resize it, or press Home while it is focused to reset its size.
+
 ### You stay in control
 
 - **File approvals:** agents can freely use the department's folders; anything outside them, sensitive files (keys, `.env`) and links wait for your approval on a card. Antigravity's native shell execution is blocked; to propose a non-interactive command, it must use the app's `run_command` tool, which asks for approval on a card. Deleted files go to a trash you can restore from, and the previous version of a replaced file is kept.
@@ -173,6 +177,8 @@ Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_
   the default model, tokens, starting or stopping flows.
 
 ## Install
+
+Desktop update support is being prepared. Automatic updates require a configured signing key and a signed release. Until then, download new installers from [Releases](https://github.com/Sheansuke/sheansuke-agents/releases). See [update signing setup](scripts/UPDATER.md) for maintainer instructions.
 
 You do not need Node.js, npm or Rust to use the app. Those are only for [developers](#for-developers).
 
