@@ -24,6 +24,14 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 module.manifest(root, tag, "owner/repo", "notes")
 
+    def test_rejects_names_github_would_rewrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            version = module.json.loads(Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"]
+            (root / "Sheansuke Agents_x64-setup.exe").write_bytes(b"test")
+            with self.assertRaisesRegex(ValueError, "Unsafe release asset name"):
+                module.manifest(root, "v" + version, "owner/repo", "notes")
+
     def test_rejects_wrong_tag(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(ValueError):

@@ -233,6 +233,26 @@ jobs:
         with:
           path: release-files
           merge-multiple: true
+      - name: Normalize release asset names
+        shell: bash
+        run: |
+          cd release-files
+          shopt -s nullglob
+          for file in *; do
+            normalized="${file// /.}"
+            case "$normalized" in
+              *[!a-zA-Z0-9._-]*) echo "Unsupported asset name"; exit 1 ;;
+            esac
+            if [ "$file" != "$normalized" ]; then
+              test ! -e "$normalized" || { echo "Asset name collision"; exit 1; }
+              mv -- "$file" "$normalized"
+            fi
+          done
+          for checksum in *.sha256; do
+            bundle="${checksum%.sha256}"
+            test -f "$bundle" || { echo "Missing checksum target"; exit 1; }
+            sha256sum "$bundle" > "$checksum"
+          done
       - name: Create signed update manifest
         if: ${{ github.event.inputs.only_linux != 'true' }}
         run: |
