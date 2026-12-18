@@ -34,7 +34,7 @@ jobs:
           [
             {"name": "Windows (NSIS)", "os": "windows-latest", "bundle": "nsis", "artifact": "nsis",
              "pattern": "src-tauri/target/release/bundle/nsis/*_x64-setup.exe"},
-            {"name": "macOS (dmg, Apple Silicon)", "os": "macos-latest", "bundle": "dmg", "artifact": "dmg",
+            {"name": "macOS (dmg, Apple Silicon)", "os": "macos-latest", "bundle": "app,dmg", "artifact": "dmg",
              "pattern": "src-tauri/target/release/bundle/dmg/*.dmg"},
             {"name": "Linux (AppImage + deb, experimental)", "os": "ubuntu-22.04", "bundle": "appimage,deb", "artifact": "linux",
              "pattern": "src-tauri/target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/deb/*.deb"}
@@ -83,6 +83,16 @@ jobs:
             test -z "$SIGNING_KEY" || { echo "Missing updater public key"; exit 1; }
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify updater signing key
+        if: steps.updates.outputs.enabled == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          printf 'updater signing check\n' > "$RUNNER_TEMP/updater-signing-check.txt"
+          npx tauri signer sign "$RUNNER_TEMP/updater-signing-check.txt"
+          rm -f "$RUNNER_TEMP/updater-signing-check.txt" "$RUNNER_TEMP/updater-signing-check.txt.sig"
       - name: Check Apple signing and notarization credentials
         if: matrix.artifact == 'dmg'
         shell: bash
