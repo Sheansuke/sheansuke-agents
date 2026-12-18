@@ -1,5 +1,6 @@
 """Build a Tauri v2 manifest from signed release files. Fail closed on incomplete bundles."""
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,8 @@ def manifest(directory: Path, tag: str, repository: str, notes: str) -> dict:
         if len(files) != 1:
             raise ValueError(f"Expected one {target} update bundle, found {len(files)}")
         bundle = files[0]
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", bundle.name):
+            raise ValueError(f"Unsafe release asset name: {bundle.name}")
         signature = Path(str(bundle) + ".sig").read_text(encoding="utf-8").strip()
         if not signature:
             raise ValueError(f"Empty signature for {target}")
