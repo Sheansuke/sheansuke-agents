@@ -3,7 +3,7 @@ import {useJoyride,type Step} from "react-joyride";
 import type {Language} from "./types";
 
 const DISMISSED_KEY="app-tour-dismissed-v1";
-export type AppTourStep="departments"|"providers"|"add-agent"|"coordinator"|"chats"|"tasks"|"output"|"files"|"mcp";
+export type AppTourStep="departments"|"providers"|"add-agent"|"coordinator"|"chats"|"tasks"|"output"|"files"|"mcp"|"navigation";
 
 function positionTourAnchor(id:string,target:HTMLElement|null){
   if(!target)return null;
@@ -44,7 +44,7 @@ const copy={
   es:{
     steps:[
       ["Departamentos","Cambia de departamento para organizar equipos y proyectos distintos."],
-      ["Activa un proveedor","Antes de ejecutar agentes, activa aquí un proveedor que ya uses y tengas configurado. La app utiliza su programa y sesión local; el tour no cambia tu configuración."],
+      ["Activa un proveedor","Activa un proveedor y abre su tarjeta para revisar su configuración. Para Codex, revisa también el inicio de sesión: activarlo no inicia sesión automáticamente."],
       ["Agentes flexibles","Pulsa este espacio para agregar un agente al departamento: puedes crear uno o traerlo desde el lobby y elegir proveedor. Luego configuras modelo y nivel de pensamiento en sus opciones o en el chat."],
       ["Coordinador","El coordinador entiende tu petición, propone quién participa y cómo trabajar. Tú revisas el plan antes de empezar, salvo que el modo automático esté activado."],
       ["Chat general y privado","Habla con el coordinador en el chat general o menciona a un agente. También puedes abrir su conversación privada y elegir modelo y nivel de pensamiento."],
@@ -58,7 +58,7 @@ const copy={
   en:{
     steps:[
       ["Departments","Switch departments to organize different teams and projects."],
-      ["Enable a provider","Before running agents, enable a provider you already use and have set up here. The app uses its local program and session; the tour does not change your setup."],
+      ["Enable a provider","Enable a provider and open its card to review its settings. For Codex, also check sign-in: enabling it does not sign you in automatically."],
       ["Flexible agents","Use this space to add an agent to the department: create one or bring one from the lobby, then choose its provider. Set its model and thinking level later in its options or in chat."],
       ["Coordinator","The coordinator reads your request and proposes who should take part and how to work. You review the plan before it starts, unless automatic mode is on."],
       ["General and private chats","Talk to the coordinator in general chat or mention an agent. You can also open a private conversation and choose the model and thinking level."],
@@ -82,7 +82,18 @@ export function AppTour({language,ready,replaySignal,settingsDialog,onPrepareSte
   const [portalToSettings,setPortalToSettings]=useState(false);
   const steps=useMemo<Step[]>(()=>{
     const ids:AppTourStep[]=["departments","providers","add-agent","coordinator","chats","tasks","output","files","mcp"];
-    return ids.map((id,index)=>({id,target:id==="add-agent"?()=>document.querySelector<HTMLElement>('[data-tour="add-agent-slot"]')??document.querySelector<HTMLElement>('[data-tour="add-agent"]'):id==="providers"?()=>document.getElementById("app-tour-provider-anchor") as HTMLElement|null:id==="mcp"?()=>document.getElementById("app-tour-mcp-anchor") as HTMLElement|null:`[data-tour="${id === "tasks" ? "tasks-board" : id === "files" ? "files-tabs" : id}"]`,title:text.steps[index][0],content:text.steps[index][1],placement:id==="mcp"||id==="providers"?"left":"bottom",skipBeacon:true,skipScroll:id==="mcp"||id==="providers",targetWaitTimeout:2500,before:async()=>{await prepare.current(id);if(id==="providers")await prepareProviderTourAnchor();if(id==="mcp")await prepareMcpTourAnchor()}}));
+    const routes:Partial<Record<AppTourStep,{target:string;es:string;en:string}>>={
+      providers:{target:".settings-toggle",es:"Abre Settings y elige Providers para configurar tus proveedores.",en:"Open Settings and select Providers to configure your providers."},
+      tasks:{target:'[data-tour="tasks-toggle"]',es:"Este botón abre Tasks y el tablero.",en:"This button opens Tasks and Board."},
+      output:{target:".terminal-toggle",es:"Abre este panel y selecciona Output para ver la actividad.",en:"Open this panel and select Output to see activity."},
+      files:{target:".explorer-toggle",es:"Este botón abre los archivos y las fuentes del departamento.",en:"This button opens department files and sources."},
+      mcp:{target:".settings-toggle",es:"Abre Settings y elige MCPs para configurar conexiones.",en:"Open Settings and select MCPs to configure connections."},
+    };
+    return ids.flatMap((id,index)=>{
+      const route=routes[id];
+      const intro:Step[]=route?[{id:`navigation-${id}`,target:route.target,title:text.steps[index][0],content:route[language],placement:"right",skipBeacon:true,before:async()=>{await prepare.current("navigation")}}]:[];
+      return [...intro,{id,target:id==="add-agent"?()=>document.querySelector<HTMLElement>('[data-tour="add-agent-slot"]')??document.querySelector<HTMLElement>('[data-tour="add-agent"]'):id==="providers"?()=>document.getElementById("app-tour-provider-anchor") as HTMLElement|null:id==="mcp"?()=>document.getElementById("app-tour-mcp-anchor") as HTMLElement|null:`[data-tour="${id === "tasks" ? "tasks-board" : id === "files" ? "files-tabs" : id}"]`,title:text.steps[index][0],content:text.steps[index][1],placement:id==="mcp"||id==="providers"?"left":"bottom",skipBeacon:true,skipScroll:id==="mcp"||id==="providers",targetWaitTimeout:2500,before:async()=>{await prepare.current(id);if(id==="providers")await prepareProviderTourAnchor();if(id==="mcp")await prepareMcpTourAnchor()}}];
+    });
   },[text]);
   const {controls,on,Tour}=useJoyride({
     steps,continuous:true,scrollToFirstStep:false,

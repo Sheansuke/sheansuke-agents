@@ -244,7 +244,7 @@ function App(){
   const prepareTourStep=useCallback(async(step:AppTourStep)=>{
     setTourOutput(step==="output");
     if(step==="providers"||step==="mcp"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(false);setSettingsSection(step==="providers"?"providers":"mcps");if(!settingsDialog.current?.open)settingsDialog.current?.showModal();setFocus("split")}
-    else{if(settingsDialog.current?.open)settingsDialog.current.close();if(step==="chats"||step==="output"){setTourBoard(false);setExplorerOpen(false);setTasksOpen(false);setFocus("split")}else if(step==="tasks"){setExplorerOpen(false);setTasksIntent("list");setTasksOpen(true);setTourBoard(true)}else if(step==="files"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(true)}}
+    else{if(settingsDialog.current?.open)settingsDialog.current.close();if(step==="chats"||step==="output"||step==="navigation"){setTourBoard(false);setExplorerOpen(false);setTasksOpen(false);setFocus("split")}else if(step==="tasks"){setExplorerOpen(false);setTasksIntent("list");setTasksOpen(true);setTourBoard(true)}else if(step==="files"){setTourBoard(false);setTasksOpen(false);setExplorerOpen(true)}}
     await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
   },[setFocus]);
   // Chat messages that arrived while only the department is shown (badge on the "Show chat" tab).

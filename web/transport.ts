@@ -311,3 +311,9 @@ export async function undoAction<T>(departmentId:string,action:"preview"|"apply"
  if(!r.ok)throw new Error((await r.text()).trim()||"undo.failed");
  return r.json();
 }
+
+export type ClaudeLogin={signedIn:boolean;available:boolean;running:boolean;url:string|null;error:string|null};
+export async function claudeLogin(action:"status"|"login"):Promise<ClaudeLogin>{
+ if(isTauri())return invoke("claude_login",{action});
+ const r=await fetch(`/api/claude-login/${action}`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!r.ok)throw Error(await r.text());return r.json();
+}

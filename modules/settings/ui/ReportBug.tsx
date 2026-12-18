@@ -1,3 +1,4 @@
+import styles from "./ReportBug.module.css";
 import React,{useEffect,useRef,useState} from "react";
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import {z} from "zod";
@@ -25,9 +26,14 @@ const TEXT={
 
 export function useBugReport(){
   const [state,setState]=useState<State>({kind:"idle"});
+  const [visible,setVisible]=useState(false);
   const alive=useRef(true);
   const sendingLock=useRef(false);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
+  function toggle(){
+    setVisible(!visible);
+    if(!visible && (state.kind==="idle" || state.kind==="failed" || (state.kind==="done" && state.draft.sent)))void start();
+  }
   async function start(){
     setState({kind:"busy"});
     try{
@@ -40,7 +46,7 @@ export function useBugReport(){
     if(state.kind!=="done")return;
     let copied=false;
     try{await navigator.clipboard.writeText(state.draft.optionalInfo);copied=true}catch{copied=false}
-    if(alive.current)setState({...state,copied});
+    if(alive.current)setState(current=>current.kind==="done"&&current.report===state.report?{...current,copied}:current);
   }
   async function send(values:ReportValues){
     if(state.kind!=="done"||sendingLock.current||state.draft.sending||state.draft.sent)return;
@@ -62,7 +68,7 @@ export function useBugReport(){
     if(state.kind!=="done")return;
     try{if(isTauri())await invoke("open_bug_report");else window.open(state.report.url,"_blank","noopener,noreferrer")}catch{/* The address is also visible below. */}
   }
-  return {state,start,copy,send,update,openForm,reset:()=>setState({kind:"idle"})};
+  return {state,visible,toggle,copy,send,update,openForm,reset:()=>{setVisible(false);setState({kind:"idle"})}};
 }
 type Flow=ReturnType<typeof useBugReport>;
 
@@ -103,12 +109,12 @@ export function BugReportNote({flow,language}:{flow:Flow;language:Language}){
       <label className="bug-field">{t.textLabel}<textarea rows={Math.min(14,Math.max(7,draft.optionalInfo.split("\n").length+1))} maxLength={5000} value={draft.optionalInfo} onChange={e=>updateField("optionalInfo",e.target.value)} disabled={draft.sent||draft.sending}/>{errors.optionalInfo&&<span className="bug-field-error" role="alert">{errors.optionalInfo}</span>}</label>
       <label className="bug-review"><input type="checkbox" checked={draft.reviewed} onChange={e=>updateField("reviewed",e.target.checked)} disabled={draft.sent||draft.sending}/>{t.reviewed}</label>
       {errors.reviewed&&<p className="bug-field-error" role="alert">{errors.reviewed}</p>}
-      <p className="bug-actions">
-        <button type="button" className="alt compact" onClick={()=>void flow.copy()}>{t.copy}</button>
-        <button type="submit" className="alt compact" disabled={draft.sending||draft.sent}>{draft.sending?t.sending:draft.sent?t.sent:t.send}</button>
-        <button type="button" className="alt compact" onClick={()=>void flow.openForm()}>{t.openForm}</button>
-        <button type="button" className="alt compact" onClick={flow.reset}>{t.close}</button>
-      </p>
+      <div className={styles.actions}>
+        {!draft.sent&&<button type="submit" className={styles.send} disabled={draft.sending}>{draft.sending?t.sending:t.send}</button>}
+        <button type="button" onClick={()=>void flow.copy()}>{t.copy}</button>
+        <button type="button" onClick={()=>void flow.openForm()}>{t.openForm} <span aria-hidden="true">↗</span></button>
+        <button type="button" className={styles.close} disabled={draft.sending} onClick={flow.reset}>{t.close}</button>
+      </div>
     </form>
     {state.copied!==null&&<p role="status">{state.copied?t.copied:t.notCopied}</p>}
     {draft.sent&&<p role="status">{t.sent}</p>}{draft.error&&<p role="alert">{t.sendError}</p>}
@@ -117,21 +123,21 @@ export function BugReportNote({flow,language}:{flow:Flow;language:Language}){
 }
 
 export function ReportBugButton({language,compact}:{language:Language;compact?:boolean}){
-  const t=TEXT[language];const flow=useBugReport();const {state,start}=flow;
+  const t=TEXT[language];const flow=useBugReport();const {visible,toggle}=flow;
   return <div className={"bug-report"+(compact?" is-compact":"")}>
-    <button type="button" className={compact?"alt compact":"alt"} disabled={state.kind==="busy"} onClick={()=>void start()}>{t.button}</button>
+    <button type="button" className={compact?"alt compact":"alt"} aria-expanded={visible} onClick={toggle}>{t.button}</button>
     {!compact&&<p className="bug-hint">{t.hint}</p>}
-    <BugReportNote flow={flow} language={language}/>
+    {visible&&<BugReportNote flow={flow} language={language}/>}
   </div>;
 }
 export const helpTitle=(language:Language)=>TEXT[language].title;
 
 export function ReportBugToggle({language}:{language:Language}){
-  const t=TEXT[language];const flow=useBugReport();const {state,start,reset}=flow;
+  const t=TEXT[language];const flow=useBugReport();const {state,visible,toggle,reset}=flow;
   return <>
-    <button type="button" className="sidebar-toggle report-toggle" aria-label={t.button} title={t.button} disabled={state.kind==="busy"} onClick={()=>void start()}>
+    <button type="button" className="sidebar-toggle report-toggle" aria-label={t.button} title={t.button} aria-expanded={visible} onClick={toggle}>
       <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 7.5a3 3 0 0 1 6 0"/><rect x="7" y="7.5" width="10" height="11" rx="5"/><path d="M12 12v6.5M4 11l3 1.5M20 11l-3 1.5M4 18l3-1.5M20 18l-3-1.5M9 4.5 10.5 6M15 4.5 13.5 6"/></svg>
     </button>
-    {state.kind!=="idle"&&state.kind!=="busy"&&<div className="report-toggle-note"><BugReportNote flow={flow} language={language}/>{state.kind==="failed"&&<button type="button" className="alt compact" aria-label={t.close} onClick={reset}>×</button>}</div>}
+    {visible&&<div className="report-toggle-note"><BugReportNote flow={flow} language={language}/>{state.kind==="failed"&&<button type="button" className="alt compact" aria-label={t.close} onClick={reset}>×</button>}</div>}
   </>;
 }

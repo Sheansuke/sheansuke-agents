@@ -1,0 +1,58 @@
+.details > summary::after {
+  content: "";
+  flex: none;
+  margin-inline-start: auto;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg) translateY(-2px);
+  opacity: .7;
+}
+.details[open] > summary::after { transform: rotate(225deg) translate(-2px, -1px); }
+.config {
+  display: grid;
+  gap: 20px;
+  padding: 20px;
+  background: var(--surface);
+  color: var(--text);
+}
+.section {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 16px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-radius: 10px;
+}
+.section h3 { margin: 0; font-size: 1.05rem; color: var(--text); }
+.section p { margin: 0; color: var(--muted); line-height: 1.5; }
+.section button { background: var(--accent); color: var(--on-accent, #fff); }
+.section button:enabled:hover { background: var(--accent-hover); }
+.modelSection { display: grid; gap: 4px; }
+.modelSection :global(.provider-model) { padding-block: 4px; }
+.modelSection :global(.provider-config-heading) {
+  margin-bottom: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.modelSection :global(.provider-config-heading) strong { font-size: 1.05rem; color: var(--text); }
+.config :global(.provider-executable) { padding-top: 16px; border-top: 1px solid var(--border); }
+.config :global(.provider-executable) > label { font-weight: 650; color: var(--text); }
+.config :global(.codex-personal-config) { margin-top: 0; padding-top: 12px; }
+.config :global(.codex-personal-config) ul { color: var(--muted); line-height: 1.6; opacity: 1; }
+.config :global(.codex-login), .config :global(.provider-account) {
+  padding: 14px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border: 0;
+  border-radius: 10px;
+}
+.config :global(.provider-account) { display: grid; gap: 8px; }
+.config :global(.provider-account) > strong, .config :global(.codex-login) legend {
+  font-size: 1rem;
+  color: var(--text);
+  font-weight: 700;
+}
+@media (max-width: 680px) {
+  .config { padding: 14px; gap: 12px; }
+}

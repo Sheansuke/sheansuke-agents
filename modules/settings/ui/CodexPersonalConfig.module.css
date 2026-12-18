@@ -1,0 +1,23 @@
+.root { display: grid; gap: 16px; }
+.account, .section {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 18px;
+  border-radius: 10px;
+  color: var(--text);
+}
+.account { background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.section { background: var(--muted-surface); }
+.account h3, .section h3 { margin: 0; font-size: 1.12rem; font-weight: 700; color: var(--text); }
+.account p, .section p { margin: 0; color: var(--muted); line-height: 1.55; }
+.account .status { font-weight: 700; color: var(--text); }
+.section .note { font-size: .82rem; }
+.primary { background: var(--accent); color: var(--on-accent, #fff); }
+.primary:enabled:hover { background: var(--accent-hover); }
+.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+.secondary:enabled:hover { background: var(--accent-soft); }
+
+.permissions { width: 100%; color: var(--muted); }
+.permissions summary { cursor: pointer; font-weight: 650; color: var(--text); }
+.permissions p { margin-top: 8px; }
