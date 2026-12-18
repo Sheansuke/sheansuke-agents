@@ -1,0 +1,12 @@
+.details > summary::after {
+  content: "";
+  flex: none;
+  margin-inline-start: auto;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg) translateY(-2px);
+  opacity: .7;
+}
+.details[open] > summary::after { transform: rotate(225deg) translate(-2px, -1px); }

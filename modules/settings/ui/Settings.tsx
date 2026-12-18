@@ -1,3 +1,7 @@
+import accountStyles from "./CodexPersonalConfig.module.css";
+import {codexLogin} from "../../../web/transport";
+import {claudeLogin} from "../../../web/transport";
+import type {ClaudeLogin} from "../../../web/transport";
 import React,{useLayoutEffect,useRef,useState,useEffect} from "react";
 import logoMark from "../../../web/assets/logo-mark.png";
 import claudeIcon from "../../../web/assets/claude.png";
@@ -15,12 +19,13 @@ import {CheckUpdatesButton} from "../../app-updates/ui/AppUpdates";
 import {AntigravityAccount} from "./AntigravityAccount";
 import {OllamaProviderCard,type useOllamaStatus} from "../../ollama";
 import {ComingSoonProviders} from "./ComingSoonProviders";
-import type {ProviderSettings} from "../../../web/transport";
+import type {CodexLogin,ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
 import {McpServers} from "../../app-mcps";
 import {InboundSettings,McpIcon} from "../../inbound-mcp";
 import {NotificationSettings} from "../../notifications";
 import {THEME_KEY,parseThemePref,resolveTheme,type Theme,type ThemePref} from "./theme";
+import providerStyles from "./ProviderCard.module.css";
 const providerNames: Record<Provider,string> = {codex:"Codex",claude:"Claude",antigravity:"Antigravity"};
 const providerIcons: Record<Provider,string> = {codex:openaiIcon,claude:claudeIcon,antigravity:antigravityIcon};
 function NavIcon({d}:{d:string}){return <svg className="settings-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={d}/></svg>}
@@ -50,6 +55,29 @@ export function useSettings(){
 }
 export type SettingsSection="general"|"personalization"|"notifications"|"agents"|"coordinator"|"providers"|"mcps";
 export function Settings({t,language,onChange,theme,themePref,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,onReplayTour,ollama,...agentProps}:{ollama:ReturnType<typeof useOllamaStatus>;t:UIStrings;language:Language;onChange:(language:Language)=>void;theme:Theme;themePref:ThemePref;onThemeChange:(theme:ThemePref)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>;onReplayTour:()=>void}&AgentsManagerProps) {
+  const [agyStatus,setAgyStatus]=useState<"checking"|"ok"|"none"|"running">("checking");
+  const [claudeStatus,setClaudeStatus]=useState<ClaudeLogin|null>(null);
+  const [claudeBusy,setClaudeBusy]=useState(false);
+  const [claudeError,setClaudeError]=useState("");
+  const claudeEnabled=providers.some(p=>p.id==="claude"&&p.enabled);
+  async function refreshClaude(action:"status"|"login"){
+    if(action==="login")setClaudeBusy(true);
+    try{const result=await claudeLogin(action);setClaudeStatus(result);setClaudeError("")}
+    catch{setClaudeStatus({signedIn:false,available:false,running:false,url:null,error:null});setClaudeError(language==="es"?"No se pudo conectar con Claude. Reinicia la app si acabas de actualizarla y revisa la ruta del programa.":"Could not connect to Claude. If you just updated the app, restart it and check the program path.")}
+    finally{if(action==="login")setClaudeBusy(false)}
+  }
+  useEffect(()=>{if(section==="providers"&&claudeEnabled)void refreshClaude("status")},[section,claudeEnabled]);
+  useEffect(()=>{if(!claudeStatus?.running)return;const timer=setInterval(()=>void refreshClaude("status"),3000);return()=>clearInterval(timer)},[claudeStatus?.running]);
+  const [codexStatus,setCodexStatus]=useState<CodexLogin|null>(null);
+  const [codexBusy,setCodexBusy]=useState(false);
+  const [codexError,setCodexError]=useState("");
+  const codexEnabled=providers.some(p=>p.id==="codex"&&p.enabled&&!p.personalConfig);
+  useEffect(()=>{if(section!=="providers"||!codexEnabled)return;let active=true;
+    const check=()=>void codexLogin("status").then(v=>{if(active)setCodexStatus(v)}).catch(()=>{});
+    check();const timer=setInterval(check,5000);return()=>{active=false;clearInterval(timer)};
+  },[section,codexEnabled]);
+  async function signInCodex(){setCodexBusy(true);try{setCodexStatus(await codexLogin("login"));setCodexError("")}catch{setCodexError(language==="es"?"No se pudo iniciar sesión en Codex.":"Could not start Codex sign-in.")}finally{setCodexBusy(false)}}
+
   const setSection=onSectionChange;
   const content=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{if(content.current)content.current.scrollTop=0},[section]);
@@ -80,19 +108,33 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
       :section==="notifications"?<div className="settings-section"><h2>{language==="es"?"Notificaciones":"Notifications"}</h2><NotificationSettings language={language}/></div>
       :section==="providers"?<div className="settings-section"><h2 data-tour="providers-heading">{language==="es"?"Proveedores":"Providers"}</h2>
         <div data-tour="provider-list" className="provider-list">{providers.map(p=><div key={p.id} className="provider-card">
-          <details className="provider-details"><summary className="provider-summary">
+          <details className={`provider-details ${providerStyles.details}`}><summary className="provider-summary">
             <span className="provider-mark" aria-hidden="true"><img src={providerIcons[p.id]} alt=""/></span>
-            <span className="provider-identity"><strong>{providerNames[p.id]}</strong><small>{p.enabled?(language==="es"?"Habilitado":"Enabled"):(language==="es"?"Deshabilitado":"Disabled")}</small></span>
+            <span className="provider-identity"><strong>{providerNames[p.id]}</strong>
+              <small>{!p.enabled?(language==="es"?"Deshabilitado":"Disabled"):
+                p.id==="claude"?(claudeStatus?.running?(language==="es"?"Habilitado · Esperando autorización":"Enabled · Waiting for authorization"):claudeStatus?.signedIn?(language==="es"?"Habilitado · Sesión iniciada":"Enabled · Signed in"):claudeStatus?.available?(language==="es"?"Habilitado · Requiere iniciar sesión":"Enabled · Sign-in required"):(language==="es"?"Habilitado · Sesión sin verificar":"Enabled · Sign-in unverified")):
+                p.id==="codex"&&!p.personalConfig?(codexStatus?.loginRunning?(language==="es"?"Habilitado · Esperando autorización":"Enabled · Waiting for authorization"):codexStatus?.loggedIn?(language==="es"?"Habilitado · Sesión iniciada":"Enabled · Signed in"):codexStatus?(language==="es"?"Habilitado · Requiere iniciar sesión":"Enabled · Sign-in required"):(language==="es"?"Habilitado · Sesión sin verificar":"Enabled · Sign-in unverified")):
+                p.id==="antigravity"?(agyStatus==="ok"?(language==="es"?"Habilitado · Sesión iniciada":"Enabled · Signed in"):agyStatus==="running"?(language==="es"?"Habilitado · Esperando autorización":"Enabled · Waiting for authorization"):agyStatus==="none"?(language==="es"?"Habilitado · Requiere iniciar sesión":"Enabled · Sign-in required"):(language==="es"?"Habilitado · Comprobando sesión…":"Enabled · Checking sign-in…")):
+                (language==="es"?"Habilitado":"Enabled")}</small>
+            </span>
           </summary>
-          <div className="provider-config">
-            {!p.enabled?<p>{language==="es"?"Activa el proveedor para configurar los modelos.":"Enable the provider to configure models."}</p>:<><div className="provider-config-heading"><div><strong>{language==="es"?"Modelos":"Models"}</strong><p>{language==="es"?"Elige los modelos que aparecerán al seleccionar.":"Choose which models appear in selectors."}</p></div><button type="button" className="alt compact" onClick={()=>onRefreshModels(p.id)} disabled={catalogLoading[p.id]}>{catalogLoading[p.id]?(language==="es"?"Consultando…":"Loading…"):(language==="es"?"Actualizar":"Refresh")}</button></div>
+          <div className={`provider-config ${providerStyles.config}`}>
+            {p.id==="claude"&&p.enabled&&<section className={accountStyles.account}>
+              <h3>{language==="es"?"Cuenta de Claude":"Claude account"}</h3>
+              <p>{claudeStatus?.signedIn?(language==="es"?"Sesión iniciada con una suscripción compatible.":"Signed in with a supported subscription."):(language==="es"?"Autoriza tu cuenta para usar Claude con una suscripción compatible.":"Authorize your account to use Claude with a supported subscription.")}</p>
+              {!claudeStatus?.signedIn&&<button type="button" className={accountStyles.primary} disabled={claudeBusy||claudeStatus?.running} onClick={()=>void refreshClaude("login")}>{claudeBusy||claudeStatus?.running?(language==="es"?"Esperando autorización…":"Waiting for authorization…"):(language==="es"?"Iniciar sesión":"Sign in")}</button>}
+              {claudeStatus?.running&&claudeStatus.url&&<a href={claudeStatus.url} target="_blank" rel="noreferrer">{language==="es"?"Abrir autorización":"Open authorization"}</a>}
+              {claudeError&&<p role="alert">{claudeError}</p>}
+            </section>}
+            {!p.enabled?<p>{language==="es"?"Activa el proveedor para configurar los modelos.":"Enable the provider to configure models."}</p>:<><section className={providerStyles.modelSection}><div className="provider-config-heading"><div><strong>{language==="es"?"Modelos":"Models"}</strong><p>{language==="es"?"Elige los modelos que aparecerán al seleccionar.":"Choose which models appear in selectors."}</p></div><button type="button" className="alt compact" onClick={()=>onRefreshModels(p.id)} disabled={catalogLoading[p.id]}>{catalogLoading[p.id]?(language==="es"?"Consultando…":"Loading…"):(language==="es"?"Actualizar":"Refresh")}</button></div>
             {catalogError[p.id]&&<p role="alert" className="provider-error">{catalogError[p.id]}</p>}
             <label className="provider-model"><input type="checkbox" checked={p.selectedModels===null} onChange={e=>void onSaveProvider({...p,selectedModels:e.target.checked?null:catalog[p.id].map(m=>m.id)})}/><span>{language==="es"?"Todos los modelos":"All models"}</span></label>
-            {p.selectedModels!==null&&catalog[p.id].map(m=><label className="provider-model" key={m.id}><input type="checkbox" checked={p.selectedModels!.includes(m.id)} onChange={e=>void onSaveProvider({...p,selectedModels:e.target.checked?[...p.selectedModels!,m.id]:p.selectedModels!.filter(x=>x!==m.id)})}/><span>{m.label}</span></label>)}</>}
-            {p.id==="codex"&&<CodexPersonalConfig provider={p} language={language} onSave={settings=>void onSaveProvider(settings)}/>}
+            {p.selectedModels!==null&&catalog[p.id].map(m=><label className="provider-model" key={m.id}><input type="checkbox" checked={p.selectedModels!.includes(m.id)} onChange={e=>void onSaveProvider({...p,selectedModels:e.target.checked?[...p.selectedModels!,m.id]:p.selectedModels!.filter(x=>x!==m.id)})}/><span>{m.label}</span></label>)}</section></>}
+            {p.id==="claude"&&p.enabled&&(claudeError||claudeStatus?.error)&&<p role="alert" className="provider-error">{claudeError||claudeStatus?.error}</p>}
+            {p.id==="codex"&&<CodexPersonalConfig onLoginStatus={setCodexStatus} provider={p} language={language} onSave={settings=>void onSaveProvider(settings)}/>}
             {p.id==="antigravity"&&<AntigravityPersonalConfig provider={p} language={language} onSave={settings=>void onSaveProvider(settings)}/>}
-            {p.id==="antigravity"&&p.enabled&&<AntigravityAccount language={language}/>}
-            <ProviderExecutable provider={p} language={language} onSaved={settings=>void onSaveProvider(settings)}/>
+            {p.id==="antigravity"&&p.enabled&&<AntigravityAccount language={language} onStatus={setAgyStatus}/>}
+            <ProviderExecutable provider={p} language={language} onSaved={settings=>{void onSaveProvider(settings);if(p.id==="claude")void refreshClaude("status")}}/>
           </div></details>
           <label className="provider-switch"><input type="checkbox" role="switch" checked={p.enabled} aria-label={`${language==="es"?"Permitir uso de":"Allow use of"} ${providerNames[p.id]}`} onChange={e=>void onSaveProvider({...p,enabled:e.target.checked})}/><span aria-hidden="true"/></label>
         </div>)}

@@ -1,0 +1,37 @@
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+.actions button[type] {
+  flex: 1 1 8rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px;
+  min-height: 38px;
+  border-radius: 8px;
+  border: 1px solid var(--muted);
+  background: var(--surface);
+  color: var(--text);
+  text-align: center;
+  font-size: .82rem;
+  font-weight: 600;
+  white-space: normal;
+}
+.actions button[type].close {
+  flex-basis: 100%;
+  border-color: transparent;
+  background: transparent;
+}
+.actions button[type]:enabled:hover { background: var(--accent-soft); }
+.actions button[type].send {
+  flex-basis: 100%;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+  border-color: transparent;
+}
+.actions button[type].send:enabled:hover { background: var(--accent-hover); }
+.actions button:disabled { opacity: .55; cursor: not-allowed; }

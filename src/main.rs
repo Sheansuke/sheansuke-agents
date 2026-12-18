@@ -41,6 +41,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/coordinator_policy.rs"] mod coordinator_policy;
 #[path = "../modules/orchestration/advice.rs"] mod advice;
 #[path = "../modules/orchestration/config_batch.rs"] mod config_batch;
+#[path = "../modules/orchestration/claude_login.rs"] mod claude_login;
 #[path = "../modules/orchestration/codex_home.rs"] mod codex_home;
 #[path = "../modules/orchestration/legacy_codex_files.rs"] mod legacy_codex_files;
 #[path = "../modules/orchestration/exec_path.rs"] mod exec_path;
@@ -884,6 +885,10 @@ async fn undo_api(UrlPath((id, action)): UrlPath<(String, String)>, headers: Hea
 async fn bug_report_api() -> Json<Value> { Json(diagnostics::report("web").await) }
 /// "About and legal": version, license line and the addresses of the license, terms and FAQ.
 async fn about_api() -> Json<Value> { Json(diagnostics::about()) }
+async fn claude_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    claude_login::action(&action).await.map(Json).map_err(|message| failure(StatusCode::BAD_REQUEST, &message))
+}
 /// Antigravity sign-in (see agy_login): POST /api/agy-login/{action} with {"code": "..."} for "code".
 async fn agy_login_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
@@ -1037,6 +1042,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/inbound", get(inbound_overview_api))
         .route("/api/inbound/{action}", post(inbound_action_api))
         .route("/api/codex-login/{action}", post(codex_login_api))
+        .route("/api/claude-login/{action}", post(claude_login_api))
         .route("/api/agy-login/{action}", post(agy_login_api))
         .route("/api/bug-report", get(bug_report_api))
         .route("/api/departments/{id}/undo/{action}", post(undo_api))

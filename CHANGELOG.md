@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Improve provider settings, account sign-in guidance and the first-run tour.
+
 ## [0.2.0-beta.4]
 
 - Configure macOS release signing and notarization.
