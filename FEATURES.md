@@ -10,6 +10,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 - Desktop builds configured for signed updates check GitHub Releases at startup. In Settings, choose **Check for updates** to check manually. Save your work before installing and restarting, or choose **Remind me later** to pause automatic checks for 24 hours. Web and Debian package users should update manually.
 
+- In Settings → Providers, review account status and start sign-in for supported CLI providers. Enabling a provider alone does not sign you in.
+
 - Follow the optional first-run tour to find departments, agents, the coordinator, chats, Tasks, files, and MCP. Replay it from Settings → General → Help.
 
 ### Departments and reusable agents
@@ -69,6 +71,8 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 ### Primeros pasos
 
 - Las versiones de escritorio con firma de actualizaciones configurada consultan GitHub Releases al iniciar. En Ajustes, usa **Buscar actualizaciones** para comprobarlo manualmente. Guarda tu trabajo antes de instalar y reiniciar o elige **Recordarme después** para pausar las comprobaciones automáticas durante 24 horas. Si usas la versión web o el paquete Debian, actualiza manualmente.
+
+- En Ajustes → Proveedores, consulta el estado de la cuenta e inicia sesión en los CLI compatibles. Activar un proveedor no inicia sesión automáticamente.
 
 - Recorre la guía opcional del primer inicio para conocer departamentos, agentes, coordinador, chats, Tasks, archivos y MCP. Puedes volver a abrirla desde Ajustes → General → Ayuda.
 
