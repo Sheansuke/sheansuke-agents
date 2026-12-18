@@ -4,6 +4,10 @@
 
 
 
+## [0.2.0-beta.6]
+
+- Publish a signed test release to verify desktop updates from beta.5.
+
 ## [0.2.0-beta.5]
 
 - Improve provider settings, account sign-in guidance and the first-run tour.
