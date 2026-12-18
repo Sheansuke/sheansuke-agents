@@ -2,7 +2,12 @@
 
 ## [Unreleased]
 
+
+
+## [0.2.0-beta.5]
+
 - Improve provider settings, account sign-in guidance and the first-run tour.
+- Enable signed desktop update checks and installation for future releases.
 
 ## [0.2.0-beta.4]
 

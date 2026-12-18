@@ -178,7 +178,7 @@ Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_
 
 ## Install
 
-Desktop update support is being prepared. Automatic updates require a configured signing key and a signed release. Until then, download new installers from [Releases](https://github.com/Sheansuke/sheansuke-agents/releases). See [update signing setup](scripts/UPDATER.md) for maintainer instructions.
+Desktop builds from beta.5 can check for signed updates in Settings and at startup. Install beta.5 or newer manually from [Releases](https://github.com/Sheansuke/sheansuke-agents/releases) to enable future updates. Debian and web installations update manually. See [update signing setup](scripts/UPDATER.md) for maintainer instructions.
 
 You do not need Node.js, npm or Rust to use the app. Those are only for [developers](#for-developers).
 
