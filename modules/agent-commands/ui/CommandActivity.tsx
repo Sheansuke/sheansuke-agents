@@ -2,19 +2,14 @@ import React,{useCallback,useEffect,useRef,useState} from "react";
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import type {Language} from "../../../web/types";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
+import {commandRuns as read,type CommandRun as Run} from "./api";
 
-type Result={exitCode:number|null;cancelled:boolean;timedOut:boolean;stdout:string;stderr:string;stdoutTruncated:boolean;stderrTruncated:boolean};
-type Run={id:string;departmentId:string;agentName:string;command:string;cwd:string;status:"running"|"done"|"failed"|"cancelled"|"timedOut"|"interrupted";result:Result|null;error:string|null};
 type Rule={id:string;agentId:string;agentName:string;flowId:string;taskLabel:string;command:string;cwd:string;os:string;shell:string;createdAt:string};
 const strings={
   es:{title:"Comandos de agentes",rules:"Permisos recordados",emptyRules:"No hay permisos recordados.",revoke:"Revocar permiso",agent:"Agente",task:"Tarea",search:"Filtrar por agente, tarea, comando o carpeta",noResults:"No hay permisos que coincidan.",running:"En ejecución",done:"Terminado",failed:"Falló",cancelled:"Cancelado",timedOut:"Tiempo agotado",interrupted:"Interrumpido",cancel:"Cancelar",exit:"Código de salida",stdout:"Salida",stderr:"Errores",truncated:"Salida recortada",failure:"No se pudo completar la acción; actualiza para ver el estado."},
   en:{title:"Agent commands",rules:"Remembered permissions",emptyRules:"There are no remembered permissions.",revoke:"Revoke permission",agent:"Agent",task:"Task",search:"Filter by agent, task, command, or folder",noResults:"No matching permissions.",running:"Running",done:"Done",failed:"Failed",cancelled:"Cancelled",timedOut:"Timed out",interrupted:"Interrupted",cancel:"Cancel",exit:"Exit code",stdout:"Output",stderr:"Errors",truncated:"Output truncated",failure:"Could not complete the action; refresh to see the status."},
 } as const;
 const path=(departmentId:string)=>`/api/departments/${encodeURIComponent(departmentId)}/command-runs`;
-async function read(departmentId:string):Promise<Run[]>{
-  if(isTauri())return invoke("command_runs",{departmentId});
-  const response=await fetch(path(departmentId));if(!response.ok)throw Error("commands.readFailed");return response.json();
-}
 async function cancel(departmentId:string,id:string):Promise<void>{
   if(isTauri())return invoke("cancel_command",{departmentId,id});
   const response=await fetch(`${path(departmentId)}/${encodeURIComponent(id)}/cancel`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!response.ok)throw Error("commands.cancelFailed");

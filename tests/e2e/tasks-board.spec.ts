@@ -104,10 +104,27 @@ test.describe.serial("Tasks board",()=>{
     await expect(card(page,"attention","Review the Daymark launch script")).toBeVisible();
 
     // A card opens the task's existing detail (another department's task, read with its own department), and Back returns to the board.
+    let reviewFlow="";
+    await page.route("**/api/departments/*/tasks/*",async route=>{
+      const response=await route.fetch();
+      const detail=await response.json();
+      reviewFlow=detail.task.flowId;
+      detail.files=[{entryId:"fixture",step:0,kind:"edited",path:"C:/fixture/src/example.ts",undone:false}];
+      await route.fulfill({response,json:detail});
+    });
+    await page.route("**/api/departments/*/git",route=>route.fulfill({json:{git:{available:true},repos:[{id:"fixture",root:"C:/fixture",state:"ok"}],worktrees:[],omitted:0}}));
+    await page.route("**/api/departments/*/git/status?*",route=>route.fulfill({json:{id:"fixture",root:"C:/fixture",state:"ok",staged:[],unstaged:[{path:"src/example.ts",status:"modified"}],untracked:[],conflicts:[]}}));
+    await page.route("**/api/departments/*/git/diff?*",route=>route.fulfill({json:{kind:"text",text:"@@ -1 +1 @@\n-old\n+new",added:1,removed:1,truncated:false}}));
+    await page.route("**/api/departments/*/command-runs",route=>route.fulfill({json:[{id:"cmd",departmentId:made.alpha,flowId:reviewFlow,agentName:"Script Editor",command:"npm test",cwd:"C:/fixture",status:"done",result:{exitCode:0}}]}));
     await card(page,"attention","Review the Daymark launch script").locator(".tkb-card-main").click();
     await expect(drawer.locator(".tk-detail-title")).toContainText("Review the Daymark launch script");
     await expect(drawer.getByRole("heading",{name:"Review summary"})).toBeVisible();
     await expect(drawer.getByText("Simulated execution.")).toBeVisible();
+    await drawer.getByRole("button",{name:"Check evidence"}).click();
+    await expect(drawer.getByText("src/example.ts",{exact:true})).toBeVisible();
+    await drawer.getByText("src/example.ts",{exact:true}).click();
+    await expect(drawer.getByText(/-old/)).toBeVisible();
+    await expect(drawer.getByText(/Script Editor · Completed · exit 0/)).toBeVisible();
     await page.screenshot({path:testInfo.outputPath("task-review.png")});
     await drawer.getByRole("link",{name:"Recorded steps"}).click();
     await expect(drawer.getByRole("heading",{name:"Steps",exact:true})).toBeInViewport();
