@@ -1,10 +1,17 @@
 // Run: node --experimental-strip-types --test modules/tasks/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {reviewEvidence} from "./logic.ts";
 import {BOARD_ORDER,isPlanDraft,cardKey,defaultTab,laneStages,loadView,movedCards,primaryAction,saveView,visibleTabs,subtaskSummary,appendPage,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,mergeFirstPage,parseEngineTime,relativeTime,statusKey} from "./logic.ts";
 
 const task=(id:string,over:object={})=>({id,source:"flow",departmentId:"d",title:id,mode:"simulated",direct:false,status:"done",pause:null,reason:"done",actions:[],attention:false,detail:null,planId:null,planStatus:null,flowId:id,flowStatus:"done",stepsTotal:1,stepsDone:1,stages:1,currentStage:null,working:[],paused:[],waiting:[],alsoRunningIn:[],createdAt:"",updatedAt:"",finishedAt:null,...over}) as any;
 const step=(position:number,stage:number,over:object={})=>({position,stage,agentId:`a${position}`,agentName:`ag${position}`,provider:"claude",status:"done",summary:null,error:null,attempts:1,startedAt:null,finishedAt:null,model:null,effort:null,task:null,steering:"",result:null,...over}) as any;
+
+test("review evidence keeps failed, skipped, pending and undone records separate",()=>{
+  assert.deepEqual(reviewEvidence([{status:"done"},{status:"failed"},{status:"skipped"},{status:"stopped"},{status:"waitingApproval"}],
+    [{undone:false},{undone:false},{undone:true}]),{done:1,failed:1,skipped:2,remaining:1,fileActions:2,undone:1});
+  assert.deepEqual(reviewEvidence([],[]),{done:0,failed:0,skipped:0,remaining:0,fileActions:0,undone:0});
+});
 
 test("every pause has its own key, and the other statuses keep theirs",()=>{
   assert.equal(statusKey({status:"paused",pause:"approval"}),"pausedApproval");

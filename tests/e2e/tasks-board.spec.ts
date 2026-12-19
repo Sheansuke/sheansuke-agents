@@ -55,7 +55,7 @@ test.describe.serial("Tasks board",()=>{
     await api?.dispose();
   });
 
-  test("shows every department's tasks in derived columns and moves cards live, without a reload",async({page})=>{
+  test("shows every department's tasks in derived columns and moves cards live, without a reload",async({page},testInfo)=>{
     await isolateProviders(page);
     let loads=0;page.on("load",()=>{loads+=1});
     await page.goto("/?token="+uiToken);
@@ -106,6 +106,11 @@ test.describe.serial("Tasks board",()=>{
     // A card opens the task's existing detail (another department's task, read with its own department), and Back returns to the board.
     await card(page,"attention","Review the Daymark launch script").locator(".tkb-card-main").click();
     await expect(drawer.locator(".tk-detail-title")).toContainText("Review the Daymark launch script");
+    await expect(drawer.getByRole("heading",{name:"Review summary"})).toBeVisible();
+    await expect(drawer.getByText("Simulated execution.")).toBeVisible();
+    await page.screenshot({path:testInfo.outputPath("task-review.png")});
+    await drawer.getByRole("link",{name:"Recorded steps"}).click();
+    await expect(drawer.getByRole("heading",{name:"Steps",exact:true})).toBeInViewport();
     await expect(drawer.locator(".tk-detail").getByRole("button",{name:"Review and approve"})).toBeVisible();
     await expect(drawer.locator(".tk-step")).toContainText("Script Editor");
     await expect(drawer.getByText("Lumen Campaign Studio").first()).toBeVisible();
