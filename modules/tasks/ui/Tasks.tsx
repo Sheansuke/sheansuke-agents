@@ -10,6 +10,7 @@ import {RunDetails} from "../../run-details";
 import {listTasks,taskDetail} from "./api";
 import {PanelResizeHandle} from "../../../web/PanelResizeHandle";
 import {Board} from "./Board";
+import {TaskReview} from "./TaskReview";
 import {FILTERS,PAGE_SIZE,appendPage,isPlanDraft,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,loadView,mergeFirstPage,parseEngineTime,relativeTime,saveView,statusKey,type StatusKey} from "./logic";
 import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus,TasksView} from "./types";
 
@@ -296,6 +297,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
     {error&&<p className="tk-note tk-error" role="alert">{c.refreshFailed}</p>}
     {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
     <TaskActions task={task} c={c} busy={busy} onRun={run} onOpenPlan={draft&&!renderPlan?onReview:onOpenPlan} onOpenApproval={onOpenApproval} hidePlan={!!card} planLabel={draft&&!renderPlan?c.action.reviewPlan:undefined}/>
+    <TaskReview detail={detail} language={language}/>
     <section className="tk-section" aria-labelledby="tk-request"><h3 id="tk-request">{c.request}</h3><p className="tk-text tk-quote">{detail.request}</p></section>
     {card?<section className="tk-section tk-plan-actions" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>{card}</section>
     :detail.plan&&!detail.plan.direct&&<section className="tk-section" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>

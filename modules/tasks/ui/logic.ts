@@ -4,6 +4,18 @@ import type {BoardColumnId,BoardItem,FileChange,FileChangeKind,InboxCard,Lane,Ta
 export const FILTERS:readonly TaskFilter[]=["all","attention","running","done"];
 export const PAGE_SIZE=50;
 
+/** Evidence available in the task record. File entries are operations, not a count of distinct files. */
+export function reviewEvidence(steps:readonly Pick<TaskStep,"status">[],files:readonly Pick<FileChange,"undone">[]){
+  return {
+    done:steps.filter(s=>s.status==="done").length,
+    failed:steps.filter(s=>s.status==="failed").length,
+    skipped:steps.filter(s=>s.status==="skipped"||s.status==="stopped").length,
+    remaining:steps.filter(s=>s.status==="pending"||s.status==="running"||s.status==="waitingApproval").length,
+    fileActions:files.filter(f=>!f.undone).length,
+    undone:files.filter(f=>f.undone).length,
+  };
+}
+
 /** The key the copy is looked up with: the family, and for a pause which one ("pausedApproval"…). */
 export type StatusKey="pending"|"running"|"pausedApproval"|"pausedError"|"pausedNoFiles"|"pausedInterrupted"|"done"|"stopped"|"notRun";
 export function statusKey(task:Pick<TaskItem,"status"|"pause">):StatusKey{
