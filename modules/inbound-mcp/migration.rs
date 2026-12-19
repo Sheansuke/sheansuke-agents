@@ -24,7 +24,7 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
     db.execute_batch(DDL).map_err(io::Error::other)?;
     // Apply (M2b): the manifest the preview came from, the batch that applies it, the department it created and the stored result.
     // Guarded columns on the same table, no schema version.
-    for column in ["manifest_json", "batch_id", "created_department_id", "result_json"] {
+    for column in ["manifest_json", "batch_id", "created_department_id", "result_json", "department_intent"] {
         let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('migration_previews') WHERE name=?1)", [column], |r| r.get(0)).map_err(io::Error::other)?;
         if !has { db.execute_batch(&format!("ALTER TABLE migration_previews ADD COLUMN {column} TEXT;")).map_err(io::Error::other)?; }
     }
@@ -114,6 +114,21 @@ fn reconcile_in(db: &Connection) -> io::Result<()> {
     let rows: Vec<(String, Option<String>)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(io::Error::other)?.collect::<rusqlite::Result<_>>().map_err(io::Error::other)?;
     for (id, batch) in rows {
         let state = match &batch { Some(b) => config_batch::batch_state_in(db, b)?, None => None };
+        if matches!(&state, Some((status, _, _)) if status == "applied") {
+            // The batch finished but the result may not have been saved (the app stopped in between): rebuild it from the draft written
+            // before the batch ran (gaps, manual items, assumptions, readiness) and from what the batch's journal says was applied.
+            let draft: Option<String> = db.query_row("SELECT result_json FROM migration_previews WHERE id=?1", [&id], |r| r.get(0)).map_err(io::Error::other)?;
+            if let (Some(d), Some(b)) = (draft, &batch) {
+                if let Ok(mut v) = serde_json::from_str::<Value>(&d) {
+                    if v["applied"].is_null() {
+                        let n: i64 = db.query_row("SELECT COUNT(*) FROM config_changes WHERE batch_id=?1 AND applied=1", [b], |r| r.get(0)).map_err(io::Error::other)?;
+                        v["applied"] = json!(n);
+                        v["recovered"] = json!(true);
+                        db.execute("UPDATE migration_previews SET result_json=?2 WHERE id=?1", params![id, v.to_string()]).map_err(io::Error::other)?;
+                    }
+                }
+            }
+        }
         let next = match state { Some((status, _, _)) if status == "applied" => "applied", Some((status, applying, interrupted)) if status == "pending" && (applying || interrupted) => continue, _ => "pending" };
         db.execute("UPDATE migration_previews SET status=?2 WHERE id=?1", params![id, next]).map_err(io::Error::other)?;
     }
@@ -156,7 +171,15 @@ fn row_of(db: &Connection, id: &str) -> io::Result<(String, String, Option<Strin
 pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[String], confirmed: &[String], accept_incomplete: bool, now: i64) -> Result<Value, String> {
     ensure(db).map_err(|e| e.to_string())?;
     reconcile_in(db).map_err(|e| e.to_string())?;
-    let (status, plan_json, manifest_json, _batch, created, _name, result) = row_of(db, id).map_err(|e| e.to_string())?;
+    let (status, plan_json, manifest_json, _batch, mut created, _name, result) = row_of(db, id).map_err(|e| e.to_string())?;
+    // An earlier attempt may have stopped after creating the department and before recording it: the id it chose beforehand is on the row.
+    if status == "pending" && created.is_none() {
+        let intent: Option<String> = db.query_row("SELECT department_intent FROM migration_previews WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if let Some(i) = intent {
+            let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [&i], |r| r.get(0)).map_err(|e| e.to_string())?;
+            if exists { db.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, i]).map_err(|e| e.to_string())?; created = Some(i); }
+        }
+    }
     match status.as_str() {
         "applied" => return Ok(result.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_else(|| json!({"alreadyApplied": true}))),
         "applying" => return Err("migration.interrupted: this migration is waiting for a decision in the department's settings".into()),
@@ -183,7 +206,12 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[S
         (Some(d), _) => (d.clone(), false),
         (None, Some(d)) => (d.clone(), false),
         (None, None) => {
-            let made = chat_storage::create_department_in(db, &plan.department_name).map_err(|e| format!("migration.departmentFailed: {e}"))?;
+            // The id is written BEFORE the department exists, so a stop between the two writes is recognised by the next attempt.
+            let new_id = uuid::Uuid::new_v4().to_string();
+            db.execute("UPDATE migration_previews SET department_intent=?2 WHERE id=?1", params![id, new_id]).map_err(|e| e.to_string())?;
+            #[cfg(test)]
+            if take_hook(&DEPT_CRASH) { let _ = chat_storage::create_department_with_id_in(db, &new_id, &plan.department_name); return Err("test.crash".into()); }
+            let made = chat_storage::create_department_with_id_in(db, &new_id, &plan.department_name).map_err(|e| format!("migration.departmentFailed: {e}"))?;
             db.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, made.id]).map_err(|e| e.to_string())?;
             #[cfg(not(test))]
             chat_storage::finish_department_created(db, &made.id);
@@ -195,13 +223,17 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[S
     if let Err(e) = planner::check_selection(&plan, selected, confirmed, accept_incomplete) { return Err(e); }
     let built = planner::changes_for(db, root, &m, &plan, selected)?;
     let batch = config_batch::propose_in(db, root, &department, config_batch::MIGRATION_SOURCE, &built.changes, now).map_err(|e| config_batch::explain(&e.to_string()))?;
-    db.execute("UPDATE migration_previews SET status='applying', batch_id=?2 WHERE id=?1", params![id, batch]).map_err(|e| e.to_string())?;
+    // The result, minus the count of applied changes, is saved together with the claim: if the app stops after the batch finishes, it is rebuilt from this.
+    let draft = json!({"batchId": batch, "departmentId": department, "applied": Value::Null, "readiness": planner::readiness(&plan, selected), "savedNotVerified": true,
+        "gaps": plan.gaps, "manual": plan.manual, "assumptions": plan.assumptions});
+    db.execute("UPDATE migration_previews SET status='applying', batch_id=?2, result_json=?3 WHERE id=?1", params![id, batch, draft.to_string()]).map_err(|e| e.to_string())?;
     let change_ids = config_batch::change_ids_in(db, &batch).map_err(|e| e.to_string())?;
     match config_batch::apply_checked_in(db, root, &department, &batch, &change_ids, &change_ids, now) {
         Ok(done) => {
-            let r = planner::readiness(&plan, selected);
-            let out = json!({"batchId": batch, "departmentId": department, "applied": done["applied"], "readiness": r, "savedNotVerified": true,
-                "gaps": plan.gaps, "manual": plan.manual, "assumptions": plan.assumptions});
+            #[cfg(test)]
+            if take_hook(&RESULT_CRASH) { return Err("test.crash".into()); }
+            let mut out = draft.clone();
+            out["applied"] = done["applied"].clone();
             db.execute("UPDATE migration_previews SET status='applied', result_json=?2 WHERE id=?1", params![id, out.to_string()]).map_err(|e| e.to_string())?;
             Ok(out)
         }
@@ -216,6 +248,11 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[S
         }
     }
 }
+
+#[cfg(test)]
+thread_local! { static DEPT_CRASH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static RESULT_CRASH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+fn take_hook(h: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> bool { h.with(|c| c.replace(false)) }
 
 /// UI: dismisses a pending preview. It stays recorded as dismissed, so the same plan is not resurrected by a retry.
 pub(super) fn dismiss_in(db: &Connection, id: &str) -> io::Result<()> {
@@ -427,5 +464,52 @@ mod tests {
         let writer: String = d.query_row("SELECT instructions FROM agents WHERE id='w'", [], |r| r.get(0)).unwrap();
         assert_eq!(writer, "My own writer text.", "the existing agent keeps its instructions");
         assert_eq!(agents_in(&d, "d1").len(), 3);
+    }
+
+    #[test]
+    fn a_stop_between_creating_the_department_and_recording_its_id_is_recognised_and_not_duplicated() {
+        let (mut d, r) = (app_db(), root());
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        DEPT_CRASH.with(|c| c.set(true));
+        assert_eq!(apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap_err(), "test.crash");
+        let dept = department_named(&d, "Content Lab").expect("the department was committed before the stop");
+        let recorded: Option<String> = d.query_row("SELECT created_department_id FROM migration_previews", [], |r| r.get(0)).unwrap();
+        assert!(recorded.is_none(), "the stop happened before the id was recorded");
+        // The preview still lists as pending, and applying again adopts the department instead of failing or creating a second one.
+        assert_eq!(list_in(&d).unwrap()[0]["status"], json!("pending"));
+        let out = apply_in(&mut d, &r, &id, &selected, &[], false, 6).unwrap();
+        assert_eq!(out["departmentId"], json!(dept));
+        assert_eq!(d.query_row::<i64, _, _>("SELECT COUNT(*) FROM departments WHERE name='Content Lab'", [], |r| r.get(0)).unwrap(), 1);
+        assert_eq!(agents_in(&d, &dept).len(), 3);
+        let listed = list_in(&d).unwrap();
+        assert_eq!((listed[0]["status"].clone(), listed[0]["createdDepartment"].clone()), (json!("applied"), json!(true)));
+    }
+
+    #[test]
+    fn a_stop_between_finishing_the_batch_and_saving_the_result_rebuilds_the_result_with_the_manual_items() {
+        let (mut d, r) = (app_db(), root());
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        let before = list_in(&d).unwrap()[0]["plan"].clone();
+        RESULT_CRASH.with(|c| c.set(true));
+        assert_eq!(apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap_err(), "test.crash");
+        let dept = department_named(&d, "Content Lab").unwrap();
+        assert_eq!(agents_in(&d, &dept).len(), 3, "the batch did finish");
+        // Nothing was saved by the stopped call, yet the next read follows the batch and rebuilds the result.
+        let listed = list_in(&d).unwrap();
+        assert_eq!(listed[0]["status"], json!("applied"));
+        let result = &listed[0]["result"];
+        assert_eq!(result["recovered"], json!(true));
+        assert_eq!(result["savedNotVerified"], json!(true));
+        assert!(result["applied"].as_i64().unwrap() >= 5, "{result}");
+        assert_eq!(result["manual"], before["manual"], "manual items survive");
+        assert!(!result["manual"].as_array().unwrap().is_empty(), "the example has manual items");
+        assert_eq!(result["gaps"], before["gaps"]);
+        assert!(result["readiness"].to_string().contains("operational_with_gaps") || result["readiness"].to_string().contains("operational"), "{}", result["readiness"]);
+        // Applying again returns that same result and writes nothing.
+        let again = apply_in(&mut d, &r, &id, &selected, &[], false, 6).unwrap();
+        assert_eq!(&again, result);
+        assert_eq!(agents_in(&d, &dept).len(), 3);
     }
 }

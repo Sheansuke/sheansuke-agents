@@ -1029,7 +1029,9 @@ pub(super) fn create_department(name:&str) -> io::Result<Department> {
     }
     Ok(department)
 }
-pub(super) fn create_department_in(db:&mut Connection, name:&str) -> io::Result<Department> {
+pub(super) fn create_department_in(db:&mut Connection, name:&str) -> io::Result<Department> { create_department_with_id_in(db, &uuid::Uuid::new_v4().to_string(), name) }
+/// Same, with an id chosen (and recorded) by the caller beforehand, so a caller that stops right after the commit can find what it made.
+pub(super) fn create_department_with_id_in(db:&mut Connection, id:&str, name:&str) -> io::Result<Department> {
     let name=name.trim();
     if !valid_department_name(name) {
         return Err(io::Error::other("Invalid department name"));
@@ -1037,7 +1039,7 @@ pub(super) fn create_department_in(db:&mut Connection, name:&str) -> io::Result<
     let tx=db.transaction().map_err(io::Error::other)?;
     let taken:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE name=?1 COLLATE NOCASE)",[name],|r|r.get(0)).map_err(io::Error::other)?;
     if taken { return Err(io::Error::other("Department name already exists")); }
-    let department=Department::new(uuid::Uuid::new_v4().to_string(),name.to_owned());
+    let department=Department::new(id.to_owned(),name.to_owned());
     tx.execute("INSERT INTO departments(id,name,created_at,updated_at) VALUES(?1,?2,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",rusqlite::params![department.id,department.name]).map_err(io::Error::other)?;
     ensure_default_conversations_in(&tx, &department.id)?;
     tx.commit().map_err(io::Error::other)?;
