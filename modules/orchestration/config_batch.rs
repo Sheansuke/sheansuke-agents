@@ -446,6 +446,7 @@ fn run_steps(db: &mut Connection, root: &Path, department: &str, b: &Batch, step
         if crash_now(i, "started") { return Err(io::Error::other("test.crash")); }
         let result = exec.apply(db, root, department, &c.payload).and_then(|a| {
             if crash_now(i, "applied") { return Err(io::Error::other("test.crash")); }
+            if crash_now(i, "fail") { return Err(io::Error::other("test.fail")); }
             let hash = exec.state_hash(db, root, department, &c.payload).unwrap_or_default();
             db.execute("UPDATE config_changes SET applied=1, before=?2, after=?3, after_hash=?4, undo=?5 WHERE id=?1",
                 params![c.id, a.before.to_string(), a.after.to_string(), hash, a.undo.to_string()]).map_err(db_err)?;
@@ -456,12 +457,23 @@ fn run_steps(db: &mut Connection, root: &Path, department: &str, b: &Batch, step
             Err(e) if e.to_string() == "test.crash" => return Err(e),
             Err(e) => {
                 if !fresh { db.execute("UPDATE config_batches SET interrupted_at=?2 WHERE id=?1", params![b.id, now]).map_err(db_err)?; return Err(e); }
+                // Put the earlier steps back, recording each one as soon as it is undone, so a kill half way through the rollback
+                // leaves a journal that says exactly which steps are still applied (recover_in also reconciles the one in between).
                 let mut clean = true;
-                for (j, a) in done.iter().rev() { clean &= executor(&b.changes[*j].kind).map(|x| x.undo(db, root, department, a).is_ok()).unwrap_or(false); }
-                if clean { reset_batch(db, &b.id)?; return Err(e); }
-                // Part of it could not be put back: nothing more happens by itself; the user decides (resume, undo or leave).
+                for (j, a) in done.iter().rev() {
+                    let ok = executor(&b.changes[*j].kind).map(|x| x.undo(db, root, department, a).is_ok()).unwrap_or(false);
+                    if ok {
+                        if crash_now(*j, "undone") { return Err(io::Error::other("test.crash")); }
+                        db.execute("UPDATE config_changes SET applied=0 WHERE id=?1", [&b.changes[*j].id]).map_err(db_err)?;
+                    }
+                    clean &= ok;
+                }
+                // The step that failed may have written something before it failed: only a target that is still as proposed counts as clean.
+                let partial = !untouched(db, root, department, c);
+                if clean && !partial { reset_batch(db, &b.id)?; return Err(e); }
+                // Something could not be put back, or the failed step left a trace: nothing more happens by itself; the user decides.
                 db.execute("UPDATE config_batches SET interrupted_at=?2 WHERE id=?1", params![b.id, now]).map_err(db_err)?;
-                return Err(code("rollbackIncomplete"));
+                return Err(code(if clean { "partialStep" } else { "rollbackIncomplete" }));
             }
         }
     }
@@ -506,6 +518,13 @@ pub(super) fn recover_in(db: &mut Connection, root: &Path, now: i64) -> io::Resu
     };
     let mut interrupted = 0;
     for id in ids {
+        // A kill between a rollback's undo and the line that records it leaves a step marked applied whose target is back to what was
+        // proposed (and is not what Apply left): it was undone, so it is recorded as not applied.
+        for c in load_in(db, &id)?.changes.iter().filter(|c| c.applied) {
+            if untouched(db, root, &load_in(db, &id)?.department, c) && !c.after_hash.as_deref().is_some_and(|h| h == c.state_hash) {
+                db.execute("UPDATE config_changes SET applied=0, started=0 WHERE id=?1", [&c.id]).map_err(db_err)?;
+            }
+        }
         let b = load_in(db, &id)?;
         let picked: Vec<&Change> = b.changes.iter().filter(|c| c.picked(db)).collect();
         let applied = picked.iter().filter(|c| c.applied).count();
@@ -738,6 +757,8 @@ pub(super) fn explain(error: &str) -> String {
         "config.tooLarge" => "A change is too large: shorten its text.",
         "config.empty" => "The proposal has no changes.",
         "config.alreadyApplying" => "This proposal is being applied or was interrupted half way: only the user can resume it, undo what was applied or leave it as it is.",
+        "config.partialStep" => "A step failed after writing part of its change. The earlier steps were put back; the user decides what to do with the card in the department's settings.",
+        "config.rollbackIncomplete" => "A step failed and some earlier steps could not be put back. The user decides what to do with the card in the department's settings.",
         "config.interrupted" => "A team change was interrupted half way in this department. Tell the user to resume, undo or leave it (the card in the department's settings) before anything else changes.",
         "config.notInterrupted" => "That proposal is not waiting for a decision after an interruption.",
         "config.uncertain" => "Some steps may or may not have happened. The user must undo what was applied or leave it as it is; they cannot resume.",
@@ -1297,5 +1318,61 @@ mod tests {
         assert_eq!((value(&db, "one"), value(&db, "two")), (Some("1".into()), Some("2".into())));
         assert_eq!(interrupted_in(&db, "d1").unwrap().as_deref(), Some(b.as_str()));
         assert_eq!(view(&db, &r, &b)["applied"], json!(["set one", "set two"]));
+    }
+
+    #[test]
+    fn a_kill_during_the_rollback_reconciles_the_steps_already_undone() {
+        let (mut db, r) = (database(), root());
+        let (b, sel) = three(&mut db, &r);
+        // The third write fails at the database, so the first two are being put back...
+        db.execute_batch("DROP TABLE config_demo; CREATE TABLE config_demo (department_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL CHECK(key<>'three'), PRIMARY KEY(department_id, key));").unwrap();
+        let loaded = load_in(&db, &b).unwrap();
+        let hashes: Vec<String> = loaded.changes.iter().map(|c| executor(&c.kind).unwrap().state_hash(&db, &r, "d1", &c.payload).unwrap()).collect();
+        for (c, h) in loaded.changes.iter().zip(&hashes) { db.execute("UPDATE config_changes SET state_hash=?2 WHERE id=?1", params![c.id, h]).unwrap(); }
+        db.execute("UPDATE config_batches SET revision=?2 WHERE id=?1", params![b, revision_of(&layout_signature(&db, "d1").unwrap(), &hashes)]).unwrap();
+        // ...and the app is killed after step two was undone but before the journal recorded it.
+        crash_at(1, "undone");
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 2)), "test.crash");
+        assert_eq!((value(&db, "one"), value(&db, "two")), (Some("1".into()), None), "step two is really undone, the journal still says applied");
+        assert_eq!(recover_in(&mut db, &r, 3).unwrap(), 1);
+        let v = view(&db, &r, &b);
+        assert_eq!((v["applied"].clone(), v["uncertain"].clone()), (json!(["set one"]), json!([])), "only what is really applied is reported");
+        assert_eq!(v["todo"], json!(["set two", "set three"]));
+        let out = undo_interrupted_in(&mut db, &r, &b, 4).unwrap();
+        assert_eq!((out["undone"].clone(), out["skipped"].clone()), (json!(1), json!([])), "undo does not touch the step that was already undone");
+        assert_eq!((value(&db, "one"), value(&db, "two")), (None, None));
+    }
+
+    #[test]
+    fn a_kill_after_the_last_undo_of_a_rollback_puts_the_draft_back() {
+        let (mut db, r) = (database(), root());
+        on(&db);
+        let b = propose_in(&mut db, &r, "d1", "t", &[setting("one", "1", vec![]), setting("two", "2", vec![])], 1).unwrap();
+        let sel = ids(&db, &b);
+        db.execute_batch("DROP TABLE config_demo; CREATE TABLE config_demo (department_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL CHECK(key<>'two'), PRIMARY KEY(department_id, key));").unwrap();
+        let loaded = load_in(&db, &b).unwrap();
+        let hashes: Vec<String> = loaded.changes.iter().map(|c| executor(&c.kind).unwrap().state_hash(&db, &r, "d1", &c.payload).unwrap()).collect();
+        for (c, h) in loaded.changes.iter().zip(&hashes) { db.execute("UPDATE config_changes SET state_hash=?2 WHERE id=?1", params![c.id, h]).unwrap(); }
+        db.execute("UPDATE config_batches SET revision=?2 WHERE id=?1", params![b, revision_of(&layout_signature(&db, "d1").unwrap(), &hashes)]).unwrap();
+        crash_at(0, "undone");
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 2)), "test.crash");
+        assert_eq!(recover_in(&mut db, &r, 3).unwrap(), 0);
+        assert_eq!((load_in(&db, &b).unwrap().status.as_str().to_owned(), value(&db, "one")), ("pending".to_owned(), None));
+        assert!(interrupted_in(&db, "d1").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_step_that_fails_after_writing_part_of_its_change_is_not_treated_as_clean() {
+        let (mut db, r) = (database(), root());
+        let (b, sel) = three(&mut db, &r);
+        crash_at(2, "fail");
+        // The third step writes its value and then fails: the first two are put back, but the failed one left a trace.
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 2)), "config.partialStep");
+        assert_eq!((value(&db, "one"), value(&db, "two"), value(&db, "three")), (None, None, Some("3".into())));
+        assert_eq!(interrupted_in(&db, "d1").unwrap().as_deref(), Some(b.as_str()), "not a clean pending draft");
+        let v = view(&db, &r, &b);
+        assert_eq!((v["applied"].clone(), v["uncertain"].clone()), (json!([]), json!(["set three"])));
+        assert_eq!(err(resume_in(&mut db, &r, "d1", &b, 3)), "config.uncertain");
+        leave_in(&mut db, &b, 4).unwrap();
     }
 }
