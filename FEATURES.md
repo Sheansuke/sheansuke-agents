@@ -29,6 +29,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Coordinator, flows, and Tasks
 
+- Open a task in a full-width workspace to inspect recorded changes and explore direct relative imports. The textual search can miss dependencies and does not confirm regressions.
+
 - Ask the coordinator to propose a plan, review it, then approve it to start work. Automatic plan start is optional and configurable.
 - While the coordinator works, the status line above the composer names its current step (from the last tool it used: team, files, a Skill, an agent's instructions, the plan or the configuration proposal) and how long it has been working, and the general chat shows a "working" item until it answers. The step is a hint, not a full log: the model's own thinking is not shown there (see Output).
 - Choose a chain, staged flow, or parallel work where supported. The department scene shows agents and their turns.
@@ -92,6 +94,8 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Referencia archivos y carpetas del departamento con `#`; adjunta imágenes y documentos de oficina compatibles.
 
 ### Coordinador, flujos y Tasks
+
+- Abre una tarea a pantalla completa para revisar cambios registrados y explorar imports relativos directos. La búsqueda textual puede omitir dependencias y no confirma regresiones.
 
 - Pide al coordinador un plan, revísalo y apruébalo para iniciar el trabajo. El inicio automático del plan es opcional y configurable.
 - Elige una cadena, etapas o trabajo en paralelo cuando corresponda. La escena del departamento muestra agentes y sus turnos.

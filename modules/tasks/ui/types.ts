@@ -42,6 +42,17 @@ export type TaskStep={subtasks:Subtask[];position:number;stage:number;agentId:st
   run?:RunRecord|null};
 export type FileChangeKind="created"|"edited"|"deleted"|"moved"|"folder";
 export type FileChange={entryId:string;step:number|null;kind:FileChangeKind;path:string;to?:string;undone:boolean};
+/** Same shapes as modules/tasks/impact.rs (camelCase JSON): the direct imports of the files a task recorded. Read only, on request. */
+export type ImpactState="analyzed"|"unsupported"|"missing"|"outside"|"sensitive"|"link"|"tooBig"|"binary"|"unreadable";
+export type ImpactResolution="resolved"|"notFound"|"blocked";
+/** OBSERVED: a changed file contains this import (text found at `line`). */
+export type ImpactDependency={specifier:string;resolution:ImpactResolution;target?:string;line:number;text:string;alsoChanged:boolean};
+export type ImpactFile={path:string;state:ImpactState;dependencies:ImpactDependency[];dependenciesTruncated:boolean};
+/** POSSIBLE IMPACT: a file the task did not change imports `imports` (a changed file). The import is observed; its effect is not. */
+export type ImpactDependent={path:string;specifier:string;line:number;text:string;imports:string};
+export type ImpactScanReason="time"|"visited"|"reads"|"results"|"depth"|"unreadable"|"textLimit";
+export type ImpactScan={complete:boolean;reason:ImpactScanReason|null;scanned:number;skipped:number;roots:number};
+export type TaskImpact={files:ImpactFile[];omittedFiles:number;dependents:ImpactDependent[];scan:ImpactScan;supported:string[]};
 export type TaskPlan={id:string;goal:string;summary:string;revision:number;status:string;file:string|null;direct:boolean;
   tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null;subtasks?:string[]}[];assumptions:string[];risks:string[];suggestions:string[]};
 export type TaskDetail={task:TaskItem;request:string;references:string[];conversationId:string|null;startMessageId:string|null;plan:TaskPlan|null;steps:TaskStep[];files:FileChange[];language:"es"|"en"|null};

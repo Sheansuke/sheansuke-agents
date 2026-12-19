@@ -785,6 +785,21 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                 Ok(detail)
             }).await
         }
+        // "taskImpact" {departmentId, taskId}: the direct file dependencies of the files the task's flow recorded (task_impact.rs, read
+        // only, bounded). Observed imports of the changed files and unchanged files that import them (a possible impact).
+        "taskImpact" => {
+            let department = text_field(&body, "departmentId")?.to_owned();
+            let id = text_field(&body, "taskId")?.to_owned();
+            blocking_store(move || {
+                let db = flow_store::db()?;
+                let detail = task_store::detail_in(&db, &department, &id, &[], &[])?;
+                let flow = detail["task"]["flowId"].as_str().ok_or_else(|| io::Error::other("task.noFlow"))?.to_owned();
+                let scope = file_gate::department_scope(&department).map_err(io::Error::other)?;
+                let recorded: Vec<task_impact::Recorded> = file_undo::flow_changes_in(&scope, &flow).into_iter()
+                    .map(|c| task_impact::Recorded { path: c.path, to: c.to, kind: c.kind.to_owned(), undone: c.undone }).collect();
+                Ok(serde_json::to_value(task_impact::analyze(&scope.roots, &recorded)).unwrap_or(Value::Null))
+            }).await
+        }
         "setOrder" => {
             let department = text_field(&body, "departmentId")?.to_owned();
             // "stages": [[ids of stage 1], [ids of stage 2], …]; the older "agentIds" (in order) is a chain.

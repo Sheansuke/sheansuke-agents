@@ -1,14 +1,18 @@
 .review {
   display: grid;
   gap: var(--ui-space-2, .5rem);
+  margin: 0 var(--gutter, 16px);
   padding: var(--ui-space-3, .75rem);
-  border: 1px solid var(--muted);
+  border: 1px solid var(--hybrid-line);
   border-radius: var(--ui-radius, .75rem);
+  background: var(--muted-surface);
   min-width: 0;
 }
 
 .review h3, .note { margin: 0; }
-.list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: .3rem; }
-.list a { color: var(--accent-text, var(--accent)); text-decoration: underline; }
-.list a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.review h3 { font-size: var(--ui-secondary, .85rem); }
+.list { margin: 0; padding-inline-start: 1.25rem; display: grid; gap: .3rem; font-size: var(--ui-secondary, .85rem); }
+.link { display: inline; width: auto; margin: 0; padding: 0; border: 0; background: transparent; color: var(--accent-text, var(--accent)); font: inherit; text-decoration: underline; cursor: pointer; }
+.link:not(:disabled):hover { background: transparent; color: var(--accent-text, var(--accent)); }
+.link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .note { color: var(--muted); font-size: var(--ui-secondary, .85rem); }
