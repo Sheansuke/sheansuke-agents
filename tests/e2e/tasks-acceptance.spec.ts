@@ -262,6 +262,10 @@ test.describe.serial("Tasks: acceptance criteria, evidence and human review",()=
   async function taskId(){return (await apiJson<{items:{id:string}[]}>(`/api/departments/${made.id}/tasks?filter=all&offset=0&limit=5`)).items[0].id}
   async function openAcceptance(page:Page){
     const drawer=drawerOf(page);
+    // A narrow board shows ONE column, chosen by what the whole app holds (other specs share this server, so tasks of other departments may
+    // be paused or running and win the default). This task is finished: open its column explicitly instead of trusting the default.
+    const done=drawer.getByRole("tablist",{name:"Board columns"}).getByRole("tab",{name:/^Done/});
+    if(await done.count())await done.click();
     await drawer.locator(".tkb-card",{hasText:TITLE}).locator(".tkb-card-main").click();
     await drawer.getByRole("tab",{name:/Acceptance/}).click();
     return drawer.getByRole("tabpanel",{name:/Acceptance/});
