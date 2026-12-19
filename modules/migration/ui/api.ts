@@ -11,3 +11,5 @@ async function action<T>(name:string,body:object={}):Promise<T>{
 export const migrationPreviews=()=>action<{previews:MigrationPreview[]}>("migrationPreviews");
 export const dismissMigrationPreview=(previewId:string)=>action<{ok:boolean}>("migrationPreviewDismiss",{previewId});
 export const applyMigrationPreview=(previewId:string,selected:string[],confirmed:string[],acceptIncomplete:boolean)=>action<MigrationApplyResult>("migrationApply",{previewId,selected,confirmed,acceptIncomplete});
+
+export const discardMigrationDepartment=(previewId:string)=>action<{discarded:string}>("migrationDiscard",{previewId});

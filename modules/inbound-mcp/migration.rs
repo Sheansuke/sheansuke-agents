@@ -24,22 +24,66 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
     db.execute_batch(DDL).map_err(io::Error::other)?;
     // Apply (M2b): the manifest the preview came from, the batch that applies it, the department it created and the stored result.
     // Guarded columns on the same table, no schema version.
-    for column in ["manifest_json", "batch_id", "created_department_id", "result_json", "department_intent"] {
+    for column in ["manifest_json", "batch_id", "created_department_id", "result_json", "department_intent", "closed"] {
         let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('migration_previews') WHERE name=?1)", [column], |r| r.get(0)).map_err(io::Error::other)?;
         if !has { db.execute_batch(&format!("ALTER TABLE migration_previews ADD COLUMN {column} TEXT;")).map_err(io::Error::other)?; }
     }
     Ok(())
 }
 
+const NOT_CLAIMED: [&str; 6] = ["Skill resource files and scripts", "guardrails and permissions", "working folders", "MCP servers and their credentials", "provider sign-in", "that the team runs well (no task was run)"];
+
+/// `migration_verify {previewId}`: reads the real state again and says what is there. Read only. Only previews of the same token.
+/// The verdict never says `operational` while a criterion fails, the batch is not applied, or anything changed afterwards.
+pub(super) fn verify(db: &Connection, root: &Path, who: &Principal, args: &Value) -> Result<String, String> {
+    let id = args.get("previewId").and_then(Value::as_str).ok_or("inbound.invalidRequest: previewId is required")?;
+    ensure(db).map_err(|e| e.to_string())?;
+    reconcile_in(db).map_err(|e| e.to_string())?;
+    let row: Option<(String, Option<String>, Option<String>, String)> = db.query_row("SELECT status, batch_id, result_json, token_id FROM migration_previews WHERE id=?1", [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().map_err(|e| e.to_string())?;
+    let Some((status, batch, result, token)) = row.filter(|r| r.3 == who.token_id) else { return Err("inbound.notFound".into()) };
+    let base = json!({"previewId": id, "notClaimed": NOT_CLAIMED});
+    let with = |verdict: &str, extra: Value| { let mut v = base.clone(); v["verdict"] = json!(verdict); if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) { for (k, x) in e { o.insert(k.clone(), x.clone()); } } serde_json::to_string_pretty(&v).unwrap_or_default() };
+    let _ = token;
+    match status.as_str() {
+        "applying" => return Ok(with("incomplete", json!({"reason": "The application was interrupted and waits for the user's decision in the app."}))),
+        "applied" => {}
+        _ => return Ok(with("not_applied", json!({"reason": "Nothing was applied for this preview; the user has not applied it, or undid it."}))),
+    }
+    let (Some(batch), Some(res)) = (batch, result.and_then(|r| serde_json::from_str::<Value>(&r).ok())) else { return Ok(with("incomplete", json!({"reason": "The result of this migration is missing; ask the user to check it in the app."}))) };
+    let items = config_batch::verify_changes_in(db, root, &batch).map_err(|e| e.to_string())?;
+    let drifted: Vec<&Value> = items.iter().filter(|i| i["result"] == "drift").collect();
+    let unapplied = items.iter().any(|i| i["result"] == "not_applied");
+    // The team as it is now, not as it was left.
+    let department = res["departmentId"].as_str().unwrap_or_default();
+    let mut missing: Vec<&str> = vec![];
+    let coordinator = super::plan_store::coordinator_in(db, department).map_err(|e| e.to_string())?;
+    if coordinator.is_none() { missing.push("coordinator"); }
+    else if !super::plan_store::coordinator_enabled_in(db, department).map_err(|e| e.to_string())? { missing.push("planningOff"); }
+    let active = super::flow_store::active_in(db, department).map_err(|e| e.to_string())?;
+    if active.is_empty() { missing.push("flow"); }
+    let enabled = config_batch::migration_provider_ids(db).map_err(|e| e.to_string())?;
+    for e in &active { if let Ok(a) = chat_storage::find_agent(db, &e.agent_id) { if !enabled.contains(&a.provider) { missing.push("providerDisabled"); break; } } }
+    let (gaps, manual) = (res["gaps"].as_array().map_or(0, Vec::len), res["manual"].as_array().map_or(0, Vec::len));
+    let blocking = res["gaps"].as_array().is_some_and(|g| g.iter().any(|x| x["severity"] == "blocking")) || res["manual"].as_array().is_some_and(|g| g.iter().any(|x| x["blocking"] == true));
+    let verdict = if unapplied { "incomplete" } else if !drifted.is_empty() { "drifted" } else if !missing.is_empty() || blocking { "not_operational" }
+        else if gaps > 0 { "operational_with_gaps" } else if manual > 0 { "operational_with_manual_items" } else { "operational" };
+    Ok(with(verdict, json!({"departmentId": department, "items": items, "drift": drifted.len(), "missing": missing, "skippedByUser": res["skipped"],
+        "gaps": res["gaps"], "manualRemaining": res["manual"], "assumptions": res["assumptions"], "agentsInFlow": active.len(),
+        "note": "This is what the app can check: it was saved and matches what was applied. It does not mean the team was run or works."})))
+}
+
 /// What `migration_guide` returns: the criteria, the manifest contract and a small valid example.
 pub(super) fn guide() -> String {
     let doc = json!({
-        "status": "Preview only. migration_preview checks and plans a migration; the user reviews it in the app. Applying is not available yet, so never claim that a migration was applied.",
+        "status": "migration_preview checks and plans a migration; the USER reviews it in the app and applies it with one click (there is no apply tool). After the user says it was applied, call migration_verify and report ITS verdict, never your own. Saved is not the same as working: nothing has been run.",
         "steps": [
             "1. Read the source workflow where the user granted access. This MCP cannot read it for you.",
+            "2a. `provider` is optional. Set `provider.preferred` only when the SOURCE names a provider or model (call list_providers to see which are enabled). When the source does not say, LEAVE `provider` OUT: the app picks the first enabled one (claude, codex, antigravity), shows it to the user as an assumption and never invents one for you.",
             "2. If the department exists, call list_departments / list_agents / get_flow / get_coordinator first and reuse what is there (reuse.match = agent id or exact name).",
             "3. Build ONE manifest (schema sheansuke.migration/2) and call migration_preview. Fix every issue it reports and call again.",
-            "4. Tell the user to review the card in the app (Review migration, also available in Settings > MCPs). Report blocking gaps and manual items exactly as the preview lists them."
+            "4. Tell the user to review the card in the app (Review migration, also available in Settings > MCPs) and apply it there. Report blocking gaps and manual items exactly as the preview lists them.",
+            "5. When the user says it was applied, call migration_verify with the previewId and report its verdict, drift, skipped items and notClaimed list. Do not say the team is ready or working beyond that verdict."
         ],
         "criteria": [
             "One agent per distinct responsibility of the source; do not add agents for style or to look complete, and no artificial roles.",
@@ -50,7 +94,13 @@ pub(super) fn guide() -> String {
             "Reuse existing agents; changing one that already has instructions is an explicit onExisting choice and stays unselected until the user ticks it.",
             "Never put secrets, tokens or credentials in the manifest: they are refused."
         ],
-        "limits": {"manifestBytes": 64 * 1024, "changes": planner::MAX_MIGRATION_CHANGES, "textChars": planner::MAX_MIGRATION_TEXT, "note": "A manifest over the 64 KiB request limit cannot be sent yet; split the source by department or shorten Skill bodies."},
+        "requiredRules": {
+            "provider": "Optional on the coordinator and on every agent: {\"preferred\": \"<provider id>\", \"fallback\": [optional ids]}. Leave it out when the source does not say; do not guess.",
+            "manualKinds": manifest::MANUAL_KINDS,
+            "manualItem": "{agentRef?, kind (one of manualKinds), blocking: true|false, note}",
+            "skill": "{name, description, body, evidence:[{ref, quote}]}: a Skill without evidence is refused.",
+        },
+        "limits": {"manifestBytes": 64 * 1024, "changes": planner::MAX_MIGRATION_CHANGES, "textChars": planner::MAX_MIGRATION_TEXT, "note": "A manifest over the 64 KiB request limit goes in parts: migration_begin, migration_put_part (whole agents or Skills per part, at most 48,000 bytes each), migration_commit (at most 512 KiB and 40 parts). Over that, split the source by department; never shorten texts silently."},
         "exampleManifest": manifest::example(),
     });
     serde_json::to_string_pretty(&doc).unwrap_or_default()
@@ -71,7 +121,7 @@ fn answer(id: &str, status: &str, plan: &Value, existing: bool) -> Value {
         "department": {"id": plan["departmentId"], "name": plan["departmentName"], "willCreate": plan["willCreateDepartment"]},
         "readiness": plan["readiness"], "wouldBeNoop": plan["wouldBeNoop"],
         "warnings": plan["warnings"], "gaps": plan["gaps"], "manual": plan["manual"], "limits": plan["limits"], "items": items,
-        "note": "Nothing was written to the configuration. The user reviews this preview in the app (Review migration, also available in Settings > MCPs). Applying is not available yet: do not say the team was migrated. If readiness.verdict is blocked or incomplete, fix the problems and call migration_preview again."
+        "note": "Nothing was written to the configuration. The user reviews this preview in the app (Review migration, also available in Settings > MCPs). Only the user applies it, in the app: do not say the team was migrated until migration_verify says so. If readiness.verdict is blocked or incomplete, fix the problems and call migration_preview again."
     })
 }
 
@@ -139,7 +189,7 @@ fn reconcile_in(db: &Connection) -> io::Result<()> {
 pub(super) fn list_in(db: &Connection) -> io::Result<Vec<Value>> {
     ensure(db)?;
     reconcile_in(db)?;
-    let mut st = db.prepare("SELECT id, token_name, department_id, department_name, plan_hash, plan_json, created_at, status, batch_id, created_department_id, result_json FROM migration_previews WHERE status IN ('pending','applying','applied') ORDER BY created_at DESC LIMIT 50").map_err(io::Error::other)?;
+    let mut st = db.prepare("SELECT id, token_name, department_id, department_name, plan_hash, plan_json, created_at, status, batch_id, created_department_id, result_json FROM migration_previews WHERE status IN ('pending','applying','applied') AND closed IS NULL ORDER BY created_at DESC LIMIT 50").map_err(io::Error::other)?;
     let rows: Vec<(String, String, Option<String>, String, String, String, i64, String, Option<String>, Option<String>, Option<String>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?))).map_err(io::Error::other)?.collect::<rusqlite::Result<_>>().map_err(io::Error::other)?;
     let mut out = vec![];
     for (id, token, dept, name, hash, plan, at, status, batch, created, result) in rows {
@@ -224,7 +274,8 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[S
     let batch = config_batch::propose_in(db, root, &department, config_batch::MIGRATION_SOURCE, &built.changes, now).map_err(|e| config_batch::explain(&e.to_string()))?;
     // The result, minus the count of applied changes, is saved together with the claim: if the app stops after the batch finishes, it is rebuilt from this.
     let draft = json!({"batchId": batch, "departmentId": department, "applied": Value::Null, "readiness": planner::readiness(&plan, selected), "savedNotVerified": true,
-        "gaps": plan.gaps, "manual": plan.manual, "assumptions": plan.assumptions});
+        "gaps": plan.gaps, "manual": plan.manual, "assumptions": plan.assumptions,
+        "skipped": plan.items.iter().filter(|i| i.selectable && !selected.contains(&i.id)).map(|i| i.id.clone()).collect::<Vec<_>>()});
     db.execute("UPDATE migration_previews SET status='applying', batch_id=?2, result_json=?3 WHERE id=?1", params![id, batch, draft.to_string()]).map_err(|e| e.to_string())?;
     let change_ids = config_batch::change_ids_in(db, &batch).map_err(|e| e.to_string())?;
     match config_batch::apply_checked_in(db, root, &department, &batch, &change_ids, &change_ids, now) {
@@ -253,12 +304,42 @@ thread_local! { static DEPT_CRASH: std::cell::Cell<bool> = const { std::cell::Ce
 #[cfg(test)]
 fn take_hook(h: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> bool { h.with(|c| c.replace(false)) }
 
-/// UI: dismisses a pending preview. It stays recorded as dismissed, so the same plan is not resurrected by a retry.
+/// UI: dismisses a pending preview. It stays recorded as dismissed, so the same plan is not resurrected by a retry. An applied one is only
+/// closed (hidden from the review list); `migration_verify` still finds it.
 pub(super) fn dismiss_in(db: &Connection, id: &str) -> io::Result<()> {
     ensure(db)?;
     let n = db.execute("UPDATE migration_previews SET status='dismissed' WHERE id=?1 AND status='pending'", [id]).map_err(io::Error::other)?;
-    if n == 0 { return Err(io::Error::other("inbound.notFound")); }
+    if n == 0 {
+        let m = db.execute("UPDATE migration_previews SET closed='1' WHERE id=?1 AND status='applied'", [id]).map_err(io::Error::other)?;
+        if m == 0 { return Err(io::Error::other("inbound.notFound")); }
+    }
     Ok(())
+}
+
+/// UI: removes the department an earlier attempt of this migration created and nothing came of. Only when the preview is still pending
+/// (never applied, or undone) and the department is really empty: no agent, no flow, no message, no applied configuration. Never
+/// automatic, never recursive: folders are removed only if their subfolders are empty. An applied migration is undone first.
+pub(super) fn discard_in(db: &mut Connection, root: &Path, id: &str) -> Result<Value, String> {
+    ensure(db).map_err(|e| e.to_string())?;
+    let (status, _, _, _, created, _, _) = row_of(db, id).map_err(|e| e.to_string())?;
+    let Some(department) = created else { return Err("migration.noDepartmentToDiscard".into()) };
+    if status != "pending" { return Err("migration.departmentInUse".into()); }
+    let count = |sql: &str| -> Result<i64, String> { db.query_row(sql, [&department], |r| r.get(0)).map_err(|e| e.to_string()) };
+    let busy = count("SELECT COUNT(*) FROM agents WHERE department_id=?1")? + count("SELECT COUNT(*) FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE department_id=?1)")?
+        + count("SELECT COUNT(*) FROM config_batches WHERE department_id=?1 AND status NOT IN ('dismissed')")?;
+    if busy > 0 { return Err("migration.departmentNotEmpty".into()); }
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM conversations WHERE department_id=?1", [&department]).map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM departments WHERE id=?1", [&department]).map_err(|e| format!("migration.departmentNotEmpty: {e}"))?;
+    tx.execute("UPDATE migration_previews SET status='dismissed', created_department_id=NULL WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    // The folder: only what is empty goes; anything the user put there stays.
+    if let Ok(folder) = chat_storage::department_folder_in(root, &department) {
+        for sub in ["resources", "outputs", ".agents/skills", ".agents"] { let _ = std::fs::remove_dir(folder.join(sub)); }
+        let _ = std::fs::remove_dir(&folder);
+    }
+    chat_storage::finish_agent_changed(db);
+    Ok(json!({"discarded": department}))
 }
 
 #[cfg(test)]
@@ -270,9 +351,9 @@ mod tests {
     fn who(scope: Scope) -> Principal { Principal { token_id: "t1".into(), name: "claude".into(), scope, config: Config::Read, limits: Limits::default(), auto: None } }
 
     #[test]
-    fn the_guide_carries_a_valid_example_and_says_apply_is_not_available() {
+    fn the_guide_carries_a_valid_example_and_says_only_the_user_applies() {
         let g: Value = serde_json::from_str(&guide()).unwrap();
-        assert!(g["status"].as_str().unwrap().contains("Applying is not available") || g["status"].as_str().unwrap().contains("Preview only"));
+        assert!(g["status"].as_str().unwrap().contains("there is no apply tool") && g["status"].as_str().unwrap().contains("migration_verify"));
         let parsed = manifest::parse(&g["exampleManifest"]).unwrap();
         assert!(manifest::validate(&parsed).is_ok());
     }
@@ -514,5 +595,121 @@ mod tests {
         let again = apply_in(&mut d, &r, &id, &selected, &[], false, 6).unwrap();
         assert_eq!(&again, result);
         assert_eq!(agents_in(&d, &dept).len(), 3);
+    }
+
+    fn verify_of(d: &Connection, r: &Path, tok: &Principal, id: &str) -> Value { serde_json::from_str(&verify(d, r, tok, &json!({"previewId": id})).unwrap()).unwrap() }
+
+    #[test]
+    fn verify_reports_what_is_really_there_and_never_more() {
+        let (mut d, r) = (app_db(), root());
+        let tok = token("t1");
+        let id = previewed(&d, &r, manifest::example());
+        assert_eq!(verify_of(&d, &r, &tok, &id)["verdict"], json!("not_applied"), "a preview is not an applied migration");
+        let mut selected = default_selection(&d, &id);
+        selected.retain(|i| !i.starts_with("skill:"));
+        apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap();
+        let v = verify_of(&d, &r, &tok, &id);
+        assert_eq!(v["verdict"], json!("operational_with_gaps"), "{v}");
+        assert_eq!(v["drift"], json!(0));
+        assert!(v["items"].as_array().unwrap().iter().all(|i| i["result"] == "match"));
+        assert!(!v["notClaimed"].as_array().unwrap().is_empty());
+        assert!(v["notClaimed"].to_string().contains("no task was run"));
+        assert!(!v["skippedByUser"].as_array().unwrap().is_empty(), "what the user left out is reported as skipped, not as failure");
+        assert!(!v["gaps"].as_array().unwrap().is_empty() || !v["manualRemaining"].as_array().unwrap().is_empty());
+        // Another token cannot read it.
+        let other = Principal { token_id: "t2".into(), ..token("t1") };
+        assert_eq!(verify(&d, &r, &other, &json!({"previewId": id})).unwrap_err(), "inbound.notFound");
+        // The user changes an agent afterwards: drift, never "operational".
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE agents SET instructions='Changed by the user.' WHERE department_id=?1 AND is_coordinator=0 AND instructions<>''", [&dept]).unwrap();
+        let v = verify_of(&d, &r, &tok, &id);
+        assert_eq!(v["verdict"], json!("drifted"), "{v}");
+        assert!(v["drift"].as_i64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn verify_finds_a_team_that_stopped_being_operational() {
+        let (mut d, r) = (app_db(), root());
+        let tok = token("t1");
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap();
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE agents SET is_coordinator=0 WHERE department_id=?1", [&dept]).unwrap();
+        let v = verify_of(&d, &r, &tok, &id);
+        assert_ne!(v["verdict"], json!("operational"));
+        assert!(v["missing"].to_string().contains("coordinator") || v["verdict"] == json!("drifted"), "{v}");
+    }
+
+    #[test]
+    fn an_empty_department_left_by_a_stopped_migration_can_be_discarded_and_a_used_one_cannot() {
+        let (mut d, r) = (app_db(), root());
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        DEPT_CRASH.with(|c| c.set(true));
+        assert_eq!(apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap_err(), "test.crash");
+        // The attempt left the department; the next read adopts nothing yet, so record it as the card would see it after a retry attempt stopped.
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, dept]).unwrap();
+        let folder = chat_storage::department_folder_in(&r, &dept).unwrap();
+        std::fs::create_dir_all(folder.join("resources")).unwrap();
+        let listed = list_in(&d).unwrap();
+        assert_eq!(listed[0]["createdDepartment"], json!(true));
+        assert_eq!(discard_in(&mut d, &r, &id).unwrap()["discarded"], json!(dept));
+        assert!(department_named(&d, "Content Lab").is_none());
+        assert!(!folder.exists(), "the empty folder went with it");
+        assert_eq!(list_in(&d).unwrap().len(), 0, "the preview is dismissed");
+        // A department with an agent, or a migration that was applied, is never discarded.
+        let mut m2 = manifest::example();
+        m2["department"] = json!({"create": {"name": "Content Lab Two"}});
+        let id2 = previewed(&d, &r, m2);
+        let sel2 = default_selection(&d, &id2);
+        apply_in(&mut d, &r, &id2, &sel2, &[], false, 6).unwrap();
+        assert_eq!(discard_in(&mut d, &r, &id2).unwrap_err(), "migration.departmentInUse");
+        assert!(department_named(&d, "Content Lab Two").is_some());
+        // Closing an applied result hides it from the review list but verify still finds it.
+        dismiss_in(&d, &id2).unwrap();
+        assert!(list_in(&d).unwrap().is_empty());
+        assert_ne!(verify_of(&d, &r, &token("t1"), &id2)["verdict"], json!("not_applied"));
+    }
+
+    #[test]
+    fn a_department_that_has_agents_is_not_discarded_even_if_the_preview_is_pending() {
+        let (mut d, r) = (app_db(), root());
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        DEPT_CRASH.with(|c| c.set(true));
+        let _ = apply_in(&mut d, &r, &id, &selected, &[], false, 5);
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, dept]).unwrap();
+        d.execute("INSERT INTO agents(id,department_id,name,provider,default_model,instructions,flow_position,flow_stage) VALUES('x',?1,'Mine','claude','m','',1,1)", [&dept]).unwrap();
+        assert_eq!(discard_in(&mut d, &r, &id).unwrap_err(), "migration.departmentNotEmpty");
+        assert!(department_named(&d, "Content Lab").is_some());
+    }
+
+    #[test]
+    fn the_guide_states_the_rules_models_tripped_over_in_the_live_check() {
+        let g: Value = serde_json::from_str(&guide()).unwrap();
+        let text = g.to_string();
+        for kind in manifest::MANUAL_KINDS { assert!(text.contains(kind), "{kind}"); }
+        assert!(text.contains("list_providers") && text.contains("provider.preferred") && text.contains("LEAVE `provider` OUT"));
+    }
+
+    #[test]
+    fn a_source_that_names_no_provider_gets_the_apps_choice_as_a_visible_assumption_and_applies() {
+        let (mut d, r) = (app_db(), root());
+        let mut m = manifest::example();
+        m["coordinator"].as_object_mut().unwrap().remove("provider");
+        for a in m["agents"].as_array_mut().unwrap() { a.as_object_mut().unwrap().remove("provider"); }
+        let id = previewed(&d, &r, m);
+        let plan = list_in(&d).unwrap().remove(0)["plan"].clone();
+        let assumed = plan["assumptions"].to_string();
+        assert!(assumed.contains("does not name a provider"), "{assumed}");
+        assert_eq!(plan["items"].as_array().unwrap().iter().filter(|i| i["meta"]["providerAssumed"] == true).count(), 3, "coordinator and both agents");
+        let selected = default_selection(&d, &id);
+        let out = apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap();
+        assert!(out["assumptions"].to_string().contains("does not name a provider"), "the result keeps the assumption");
+        let dept = department_named(&d, "Content Lab").unwrap();
+        assert!(agents_in(&d, &dept).iter().all(|a| a.2 == "claude"), "first enabled in the app's own order: {:?}", agents_in(&d, &dept));
     }
 }

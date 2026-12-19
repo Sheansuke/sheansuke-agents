@@ -12,7 +12,7 @@ import type {MigrationPreview} from "./types";
 export type ApplyRequest={selected:string[];confirmed:string[];acceptIncomplete:boolean};
 
 /** One migration, one card: summary, sections, warnings, actions. Selection is local; the engine plan is the only authority. */
-export function MigrationCard({preview,busy,applying,error,onApply,onDismiss,c}:{preview:MigrationPreview;busy:boolean;applying:boolean;error:string;onApply:(r:ApplyRequest)=>void;onDismiss:()=>void;c:MigrationCopy}){
+export function MigrationCard({preview,busy,applying,error,onApply,onDismiss,onDiscard,c}:{preview:MigrationPreview;busy:boolean;applying:boolean;error:string;onApply:(r:ApplyRequest)=>void;onDismiss:()=>void;onDiscard:()=>void;c:MigrationCopy}){
   const {plan}=preview;
   const [selected,setSelected]=useState<string[]>(()=>defaultSelection(plan));
   const [confirmed,setConfirmed]=useState<string[]>([]);
@@ -31,6 +31,6 @@ export function MigrationCard({preview,busy,applying,error,onApply,onDismiss,c}:
       {readiness.verdict==="incomplete"&&<label className={styles.confirm}><input type="checkbox" checked={acceptIncomplete} disabled={busy} onChange={e=>setAcceptIncomplete(e.target.checked)}/> {c.acceptIncomplete}</label>}
     </div>
     <MigrationActions count={selectedCount(plan,selected)} blockers={applyBlockers(plan,selected,confirmed.filter(id=>flagged.some(f=>f.id===id)),acceptIncomplete)} busy={busy} applying={applying} error={error}
-      onApply={()=>onApply({selected,confirmed:confirmed.filter(id=>flagged.some(f=>f.id===id)),acceptIncomplete})} onDismiss={onDismiss} c={c}/>
+      onApply={()=>onApply({selected,confirmed:confirmed.filter(id=>flagged.some(f=>f.id===id)),acceptIncomplete})} onDismiss={onDismiss} onDiscard={preview.createdDepartment?onDiscard:undefined} c={c}/>
   </li>;
 }

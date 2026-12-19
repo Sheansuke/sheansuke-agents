@@ -133,22 +133,38 @@ fn item(id: String, section: &'static str, kind: &'static str, action: &'static 
     Item { id, section, kind, action, title, text: None, before: None, evidence: vec![], inferred: false, selectable, default_selected: action != "update" && selectable,
         depends_on: vec![], provides: None, problems: vec![], flags: vec![], meta: Value::Null }
 }
+/// The words of a text, lowercase, three letters or more: enough to tell a reformulation (same words) from an omission (words gone).
+fn words_of(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(str::to_lowercase).collect()
+}
+/// True when a Skill leaves out part of what its evidence quotes: the quote is not in the text (whitespace and case aside) and some of its
+/// words are missing. A reformulation with the same words passes. Only ever a warning: the user reads both.
+fn omits_evidence(description: &str, body: &str, evidence: &[Evidence]) -> bool {
+    let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let (text, have) = (squash(&format!("{description} {body}")), words_of(&format!("{description} {body}")));
+    evidence.iter().any(|e| !text.contains(&squash(&e.quote)) && !words_of(&e.quote).is_subset(&have))
+}
 fn flags_of(text: &str) -> Vec<String> { config_batch::scan_text(text).0 }
 fn same(a: &str, b: &str) -> bool { a.trim().replace("\r\n", "\n") == b.trim().replace("\r\n", "\n") }
 
 /// The provider a spec ends up with: the first of preferred and fallbacks that is enabled (else the preferred one, which then reports its problem).
 /// A model or level only means something for the provider it was meant for, so a fallback does not carry them over.
-struct Resolved { provider: String, model: Option<String>, effort: Option<String>, used_fallback: bool }
+struct Resolved { provider: String, model: Option<String>, effort: Option<String>, used_fallback: bool, assumed: bool }
 fn resolve(spec: &ProviderSpec, providers: &[String]) -> Resolved {
+    if spec.preferred.is_empty() {
+        // The source says nothing: the app's own order, never a guess about the source. A model or level only fits the provider it was written for.
+        let pick = COORDINATOR_PROVIDERS.iter().find(|p| providers.iter().any(|x| x == *p)).copied().unwrap_or("claude");
+        return Resolved { provider: pick.to_owned(), model: None, effort: None, used_fallback: false, assumed: true };
+    }
     let chosen = std::iter::once(&spec.preferred).chain(spec.fallback.iter()).find(|p| providers.contains(p));
     match chosen {
-        Some(p) if *p == spec.preferred => Resolved { provider: p.clone(), model: spec.model.clone(), effort: spec.effort.clone(), used_fallback: false },
-        Some(p) => Resolved { provider: p.clone(), model: None, effort: None, used_fallback: true },
-        None => Resolved { provider: spec.preferred.clone(), model: spec.model.clone(), effort: spec.effort.clone(), used_fallback: false },
+        Some(p) if *p == spec.preferred => Resolved { provider: p.clone(), model: spec.model.clone(), effort: spec.effort.clone(), used_fallback: false, assumed: false },
+        Some(p) => Resolved { provider: p.clone(), model: None, effort: None, used_fallback: true, assumed: false },
+        None => Resolved { provider: spec.preferred.clone(), model: spec.model.clone(), effort: spec.effort.clone(), used_fallback: false, assumed: false },
     }
 }
 fn provider_meta(r: &Resolved, spec: &ProviderSpec) -> Value {
-    json!({"provider": r.provider, "model": r.model, "effort": r.effort, "preferred": spec.preferred, "fallback": spec.fallback, "usedFallback": r.used_fallback})
+    json!({"provider": r.provider, "model": r.model, "effort": r.effort, "preferred": spec.preferred, "fallback": spec.fallback, "usedFallback": r.used_fallback, "providerAssumed": r.assumed})
 }
 
 fn words(text: &str) -> BTreeSet<String> { text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(str::to_lowercase).collect() }
@@ -166,6 +182,7 @@ pub(super) fn plan(m: &Manifest, snap: &Snapshot, problems_for: ProblemsFor) -> 
     let department_name = match (&snap.department, &m.department.create) { (Some(d), _) => d.name.clone(), (None, Some(c)) => c.name.trim().to_owned(), _ => String::new() };
     let mut items: Vec<Item> = Vec::new();
     let mut warnings: Vec<Warning> = Vec::new();
+    let mut auto_assumed: Vec<Value> = Vec::new();
     let mut warn = |code: &'static str, about: Option<&str>, args: Vec<String>| warnings.push(Warning { code, about: about.map(str::to_owned), args });
 
     // Department
@@ -189,6 +206,7 @@ pub(super) fn plan(m: &Manifest, snap: &Snapshot, problems_for: ProblemsFor) -> 
         }
         (None, Some(spec)) => {
             let r = resolve(&spec.provider, &snap.providers);
+            if r.assumed { auto_assumed.push(json!({"about": "coordinator", "what": format!("The source does not name a provider; the app chose {} (first enabled in the order claude, codex, antigravity). Change it in the app if you prefer another.", r.provider)})); }
             let mut c = item("coordinator".into(), "coordinator", "coordinator.set", "create", spec.name.trim().to_owned());
             c.provides = Some("coordinator");
             c.text = Some(spec.instructions.clone());
@@ -217,11 +235,12 @@ pub(super) fn plan(m: &Manifest, snap: &Snapshot, problems_for: ProblemsFor) -> 
         it.meta = match existing {
             Some(e) => {
                 resolved_providers.push(e.provider.clone());
-                if e.provider != a.provider.preferred && !a.provider.fallback.contains(&e.provider) { warn("providerNotChanged", Some(&a.name), vec![e.provider.clone(), a.provider.preferred.clone()]); }
+                if !a.provider.preferred.is_empty() && e.provider != a.provider.preferred && !a.provider.fallback.contains(&e.provider) { warn("providerNotChanged", Some(&a.name), vec![e.provider.clone(), a.provider.preferred.clone()]); }
                 json!({"provider": e.provider, "model": e.model, "effort": e.effort, "existingId": e.id, "reusedAs": "existing"})
             }
             None => {
                 let r = resolve(&a.provider, &snap.providers);
+                if r.assumed { auto_assumed.push(json!({"about": a.reference, "what": format!("The source does not name a provider for {}; the app chose {} (first enabled in the order claude, codex, antigravity). Change it in the app if you prefer another.", a.name, r.provider)})); }
                 it.problems = problems_for(&r.provider, r.model.as_deref(), r.effort.as_deref());
                 resolved_providers.push(r.provider.clone());
                 provider_meta(&r, &a.provider)
@@ -259,6 +278,7 @@ pub(super) fn plan(m: &Manifest, snap: &Snapshot, problems_for: ProblemsFor) -> 
             sk.evidence = s.evidence.clone();
             sk.flags = flags_of(&format!("{}\n{}", s.description, s.body));
             sk.meta = json!({"agent": chat_storage::clean_agent_name(&a.name), "description": s.description});
+            if omits_evidence(&s.description, &s.body, &s.evidence) { warn("skillOmitsEvidence", Some(&s.name), vec![s.name.clone(), a.name.clone()]); }
             match existing.and_then(|e| e.skills.iter().find(|x| x.name == s.name)) {
                 None => if existing.is_none() { sk.depends_on = vec![agent_item.clone()]; },
                 Some(x) if same(&x.description, &s.description) && same(&x.body, &s.body) => { sk.action = "noop"; sk.selectable = false; sk.default_selected = false; }
@@ -316,11 +336,14 @@ pub(super) fn plan(m: &Manifest, snap: &Snapshot, problems_for: ProblemsFor) -> 
             }
         }
     }
-    if resolved_providers.len() >= 3 && resolved_providers.iter().all(|p| *p == resolved_providers[0]) { warn("singleProvider", None, vec![resolved_providers[0].clone()]); }
+    // When the app chose the providers itself (the source named none), "everybody uses the same one" is the app's order, not the source's design.
+    let app_chose = auto_assumed.iter().any(|a| a["what"].as_str().is_some_and(|w| w.contains("does not name a provider")));
+    if !app_chose && resolved_providers.len() >= 3 && resolved_providers.iter().all(|p| *p == resolved_providers[0]) { warn("singleProvider", None, vec![resolved_providers[0].clone()]); }
 
     // Notes of the manifest, as they are (the card shows them as plain text)
     let gaps: Vec<Value> = m.gaps.iter().map(|g| json!({"about": g.about, "what": g.what, "severity": g.severity})).collect();
-    let assumptions: Vec<Value> = m.assumptions.iter().map(|a| json!({"about": a.about, "what": a.what})).collect();
+    let mut assumptions: Vec<Value> = m.assumptions.iter().map(|a| json!({"about": a.about, "what": a.what})).collect();
+    assumptions.extend(auto_assumed);
     let manual: Vec<Value> = m.manual.iter().map(|x| json!({"agentRef": x.agent_ref, "kind": x.kind, "blocking": x.blocking, "note": x.note})).collect();
 
     // Limits
@@ -784,5 +807,48 @@ mod tests {
         let p = preview_in(&db, &root(), &v).unwrap();
         assert_eq!(find(&p, "agent:reviewer").problems, vec!["providerUnavailable"]);
         assert_eq!(p.readiness.verdict, "blocked");
+    }
+
+    #[test]
+    fn a_skill_that_drops_words_of_its_evidence_warns_and_a_reformulation_does_not() {
+        let mut m = manifest();
+        let sk = &mut m.agents[0].skills[0];
+        sk.evidence[0].quote = "Open with a hook. Keep one idea per paragraph, never two.".into();
+        sk.body = "Open with a hook. Keep one idea per paragraph.".into();
+        assert!(codes(&plan(&m, &snap(), &ok)).contains(&"skillOmitsEvidence"), "words of the quote are gone");
+        let w = plan(&m, &snap(), &ok).warnings.into_iter().find(|w| w.code == "skillOmitsEvidence").unwrap();
+        assert_eq!(w.about.as_deref(), Some("newsletter-tone"));
+        m.agents[0].skills[0].body = "Never two ideas in one paragraph? Keep one idea per paragraph, never two. Always open with a hook.".into();
+        assert!(!codes(&plan(&m, &snap(), &ok)).contains(&"skillOmitsEvidence"), "same words, other order: a legitimate reformulation");
+        m.agents[0].skills[0].body = "OPEN   with a hook.\nKeep one idea per paragraph, never two.".into();
+        assert!(!codes(&plan(&m, &snap(), &ok)).contains(&"skillOmitsEvidence"), "case and whitespace do not matter");
+        // The example as shipped is clean, and the warning never blocks the item.
+        assert!(!codes(&plan(&manifest(), &snap(), &ok)).contains(&"skillOmitsEvidence"));
+        let mut m = manifest();
+        m.agents[0].skills[0].evidence[0].quote = "Something the body never says at all".into();
+        let p = plan(&m, &snap(), &ok);
+        assert!(codes(&p).contains(&"skillOmitsEvidence"));
+        assert!(find(&p, "skill:writer:newsletter-tone").problems.is_empty() && find(&p, "skill:writer:newsletter-tone").selectable);
+    }
+
+    #[test]
+    fn the_same_provider_for_everybody_warns_only_when_the_source_chose_it() {
+        let with_n = |n: usize, named: bool| {
+            let mut m = manifest();
+            let template = m.agents[0].clone();
+            m.agents.clear();
+            for i in 0..n {
+                let mut a = template.clone();
+                a.reference = format!("a{i}"); a.name = format!("Agent {i}"); a.skills.clear();
+                a.instructions = format!("Unique duty number {i}: handle item {}", ["alpha", "bravo", "charlie"][i]);
+                a.provider = if named { ProviderSpec { preferred: "claude".into(), ..ProviderSpec::default() } } else { ProviderSpec::default() };
+                m.agents.push(a);
+            }
+            m.flow = None;
+            if named { m.coordinator.as_mut().unwrap().provider.preferred = "claude".into(); } else { m.coordinator.as_mut().unwrap().provider = ProviderSpec::default(); }
+            codes(&plan(&m, &snap(), &ok))
+        };
+        assert!(with_n(3, true).contains(&"singleProvider"), "the source named the same provider three times: say so");
+        assert!(!with_n(3, false).contains(&"singleProvider"), "the app picked claude for everybody: that is its order, not a design");
     }
 }
