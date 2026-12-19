@@ -65,6 +65,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Activity and local tools
 
+- The Dashboard's Current work section shows paused, awaiting-approval and running tasks and pending MCP Inbox requests across departments. Select a category to see up to five recent items and open the task or department Inbox. It refreshes while visible and keeps the last data with a warning if a refresh fails.
+
 - Open the Dashboard from the sidebar to see each enabled provider's plan limits (percent remaining, window length and reset time when the provider reports them, with the cards that need attention first) and a summary of the activity Sheansuke Agents recorded. It sits over the office, so agents and processes keep running; unknown values are shown as unavailable, never as 0% or 100%. Ollama shows its status and installed models, since local models have no plan quota. Activity covers only what the app recorded: failed direct chat replies are not saved, a flow step keeps only its latest attempt, older replies have no details, and there is no cost estimate or chart yet. A Department selector scopes the activity to one department and lists its agents (requests, failures, tokens per provider, never added across providers, and average duration; deleted agents are marked). Private chat replies count under the agent's current department, because the chat moves with the agent; plan limits do not change with the department.
 - Prepare a beta bug report in Help, review the report details and technical diagnostics, then explicitly confirm before sending it to the maintainer through Cloudflare to a private Notion database. Diagnostics are generated locally and redaction is best effort; inspect the content and remove anything private before sending. The existing web report form remains available.
 - Follow recorded activity in Output, and use the integrated terminal for your own commands.
@@ -133,6 +135,8 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Las aprobaciones, la papelera, la recuperación y Undo ayudan a revisar cambios hechos con las herramientas de archivos de la app. Undo no cubre comandos de shell, herramientas MCP ni herramientas de archivos propias del proveedor.
 
 ### Actividad y herramientas locales
+
+- La sección Trabajo en curso del Dashboard muestra tareas en pausa, por aprobar y en curso, además de solicitudes pendientes del Inbox MCP de todos los departamentos. Selecciona una categoría para ver hasta cinco elementos recientes y abrir la tarea o el Inbox del departamento. Se actualiza mientras está visible y avisa si conserva datos anteriores tras un fallo.
 
 - Prepara un reporte de error de la beta desde Ayuda, revisa los datos y el bloque técnico, y confirma explícitamente antes de enviarlo al mantenedor mediante Cloudflare a una base privada de Notion. Los diagnósticos se generan localmente y la redacción de datos sensibles es aproximada; revisa el contenido y elimina cualquier dato privado antes de enviarlo. El formulario web sigue disponible.
 

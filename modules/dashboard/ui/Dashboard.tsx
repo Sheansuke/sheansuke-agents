@@ -16,6 +16,7 @@ import {ALL,NO_FILTERS,PERIODS,applyFilters,byAgent,departmentOptions,durationTe
 import type {Facet,Filters,Period} from "./activity";
 import {attentionRank,cardState,durationLabel,levelOf,remainingPercent,resetTime,sortCards,tightest,timeLeft} from "./limits";
 import type {CardState} from "./limits";
+import {Operations} from "./Operations";
 import "./dashboard.css";
 
 const icons:Record<Provider,string>={codex:openaiIcon,claude:claudeIcon,antigravity:antigravityIcon};
@@ -119,9 +120,10 @@ function ProviderCard({card,language,onRefresh,busy}:{card:Card;language:Languag
  * mounted (and inert) underneath, so chats, flows and terminals are untouched. Limits come from the app's single usage owner
  * (`useProviderUsage`), so this view and the office indicators always agree.
  */
-export function DashboardView({language,open,providers,usage,ollama,ollamaLoading,onRefreshUsage,onRefreshOllama,onClose}:{
+export function DashboardView({language,open,providers,usage,ollama,ollamaLoading,onRefreshUsage,onRefreshOllama,onClose,onOpenTask}:{
   language:Language;open:boolean;providers:Provider[];usage:Partial<Record<Provider,UsageSnapshot>>;ollama:OllamaStatus;ollamaLoading:boolean;
-  onRefreshUsage:(provider:Provider)=>void;onRefreshOllama:()=>void;onClose:()=>void}){
+  onRefreshUsage:(provider:Provider)=>void;onRefreshOllama:()=>void;onClose:()=>void;
+  onOpenTask:(departmentId:string,target:{task:string}|"inbox")=>void}){
   const c=copy[language];
   const [now,setNow]=useState(()=>Date.now());
   useEffect(()=>{if(!open)return;setNow(Date.now());const timer=window.setInterval(()=>setNow(Date.now()),30000);return()=>window.clearInterval(timer)},[open]);
@@ -162,6 +164,7 @@ export function DashboardView({language,open,providers,usage,ollama,ollamaLoadin
       <div><h2 id="dash-title" ref={heading} tabIndex={-1}>{c.title}</h2><p>{language==="es"?"Uso y actividad":"Usage and activity"}</p></div>
       <div className="dash-actions"><button type="button" className="alt" disabled={anyBusy} onClick={refreshAll}>{anyBusy?c.refreshing:c.refreshAll}</button><button type="button" onClick={onClose}>{c.back}</button></div>
     </header>
+    <Operations language={language} open={open} onOpenTask={onOpenTask}/>
     <section aria-labelledby="dash-limits">
       <div className="dash-section-heading"><h3 id="dash-limits" className="dash-section"><span className="dash-section-icon"><DashboardIcon kind="layers"/></span>{c.limits}</h3><details className="dash-explainer"><summary aria-label={language==="es"?"Información sobre límites":"About provider limits"}>i</summary><p>{c.limitsNote(USAGE_REFRESH_MINUTES)}</p></details></div>
       {ordered.length?<div className="dash-grid" role="list">{ordered.map(card=><div role="listitem" key={card.id}><ProviderCard card={card} language={language} busy={card.id==="ollama"?ollamaLoading:!!usage[card.id as Provider]?.loading} onRefresh={()=>card.id==="ollama"?onRefreshOllama():onRefreshUsage(card.id as Provider)}/></div>)}</div>:<p className="dash-note">{c.noProviders}</p>}
