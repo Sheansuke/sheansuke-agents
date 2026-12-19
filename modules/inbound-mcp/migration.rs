@@ -31,15 +31,58 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
     Ok(())
 }
 
+const NOT_CLAIMED: [&str; 6] = ["Skill resource files and scripts", "guardrails and permissions", "working folders", "MCP servers and their credentials", "provider sign-in", "that the team runs well (no task was run)"];
+
+/// `migration_verify {previewId}`: reads the real state again and says what is there. Read only. Only previews of the same token.
+/// The verdict never says `operational` while a criterion fails, the batch is not applied, or anything changed afterwards.
+pub(super) fn verify(db: &Connection, root: &Path, who: &Principal, args: &Value) -> Result<String, String> {
+    let id = args.get("previewId").and_then(Value::as_str).ok_or("inbound.invalidRequest: previewId is required")?;
+    ensure(db).map_err(|e| e.to_string())?;
+    reconcile_in(db).map_err(|e| e.to_string())?;
+    let row: Option<(String, Option<String>, Option<String>, String)> = db.query_row("SELECT status, batch_id, result_json, token_id FROM migration_previews WHERE id=?1", [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().map_err(|e| e.to_string())?;
+    let Some((status, batch, result, token)) = row.filter(|r| r.3 == who.token_id) else { return Err("inbound.notFound".into()) };
+    let base = json!({"previewId": id, "notClaimed": NOT_CLAIMED});
+    let with = |verdict: &str, extra: Value| { let mut v = base.clone(); v["verdict"] = json!(verdict); if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) { for (k, x) in e { o.insert(k.clone(), x.clone()); } } serde_json::to_string_pretty(&v).unwrap_or_default() };
+    let _ = token;
+    match status.as_str() {
+        "applying" => return Ok(with("incomplete", json!({"reason": "The application was interrupted and waits for the user's decision in the app."}))),
+        "applied" => {}
+        _ => return Ok(with("not_applied", json!({"reason": "Nothing was applied for this preview; the user has not applied it, or undid it."}))),
+    }
+    let (Some(batch), Some(res)) = (batch, result.and_then(|r| serde_json::from_str::<Value>(&r).ok())) else { return Ok(with("incomplete", json!({"reason": "The result of this migration is missing; ask the user to check it in the app."}))) };
+    let items = config_batch::verify_changes_in(db, root, &batch).map_err(|e| e.to_string())?;
+    let drifted: Vec<&Value> = items.iter().filter(|i| i["result"] == "drift").collect();
+    let unapplied = items.iter().any(|i| i["result"] == "not_applied");
+    // The team as it is now, not as it was left.
+    let department = res["departmentId"].as_str().unwrap_or_default();
+    let mut missing: Vec<&str> = vec![];
+    let coordinator = super::plan_store::coordinator_in(db, department).map_err(|e| e.to_string())?;
+    if coordinator.is_none() { missing.push("coordinator"); }
+    else if !super::plan_store::coordinator_enabled_in(db, department).map_err(|e| e.to_string())? { missing.push("planningOff"); }
+    let active = super::flow_store::active_in(db, department).map_err(|e| e.to_string())?;
+    if active.is_empty() { missing.push("flow"); }
+    let enabled = config_batch::migration_provider_ids(db).map_err(|e| e.to_string())?;
+    for e in &active { if let Ok(a) = chat_storage::find_agent(db, &e.agent_id) { if !enabled.contains(&a.provider) { missing.push("providerDisabled"); break; } } }
+    let (gaps, manual) = (res["gaps"].as_array().map_or(0, Vec::len), res["manual"].as_array().map_or(0, Vec::len));
+    let blocking = res["gaps"].as_array().is_some_and(|g| g.iter().any(|x| x["severity"] == "blocking")) || res["manual"].as_array().is_some_and(|g| g.iter().any(|x| x["blocking"] == true));
+    let verdict = if unapplied { "incomplete" } else if !drifted.is_empty() { "drifted" } else if !missing.is_empty() || blocking { "not_operational" }
+        else if gaps > 0 { "operational_with_gaps" } else if manual > 0 { "operational_with_manual_items" } else { "operational" };
+    Ok(with(verdict, json!({"departmentId": department, "items": items, "drift": drifted.len(), "missing": missing, "skippedByUser": res["skipped"],
+        "gaps": res["gaps"], "manualRemaining": res["manual"], "assumptions": res["assumptions"], "agentsInFlow": active.len(),
+        "note": "This is what the app can check: it was saved and matches what was applied. It does not mean the team was run or works."})))
+}
+
 /// What `migration_guide` returns: the criteria, the manifest contract and a small valid example.
 pub(super) fn guide() -> String {
     let doc = json!({
-        "status": "Preview only. migration_preview checks and plans a migration; the user reviews it in the app. Applying is not available yet, so never claim that a migration was applied.",
+        "status": "migration_preview checks and plans a migration; the USER reviews it in the app and applies it with one click (there is no apply tool). After the user says it was applied, call migration_verify and report ITS verdict, never your own. Saved is not the same as working: nothing has been run.",
         "steps": [
             "1. Read the source workflow where the user granted access. This MCP cannot read it for you.",
             "2. If the department exists, call list_departments / list_agents / get_flow / get_coordinator first and reuse what is there (reuse.match = agent id or exact name).",
             "3. Build ONE manifest (schema sheansuke.migration/2) and call migration_preview. Fix every issue it reports and call again.",
-            "4. Tell the user to review the card in the app (Review migration, also available in Settings > MCPs). Report blocking gaps and manual items exactly as the preview lists them."
+            "4. Tell the user to review the card in the app (Review migration, also available in Settings > MCPs) and apply it there. Report blocking gaps and manual items exactly as the preview lists them.",
+            "5. When the user says it was applied, call migration_verify with the previewId and report its verdict, drift, skipped items and notClaimed list. Do not say the team is ready or working beyond that verdict."
         ],
         "criteria": [
             "One agent per distinct responsibility of the source; do not add agents for style or to look complete, and no artificial roles.",
@@ -71,7 +114,7 @@ fn answer(id: &str, status: &str, plan: &Value, existing: bool) -> Value {
         "department": {"id": plan["departmentId"], "name": plan["departmentName"], "willCreate": plan["willCreateDepartment"]},
         "readiness": plan["readiness"], "wouldBeNoop": plan["wouldBeNoop"],
         "warnings": plan["warnings"], "gaps": plan["gaps"], "manual": plan["manual"], "limits": plan["limits"], "items": items,
-        "note": "Nothing was written to the configuration. The user reviews this preview in the app (Review migration, also available in Settings > MCPs). Applying is not available yet: do not say the team was migrated. If readiness.verdict is blocked or incomplete, fix the problems and call migration_preview again."
+        "note": "Nothing was written to the configuration. The user reviews this preview in the app (Review migration, also available in Settings > MCPs). Only the user applies it, in the app: do not say the team was migrated until migration_verify says so. If readiness.verdict is blocked or incomplete, fix the problems and call migration_preview again."
     })
 }
 
@@ -224,7 +267,8 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[S
     let batch = config_batch::propose_in(db, root, &department, config_batch::MIGRATION_SOURCE, &built.changes, now).map_err(|e| config_batch::explain(&e.to_string()))?;
     // The result, minus the count of applied changes, is saved together with the claim: if the app stops after the batch finishes, it is rebuilt from this.
     let draft = json!({"batchId": batch, "departmentId": department, "applied": Value::Null, "readiness": planner::readiness(&plan, selected), "savedNotVerified": true,
-        "gaps": plan.gaps, "manual": plan.manual, "assumptions": plan.assumptions});
+        "gaps": plan.gaps, "manual": plan.manual, "assumptions": plan.assumptions,
+        "skipped": plan.items.iter().filter(|i| i.selectable && !selected.contains(&i.id)).map(|i| i.id.clone()).collect::<Vec<_>>()});
     db.execute("UPDATE migration_previews SET status='applying', batch_id=?2, result_json=?3 WHERE id=?1", params![id, batch, draft.to_string()]).map_err(|e| e.to_string())?;
     let change_ids = config_batch::change_ids_in(db, &batch).map_err(|e| e.to_string())?;
     match config_batch::apply_checked_in(db, root, &department, &batch, &change_ids, &change_ids, now) {
@@ -270,9 +314,9 @@ mod tests {
     fn who(scope: Scope) -> Principal { Principal { token_id: "t1".into(), name: "claude".into(), scope, config: Config::Read, limits: Limits::default(), auto: None } }
 
     #[test]
-    fn the_guide_carries_a_valid_example_and_says_apply_is_not_available() {
+    fn the_guide_carries_a_valid_example_and_says_only_the_user_applies() {
         let g: Value = serde_json::from_str(&guide()).unwrap();
-        assert!(g["status"].as_str().unwrap().contains("Applying is not available") || g["status"].as_str().unwrap().contains("Preview only"));
+        assert!(g["status"].as_str().unwrap().contains("there is no apply tool") && g["status"].as_str().unwrap().contains("migration_verify"));
         let parsed = manifest::parse(&g["exampleManifest"]).unwrap();
         assert!(manifest::validate(&parsed).is_ok());
     }
@@ -514,5 +558,49 @@ mod tests {
         let again = apply_in(&mut d, &r, &id, &selected, &[], false, 6).unwrap();
         assert_eq!(&again, result);
         assert_eq!(agents_in(&d, &dept).len(), 3);
+    }
+
+    fn verify_of(d: &Connection, r: &Path, tok: &Principal, id: &str) -> Value { serde_json::from_str(&verify(d, r, tok, &json!({"previewId": id})).unwrap()).unwrap() }
+
+    #[test]
+    fn verify_reports_what_is_really_there_and_never_more() {
+        let (mut d, r) = (app_db(), root());
+        let tok = token("t1");
+        let id = previewed(&d, &r, manifest::example());
+        assert_eq!(verify_of(&d, &r, &tok, &id)["verdict"], json!("not_applied"), "a preview is not an applied migration");
+        let mut selected = default_selection(&d, &id);
+        selected.retain(|i| !i.starts_with("skill:"));
+        apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap();
+        let v = verify_of(&d, &r, &tok, &id);
+        assert_eq!(v["verdict"], json!("operational_with_gaps"), "{v}");
+        assert_eq!(v["drift"], json!(0));
+        assert!(v["items"].as_array().unwrap().iter().all(|i| i["result"] == "match"));
+        assert!(!v["notClaimed"].as_array().unwrap().is_empty());
+        assert!(v["notClaimed"].to_string().contains("no task was run"));
+        assert!(!v["skippedByUser"].as_array().unwrap().is_empty(), "what the user left out is reported as skipped, not as failure");
+        assert!(!v["gaps"].as_array().unwrap().is_empty() || !v["manualRemaining"].as_array().unwrap().is_empty());
+        // Another token cannot read it.
+        let other = Principal { token_id: "t2".into(), ..token("t1") };
+        assert_eq!(verify(&d, &r, &other, &json!({"previewId": id})).unwrap_err(), "inbound.notFound");
+        // The user changes an agent afterwards: drift, never "operational".
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE agents SET instructions='Changed by the user.' WHERE department_id=?1 AND is_coordinator=0 AND instructions<>''", [&dept]).unwrap();
+        let v = verify_of(&d, &r, &tok, &id);
+        assert_eq!(v["verdict"], json!("drifted"), "{v}");
+        assert!(v["drift"].as_i64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn verify_finds_a_team_that_stopped_being_operational() {
+        let (mut d, r) = (app_db(), root());
+        let tok = token("t1");
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap();
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE agents SET is_coordinator=0 WHERE department_id=?1", [&dept]).unwrap();
+        let v = verify_of(&d, &r, &tok, &id);
+        assert_ne!(v["verdict"], json!("operational"));
+        assert!(v["missing"].to_string().contains("coordinator") || v["verdict"] == json!("drifted"), "{v}");
     }
 }

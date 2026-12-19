@@ -494,6 +494,24 @@ pub(super) fn change_ids_in(db: &Connection, batch: &str) -> io::Result<Vec<Stri
 pub(super) fn batch_state_in(db: &Connection, batch: &str) -> io::Result<Option<(String, bool, bool)>> {
     db.query_row("SELECT status, applying_at IS NOT NULL, interrupted_at IS NOT NULL FROM config_batches WHERE id=?1", [batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(db_err)
 }
+/// Re-reads what each change of a batch touched and compares it with the state hash recorded right after it was applied. Read only.
+/// `match`: unchanged since Apply; `drift`: somebody changed it afterwards (the user, or another batch); `not_applied`: this change never ran.
+/// Only kinds, labels and a short hash prefix leave: never the texts.
+pub(super) fn verify_changes_in(db: &Connection, root: &Path, batch: &str) -> io::Result<Vec<Value>> {
+    let b = load_in(db, batch)?;
+    let mut out = Vec::new();
+    for c in &b.changes {
+        let (result, hash) = match (c.applied, &c.after_hash) {
+            (true, Some(expected)) => {
+                let now = executor(&c.kind).map(|e| e.state_hash(db, root, &b.department, &c.payload)).transpose()?.unwrap_or_default();
+                (if &now == expected { "match" } else { "drift" }, expected.chars().take(12).collect::<String>())
+            }
+            _ => ("not_applied", String::new()),
+        };
+        out.push(json!({"kind": c.kind, "label": c.label, "result": result, "evidence": {"stateHash": hash}}));
+    }
+    Ok(out)
+}
 /// Drops a draft nobody applied (a migration whose Apply failed cleanly): nothing was written for it.
 pub(super) fn discard_pending_in(db: &Connection, batch: &str) -> io::Result<()> {
     db.execute("UPDATE config_batches SET status='dismissed' WHERE id=?1 AND status='pending' AND applying_at IS NULL AND interrupted_at IS NULL", [batch]).map_err(db_err)?;
