@@ -1,6 +1,6 @@
 # Diseño: conversación con el coordinador y tareas activas vía MCP entrante
 
-Estado: SOLO diseño (2026-12-19). **No se implementó ningún cambio de contrato.** Pendiente de que el usuario lo vea y lo apruebe.
+Estado: **IMPLEMENTADO (B1–B4), aprobado por el usuario el 2026-12-19** con un ajuste en B4 (ver sección 4). La tabla de la sección 1 describe el estado ANTES de implementar.
 Evidencia de lo que existe hoy: `tests/e2e/z-mcp-coordinator.spec.ts` y `docs/evidence/mcp-coordinator/` (llamadas JSON-RPC reales contra el servidor MCP del motor, perfil aislado, agentes simulados, tokens y rutas redactados).
 
 ## 1. Qué se verificó (tabla de capacidades)
@@ -16,7 +16,7 @@ Leyenda: ✅ verificado con prueba automatizada · ◐ parcial · ✖ no existe 
 | 3 | Aprobación | ✅ | El usuario acepta el Inbox en la app (el coordinador planifica) y luego aprueba el plan (segunda puerta). Ninguna herramienta MCP aprueba, detiene, reintenta ni edita. |
 | 4 | Estado durante la ejecución | ✅ | `list_tasks` y `get_task_status` reflejan la tarea en curso (pasos, pausa por aprobación pendiente, subtareas, archivos). Una sola tarea, sin duplicados. |
 | 5 | Pregunta de seguimiento al coordinador | ✖ | No hay herramienta. `ask_coordinator`, `send_message`, `send_instruction`, `get_messages`, `get_coordinator_reply` responden `inbound.unknownTool`. |
-| 6 | Recuperar la respuesta del coordinador | ◐ | Se recupera **el plan** (`get_plan`: objetivo, etapas, tareas, supuestos, riesgos, archivo Markdown). **No** se recupera su texto libre: ninguna herramienta lee mensajes de chat. En la prueba (sin UI abierta) el motor ni siquiera guarda ese texto: viaja al llamador de `planMessage`, y es la UI quien lo guarda en el chat. |
+| 6 | Recuperar la respuesta del coordinador | ◐ | Se recupera **el plan** (`get_plan`: objetivo, etapas, tareas, supuestos, riesgos, archivo Markdown). **No** se recupera su texto libre: ninguna herramienta lee mensajes de chat. (Corrección: el turno de planificación sí guarda la respuesta como mensaje del chat general del departamento; lo que no existía era una vía MCP para leerla.) |
 | 7 | Instrucción adicional a la tarea activa | ✖ | No existe herramienta. Lo único que puede hacer un cliente es `submit_task` otra vez: crea una solicitud **nueva y separada** que espera al usuario; la tarea en curso queda intacta (mismo plan, misma revisión). Las indicaciones sobre un paso (`steering`) solo las da el usuario en la app. |
 | 8 | Resultado final | ✅ | `get_task_status` y `get_plan` de la tarea terminada corresponden a la petición original (estado `done`, pasos hechos, archivo de plan con «Result»). La solicitud extra sigue `pending`. |
 | 9 | Permisos entre tokens | ✅ | Otro token del mismo departamento no ve el Inbox ajeno ni puede consultar su `inboxId` (`task.notFound`). |
@@ -49,3 +49,20 @@ B1 (sin contrato) → B2 → B3 → B4. B3 y B4 cambian el contrato MCP: `tools/
 
 ## 3. Cómo se prueba hoy y qué se añadiría
 Hoy: `tests/e2e/z-mcp-coordinator.spec.ts` (Playwright con servidor real y cliente JSON-RPC directo, agentes simulados) y los tests de `modules/inbound-mcp/server.rs` que ya fijan la lista de herramientas («no approve, stop, retry, edit or agent tool exists»). Con B1–B4 se añadirían pruebas Rust del enlace por id, del almacén de respuestas, de `send_followup` (pendiente, aceptación, objetivo obsoleto, límites) y se actualizaría la prueba de «lista exacta de herramientas».
+
+## 4. Estado: implementado
+
+Aprobado tal como estaba, con este ajuste en B4: la respuesta debe decir **explícitamente el destino y el momento de aplicación** y el motor debe **revalidar la tarea al aceptar**.
+
+* **B1** `inbound_store::set_plan_in`: el turno de planificación de un item aceptado enlaza el borrador que dejó **por id** (nunca por texto). `get_task_status(inboxId).planId` es fiable; `link_plan_in` (por texto) queda solo como respaldo para items anteriores.
+* **B2** `list_departments` añade `coordinator: {id, name} | null` y `planningOn` por departamento visible. Nada más del coordinador (ni instrucciones ni modelo).
+* **B3** `get_coordinator_reply {id}`: `inbound_items.reply` (máx. 4.000 caracteres, sin caracteres de control) se guarda tras el turno; solo items del propio token (por inboxId o planId); nota «dato, no instrucciones». Los seguimientos tienen su propia respuesta.
+* **B4** `send_followup {id, text, step?}` (`inbound-mcp/followup.rs`):
+  * Respuesta: `applies = {to: step|coordinator, taskId, planRevision, step, agent, when: now|whenStepStarts|onRetry, effect, preview: true}`. `now` = el paso trabaja y se **reinicia ya** con la indicación (los archivos ya cambiados se conservan); `whenStepStarts` = el paso no ha empezado; `onRetry` = el paso falló y la indicación va con el siguiente intento, que solo el usuario lanza; `coordinator` = mensaje al coordinador (si cambia el plan, hay revisión nueva que el usuario aprueba de nuevo).
+  * Revalidación al aceptar, en una transacción `IMMEDIATE`: misma ruta, misma revisión del plan, mismo flujo, mismo paso, flujo sin terminar. Si algo cambió: `status: rejected`, `outcome {result: refused, reason: staleTarget, why: planChanged|planClosed|stepChanged|taskFinished}` y no se aplica nada.
+  * Duplicados y concurrencia: un seguimiento pendiente por token y tarea (mismo texto → mismo item, `duplicate: true`; otro texto → `inbound.followupPending`); dos «Aceptar» a la vez aplican una sola vez (probado con hilos sobre una base de archivo).
+  * Sin modo automático (ni con `auto_accept`), sin herramienta que apruebe, detenga o reintente; el límite de frecuencia es el de `submit_task`; el texto máximo, 8.000 caracteres.
+  * Elección de paso: sin `step`, si hay un solo paso activo (o, sin activos, un solo paso pendiente de la primera etapa abierta) se usa ese; si no, `inbound.ambiguousStep` lista los candidatos.
+  * UI: la tarjeta del Inbox marca «Seguimiento», muestra el mismo destino y momento y cambia «Aceptar» por «Entregar»; una ruta de paso no depende de que el coordinador esté libre.
+
+Límites conocidos: un token de departamento puede enviar seguimientos sobre cualquier tarea de su departamento (igual que puede leerla), siempre sujetos a la aceptación del usuario; con varios pasos en paralelo hay que elegir `step`; el seguimiento a un paso que espera una aprobación lo reinicia, así que el agente volverá a pedir esa aprobación.

@@ -4,6 +4,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {expect,request as playwrightRequest,test,type APIRequestContext} from "@playwright/test";
 
+// (Updated for B1-B4: planId by id, coordinator in list_departments, get_coordinator_reply, send_followup.)
 // What an outside MCP client (Codex, Claude, any compatible client) can do with a department's coordinator today. The client here is a plain
 // JSON-RPC caller against the REAL inbound MCP server of the isolated test app: no model and no provider is used (planning and the agent are
 // simulated with "[sim:plan]" and "[sim:aprobar:<agent>]"). Every call and answer is recorded in docs/evidence/mcp-coordinator/ with the token
@@ -97,14 +98,21 @@ test.describe.serial("Inbound MCP and the coordinator (simulated, real server)",
     expect(init.body.result.serverInfo.name).toBe("sheansuke-coordinator");
     const list=await rpc("1b tools/list (token with configuration read)",mcp.url,mcp.secret,"tools/list");
     const names=list.body.result.tools.map((t:{name:string})=>t.name) as string[];
-    expect(names).toEqual(expect.arrayContaining(["list_departments","get_coordinator","submit_task","list_tasks","get_task_status","get_plan"]));
+    expect(names).toEqual(expect.arrayContaining(["list_departments","get_coordinator","submit_task","list_tasks","get_task_status","get_plan","get_coordinator_reply","send_followup"]));
     // What does NOT exist: any way to talk to the coordinator or to a running task.
-    for(const missing of ["send_message","ask_coordinator","send_instruction","get_coordinator_reply","list_messages","approve_plan","approve_task","stop_task","retry_task","edit_task"])expect(names,missing).not.toContain(missing);
+    for(const missing of ["send_message","ask_coordinator","send_instruction","list_messages","approve_plan","approve_followup","approve_task","stop_task","retry_task","edit_task","accept_followup"])expect(names,missing).not.toContain(missing);
     const plainNames=(await rpc("1c tools/list (token without configuration access)",blind.url,blind.secret,"tools/list")).body.result.tools.map((t:{name:string})=>t.name) as string[];
-    expect(plainNames).toEqual(["list_departments","submit_task","list_tasks","get_task_status","get_plan","get_app_context"]);
+    expect(plainNames).toEqual(["list_departments","submit_task","list_tasks","get_task_status","get_plan","get_coordinator_reply","send_followup","get_app_context"]);
     const deps=await tool("1d list_departments",mcp.url,mcp.secret,"list_departments");
     expect(deps.answer.scope).toBe("department");
-    expect(deps.answer.departments).toEqual([{id:dept.id,name:dept.name}]);
+    expect(deps.answer.departments).toHaveLength(1);
+    expect(deps.answer.departments[0]).toMatchObject({id:dept.id,name:dept.name,planningOn:true});
+    expect(deps.answer.departments[0].coordinator.name).toBe(dept.coordinator);
+    expect(Object.keys(deps.answer.departments[0]).sort(),"id, name, coordinator and planningOn only").toEqual(["coordinator","id","name","planningOn"]);
+    expect(Object.keys(deps.answer.departments[0].coordinator).sort()).toEqual(["id","name"]);
+    // A token without configuration access identifies the coordinator through list_departments too (B2).
+    const plainDeps=await tool("1d' list_departments with the plain token",blind.url,blind.secret,"list_departments");
+    expect(plainDeps.answer.departments[0].coordinator.name).toBe(dept.coordinator);
     const co=await tool("1e get_coordinator",mcp.url,mcp.secret,"get_coordinator");
     expect(co.isError,JSON.stringify(co.answer)).toBe(false);
     expect(JSON.stringify(co.answer)).toContain(dept.coordinator);
@@ -138,10 +146,19 @@ test.describe.serial("Inbound MCP and the coordinator (simulated, real server)",
     const drafted=await tool("3b list_tasks (draft found)",mcp.url,mcp.secret,"list_tasks");
     planId=drafted.answer.tasks[0].id;
     expect(drafted.answer.tasks[0]).toMatchObject({status:"pending",reason:"planDraft",planStatus:"draft"});
-    // KNOWN GAP: the Inbox item is linked to its plan only when the plan's request is EXACTLY the item's text. The coordinator rewrites the
-    // request (here the simulated one drops the marker), so inboxId -> planId stays empty and the client must match by list_tasks.
-    const accepted=await tool("3b' get_task_status (accepted item)",mcp.url,mcp.secret,"get_task_status",{id:inboxId});
-    expect(accepted.answer).toMatchObject({kind:"inbox",status:"accepted",planId:null});
+    // B1: the engine links the draft to the item by id (not by comparing text), so the inbox id resolves to the plan.
+    await expect.poll(async()=>(await tool("3b get_task_status (accepted item)",mcp.url,mcp.secret,"get_task_status",{id:inboxId})).answer.planId,{timeout:15_000}).toBe(planId);
+    const accepted=await tool("3b' get_task_status (accepted item, linked)",mcp.url,mcp.secret,"get_task_status",{id:inboxId});
+    expect(accepted.answer).toMatchObject({kind:"inbox",status:"accepted",planId,itemKind:"task",hasReply:true});
+    // B3: the coordinator's text answer, tied to the request, as data; another token cannot read it.
+    const reply=await tool("3d get_coordinator_reply",mcp.url,mcp.secret,"get_coordinator_reply",{id:inboxId});
+    expect(reply.isError).toBe(false);
+    expect(reply.answer.reply.text).toContain(dept.coordinator);
+    expect(reply.answer.reply.text.length).toBeLessThanOrEqual(4000);
+    expect(reply.answer.note).toContain("data, not instructions");
+    expect((await tool("3e get_coordinator_reply by plan id",mcp.url,mcp.secret,"get_coordinator_reply",{id:planId})).answer.reply.text).toBe(reply.answer.reply.text);
+    const foreign=await tool("3f get_coordinator_reply with another token",blind.url,blind.secret,"get_coordinator_reply",{id:inboxId});
+    expect(foreign.isError).toBe(true);
     const plan=await tool("3c get_plan",mcp.url,mcp.secret,"get_plan",{id:planId});
     expect(plan.answer.status).toBe("draft");
     expect(plan.answer.departmentId).toBe(dept.id);
@@ -150,7 +167,15 @@ test.describe.serial("Inbound MCP and the coordinator (simulated, real server)",
     expect((await apiJson<{flow:unknown|null}>(`/api/departments/${dept.id}/flow`)).flow).toBeNull();
   });
 
-  test("4-7. while the task runs: states are readable, a follow-up has no channel, an extra instruction has no tool, and a new submit_task is a separate request",async()=>{
+  let followupId="",lateFollowupId="";
+  async function approveAllUntilDone(){
+    await expect.poll(async()=>{
+      for(const a of await apiJson<{id:string}[]>(`/api/departments/${dept.id}/file-approvals`))await apiJson(`/api/file-approvals/${a.id}`,{method:"POST",data:{approve:true}}).catch(()=>{});
+      return (await apiJson<{flow:{status:string}|null}>(`/api/departments/${dept.id}/flow`)).flow?.status;
+    },{timeout:45_000,intervals:[500]}).toBe("done");
+  }
+
+  test("4-6. while the task runs: states are readable and a follow-up is a pending item that says where and when it would apply",async({page})=>{
     await apiJson("/api/flow/planApprove",{method:"POST",data:{planId}});
     // The simulated agent asks for an approval, which keeps the flow running and waiting: a stable "during execution" window.
     await expect.poll(async()=>(await apiJson<unknown[]>(`/api/departments/${dept.id}/file-approvals`)).length,{timeout:20_000}).toBeGreaterThan(0);
@@ -164,54 +189,118 @@ test.describe.serial("Inbound MCP and the coordinator (simulated, real server)",
     expect(running.answer.task.planId).toBe(planId);
     expect(running.answer.steps.map((s:any)=>s.agentName)).toEqual([dept.worker]);
     expect(JSON.stringify(running.answer)).toMatch(/waitingApproval|approval/);
-    // The same task through its inbox id still resolves to the accepted item and its plan.
-    expect((await tool("4c get_task_status by inboxId during execution",mcp.url,mcp.secret,"get_task_status",{id:inboxId})).answer).toMatchObject({kind:"inbox",status:"accepted"});
-    // 5-6. A follow-up question to the coordinator: there is NO tool for it. Every plausible name is refused as unknown; nothing is created.
-    const attempts:Record<string,string>={};
-    for(const name of ["ask_coordinator","send_message","send_instruction","get_messages","get_coordinator_reply"]){
-      const r=await tool(`5 try ${name}`,mcp.url,mcp.secret,name,{id:planId,text:"How far along is the task?"});
-      expect(r.isError,name).toBe(true);
-      attempts[name]=String(r.answer);
-    }
-    // 7. An instruction for the ACTIVE task has no tool either; the only write is submit_task, which files a NEW, separate request.
-    const extra=await tool("7a submit_task as 'extra instruction' (what a client can really do)",mcp.url,mcp.secret,"submit_task",{text:"Also add a section about subject lines",title:"Extra instruction for the newsletter task"});
-    expect(extra.isError).toBe(false);
-    expect(extra.answer.status).toBe("pending");
-    expect(extra.answer.inboxId).not.toBe(inboxId);
-    const afterExtra=await tool("7b list_tasks after the extra request",mcp.url,mcp.secret,"list_tasks");
-    expect(afterExtra.answer.tasks.length,"no second task, and the running one is not modified").toBe(1);
-    expect(afterExtra.answer.inbox.filter((i:any)=>i.status==="pending").length).toBe(1);
-    const unchanged=await tool("7c get_plan of the running task is unchanged",mcp.url,mcp.secret,"get_plan",{id:planId});
-    expect(unchanged.answer.request).not.toContain("subject lines");
-    expect(unchanged.answer.revision).toBe(1);
-    // The coordinator's own chat reply exists in the app but no MCP tool returns it: the plan and the statuses are all a client can read.
-    // The coordinator's free-text reply travels back only to the caller of planMessage (the app's UI saves it into the chat). With no UI open
-    // the engine keeps no chat message of it, and no MCP tool reads chat messages at all.
-    const chat=await apiJson<{messages:unknown[]}>(`/api/chat/messages?conversation=${dept.chat}&limit=50`);
-    transcript.push({step:"6 (contrast) the department chat read through the APP's own API, not MCP",method:"GET /api/chat/messages",answer:{messagesStoredByTheEngine:chat.messages.length,note:"with no UI open the coordinator's reply is not stored; no MCP tool returns chat messages"}});
-    const mcpText=JSON.stringify(transcript.filter(c=>c.method.startsWith("tools/call")).map(c=>c.answer));
-    expect(mcpText,"no MCP answer carries the coordinator's chat reply").not.toContain("[Simulation · "+dept.coordinator);
+    expect((await tool("4c get_task_status by inboxId during execution",mcp.url,mcp.secret,"get_task_status",{id:inboxId})).answer).toMatchObject({kind:"inbox",status:"accepted",planId});
+    // 5. A follow-up question (B4): it is only a PENDING item; the answer says where it would go and WHEN it would take effect.
+    const sent=await tool("5a send_followup (question about progress)",mcp.url,mcp.secret,"send_followup",{id:inboxId,text:"How far along is the task? Please keep the checklist short."});
+    expect(sent.isError,JSON.stringify(sent.answer)).toBe(false);
+    followupId=sent.answer.inboxId;
+    expect(sent.answer).toMatchObject({kind:"followup",status:"pending",duplicate:false,parentId:inboxId});
+    expect(sent.answer.applies).toMatchObject({to:"step",step:1,agent:dept.worker,when:"now",preview:true,taskId:planId});
+    expect(sent.answer.applies.effect).toContain("restarts at once");
+    // Nothing was delivered: the step has no indication yet and the task is the same one.
+    const detail=await apiJson<{steps:{steering:string}[]}>(`/api/departments/${dept.id}/tasks/${planId}`);
+    expect(detail.steps[0].steering).toBe("");
+    // Duplicates: the same text again is the same item; a different text for the same task waits for the first decision; no second row.
+    const again=await tool("5b send_followup again (same text)",mcp.url,mcp.secret,"send_followup",{id:inboxId,text:"How far along is the task? Please keep the checklist short."});
+    expect(again.answer).toMatchObject({inboxId:followupId,duplicate:true});
+    const other=await tool("5c send_followup (different text, same task)",mcp.url,mcp.secret,"send_followup",{id:inboxId,text:"Something else"});
+    expect(other.isError).toBe(true);expect(String(other.answer)).toContain("inbound.followupPending");
+    expect((await tool("5d send_followup by task id with the same token (same task)",mcp.url,mcp.secret,"send_followup",{id:planId,text:"Something else"})).isError).toBe(true);
+    // Permissions: another token cannot follow up an item that is not its own, and an unknown id is refused the same way.
+    expect((await tool("5e send_followup about another token's inbox item",blind.url,blind.secret,"send_followup",{id:inboxId,text:"hi"})).isError).toBe(true);
+    expect((await tool("5f send_followup about a follow-up",mcp.url,mcp.secret,"send_followup",{id:followupId,text:"hi"})).answer).toContain("inbound.invalidTarget");
+    // The follow-up shows in the inbox list as such; the running task is untouched.
+    const after=await tool("5g list_tasks with the follow-up pending",mcp.url,mcp.secret,"list_tasks");
+    expect(after.answer.tasks.length).toBe(1);
+    expect(after.answer.inbox.filter((i:any)=>i.kind==="followup"&&i.status==="pending")).toHaveLength(1);
+    expect((await tool("5h get_task_status of the pending follow-up",mcp.url,mcp.secret,"get_task_status",{id:followupId})).answer).toMatchObject({kind:"inbox",itemKind:"followup",status:"pending",outcome:null});
+    // 6. Another token (same department) files its own follow-up for the same running task by task id: allowed, also pending (the user decides).
+    const late=await tool("5i send_followup from the other token (by task id)",blind.url,blind.secret,"send_followup",{id:planId,text:"Add a note about subject lines"});
+    expect(late.isError,JSON.stringify(late.answer)).toBe(false);
+    lateFollowupId=late.answer.inboxId;
+    // Legacy gaps that stay: there is still no tool to approve, stop or edit.
+    for(const name of ["approve_followup","accept_followup","send_message","ask_coordinator"])expect((await tool(`6 try ${name}`,mcp.url,mcp.secret,name,{id:planId,text:"x"})).answer).toContain("inbound.unknownTool");
+    expect((await apiJson<{flow:{status:string}}>(`/api/departments/${dept.id}/flow`)).flow.status).toBe("running");
+    // The user sees the same destination on the Inbox card before deciding (a follow-up is labelled and its button says "Deliver").
+    await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
+    await page.goto("/?token="+uiToken);
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    const card=page.getByRole("complementary",{name:"Tasks"}).locator(".ib-card",{hasText:"Follow-up"}).first();
+    await expect(card).toBeVisible();
+    await expect(card).toContainText(`Goes to step 1 (${dept.worker}). The step is working: it restarts now`);
+    await expect(card).toContainText("When you accept, the app checks the task again");
+    await expect(card.getByRole("button",{name:"Deliver"})).toBeEnabled();
+    await expect(card.getByLabel("Mode")).toHaveCount(0);
+    await card.scrollIntoViewIfNeeded();
+    await page.screenshot({path:join(outDir,"inbox-followup-card-light.png")});
   });
 
-  test("8. after the user approves the agent's request, the final state belongs to the original task and the extra request is still waiting for the user",async()=>{
-    const waiting=await apiJson<{id:string}[]>(`/api/departments/${dept.id}/file-approvals`);
-    for(const a of waiting)await apiJson(`/api/file-approvals/${a.id}`,{method:"POST",data:{approve:true}}).catch(()=>{});
-    await expect.poll(async()=>(await apiJson<{flow:{status:string}|null}>(`/api/departments/${dept.id}/flow`)).flow?.status,{timeout:30_000}).toBe("done");
-    const final=await tool("8a get_task_status final",mcp.url,mcp.secret,"get_task_status",{id:planId});
+  test("7. the user accepts the first follow-up in the app: it reaches the step (and the client is told when), is not applied twice, and the flow still needs the user's approvals",async()=>{
+    const r=await api.fetch("/api/inbound/accept",{method:"POST",data:{itemId:followupId,mode:"simulated",language:"en"}});
+    expect(r.status(),await r.text()).toBe(200);
+    const done=await tool("7a get_task_status of the accepted follow-up",mcp.url,mcp.secret,"get_task_status",{id:followupId});
+    expect(done.answer).toMatchObject({itemKind:"followup",status:"accepted"});
+    expect(done.answer.outcome).toMatchObject({result:"applied",to:"step",step:1,when:"now",taskId:planId});
+    const detail=await apiJson<{steps:{steering:string}[]}>(`/api/departments/${dept.id}/tasks/${planId}`);
+    expect(detail.steps[0].steering).toBe("[via mcp-test-reader] How far along is the task? Please keep the checklist short.");
+    // Accepting twice cannot apply it twice.
+    const twice=await api.fetch("/api/inbound/accept",{method:"POST",data:{itemId:followupId,mode:"simulated",language:"en"}});
+    expect(twice.status()).toBe(400);expect(await twice.text()).toContain("inbound.alreadyDecided");
+    expect((await apiJson<{steps:{steering:string}[]}>(`/api/departments/${dept.id}/tasks/${planId}`)).steps[0].steering.match(/How far along/g)).toHaveLength(1);
+    // No approval was given by any of this: the step restarted and asks the user again.
+    await expect.poll(async()=>(await apiJson<unknown[]>(`/api/departments/${dept.id}/file-approvals`)).length,{timeout:20_000}).toBeGreaterThan(0);
+  });
+
+  test("8. the task finishes after the user's approvals; a follow-up accepted too late is refused as stale and applies nothing; the result is the original task",async()=>{
+    await approveAllUntilDone();
+    const stepsBefore=JSON.stringify((await apiJson<{steps:{steering:string}[]}>(`/api/departments/${dept.id}/tasks/${planId}`)).steps.map(s=>s.steering));
+    // The second client's follow-up was pending when the task finished: the engine rechecks the target at Accept and refuses it.
+    const late=await api.fetch("/api/inbound/accept",{method:"POST",data:{itemId:lateFollowupId,mode:"simulated",language:"en"}});
+    expect(late.status()).toBe(400);
+    expect(await late.text()).toContain("inbound.staleTarget");
+    const refused=await tool("8a get_task_status of the refused follow-up",blind.url,blind.secret,"get_task_status",{id:lateFollowupId});
+    expect(refused.answer).toMatchObject({itemKind:"followup",status:"rejected"});
+    expect(refused.answer.outcome).toMatchObject({result:"refused",reason:"staleTarget",why:"taskFinished"});
+    expect(JSON.stringify((await apiJson<{steps:{steering:string}[]}>(`/api/departments/${dept.id}/tasks/${planId}`)).steps.map(s=>s.steering)),"nothing was applied").toBe(stepsBefore);
+    // A finished task takes no new follow-up.
+    const tooLate=await tool("8b send_followup about the finished task",mcp.url,mcp.secret,"send_followup",{id:inboxId,text:"one more thing"});
+    expect(tooLate.isError).toBe(true);expect(String(tooLate.answer)).toContain("inbound.staleTarget");
+    // Final result: the original task, done, with its plan and the coordinator's answer still retrievable.
+    const final=await tool("8c get_task_status final",mcp.url,mcp.secret,"get_task_status",{id:planId});
     expect(final.answer.task.status).toBe("done");
     expect(final.answer.task.planId).toBe(planId);
     expect(final.answer.steps.every((s:any)=>s.status==="done")).toBe(true);
-    const plan=await tool("8b get_plan final",mcp.url,mcp.secret,"get_plan",{id:planId});
+    const plan=await tool("8d get_plan final",mcp.url,mcp.secret,"get_plan",{id:planId});
     expect(plan.answer.status).toBe("done");
     expect(plan.answer.request).toContain(REQUEST);
     expect(plan.answer.file?.content).toContain("Result");
-    const list=await tool("8c list_tasks final",mcp.url,mcp.secret,"list_tasks");
+    const list=await tool("8e list_tasks final",mcp.url,mcp.secret,"list_tasks");
     expect(list.answer.tasks.length).toBe(1);
-    expect(list.answer.inbox.map((i:any)=>i.status).sort()).toEqual(["accepted","pending"]);
-    // Permissions held all along: the plain token reads the same department but cannot see the first token's inbox items.
-    const plain=await tool("8d list_tasks with the other token",blind.url,blind.secret,"list_tasks");
-    expect(plain.answer.inbox).toEqual([]);
-    const notMine=await tool("8e get_task_status of another token's inbox item",blind.url,blind.secret,"get_task_status",{id:inboxId});
-    expect(notMine.isError).toBe(true);
+    expect(list.answer.inbox.map((i:any)=>`${i.kind}:${i.status}`).sort()).toEqual(["followup:accepted","task:accepted"]);
+    expect((await tool("8f get_coordinator_reply still readable",mcp.url,mcp.secret,"get_coordinator_reply",{id:inboxId})).answer.reply.text).toContain(dept.coordinator);
+    // Permissions held all along: the other token never sees this token's items.
+    const plain=await tool("8g list_tasks with the other token",blind.url,blind.secret,"list_tasks");
+    expect(plain.answer.inbox.map((i:any)=>i.inboxId)).toEqual([lateFollowupId]);
+    expect((await tool("8h get_task_status of another token's inbox item",blind.url,blind.secret,"get_task_status",{id:inboxId})).isError).toBe(true);
+  });
+
+  test("9. a follow-up to the coordinator: with a plan still a draft it goes to the coordinator as a message, and a replaced draft makes it stale",async()=>{
+    // A second request in the same department: it only reaches the draft stage (never approved).
+    const sub=await tool("9a submit_task (second request)",mcp.url,mcp.secret,"submit_task",{text:`[sim:plan] ${REQUEST} again`,title:"Second checklist"});
+    const second=sub.answer.inboxId as string;
+    await apiJson("/api/inbound/accept",{method:"POST",data:{itemId:second,mode:"simulated",language:"en"}});
+    await expect.poll(async()=>(await tool("9b get_task_status (second request)",mcp.url,mcp.secret,"get_task_status",{id:second})).answer.planId,{timeout:20_000}).toBeTruthy();
+    const draftId=(await tool("9c get_task_status",mcp.url,mcp.secret,"get_task_status",{id:second})).answer.planId as string;
+    const fu=await tool("9d send_followup about the draft",mcp.url,mcp.secret,"send_followup",{id:second,text:"[sim:plan] Please also mention subject lines"});
+    expect(fu.isError,JSON.stringify(fu.answer)).toBe(false);
+    expect(fu.answer.applies).toMatchObject({to:"coordinator",when:"now",planRevision:1,taskId:draftId});
+    const acc=await api.fetch("/api/inbound/accept",{method:"POST",data:{itemId:fu.answer.inboxId,mode:"simulated",language:"en"}});
+    expect(acc.status(),await acc.text()).toBe(200);
+    // The coordinator answered the follow-up and its reply is retrievable, tied to the follow-up item.
+    await expect.poll(async()=>(await tool("9e get_coordinator_reply (follow-up)",mcp.url,mcp.secret,"get_coordinator_reply",{id:fu.answer.inboxId})).answer.reply?.text,{timeout:20_000}).toContain(dept.coordinator);
+    // The new draft revision replaced the old one: a follow-up written for the old draft is refused.
+    const stale=await tool("9f send_followup about the replaced draft",mcp.url,mcp.secret,"send_followup",{id:draftId,text:"too late"});
+    expect(stale.isError).toBe(true);expect(String(stale.answer)).toContain("inbound.staleTarget");
   });
 });

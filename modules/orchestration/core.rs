@@ -21,6 +21,9 @@ const SIMULATED_STEP: Duration = Duration::from_millis(2500);
 // ---------------------------------------------------------------------------------------------------------------
 // Live control of running flows (stop, restart one step with the user's indications, wake the driver)
 
+/// A step was given new indications while it works: the driver restarts it with them (used by an accepted follow-up).
+pub(super) fn steer_running(flow: &str, position: i64) { if let Some(ctl) = control(flow) { ctl.steer(position); } }
+
 /// Commands for a flow's driver and its steps. Several steps of a stage work at the same time, so steering names the
 /// step it is for; stop ends every working step of the flow.
 #[derive(Default)]

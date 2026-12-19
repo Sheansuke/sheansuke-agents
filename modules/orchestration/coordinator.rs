@@ -382,7 +382,9 @@ fn simulated_proposal(layout: &plan_store::Layout, request: &str, es: bool) -> P
 /// `ui`: the interface language, for the app's own fixed notices; `detected`: `language` came from the message.
 struct Turn { department: String, conversation: String, request: String, references: Vec<String>, mode: String, language: Language, ui: Language, detected: bool, agent: chat_storage::DepartmentAgent,
     /// The message was typed by the user in the chat (not an inbound MCP item accepted into it): Skill changes may be proposed.
-    user_asked: bool }
+    user_asked: bool,
+    /// The Inbox item this turn answers (an accepted MCP request or follow-up): the engine links the draft it leaves and stores the reply on it.
+    inbound_item: Option<String> }
 
 /// Read-only, text-only synthesis after the last stage when it ran in parallel. The flow driver owns retry and
 /// persistence; this function only calls the department's existing coordinator agent.
@@ -493,6 +495,18 @@ async fn planning_task(t: Turn) {
     let report_chat = |kind: &str, level: &'static str, detail: &str| agent_output::push(agent_output::Event::new("chat", kind, level).department(t.department.clone()).agent(t.agent.id.clone(), t.agent.name.clone()).detail(detail));
     report_chat("chat.started", "info", &t.agent.provider);
     let outcome = run_turn(&t).await;
+    // B1 + B3: for an accepted Inbox item, the engine itself links the draft THIS turn left (by id, never by comparing text) and keeps the coordinator's answer.
+    if let (Some(item), Ok((reply, _))) = (t.inbound_item.clone(), &outcome) {
+        let (department, conversation, reply, before) = (t.department.clone(), t.conversation.clone(), reply.clone(), before.clone());
+        let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let db = flow_store::db()?;
+            super::inbound_store::set_reply_in(&db, &item, &department, &reply)?;
+            if let Some(plan) = plan_store::current_in(&db, &department)? {
+                if plan.status == "draft" && plan.conversation_id == conversation && before != Some((plan.id.clone(), plan.revision)) { super::inbound_store::set_plan_in(&db, &item, &department, &plan.id)?; }
+            }
+            Ok(())
+        }).await;
+    }
     let saved = match &outcome {
         Ok((text, _)) => {
             report_chat("chat.done", "success", &t.agent.provider);
@@ -825,6 +839,7 @@ async fn message(body: Value) -> Api<Value> {
     let references: Vec<String> = serde_json::from_value(body.get("references").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
     // An inbound MCP item accepted into the chat was written by an outside caller, not typed by the user.
     let user_asked = body.get("origin").and_then(Value::as_str) != Some("inbound");
+    let inbound_item = body.get("inboundItem").and_then(Value::as_str).filter(|_| !user_asked).map(str::to_owned);
     if request.is_empty() || request.len() > flow_store::MAX_REQUEST_BYTES || !matches!(mode.as_str(), "simulated" | "live") { return Err(failure(StatusCode::BAD_REQUEST, "flow.invalidRequest")); }
     if references.len() > chat_refs::MAX_CHECKS || references.iter().any(|r| r.chars().count() > chat_refs::MAX_REF_CHARS) { return Err(failure(StatusCode::BAD_REQUEST, "refs.tooMany")); }
     if !references.is_empty() {
@@ -849,7 +864,7 @@ async fn message(body: Value) -> Api<Value> {
         end(&department, Some(format!("flow.providerDisabled: {}", agent.provider)));
         return Ok(json!({"planning": false}));
     }
-    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked }));
+    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked, inbound_item }));
     Ok(json!({"planning": true}))
 }
 

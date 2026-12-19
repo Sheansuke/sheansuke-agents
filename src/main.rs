@@ -78,6 +78,7 @@ use uuid::Uuid;
 #[path = "../modules/app-mcps/store.rs"] mod app_mcp_store;
 #[path = "../modules/app-mcps/proxy.rs"] mod app_mcp;
 #[path = "../modules/inbound-mcp/store.rs"] mod inbound_store;
+#[path = "../modules/inbound-mcp/followup.rs"] mod inbound_followup;
 #[path = "../modules/inbound-mcp/config.rs"] mod inbound_config;
 #[path = "../modules/inbound-mcp/migration.rs"] mod inbound_migration;
 #[path = "../modules/inbound-mcp/migration_staging.rs"] mod inbound_migration_staging;

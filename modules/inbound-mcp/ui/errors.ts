@@ -23,6 +23,8 @@ const texts:Record<string,[string,string]>={
   "plan.noCoordinator":["Este departamento no tiene coordinador.","This department has no coordinator."],
   "plan.agentNotInDepartment":["Ese agente ya no está en este departamento.","That agent is no longer in this department."],
   "plan.providerNotSupported":["Solo los agentes de Claude, Codex o Antigravity pueden ser coordinador.","Only Claude, Codex or Antigravity agents can be the coordinator."],
+  "inbound.staleTarget":["La tarea cambió antes de que aceptaras este seguimiento (terminó, el plan se reemplazó o el paso ya acabó), así que no se aplicó nada. Se marcó como rechazado.","The task changed before you accepted this follow-up (it finished, the plan was replaced or the step already ended), so nothing was applied. It was marked as rejected."],
+  "inbound.steeringTooLong":["Las indicaciones de ese paso ya están en el límite de tamaño. Bórralas en la app antes de entregar esto.","That step's indications are already at the size limit. Clear them in the app before delivering this."],
   "refs.tooMany":["Las referencias de esta tarea no son válidas.","This task's references are not valid."],
   "refs.invalid":["Una referencia de esta tarea no existe en las carpetas del departamento.","A reference of this task does not exist in the department's folders."],
 };
