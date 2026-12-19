@@ -30,9 +30,15 @@ export type PlanTask={agentId:string;agentName:string;task:string;expectedOutput
   subtasks?:string[]};
 /** The stages the plan was made for: agents of one stage work at the same time. */
 export type PlanLayout={agentId:string;name:string}[][];
+/** An acceptance criterion the user approves with the plan (engine: modules/tasks/acceptance.rs). `version` grows when its wording changes. */
+export type PlanCriterion={id:string;text:string;version:number};
+/** One line of the user's edit of the whole list: an existing criterion keeps its id, a new one has none. */
+export type PlanCriterionEdit={id?:string;text:string};
 export type Plan={id:string;departmentId:string;conversationId:string;status:PlanStatus;revision:number;
   /** The user's request as agreed with the coordinator: what every agent receives as the original request. */
   request:string;goal:string;summary:string;layout:PlanLayout;tasks:PlanTask[];assumptions:string[];risks:string[];suggestions:string[];
+  /** Acceptance criteria proposed by the coordinator and edited by the user in the draft. Plans saved before this feature have none. */
+  criteria?:PlanCriterion[];
   /** A trivial request: a one-line plan to approve with one click. */
   direct:boolean;mode:"simulated"|"live";language:"es"|"en";references:string[];flowId:string|null;file:string|null;createdAt:string;updatedAt:string};
 /** Advice about redundant agents (modules/orchestration/advice.rs). Always a judgment, never automatic. */

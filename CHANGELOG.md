@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Plans can carry acceptance criteria (proposed by the coordinator, edited and approved by you with the plan). A new Acceptance tab in Tasks lists them with the evidence agents linked (files and commands the app recorded) and lets you mark each one met, not met or pending, or prepare a correction request in the chat. Only your review marks a criterion as met; a successful command or an agent's statement never does. Nothing is evaluated automatically and no extra model call is made. Older plans have no criteria.
 - Review current file contents beside the task file list, open files in editors, and follow nested imports when Impact loads.
 - Optionally remember selected exact commands across tasks and agents in one department and folder. Revoke them in command activity.
 

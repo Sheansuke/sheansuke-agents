@@ -397,7 +397,7 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
     Ok(json!({"task": item, "request": request, "references": flow.as_ref().map(|f| f.references.clone()).or_else(|| plan.as_ref().map(|p| p.references.clone())).unwrap_or_default(),
         "conversationId": flow.as_ref().map(|f| f.conversation_id.clone()).or_else(|| plan.as_ref().map(|p| p.conversation_id.clone())), "startMessageId": message,
         "plan": plan.as_ref().map(|p| json!({"id": p.id, "goal": p.goal, "summary": p.summary, "revision": p.revision, "status": p.status, "file": p.file, "direct": p.direct, "layout": p.layout,
-            "tasks": p.tasks, "assumptions": p.assumptions, "risks": p.risks, "suggestions": p.suggestions})),
+            "tasks": p.tasks, "assumptions": p.assumptions, "risks": p.risks, "suggestions": p.suggestions, "criteria": p.criteria})),
         "steps": steps, "language": flow.as_ref().map(|f| f.language.clone()).or_else(|| plan.as_ref().map(|p| p.language.clone()))}))
 }
 

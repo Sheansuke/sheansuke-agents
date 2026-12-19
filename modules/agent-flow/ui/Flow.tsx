@@ -4,7 +4,7 @@ import {providerKey,providerLabel} from "../../../web/types";
 import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
-import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanTaskEdit} from "./types";
+import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanCriterionEdit,PlanTaskEdit} from "./types";
 import {approvePlan,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setAutoRun,setConfigWrites,setFlowStages,startFlow} from "./api";
 import {coordinatorKey} from "./plan";
 import {activateStage,allAtOnce,chain,deactivateStage,flatten,flowStages,joinStage,moveAgent,newStageAt,sameStages,stageIndexOf,stageOfStep,stagesOf,stagesText} from "./turns";
@@ -193,7 +193,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async setAutoRun(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setAutoRun(id,enabled);await refresh();return true}))??false},
     /** Approves the draft: the normal flow starts with one task per agent. */
     async approvePlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId);apply(r.flow);await refresh();return true}))??false},
-    async editPlan(planId:string,edits:PlanTaskEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits);await refresh();return true}))??false},
+    async editPlan(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits,criteria);await refresh();return true}))??false},
     async discardPlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{await discardPlan(planId);await refresh();return true}))??false},
     /** position: one failed step of a parallel stage; without it, every failed step. */
     async command(kind:"stop"|"retry"|"skip"|"accept"|"cancelResume",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},

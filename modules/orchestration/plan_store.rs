@@ -80,6 +80,8 @@ pub(super) struct Plan {
     pub mode: String,
     pub language: String,
     pub references: Vec<String>,
+    /// Acceptance criteria the user approves with the plan (modules/tasks/acceptance.rs). Plans saved before this feature have none.
+    pub criteria: Vec<super::task_acceptance::Criterion>,
     pub flow_id: Option<String>,
     /// File name inside the department's plans folder.
     pub file: Option<String>,
@@ -258,6 +260,8 @@ pub(super) struct Proposal {
     pub risks: Vec<String>,
     pub suggestions: Vec<String>,
     pub direct: bool,
+    /// Optional: clear, verifiable statements of what makes the result acceptable (at most 8). The user edits and approves them with the plan.
+    #[serde(alias = "acceptanceCriteria")] pub acceptance_criteria: Vec<String>,
 }
 
 fn clean(text: &str) -> String { text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect::<String>().trim().to_owned() }
@@ -321,16 +325,19 @@ fn plan_row(r: &rusqlite::Row) -> rusqlite::Result<Plan> {
     fn json<T: for<'de> Deserialize<'de> + Default>(r: &rusqlite::Row, i: usize) -> rusqlite::Result<T> { let text: String = r.get(i)?; Ok(serde_json::from_str(&text).unwrap_or_default()) }
     Ok(Plan { id: r.get(0)?, department_id: r.get(1)?, conversation_id: r.get(2)?, status: r.get(3)?, revision: r.get(4)?, request: r.get(5)?, goal: r.get(6)?, summary: r.get(7)?,
         layout: json(r, 8)?, tasks: json(r, 9)?, assumptions: json(r, 10)?, risks: json(r, 11)?, suggestions: json(r, 12)?, direct: r.get::<_, i64>(13)? == 1, mode: r.get(14)?, language: r.get(15)?,
-        references: json(r, 16)?, flow_id: r.get(17)?, file: r.get(18)?, created_at: r.get(19)?, updated_at: r.get(20)?, replaced: Vec::new() })
+        references: json(r, 16)?, criteria: Vec::new(), flow_id: r.get(17)?, file: r.get(18)?, created_at: r.get(19)?, updated_at: r.get(20)?, replaced: Vec::new() })
 }
 pub(super) fn load_in(db: &Connection, id: &str) -> io::Result<Plan> {
-    db.query_row(&format!("SELECT {PLAN_COLUMNS} FROM plans WHERE id=?1"), [id], plan_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))
+    let plan = db.query_row(&format!("SELECT {PLAN_COLUMNS} FROM plans WHERE id=?1"), [id], plan_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))?;
+    with_criteria(db, plan)
 }
+fn with_criteria(db: &Connection, mut plan: Plan) -> io::Result<Plan> { plan.criteria = super::task_acceptance::criteria_in(db, &plan.id)?; Ok(plan) }
 
 /// The plan the department shows: the draft waiting for the user, else the plan whose flow runs, else the latest one that
 /// ended (superseded and discarded plans are not shown).
 pub(super) fn current_in(db: &Connection, department: &str) -> io::Result<Option<Plan>> {
-    db.query_row(&format!("SELECT {PLAN_COLUMNS} FROM plans WHERE department_id=?1 AND status IN ('draft','approved','running','done') ORDER BY (status='draft') DESC, (status IN ('approved','running')) DESC, rowid DESC LIMIT 1"), [department], plan_row).optional().map_err(db_err)
+    let plan = db.query_row(&format!("SELECT {PLAN_COLUMNS} FROM plans WHERE department_id=?1 AND status IN ('draft','approved','running','done') ORDER BY (status='draft') DESC, (status IN ('approved','running')) DESC, rowid DESC LIMIT 1"), [department], plan_row).optional().map_err(db_err)?;
+    plan.map(|p| with_criteria(db, p)).transpose()
 }
 /// Departments with a draft waiting for the user (for the status of all departments).
 pub(super) fn departments_with_draft_in(db: &Connection) -> io::Result<Vec<String>> {
@@ -357,6 +364,7 @@ pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> {
     let tasks = validate(d.proposal, &layout).map_err(invalid)?;
     let notes = |label: &str, items: &[String]| clean_notes(label, items).map_err(invalid);
     let (assumptions, risks, suggestions) = (notes("assumptions", &d.proposal.assumptions)?, notes("risks", &d.proposal.risks)?, notes("suggestions", &d.proposal.suggestions)?);
+    let criteria = super::task_acceptance::clean_texts(&d.proposal.acceptance_criteria).map_err(invalid)?;
     let previous: i64 = tx.query_row("SELECT COALESCE(MAX(revision),0) FROM plans WHERE department_id=?1 AND status='draft'", [d.department], |r| r.get(0)).map_err(db_err)?;
     let replaced: Vec<String> = { let mut q = tx.prepare("SELECT id FROM plans WHERE department_id=?1 AND status='draft'").map_err(db_err)?; let rows = q.query_map([d.department], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
     tx.execute("UPDATE plans SET status='superseded', updated_at=CURRENT_TIMESTAMP WHERE department_id=?1 AND status='draft'", [d.department]).map_err(db_err)?;
@@ -364,6 +372,7 @@ pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> {
     tx.execute(&format!("INSERT INTO plans(id, department_id, conversation_id, status, revision, request, goal, summary, layout, tasks, assumptions, risks, suggestions, direct, mode, language, refs) VALUES(?1,?2,?3,'draft',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
         params![id, d.department, d.conversation, previous + 1, request, clean(&d.proposal.goal), clean(&d.proposal.summary), json_text(&layout), json_text(&tasks), json_text(&assumptions), json_text(&risks), json_text(&suggestions),
             d.proposal.direct as i64, d.mode, d.language, json_text(&d.references)]).map_err(db_err)?;
+    super::task_acceptance::create_in(&tx, &id, &criteria)?;
     let plan = Plan { replaced, ..load_in(&tx, &id)? };
     tx.commit().map_err(db_err)?;
     Ok(plan)
@@ -415,7 +424,12 @@ pub(super) fn approve_in(db: &Connection, id: &str) -> io::Result<(Plan, super::
     if !same_layout(&layout_in(db, &plan.department_id)?, &plan.layout) { return Err(code("layoutChanged")); }
     let changed = db.execute("UPDATE plans SET status='approved', updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='draft'", [id]).map_err(db_err)?;
     if changed == 0 { return Err(code("notDraft")); }
-    let tasks = plan.tasks.iter().filter(|t| !t.skip).map(|t| (t.agent_id.clone(), json!({"task": t.task, "expectedOutput": t.expected_output, "uses": t.uses, "producesFiles": t.produces_files, "subtasks": t.subtasks.iter().enumerate().map(|(i, text)| json!({"id": i + 1, "text": text})).collect::<Vec<_>>()}))).collect();
+    // The criteria the user approved travel in every step's task (frozen, numbered 1…): the agents can report against them (report_criterion).
+    let tasks = plan.tasks.iter().filter(|t| !t.skip).map(|t| {
+        let mut task = json!({"task": t.task, "expectedOutput": t.expected_output, "uses": t.uses, "producesFiles": t.produces_files, "subtasks": t.subtasks.iter().enumerate().map(|(i, text)| json!({"id": i + 1, "text": text})).collect::<Vec<_>>()});
+        if !plan.criteria.is_empty() { task["acceptance"] = super::task_acceptance::frozen(&plan.criteria); }
+        (t.agent_id.clone(), task)
+    }).collect();
     let message = if plan.es() { format!("Plan aprobado: {}", plan.goal) } else { format!("Plan approved: {}", plan.goal) };
     Ok((plan.clone(), super::flow_store::PlanStart { plan_id: plan.id, tasks, message }))
 }
@@ -479,6 +493,11 @@ pub(super) fn render_markdown(plan: &Plan, flow: Option<&super::flow_store::Flow
             }
             if !task.uses.is_empty() { out.push_str(&format!("  - {}: {}\n", l("Usa", "Uses"), task.uses.join(", "))); }
         }
+        out.push('\n');
+    }
+    if !plan.criteria.is_empty() {
+        out.push_str(&format!("## {}\n\n", l("Criterios de aceptación", "Acceptance criteria")));
+        for (i, c) in plan.criteria.iter().enumerate() { out.push_str(&format!("{}. {}\n", i + 1, block(&c.text))); }
         out.push('\n');
     }
     for (title_es, title_en, items) in [("Supuestos", "Assumptions", &plan.assumptions), ("Riesgos", "Risks", &plan.risks), ("Sugerencias", "Suggestions", &plan.suggestions)] {
@@ -747,6 +766,44 @@ mod tests {
         assert_eq!(flow.steps[0].task.as_ref().unwrap()["subtasks"], json!([{"id": 1, "text": "dos"}, {"id": 2, "text": "tres"}, {"id": 3, "text": "uno!"}]));
         assert_eq!(edit_in(&mut db, &plan.id, &[edit(Some(vec![]))]).unwrap_err().to_string(), "plan.notDraft", "no edits after approval");
         assert!(serde_json::from_str::<Task>(r#"{"agentId":"a","agentName":"ana","task":"t"}"#).unwrap().subtasks.is_empty(), "plans saved before have none");
+    }
+
+    #[test]
+    fn acceptance_criteria_travel_with_the_plan_are_validated_edited_in_the_draft_and_frozen_when_approved() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"], &["b"]])).unwrap();
+        let mut p = proposal(vec![task("ana", "Investiga"), task("beto", "Escribe")]);
+        p.acceptance_criteria = vec!["  El informe responde la pregunta ".into(), "".into(), "Hay fuentes citadas".into()];
+        let plan = propose_in(&mut db, &draft(&p)).unwrap();
+        assert_eq!(plan.criteria.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["El informe responde la pregunta", "Hay fuentes citadas"], "trimmed, blanks dropped, stable ids");
+        assert_eq!(load_in(&db, &plan.id).unwrap().criteria, plan.criteria, "persisted with the plan");
+        assert_eq!(current_in(&db, "d1").unwrap().unwrap().criteria.len(), 2);
+        assert!(serde_json::to_value(&plan).unwrap()["criteria"][0]["id"].is_string());
+        // Invalid proposals are refused with the coordinator's message and leave no draft behind.
+        let mut bad = p.clone(); bad.acceptance_criteria = (0..9).map(|i| format!("c{i}")).collect();
+        assert!(propose_in(&mut db, &draft(&bad)).unwrap_err().to_string().starts_with("plan.invalid: \"acceptance_criteria\" has more than 8"));
+        bad.acceptance_criteria = vec!["x".repeat(241)];
+        assert!(propose_in(&mut db, &draft(&bad)).unwrap_err().to_string().contains("longer than 240"));
+        assert_eq!(load_in(&db, &plan.id).unwrap().status, "draft", "a refused proposal does not supersede the draft");
+        // The Markdown copy lists them; a plan without any prints no section.
+        assert!(render_markdown(&plan, None).contains("## Criterios de aceptación\n\n1. El informe responde la pregunta\n2. Hay fuentes citadas"));
+        let plain = propose_in(&mut db, &draft(&proposal(vec![task("ana", "Investiga"), task("beto", "Escribe")]))).unwrap();
+        assert!(plain.criteria.is_empty() && !render_markdown(&plain, None).contains("Criterios"), "a plan without criteria is the old plan");
+        assert!(serde_json::from_str::<Proposal>(r#"{"goal":"g"}"#).unwrap().acceptance_criteria.is_empty() && serde_json::from_str::<Proposal>(r#"{"acceptanceCriteria":["a"]}"#).unwrap().acceptance_criteria == vec!["a".to_owned()]);
+        // The approved criteria are frozen, numbered, into every step's task; the plan without criteria adds no key.
+        let with = propose_in(&mut db, &draft(&p)).unwrap();
+        let (_, start) = approve_in(&db, &with.id).unwrap();
+        assert!(start.tasks.iter().all(|(_, t)| t["acceptance"] == json!([{"number": 1, "text": "El informe responde la pregunta"}, {"number": 2, "text": "Hay fuentes citadas"}])));
+        let flow = flow_store::create_in(&mut db, &flow_store::NewFlow { department: "d1", conversation: "g1", mode: "simulated", language: "es", request: &with.request, references: &[], plan: Some(&start) }).unwrap();
+        assert_eq!(super::super::task_acceptance::items_of(flow.steps[0].task.as_ref()).len(), 2);
+        running_in(&db, &with.id, &flow.id).unwrap();
+        // The engine accepts an agent's claim for the running step of THIS flow and the user's review on the plan; the criteria of the old draft stay out.
+        flow_store::step_started_in(&db, &flow.id, 1, &json!({})).unwrap();
+        super::super::task_acceptance::claim_in(&mut db, &flow.id, 1, 1, "met", "listo", &[], &[], &Default::default()).unwrap();
+        super::super::task_acceptance::review_in(&db, &with.id, &with.criteria[0].id, "met", "").unwrap();
+        assert_eq!(super::super::task_acceptance::review_in(&db, &with.id, &plan.criteria[0].id, "met", "").unwrap_err().to_string(), "acceptance.unknownCriterion", "a criterion of the replaced draft is not this plan's");
+        // Editing criteria with the plan edit rules: a draft changes freely, the approved plan only rewords.
+        assert_eq!(edit_in(&mut db, &with.id, &[]).unwrap_err().to_string(), "plan.notDraft");
     }
 
     #[test]

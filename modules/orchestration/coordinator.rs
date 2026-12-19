@@ -372,7 +372,10 @@ fn simulated_proposal(layout: &plan_store::Layout, request: &str, es: bool) -> P
         subtasks: if with_subtasks { (1..=3).map(|n| if es { format!("Subtarea {n} de {}", a.name) } else { format!("Subtask {n} of {}", a.name) }).collect() } else { Vec::new() },
         ..Default::default() }).collect();
     Proposal { request: text.clone(), goal: text.chars().take(80).collect(), summary: if es { "Plan de prueba generado sin llamar a ningún agente.".into() } else { "Test plan generated without calling any agent.".into() }, tasks,
-        assumptions: vec![if es { "Es una simulación".into() } else { "This is a simulation".into() }], ..Default::default() }
+        assumptions: vec![if es { "Es una simulación".into() } else { "This is a simulation".into() }],
+        // Test marker "[sim:criterios]" / "[sim:criteria]": the plan carries three acceptance criteria (the simulated agents report on them, see core.rs).
+        acceptance_criteria: if lower.contains("[sim:criterios]") || lower.contains("[sim:criteria]") { if es { vec!["La entrega responde a lo que pidió el usuario".into(), "Hay un archivo de resultado que se puede abrir".into(), "Se documentó cómo comprobarlo".into()] } else { vec!["The delivery answers what the user asked".into(), "There is a result file that can be opened".into(), "How to verify it is documented".into()] } } else { Vec::new() },
+        ..Default::default() }
 }
 
 /// `language`: the language of the reply, of the plan and of the agents' work (the user's message, else the interface's);
@@ -551,12 +554,13 @@ async fn auto_approve(department: &str, conversation: &str, before: Option<(Stri
 fn plan_failure(e: io::Error) -> Failure {
     let message = e.to_string();
     match message.as_str() {
-        "plan.notFound" | "plan.departmentNotFound" | "flow.notFound" | "flow.departmentNotFound" => failure(StatusCode::NOT_FOUND, message),
+        "plan.notFound" | "plan.departmentNotFound" | "flow.notFound" | "flow.departmentNotFound" | "acceptance.planNotFound" => failure(StatusCode::NOT_FOUND, message),
+        "acceptance.locked" | "acceptance.planClosed" | "acceptance.notStarted" => failure(StatusCode::CONFLICT, message),
         "plan.notDraft" | "plan.layoutChanged" | "plan.busy" | "flow.locked" | "flow.busy" | "plan.noCoordinator" => failure(StatusCode::CONFLICT, message),
         "advice.stale" | "advice.undoChanged" | "advice.alreadyUndone" | "advice.nameTaken" => failure(StatusCode::CONFLICT, message),
         "config.stale" | "config.undoChanged" | "config.alreadyUndone" | "config.notPending" | "config.notApplied" | "config.pending" | "config.rollbackIncomplete" => failure(StatusCode::CONFLICT, message),
         "config.batchNotFound" => failure(StatusCode::NOT_FOUND, message),
-        m if m.starts_with("plan.") || m.starts_with("flow.") || m.starts_with("refs.") || m.starts_with("advice.") || m.starts_with("config.") || m.starts_with("skill.") || m.starts_with("policy.") => failure(StatusCode::BAD_REQUEST, message),
+        m if m.starts_with("plan.") || m.starts_with("acceptance.") || m.starts_with("flow.") || m.starts_with("refs.") || m.starts_with("advice.") || m.starts_with("config.") || m.starts_with("skill.") || m.starts_with("policy.") => failure(StatusCode::BAD_REQUEST, message),
         _ => { eprintln!("[sheansuke] Error del plan: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "plan.disk") }
     }
 }
@@ -629,7 +633,18 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
         "planEdit" => {
             let id = text(&body, "planId")?.to_owned();
             let edits: Vec<plan_store::TaskEdit> = serde_json::from_value(body.get("edits").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
-            let plan = blocking(move || { let mut db = flow_store::db()?; let plan = plan_store::edit_in(&mut db, &id, &edits)?; plan_store::write_file(&db, &plan, None); plan_store::load_in(&db, &plan.id) }).await?;
+            // "criteria" (optional): the user's whole new list of acceptance criteria, [{id?, text}]. A draft may change it freely; after approval only the
+            // wording of the existing ones (task_acceptance::edit_in).
+            let criteria: Option<Vec<super::task_acceptance::CriterionEdit>> = match body.get("criteria") { Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?), _ => None };
+            let plan = blocking(move || {
+                let mut db = flow_store::db()?;
+                // Tasks are saved first, then the criteria; the engine validates each list on its own.
+                let tx_plan = if edits.is_empty() && criteria.is_some() { plan_store::load_in(&db, &id)? } else { plan_store::edit_in(&mut db, &id, &edits)? };
+                if let Some(list) = &criteria { super::task_acceptance::edit_in(&mut db, &tx_plan.id, list)?; }
+                let plan = plan_store::load_in(&db, &tx_plan.id)?;
+                plan_store::write_file(&db, &plan, None);
+                Ok(plan)
+            }).await?;
             Ok(json!({"plan": plan}))
         }
         "planDiscard" => {

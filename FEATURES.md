@@ -30,6 +30,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 ### Coordinator, flows, and Tasks
 
 - Select a file in Changes to read its current text (up to 128 KiB), including new files without a Git diff. Open Impact to load relationships automatically and follow imports between analyzed files. Both views offer Show in folder, VS Code, Cursor and Copy path.
+- Plans can include acceptance criteria that you edit and approve with the plan. The Acceptance tab in Tasks shows each criterion as pending, met or not met, with the files and commands the app recorded when an agent named them, and lets you review them yourself or prepare a correction request. Only your review marks a criterion as met; nothing is evaluated automatically.
 - For selected Git, npm and Cargo commands, expand **Allow for this department** in the approval dialog. This lets all task agents repeat the exact command in the same folder until revoked in Agent commands. Scripts can change. Direct chats still ask every time.
 
 - Open a task in a full-width workspace to inspect recorded changes and explore direct relative imports. The textual search can miss dependencies and does not confirm regressions.
@@ -99,6 +100,7 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 ### Coordinador, flujos y Tasks
 
 - En Cambios, selecciona un archivo para leer el texto actual (hasta 128 KiB), incluso si es nuevo y no tiene diff de Git. Impacto carga las relaciones al entrar y permite seguir imports entre archivos analizados. Ambas vistas permiten mostrar el archivo en su carpeta, abrirlo en VS Code o Cursor y copiar la ruta.
+- Los planes pueden incluir criterios de aceptación que editas y apruebas con el plan. La pestaña Aceptación de Tareas muestra cada criterio como pendiente, cumplido o no cumplido, con los archivos y comandos que la app registró cuando un agente los nombró, y te deja revisarlos tú o preparar una petición de corrección. Solo tu revisión marca un criterio como cumplido; nada se evalúa solo.
 - Para ciertos comandos de Git, npm y Cargo, despliega **Permitir en este departamento** al aprobar. Todos los agentes de las tareas podrán repetir ese comando exacto en la misma carpeta hasta que revoques el permiso en la actividad de comandos. Los scripts pueden cambiar. Los chats directos siguen pidiendo aprobación.
 
 - Abre una tarea a pantalla completa para revisar cambios registrados y explorar imports relativos directos. La búsqueda textual puede omitir dependencias y no confirma regresiones.

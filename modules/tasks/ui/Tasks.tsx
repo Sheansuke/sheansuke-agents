@@ -14,6 +14,7 @@ import {TaskReview,reviewable} from "./TaskReview";
 import {TaskEvidence} from "./TaskEvidence";
 import {TaskFile} from "./TaskFile";
 import {TaskImpact} from "./TaskImpact";
+import {TaskAcceptance} from "./TaskAcceptance";
 import {Gutter,TaskTabs} from "./TaskTabs";
 import taskDetailStyles from "./TaskTabs.module.css";
 import type {TaskTab} from "./taskTabNavigation";
@@ -57,7 +58,8 @@ const copy={
     undoNote:"Deshacer revierte archivos, no la tarea: sigue como «Hecha». Si otra tarea editó después el mismo archivo, Deshacer te lo pregunta.",
     plansFile:"Archivo del plan",showFile:"Mostrar el archivo del plan",showChat:"Ver en el chat",chatMissing:"Ese mensaje no está en el chat que se ve ahora (abre el chat general del departamento).",
     gone:"Esta tarea ya no existe.",
-    tabs:{label:"Detalle de la tarea",summary:"Resumen",changes:"Cambios",impact:"Impacto",execution:"Ejecución"},
+    tabs:{label:"Detalle de la tarea",summary:"Resumen",changes:"Cambios",impact:"Impacto",acceptance:"Aceptación",execution:"Ejecución"},
+    noPlanAcceptance:"Esta tarea no viene de un plan, así que no tiene criterios de aceptación.",
     notYetReviewable:"Esto se puede consultar cuando la tarea termine, se pause o se detenga.",noChangesYet:"Esta tarea todavía no tiene cambios de archivos.",
     subtasks:{title:"Subtareas",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} de ${s.total} hechas${s.failed?` · ${s.failed} ${s.failed===1?"falló":"fallaron"}`:""}${s.notReported?` · ${s.notReported} sin informar`:""}`,
       state:{pending:"Sin informar aún",done:"Hecha",failed:"Falló",notReported:"Sin informar"} as Record<SubtaskState,string>,
@@ -97,7 +99,8 @@ const copy={
     undoNote:"Undo reverts files, not the task: it stays “Done”. If another task edited the same file afterwards, Undo asks you first.",
     plansFile:"Plan file",showFile:"Show the plan file",showChat:"Show in chat",chatMissing:"That message is not in the chat on screen (open the department's general chat).",
     gone:"This task no longer exists.",
-    tabs:{label:"Task detail",summary:"Summary",changes:"Changes",impact:"Impact",execution:"Execution"},
+    tabs:{label:"Task detail",summary:"Summary",changes:"Changes",impact:"Impact",acceptance:"Acceptance",execution:"Execution"},
+    noPlanAcceptance:"This task does not come from a plan, so it has no acceptance criteria.",
     notYetReviewable:"This can be checked once the task finishes, pauses or is stopped.",noChangesYet:"This task has no file changes yet.",
     subtasks:{title:"Subtasks",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} of ${s.total} done${s.failed?` · ${s.failed} failed`:""}${s.notReported?` · ${s.notReported} not reported`:""}`,
       state:{pending:"Not reported yet",done:"Done",failed:"Failed",notReported:"Not reported"} as Record<SubtaskState,string>,
@@ -281,11 +284,13 @@ function FilesChanged({selected,onSelect,files,steps,c,departmentId,flowId,langu
 /** What a drafted plan needs to act from here: the plan's own card (rendered by the app, over the department's flow state), and what to do after. */
 type PlanHooks={onChanged:()=>void;onAskChanges:()=>void};
 type RenderPlan=(planId:string,hooks:PlanHooks)=>React.ReactNode;
-function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPlan,onOpenApproval,onShowChat,setNote,renderPlan,onReview,onPlanChanged,onAskChanges}:{departmentId:string;id:string;open:boolean;c:Copy;language:Language;now:number;busy:boolean;onRun:Run;onBack:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;onShowChat:(flowId:string)=>void;setNote:(text:string)=>void;
+function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPlan,onOpenApproval,onShowChat,setNote,renderPlan,onReview,onPlanChanged,onAskChanges,onRequestCorrection}:{departmentId:string;id:string;open:boolean;c:Copy;language:Language;now:number;busy:boolean;onRun:Run;onBack:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;onShowChat:(flowId:string)=>void;setNote:(text:string)=>void;
   /** Only for a task of the department on screen: the plan's actions need that department's flow state. Another one's plan is read only here. */
   renderPlan?:RenderPlan;
   /** "Review and approve" of another department's draft: switches to it and opens this task there. */
-  onReview:()=>void;onPlanChanged:()=>void;onAskChanges:()=>void}){
+  onReview:()=>void;onPlanChanged:()=>void;onAskChanges:()=>void;
+  /** Puts a ready-made correction request in the chat's message box (the user reviews and sends it). */
+  onRequestCorrection:(text:string)=>void}){
   const {detail,status,error,refresh}=useTaskDetail(departmentId,id,open);
   const head=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{head.current?.focus()},[status==="ready"]);
@@ -319,6 +324,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
         {id:"summary",label:c.tabs.summary},
         {id:"changes",label:c.tabs.changes,badge:detail.files.length?String(detail.files.length):undefined},
         {id:"impact",label:c.tabs.impact},
+        {id:"acceptance",label:c.tabs.acceptance,badge:detail.plan?.criteria?.length?String(detail.plan.criteria.length):undefined},
         {id:"execution",label:c.tabs.execution,badge:detail.steps.length?String(detail.steps.length):undefined},
       ]}
       panels={{
@@ -340,6 +346,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
           </div>}
         </div></div></Gutter>,
         impact:<Gutter>{reviewable(detail)?<TaskImpact active={open&&tab==="impact"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} files={detail.files} language={language}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
+        acceptance:<Gutter>{task.planId?<TaskAcceptance active={open&&tab==="acceptance"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} taskTitle={task.title} language={language} onRequestCorrection={onRequestCorrection}/>:<p className="tk-note">{c.noPlanAcceptance}</p>}</Gutter>,
         execution:<>
           <section className="tk-section" aria-labelledby="tk-steps"><h3 id="tk-steps">{c.steps}</h3>
             {stages.length===0?<p className="tk-note">{c.noSteps}</p>:stages.map(group=><div key={group.stage} className="tk-stage">
@@ -361,9 +368,11 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
 
 /** Sidebar with the department's task history. Mount with key={departmentId}; it keeps its state while closed.
  *  `onChanged` runs after an action so the flow state and the status of all departments refresh at once. */
-export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,onAskChanges,renderPlan,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId,tourBoard}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
+export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,onAskChanges,renderPlan,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId,tourBoard,onRequestCorrection}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
   /** Closes the drawer and puts the cursor in the chat's message box: changes to a plan are asked there, to the coordinator. */
   onAskChanges:()=>void;
+  /** A correction request prepared from an acceptance criterion: the app closes the drawer and puts it in the chat's message box for the user to send. */
+  onRequestCorrection:(text:string)=>void;
   /** The plan card of a drafted plan of THIS department (null when its state is not loaded): the one the chat shows, so the Tasks never copies the plan's logic. */
   renderPlan:(planId:string,hooks:PlanHooks)=>React.ReactNode;
   /** Display name of any department (the board shows them all). */
@@ -455,7 +464,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board"] as const).map(v=><button key={v} type="button" data-tour={v==="board"?"tasks-board":undefined} className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}</button>)}</div>}
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
-      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges}/>:board?<>
+      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges} onRequestCorrection={onRequestCorrection}/>:board?<>
         <Proposals departmentId={departmentId} language={language} open={open} pending={inboxPending} onApplied={onChanged}/>
         <Board language={language} open={open} now={now} busy={busy} activeDepartment={departmentId} departmentLabel={departmentLabel}
           chip={task=><StatusChip task={task} c={c}/>} statusLabel={task=>c.status[statusKey(task)]} reason={task=>reasonText(task,c,language)}

@@ -570,6 +570,7 @@ fn planning_tool_list() -> Vec<Value> {
                 "tasks": {"type": "array", "items": task, "description": "One entry per active agent of the flow."},
                 "assumptions": {"type": "array", "items": {"type": "string"}}, "risks": {"type": "array", "items": {"type": "string"}},
                 "suggestions": {"type": "array", "items": {"type": "string"}, "description": "Ideas to improve the team or flow (for example \"add a QA agent\"); they are only shown, never applied."},
+                "acceptance_criteria": {"type": "array", "items": {"type": "string"}, "description": "Optional: 2 to 6 clear, verifiable statements of what makes the RESULT acceptable (for example \"The page opens without console errors\", \"A README explains how to run it\"), each under 240 characters, at most 8. They are checkable outcomes of the whole request, not steps. The user edits them and approves them with the plan, and reviews them afterwards: nothing is evaluated automatically. Leave it out for a trivial request."},
                 "direct": {"type": "boolean", "description": "true for a trivial request: a one-line plan the user can approve in one click."}}), &["request", "goal", "tasks"]), false, false),
     ]
 }
@@ -603,7 +604,7 @@ async fn call(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &Value
     let scope = blocking(move || Scope::for_agent(&agent, &department)).await?.map_err(|_| "files.departmentNotFound: the department is no longer available".to_owned())?;
     let op = match name {
         "run_command" => return run_command(gate, session, &scope, args).await,
-        "flow_results" | "request_approval" | "report_subtask" if session.flow.is_some() => return flow_tool(gate, session, name, args).await,
+        "flow_results" | "request_approval" | "report_subtask" | "report_criterion" if session.flow.is_some() => return flow_tool(gate, session, name, args).await,
         "list_roots" => return Ok(format!("Folders you may use freely (alias -> real path):\n{}Paths without an alias are inside the department folder. Anything else needs the user's approval, and so do sensitive files (.env, keys, credentials) and the app's own data. Deleted files go to the app's trash.", scope.describe())),
         "list" => Op::List, "read" => Op::Read, "find" => Op::Find, "write" => Op::Write, "edit" => Op::Edit,
         "create_folder" => Op::CreateFolder, "move" => Op::Move, "delete" => Op::Delete,
@@ -770,6 +771,7 @@ fn flow_tool_list() -> Vec<Value> {
     vec![
         tool("flow_results", "Reads the results of the steps of the earlier stages of the flow you are working in (only this flow; agents of your own stage are not readable). Without \"step\" it lists every earlier step with its stage, agent, state, summary and result; with \"step\" it returns that step only. You already received the previous stage's results; use this when you need an older one.", schema(json!({"step": {"type": "integer", "minimum": 1, "description": "Step number (1 = first). Optional."}}), &[]), true, false),
         tool("report_subtask", "Reports the progress of ONE item of the checklist in \"yourTask.subtasks\" of your plan task. Call it right after you finish (status \"done\") or give up (status \"failed\", with a short note why) that item, not at the end. Report only what you really did: an item you do not report shows as \"not reported\" to the user, which is better than a false \"done\". Only items of your own task can be reported.", schema(json!({"subtask": {"type": "integer", "minimum": 1, "description": "The number (id) of the item in yourTask.subtasks."}, "status": {"type": "string", "enum": ["done", "failed"]}, "note": {"type": "string", "description": "Optional, one short sentence (what was done, or why it failed)."}}), &["subtask", "status"]), false, false),
+        tool("report_criterion", "States that ONE acceptance criterion from \"yourTask.acceptance\" is met or not met, as far as your own work shows. It is only your statement: the user reviews every criterion and decides. Name in \"files\" the files you wrote or edited and in \"commands\" the exact text of the commands you ran that support the statement; the app only links files and commands it recorded in THIS task, and refuses the rest. A successful command does not prove a criterion by itself, so say in the note what it shows. Report only what you checked.", schema(json!({"criterion": {"type": "integer", "minimum": 1, "description": "The number of the criterion in yourTask.acceptance."}, "status": {"type": "string", "enum": ["met", "not_met"]}, "note": {"type": "string", "description": "Optional, one short sentence: what shows it (or what is missing)."}, "files": {"type": "array", "items": {"type": "string"}, "description": "Files of this task that support the statement (path as you wrote it)."}, "commands": {"type": "array", "items": {"type": "string"}, "description": "Exact text of commands you ran in this task that support the statement."}}), &["criterion", "status"]), false, false),
         tool("request_approval", "Asks the user to approve an important action before you do it (for example publishing, sending, deleting a lot or changing many files). The flow pauses until the user answers. Describe exactly what you intend to do and why. Do the action only if the answer is approved.", schema(json!({"action": {"type": "string", "description": "What you intend to do, in one or two sentences."}, "details": {"type": "string", "description": "Optional details the user may want to see before deciding."}}), &["action"]), true, false),
     ]
 }
@@ -791,6 +793,15 @@ async fn flow_tool(gate: &Arc<Gate>, session: &Arc<Session>, name: &str, args: &
         let note = args.get("note").and_then(Value::as_str).unwrap_or_default().to_owned();
         let (flow, position) = (link.flow_id.clone(), link.position);
         return blocking(move || super::subtasks::report(&flow, position, subtask, &status, &note)).await?.map_err(|e| e.to_string());
+    }
+    if name == "report_criterion" {
+        let criterion = args.get("criterion").and_then(Value::as_i64).ok_or("flow.invalidArguments: \"criterion\" is the number of the criterion")?;
+        let status = args.get("status").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let note = args.get("note").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let list = |key: &str| args.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
+        let (files, commands) = (list("files"), list("commands"));
+        let (department, flow, position) = (session.department.clone(), link.flow_id.clone(), link.position);
+        return blocking(move || super::task_acceptance::claim(&department, &flow, position, criterion, &status, &note, &files, &commands)).await?.map_err(|e| e.to_string());
     }
     let action = text_arg(args, "action")?.trim().to_owned();
     if action.is_empty() { return Err("flow.invalidArguments: \"action\" is required".into()); }

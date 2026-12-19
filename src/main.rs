@@ -37,6 +37,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/plan_store.rs"] mod plan_store;
 #[path = "../modules/orchestration/task_store.rs"] mod task_store;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;
+#[path = "../modules/tasks/acceptance.rs"] mod task_acceptance;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
 #[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
 #[path = "../modules/orchestration/coordinator_policy.rs"] mod coordinator_policy;
@@ -930,9 +931,11 @@ async fn dashboard_activity_api() -> Api<Json<Value>> { dashboard_activity::acti
 async fn task_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("task", json!({"departmentId": id, "taskId": task})).await.map(Json) }
 /// Direct file dependencies of the files a task recorded (read only, see task_impact).
 async fn task_impact_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("taskImpact", json!({"departmentId": id, "taskId": task})).await.map(Json) }
+/// Acceptance criteria of a task with their evidence and reviews (read only, see task_acceptance; the user's review goes through the flow action).
+async fn task_acceptance_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("taskAcceptance", json!({"departmentId": id, "taskId": task})).await.map(Json) }
 async fn flow_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
     ui_write(&headers)?;
-    if matches!(action.as_str(), "state" | "summary" | "tasks" | "task" | "board" | "taskImpact") { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
+    if matches!(action.as_str(), "state" | "summary" | "tasks" | "task" | "board" | "taskImpact" | "taskAcceptance") { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
     flow_action(&action, body).await.map(Json)
 }
 /// Sends a message to the private-chat turn that is running (see chat_steering): steered into it, or told to queue.
@@ -1037,6 +1040,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/tasks", get(tasks_api))
         .route("/api/departments/{id}/tasks/{task}", get(task_api))
         .route("/api/departments/{id}/tasks/{task}/impact", get(task_impact_api))
+        .route("/api/departments/{id}/tasks/{task}/acceptance", get(task_acceptance_api))
         .route("/api/file-approvals/{id}", post(decide_file_approval_api))
         .route("/api/command-approvals/{id}", post(decide_command_approval_api))
         .route("/api/departments/{id}/command-runs", get(command_runs_api))
