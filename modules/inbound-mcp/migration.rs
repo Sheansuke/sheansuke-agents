@@ -177,7 +177,7 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[S
         let intent: Option<String> = db.query_row("SELECT department_intent FROM migration_previews WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
         if let Some(i) = intent {
             let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [&i], |r| r.get(0)).map_err(|e| e.to_string())?;
-            if exists { db.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, i]).map_err(|e| e.to_string())?; created = Some(i); }
+            if exists { db.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, i]).map_err(|e| e.to_string())?; chat_storage::finish_department_created_in(db, root, &i); created = Some(i); }
         }
     }
     match status.as_str() {
@@ -213,8 +213,7 @@ pub(super) fn apply_in(db: &mut Connection, root: &Path, id: &str, selected: &[S
             if take_hook(&DEPT_CRASH) { let _ = chat_storage::create_department_with_id_in(db, &new_id, &plan.department_name); return Err("test.crash".into()); }
             let made = chat_storage::create_department_with_id_in(db, &new_id, &plan.department_name).map_err(|e| format!("migration.departmentFailed: {e}"))?;
             db.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, made.id]).map_err(|e| e.to_string())?;
-            #[cfg(not(test))]
-            chat_storage::finish_department_created(db, &made.id);
+            chat_storage::finish_department_created_in(db, root, &made.id);
             (made.id, true)
         }
     };
@@ -484,6 +483,10 @@ mod tests {
         assert_eq!(agents_in(&d, &dept).len(), 3);
         let listed = list_in(&d).unwrap();
         assert_eq!((listed[0]["status"].clone(), listed[0]["createdDepartment"].clone()), (json!("applied"), json!(true)));
+        // The stopped attempt never reached the folder step; adopting the department completes it.
+        let folder = chat_storage::department_folder_in(&r, &dept).unwrap();
+        assert!(folder.is_dir(), "department folder exists after recovery: {folder:?}");
+        assert!(folder.join("outputs").is_dir() || std::fs::read_dir(&folder).unwrap().next().is_some(), "its subfolders were created");
     }
 
     #[test]

@@ -87,7 +87,9 @@ pub(super) fn refresh_folder_labels_in(db:&Connection, root:&Path) {
 }
 /// Called after any change to names, departments or agents.
 /// After a department was created through `create_department_in`: its folder and labels (best effort, like `create_department`).
-pub(super) fn finish_department_created(db:&Connection, id:&str) { refresh_folder_labels(db); if let Ok(root)=app_root() { let _=ensure_department_folder_in(&root,id); } }
+pub(super) fn finish_department_created(db:&Connection, id:&str) { if let Ok(root)=app_root() { finish_department_created_in(db,&root,id); } }
+/// Same against a given app root (safe to repeat: used again when a stopped migration adopts the department it had created).
+pub(super) fn finish_department_created_in(db:&Connection, root:&Path, id:&str) { refresh_folder_labels_in(db,root); let _=ensure_department_folder_in(root,id); }
 /// After an agent was added or moved through the `_in` functions: refreshes the folder labels.
 pub(super) fn finish_agent_changed(db:&Connection) { refresh_folder_labels(db); }
 fn refresh_folder_labels(db:&Connection) { if let Ok(root) = app_root() { refresh_folder_labels_in(db, &root); } }
@@ -150,7 +152,7 @@ const DEPARTMENT_SUBFOLDERS: [&str; 3] = ["resources", "outputs", ".agents/skill
 fn valid_department_id(id:&str) -> bool { !id.is_empty() && id.len()<=64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c=='-' || c=='_') }
 
 /// The folder of a department, derived from its id: renaming a department never moves its folder.
-fn department_folder_in(root:&Path, id:&str) -> io::Result<PathBuf> {
+pub(super) fn department_folder_in(root:&Path, id:&str) -> io::Result<PathBuf> {
     if !valid_department_id(id) { return Err(io::Error::other("Invalid department id")); }
     Ok(root.join("departments").join(id))
 }
