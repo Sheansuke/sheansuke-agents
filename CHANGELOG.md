@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Tasks can open current Git diffs for recorded file paths and inspect recorded commands, exit codes and output for the same flow. Diffs can include later or unrelated edits, and commands are not automatically identified as tests.
 - Task details now include a review summary linking to recorded steps and file operations, with undone operations and simulation clearly labeled. Agent-reported tests remain unverified.
 - Team changes (configuration batches) are now journaled while they are applied: only one Apply can run, and if the app closes half way the department is locked and a card lets you resume, undo what was applied or leave it as it is. Nothing continues by itself.
 - The migration review now warns when a Skill leaves out words of the evidence it cites (a reformulation with the same words is fine), and no longer says "every agent uses the same provider" when the app itself chose the providers.

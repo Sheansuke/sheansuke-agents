@@ -1,0 +1,12 @@
+.evidence {
+  display: grid;
+  justify-items: start;
+  gap: var(--ui-space-2, .5rem);
+  min-width: 0;
+}
+.evidence h4, .evidence p { margin: 0; }
+.evidence p { color: var(--muted); font-size: var(--ui-secondary, .85rem); }
+.diff { width: 100%; min-width: 0; }
+.diff summary { cursor: pointer; overflow-wrap: anywhere; }
+.diff pre { max-height: 24rem; overflow: auto; white-space: pre; padding: .65rem; border: 1px solid var(--muted); border-radius: var(--ui-radius, .75rem); }
+.evidence :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
