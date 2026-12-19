@@ -111,7 +111,7 @@ test.describe.serial("Tasks: acceptance criteria, evidence and human review",()=
     await tabs.getByRole("tab",{name:/Acceptance/}).click();
     const panel=drawer.getByRole("tabpanel",{name:/Acceptance/});
     // Execution is done, acceptance is NOT: nothing was reviewed, so every criterion is pending, whatever the agent stated.
-    await expect(panel.getByText("0 met · 0 not met · 3 pending")).toBeVisible();
+    await expect(panel.getByRole("group",{name:"Filter criteria"}).getByRole("button")).toContainText(["Pending (3)","Met (0)","Not met (0)"]);
     const list=panel.getByRole("list",{name:"Acceptance criteria"});
     await expect(list.getByRole("button")).toHaveCount(3);
     await expect(list.getByRole("button").nth(0)).toContainText("Pending");
@@ -130,11 +130,11 @@ test.describe.serial("Tasks: acceptance criteria, evidence and human review",()=
     await inspector.getByLabel("Review note (optional)").fill("Checked the delivery by hand");
     await inspector.getByRole("button",{name:"Mark as met"}).click();
     await expect(inspector.getByText("Review saved.")).toBeVisible();
-    await expect(panel.getByText("1 met · 0 not met · 2 pending")).toBeVisible();
+    await expect(panel.getByRole("group",{name:"Filter criteria"}).getByRole("button")).toContainText(["Pending (2)","Met (1)","Not met (0)"]);
     await expect(list.getByRole("button").nth(0)).toContainText("Met");
     await list.getByRole("button").nth(1).click();
     await inspector.getByRole("button",{name:"Mark as not met"}).click();
-    await expect(panel.getByText("1 met · 1 not met · 1 pending")).toBeVisible();
+    await expect(panel.getByRole("group",{name:"Filter criteria"}).getByRole("button")).toContainText(["Pending (1)","Met (1)","Not met (1)"]);
     // A task's execution status did not change by reviewing.
     expect((await apiJson<{flow:{status:string}}>(`/api/departments/${made.id}/flow`)).flow.status).toBe("done");
     await page.screenshot({path:join(evidence,"04-acceptance-reviewed-light.png")});
@@ -156,7 +156,7 @@ test.describe.serial("Tasks: acceptance criteria, evidence and human review",()=
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     await drawer.locator(".tkb-card",{hasText:TITLE}).locator(".tkb-card-main").click();
     await drawer.getByRole("tab",{name:/Acceptance/}).click();
-    await expect(drawer.getByText("1 met · 1 not met · 1 pending")).toBeVisible();
+    await expect(panel.getByRole("group",{name:"Filter criteria"}).getByRole("button")).toContainText(["Pending (1)","Met (1)","Not met (1)"]);
   });
 
   test("keyboard: tabs reach Acceptance, criteria are buttons and the review is a labelled group",async({page})=>{
@@ -279,8 +279,8 @@ test.describe.serial("Tasks: acceptance criteria, evidence and human review",()=
       const header=panel.getByRole("progressbar");
       await expect(header).toHaveAttribute("value","0");
       await expect(panel.getByText("0 of 3 reviewed")).toBeVisible();
-      await expect(panel.getByText("3 pending",{exact:true})).toBeVisible();
-      await expect(panel.getByText("2 without evidence",{exact:true})).toBeVisible();
+      await expect(panel.getByRole("button",{name:"Pending (3)",exact:true})).toBeVisible();
+      await expect(panel.getByRole("button",{name:"No evidence (2)",exact:true})).toBeVisible();
       await panel.getByRole("list",{name:"Acceptance criteria"}).getByRole("button").first().click();
       const inspector=panel.getByRole("complementary",{name:"Criterion details"});
       // Order: criterion and evidence first, then the review actions.
