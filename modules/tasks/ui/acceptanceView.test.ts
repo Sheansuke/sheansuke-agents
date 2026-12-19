@@ -37,3 +37,16 @@ test("the correction request carries the criterion and the user's words, and kee
   assert.equal(appendDraft("",text),text);
   assert.equal(appendDraft("hola  \n","B"),"hola\n\nB");
 });
+
+import {progressOf,uniqueFacts} from "./acceptanceView.ts";
+import type {AcceptanceClaim} from "./types.ts";
+test("progress counts only current verdicts as reviewed",()=>{
+  assert.deepEqual(progressOf({total:4,met:1,notMet:1,pending:2,withoutEvidence:3}),{reviewed:2,total:4,pending:2,withoutEvidence:3,percent:50});
+  assert.equal(progressOf({total:0,met:0,notMet:0,pending:0,withoutEvidence:0}).percent,0);
+});
+test("a fact named by two statements is listed once, with both names, and outdated facts go last",()=>{
+  const fact=(id:string,subject:string,stale=false)=>({id,kind:"automatic" as const,type:"file" as const,subject,facts:null,stale,staleReason:stale?"retried" as const:null});
+  const claim=(id:string,step:number,evidence:ReturnType<typeof fact>[]):AcceptanceClaim=>({id,kind:"agentClaim",step,agent:"Ana",claim:"met",note:null,createdAt:"",stale:false,staleReason:null,evidence});
+  const facts=uniqueFacts([claim("a",1,[fact("f1","r.md",true),fact("f2","r.md")]),claim("b",2,[fact("f3","r.md")])]);
+  assert.deepEqual(facts.map(f=>[f.subject,f.stale,f.namedBy.length]),[["r.md",false,2],["r.md",true,1]]);
+});

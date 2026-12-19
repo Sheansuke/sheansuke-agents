@@ -62,8 +62,12 @@ export type AcceptanceFact={id:string;kind:"automatic";type:"file"|"command"|nul
   facts:{change?:string;step?:number|null;status?:string;exitCode?:number|null;agent?:string}|null;stale:boolean;staleReason:EvidenceStaleReason|null};
 /** What an AGENT said about the criterion (not a result), with the recorded facts it named. */
 export type AcceptanceClaim={id:string;kind:"agentClaim";step:number;agent:string|null;claim:"met"|"notMet";note:string|null;createdAt:string;stale:boolean;staleReason:EvidenceStaleReason|null;evidence:AcceptanceFact[]};
-export type AcceptanceReview={verdict:"met"|"notMet";note:string|null;reviewedAt:string;stale:boolean;staleReason:"criterionChanged"|null};
-export type AcceptanceCriterion={id:string;number:number;text:string;version:number;status:AcceptanceStatus;review:AcceptanceReview|null;agentClaim:"met"|"notMet"|null;evidenceCount:number;claims:AcceptanceClaim[]};
+/** A review stays current only while the criterion keeps its wording and its CURRENT evidence is the one the user saw (engine rule, acceptance.rs). */
+export type ReviewStaleReason="criterionChanged"|"evidenceChanged";
+export type AcceptanceReview={verdict:"met"|"notMet";note:string|null;reviewedAt:string;stale:boolean;staleReason:ReviewStaleReason|null};
+/** An earlier verdict and why it stopped counting. */
+export type ReviewHistoryEntry={verdict:"met"|"notMet";note:string|null;reviewedAt:string;endedAt:string;endedReason:"replaced"|"reset"|ReviewStaleReason};
+export type AcceptanceCriterion={id:string;number:number;text:string;version:number;status:AcceptanceStatus;review:AcceptanceReview|null;history:ReviewHistoryEntry[];/** Send it back with a review: the engine refuses the review when the evidence changed since. */evidenceFingerprint:string;agentClaim:"met"|"notMet"|null;evidenceCount:number;claims:AcceptanceClaim[]};
 export type AcceptanceSummary={total:number;met:number;notMet:number;pending:number;withoutEvidence:number};
 /** `supported:false`: the task has no plan (a direct flow), so it has no criteria. `started:false`: nothing ran yet, so nothing can be reviewed. */
 export type TaskAcceptance={criteria:AcceptanceCriterion[];summary:AcceptanceSummary;supported?:boolean;started?:boolean};

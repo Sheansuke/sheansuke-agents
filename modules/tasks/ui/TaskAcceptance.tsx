@@ -2,9 +2,9 @@ import React,{useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {TaskFile} from "./TaskFile";
 import {reviewCriterion,taskAcceptance} from "./api";
-import {ACCEPTANCE_FILTERS,acceptanceEmpty,canReview,correctionDraft,filterCounts,filterCriteria,splitStale,type AcceptanceFilter} from "./acceptanceView";
+import {ACCEPTANCE_FILTERS,acceptanceEmpty,canReview,correctionDraft,filterCounts,filterCriteria,progressOf,uniqueFacts,type AcceptanceFilter,type NamedFact} from "./acceptanceView";
 import {shortPath} from "./impactView";
-import type {AcceptanceClaim,AcceptanceCriterion,AcceptanceFact,AcceptanceStatus,EvidenceStaleReason,TaskAcceptance as Acceptance} from "./types";
+import type {AcceptanceClaim,AcceptanceCriterion,AcceptanceStatus,EvidenceStaleReason,ReviewHistoryEntry,ReviewStaleReason,TaskAcceptance as Acceptance} from "./types";
 import styles from "./TaskAcceptance.module.css";
 
 const text={
@@ -24,6 +24,13 @@ const text={
     reviewStale:"Revisión desactualizada",
     inspector:"Detalle del criterio",back:"Volver a los criterios",inspectorEmpty:"Elige un criterio para ver su evidencia y revisarlo.",
     criterion:(n:number)=>`Criterio ${n}`,
+    progress:(r:number,t:number)=>`${r} de ${t} revisados`,pendingCount:(n:number)=>n===1?"1 pendiente":`${n} pendientes`,noEvidenceCount:(n:number)=>n===1?"1 sin evidencia":`${n} sin evidencia`,
+    evidencePanel:"Evidencia registrada",evidenceIntro:"Lo que la app registró en esta tarea y lo que dijeron los agentes, por separado.",
+    namedBy:"Nombrado por",factsTitle:"Hechos registrados por la app",statementsTitle:"Afirmaciones de los agentes (no son resultados)",
+    staleReviewWhy:{criterionChanged:"El criterio cambió de redacción después de tu revisión.",evidenceChanged:"La evidencia de este criterio cambió después de tu revisión (por ejemplo, un reintento, un archivo deshecho o una afirmación nueva)."} as Record<ReviewStaleReason,string>,
+    previousVerdict:"Veredicto anterior",history:"Historial de revisiones",endedWhy:{replaced:"sustituido por una revisión nueva",reset:"devuelto a pendiente por ti",criterionChanged:"dejó de valer: el criterio cambió",evidenceChanged:"dejó de valer: la evidencia cambió"} as Record<string,string>,
+    evidenceChangedNow:"La evidencia cambió mientras revisabas. Se actualizó la vista: léela y revisa de nuevo.",
+    reviewAfter:"Revisa después de ver la evidencia.",
     yourReview:"Tu revisión",reviewHelp:"Solo tu revisión marca un criterio como cumplido o no cumplido. Sin ella queda pendiente.",
     reviewedAt:"Revisado",noteLabel:"Nota de revisión (opcional)",
     mark:{met:"Marcar cumplido",notMet:"Marcar no cumplido",pending:"Volver a pendiente"} as Record<AcceptanceStatus,string>,
@@ -56,6 +63,13 @@ const text={
     reviewStale:"Outdated review",
     inspector:"Criterion details",back:"Back to criteria",inspectorEmpty:"Choose a criterion to see its evidence and review it.",
     criterion:(n:number)=>`Criterion ${n}`,
+    progress:(r:number,t:number)=>`${r} of ${t} reviewed`,pendingCount:(n:number)=>`${n} pending`,noEvidenceCount:(n:number)=>`${n} without evidence`,
+    evidencePanel:"Recorded evidence",evidenceIntro:"What the app recorded in this task and what the agents said, kept apart.",
+    namedBy:"Named by",factsTitle:"Facts recorded by the app",statementsTitle:"Agent statements (not results)",
+    staleReviewWhy:{criterionChanged:"The wording of the criterion changed after your review.",evidenceChanged:"The evidence of this criterion changed after your review (for example a retry, an undone file or a new statement)."} as Record<ReviewStaleReason,string>,
+    previousVerdict:"Previous verdict",history:"Review history",endedWhy:{replaced:"replaced by a newer review",reset:"set back to pending by you",criterionChanged:"stopped counting: the criterion changed",evidenceChanged:"stopped counting: the evidence changed"} as Record<string,string>,
+    evidenceChangedNow:"The evidence changed while you were reviewing. The view was refreshed: read it and review again.",
+    reviewAfter:"Review after looking at the evidence.",
     yourReview:"Your review",reviewHelp:"Only your review marks a criterion as met or not met. Without it, it stays pending.",
     reviewedAt:"Reviewed",noteLabel:"Review note (optional)",
     mark:{met:"Mark as met",notMet:"Mark as not met",pending:"Back to pending"} as Record<AcceptanceStatus,string>,
@@ -78,7 +92,8 @@ type Copy=typeof text.es;
 function Status({status,c,stale}:{status:AcceptanceStatus;c:Copy;stale?:boolean}){
   return <span className={styles.chip} data-status={status} data-tone={stale?"stale":undefined}><span aria-hidden="true">{c.icon[status]}</span>{c.status[status]}</span>;
 }
-function Fact({fact,c,context}:{fact:AcceptanceFact;c:Copy;context:{departmentId:string;taskId:string;es:boolean}}){
+type Ctx={departmentId:string;taskId:string;es:boolean};
+function FactRow({fact,c,context}:{fact:NamedFact;c:Copy;context:Ctx}){
   const [viewing,setViewing]=useState(false);
   const f=fact.facts??{};
   return <li className={styles.fact} data-stale={fact.stale}>
@@ -86,59 +101,74 @@ function Fact({fact,c,context}:{fact:AcceptanceFact;c:Copy;context:{departmentId
     {fact.type==="command"
       ?<><code>{fact.subject}</code><small>{c.commandStatus[f.status??""]??f.status} · {c.exit(f.exitCode)}</small></>
       :<><span title={fact.subject??""}>{shortPath(fact.subject??"")}</span>{f.change&&<small>{c.change[f.change]??f.change}</small>}</>}
+    <small>{c.namedBy}: {fact.namedBy.map(n=>`${n.agent??c.step(n.step)} (${c.step(n.step)})`).join(", ")}</small>
     {fact.stale&&fact.staleReason&&<small>{c.staleWhy[fact.staleReason]}</small>}
     {fact.type==="file"&&!fact.stale&&fact.subject&&<><button type="button" className="alt compact" aria-expanded={viewing} onClick={()=>setViewing(v=>!v)}>{c.viewFile}</button>{viewing&&<TaskFile {...context} path={fact.subject}/>}</>}
   </li>;
 }
-function Statement({claim,c,context}:{claim:AcceptanceClaim;c:Copy;context:{departmentId:string;taskId:string;es:boolean}}){
+function StatementRow({claim,c}:{claim:AcceptanceClaim;c:Copy}){
   return <li className={styles.statement} data-stale={claim.stale}>
     <strong>{claim.agent??c.step(claim.step)} · {claim.claim==="met"?c.claimMet:c.claimNotMet}{claim.stale&&<> · <span className={styles.chip} data-tone="stale">{c.stale}</span></>}</strong>
     <small>{c.step(claim.step)}</small>
     {claim.note&&<span>{claim.note}</span>}
     {claim.stale&&claim.staleReason&&<small>{c.staleWhy[claim.staleReason]}</small>}
-    {claim.evidence.length>0&&<ul className={styles.facts}>{claim.evidence.map(e=><Fact key={e.id} fact={e} c={c} context={context}/>)}</ul>}
   </li>;
+}
+function History({entries,c}:{entries:ReviewHistoryEntry[];c:Copy}){
+  if(entries.length===0)return null;
+  return <details className={styles.history}><summary>{c.history} ({entries.length})</summary>
+    <ul className={styles.facts}>{entries.map((h,i)=><li key={i} className={styles.statement}>
+      <strong>{c.previousVerdict}: {c.status[h.verdict]}</strong>
+      <small>{h.reviewedAt} → {h.endedAt} · {c.endedWhy[h.endedReason]??h.endedReason}</small>
+      {h.note&&<span>{h.note}</span>}
+    </li>)}</ul></details>;
 }
 
 function Inspector({criterion,c,es,taskTitle,departmentId,taskId,reviewable,onSaved,onCorrection,heading}:{criterion:AcceptanceCriterion;c:Copy;es:boolean;taskTitle:string;departmentId:string;taskId:string;reviewable:boolean;
   onSaved:(data:Acceptance)=>void;onCorrection:(text:string)=>void;heading:React.RefObject<HTMLHeadingElement|null>}){
   const [note,setNote]=useState(criterion.review?.note??"");
-  const [state,setState]=useState<"idle"|"saving"|"saved"|"error"|"prepared">("idle");
+  const [state,setState]=useState<"idle"|"saving"|"saved"|"error"|"changed"|"prepared">("idle");
   const context={departmentId,taskId,es};
-  const claims=splitStale(criterion.claims);
+  const facts=uniqueFacts(criterion.claims);
+  const statements=[...criterion.claims.filter(x=>!x.stale),...criterion.claims.filter(x=>x.stale)];
   async function mark(verdict:AcceptanceStatus){
     setState("saving");
-    try{onSaved(await reviewCriterion(departmentId,taskId,criterion.id,verdict,note));setState("saved")}
-    catch{setState("error")}
+    try{onSaved(await reviewCriterion(departmentId,taskId,criterion.id,verdict,note,criterion.evidenceFingerprint));setState("saved")}
+    catch(e){
+      // The evidence changed while the user was looking: show the fresh view instead of saving a verdict on evidence they did not see.
+      if(String(e instanceof Error?e.message:e).includes("acceptance.evidenceChanged")){try{onSaved(await taskAcceptance(departmentId,taskId));setState("changed");return}catch{}}
+      setState("error");
+    }
   }
-  const facts=criterion.claims.flatMap(x=>x.evidence);
+  const staleCount=facts.filter(f=>f.stale).length;
   return <>
     <h4 ref={heading} tabIndex={-1}>{c.criterion(criterion.number)}<Status status={criterion.status} c={c}/></h4>
-    <p>{criterion.text}</p>
+    <p className={styles.criterionText}>{criterion.text}</p>
+    {criterion.review?.stale&&criterion.review.staleReason&&<p className={styles.warn} role="status"><strong>{c.reviewStale}.</strong> {c.staleReviewWhy[criterion.review.staleReason]} {c.staleReview}</p>}
+    <section className={styles.section} aria-labelledby={`ev-${criterion.id}`}>
+      <h5 id={`ev-${criterion.id}`}>{c.evidencePanel}</h5>
+      <p className={styles.note}>{c.evidenceIntro}</p>
+      {criterion.evidenceCount===0&&<p className={styles.warn} role="note">{c.noFacts}</p>}
+      <div className={styles.evidence}>
+        <h6>{c.factsTitle}{facts.length>0&&<small> · {c.evidence(criterion.evidenceCount)}{staleCount>0?` · ${c.staleItems(staleCount)}`:""}</small>}</h6>
+        {facts.length>0?<ul className={styles.facts}>{facts.map(f=><FactRow key={f.id} fact={f} c={c} context={context}/>)}</ul>:<p className={styles.note}>—</p>}
+        <p className={styles.note}>{c.factsHelp}</p>
+        <h6>{c.statementsTitle}</h6>
+        {statements.length===0?<p className={styles.note}>{c.noStatements}</p>:<ul className={styles.facts}>{statements.map(x=><StatementRow key={x.id} claim={x} c={c}/>)}</ul>}
+      </div>
+    </section>
     <section className={styles.section} aria-labelledby={`rv-${criterion.id}`}>
       <h5 id={`rv-${criterion.id}`}>{c.yourReview}</h5>
-      <p className={styles.note}>{c.reviewHelp}</p>
-      {criterion.review?.stale&&<p className={styles.warn} role="status">{c.staleReview}</p>}
+      <p className={styles.note}>{c.reviewHelp} {c.reviewAfter}</p>
       {criterion.review&&!criterion.review.stale&&<p className={styles.note}>{c.reviewedAt}: {criterion.review.reviewedAt}{criterion.review.note?` · ${criterion.review.note}`:""}</p>}
       {reviewable?<div className={styles.review}>
         <label>{c.noteLabel}<textarea rows={2} maxLength={400} value={note} onChange={e=>{setNote(e.target.value);setState("idle")}}/></label>
         <div className={styles.verdicts} role="group" aria-label={c.yourReview}>
           {(["met","notMet","pending"] as const).map(v=><button key={v} type="button" className={v==="met"?"compact":"alt compact"} aria-pressed={criterion.status===v&&!criterion.review?.stale} disabled={state==="saving"} onClick={()=>void mark(v)}>{c.mark[v]}</button>)}
         </div>
-        <small role={state==="error"?"alert":"status"}>{state==="saving"?c.saving:state==="saved"?c.saved:state==="error"?c.saveFailed:""}</small>
+        <small role={state==="error"||state==="changed"?"alert":"status"}>{state==="saving"?c.saving:state==="saved"?c.saved:state==="error"?c.saveFailed:state==="changed"?c.evidenceChangedNow:""}</small>
       </div>:<p className={styles.note}>{c.reviewLocked}</p>}
-    </section>
-    <section className={styles.section} aria-labelledby={`st-${criterion.id}`}>
-      <h5 id={`st-${criterion.id}`}>{c.statements}</h5>
-      <p className={styles.note}>{c.statementsHelp}</p>
-      {criterion.claims.length===0?<p className={styles.note}>{c.noStatements}</p>
-        :<ul className={styles.facts}>{[...claims.current,...claims.stale].map(x=><Statement key={x.id} claim={x} c={c} context={context}/>)}</ul>}
-    </section>
-    <section className={styles.section} aria-labelledby={`fa-${criterion.id}`}>
-      <h5 id={`fa-${criterion.id}`}>{c.facts}</h5>
-      <p className={styles.note}>{c.factsHelp}</p>
-      {criterion.evidenceCount===0&&<p className={styles.warn} role="note">{c.noFacts}</p>}
-      {facts.length>0&&<p className={styles.note}>{c.evidence(criterion.evidenceCount)}{facts.some(f=>f.stale)?` · ${c.staleItems(facts.filter(f=>f.stale).length)}`:""}</p>}
+      <History entries={criterion.history} c={c}/>
     </section>
     <section className={styles.section}>
       <div className={styles.actions}><button type="button" className="alt compact" onClick={()=>{onCorrection(correctionDraft(criterion,taskTitle,note,es));setState("prepared")}}>{c.correction}</button></div>
@@ -170,6 +200,7 @@ export function TaskAcceptance({departmentId,taskId,taskTitle,language,active,on
   const visible=data?filterCriteria(data.criteria,filter):[];
   const current=data?.criteria.find(x=>x.id===selected)??null;
   const counts=data?filterCounts(data):null;
+  const progress=data?progressOf(data.summary):null;
   return <div className={styles.host}><div className={styles.acceptance} aria-busy={state==="loading"}>
     <div className={styles.head}>
       <h3>{c.title}</h3>
@@ -182,7 +213,10 @@ export function TaskAcceptance({departmentId,taskId,taskTitle,language,active,on
     {data&&empty==="none"&&<p className={styles.empty}>{c.none}</p>}
     {data&&!empty&&counts&&<>
       {data.started===false&&<p className={styles.warn} role="note">{c.notStarted}</p>}
-      <ul className={styles.totals} aria-label={c.totals(data.summary.met,data.summary.notMet,data.summary.pending)}><li>{c.totals(data.summary.met,data.summary.notMet,data.summary.pending)}</li></ul>
+      {progress&&<div className={styles.progress}>
+        <progress max={progress.total} value={progress.reviewed} aria-label={c.progress(progress.reviewed,progress.total)}/>
+        <ul className={styles.totals}><li><strong>{c.progress(progress.reviewed,progress.total)}</strong></li><li>{c.pendingCount(progress.pending)}</li><li>{c.noEvidenceCount(progress.withoutEvidence)}</li><li>{c.totals(data.summary.met,data.summary.notMet,data.summary.pending)}</li></ul>
+      </div>}
       <div className={styles.filters} role="group" aria-label={c.filtersLabel}>
         {ACCEPTANCE_FILTERS.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>setFilter(f)}>{c.filters[f]} ({counts[f]})</button>)}
       </div>

@@ -29,8 +29,8 @@ export async function taskAcceptance(departmentId:string,taskId:string):Promise<
   const r=await fetch(`${department(departmentId)}/tasks/${encodeURIComponent(taskId)}/acceptance`);if(!r.ok)throw await fail(r);return r.json();
 }
 /** The user's own review of one criterion (the engine checks it belongs to this task); answers with the refreshed view. "pending" removes the review. */
-export async function reviewCriterion(departmentId:string,taskId:string,criterionId:string,verdict:AcceptanceStatus,note:string):Promise<TaskAcceptance>{
-  const body={departmentId,taskId,criterionId,verdict:verdict==="notMet"?"not_met":verdict,note};
+export async function reviewCriterion(departmentId:string,taskId:string,criterionId:string,verdict:AcceptanceStatus,note:string,fingerprint:string):Promise<TaskAcceptance>{
+  const body={departmentId,taskId,criterionId,verdict:verdict==="notMet"?"not_met":verdict,note,fingerprint};
   if(isTauri())return invoke<TaskAcceptance>("agent_flow",{action:"taskAcceptanceReview",body}).catch(e=>{throw Error(String(e))});
   const r=await fetch("/api/flow/taskAcceptanceReview",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw await fail(r);return r.json();
 }

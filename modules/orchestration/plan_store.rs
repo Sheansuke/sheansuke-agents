@@ -800,8 +800,10 @@ mod tests {
         // The engine accepts an agent's claim for the running step of THIS flow and the user's review on the plan; the criteria of the old draft stay out.
         flow_store::step_started_in(&db, &flow.id, 1, &json!({})).unwrap();
         super::super::task_acceptance::claim_in(&mut db, &flow.id, 1, 1, "met", "listo", &[], &[], &Default::default()).unwrap();
-        super::super::task_acceptance::review_in(&db, &with.id, &with.criteria[0].id, "met", "").unwrap();
-        assert_eq!(super::super::task_acceptance::review_in(&db, &with.id, &plan.criteria[0].id, "met", "").unwrap_err().to_string(), "acceptance.unknownCriterion", "a criterion of the replaced draft is not this plan's");
+        let none = super::super::task_acceptance::Observed::default();
+        let fp = super::super::task_acceptance::fingerprint_in(&db, &with.id, &with.criteria[0].id, &none).unwrap();
+        super::super::task_acceptance::review_in(&mut db, &with.id, &with.criteria[0].id, "met", "", Some(&fp), &none).unwrap();
+        assert_eq!(super::super::task_acceptance::review_in(&mut db, &with.id, &plan.criteria[0].id, "met", "", Some(&fp), &none).unwrap_err().to_string(), "acceptance.unknownCriterion", "a criterion of the replaced draft is not this plan's");
         // Editing criteria with the plan edit rules: a draft changes freely, the approved plan only rewords.
         assert_eq!(edit_in(&mut db, &with.id, &[]).unwrap_err().to_string(), "plan.notDraft");
     }

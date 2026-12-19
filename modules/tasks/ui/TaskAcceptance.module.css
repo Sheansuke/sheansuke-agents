@@ -54,3 +54,13 @@
   .back { display: inline-flex; }
 }
 @media (prefers-reduced-motion: no-preference) { .item { transition: border-color .15s ease; } }
+
+/* Compact header, single evidence panel and review history. */
+.progress { display: grid; gap: var(--ui-space-2, 8px); }
+.progress progress { width: 100%; height: 8px; accent-color: var(--hybrid-active, var(--accent)); }
+.criterionText { font-size: var(--ui-body, 1rem); line-height: 1.5; font-weight: 600; }
+.evidence { display: grid; gap: var(--ui-space-2, 8px); padding: var(--ui-space-3, 12px); border: 1px solid var(--hybrid-line); border-radius: var(--ui-radius, 10px); background: var(--surface); }
+.evidence h6 { margin: 0; font-size: var(--ui-secondary, .93rem); }
+.evidence h6 small { color: var(--muted); font-weight: 400; }
+.history { color: var(--muted); font-size: var(--ui-secondary, .93rem); }
+.history summary { cursor: pointer; }

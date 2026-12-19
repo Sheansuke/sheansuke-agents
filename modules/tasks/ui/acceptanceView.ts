@@ -1,6 +1,6 @@
 /** Pure logic of the Acceptance tab (no React). The engine decides every status and evidence; this only orders, filters and words them.
  *  Tests: node --experimental-strip-types --test modules/tasks/ui/acceptanceView.test.ts */
-import type {AcceptanceCriterion,AcceptanceStatus,AcceptanceSummary,EvidenceStaleReason,TaskAcceptance} from "./types";
+import type {AcceptanceClaim,AcceptanceCriterion,AcceptanceFact,AcceptanceStatus,AcceptanceSummary,EvidenceStaleReason,TaskAcceptance} from "./types";
 
 export type AcceptanceFilter="all"|AcceptanceStatus|"noEvidence";
 export const ACCEPTANCE_FILTERS:readonly AcceptanceFilter[]=["all","pending","met","notMet","noEvidence"];
@@ -43,3 +43,24 @@ export function correctionDraft(c:Pick<AcceptanceCriterion,"number"|"text">,task
 }
 /** The previous composer text is kept: the correction goes after it, separated by a blank line. */
 export function appendDraft(current:string,addition:string):string{return current.trim()?`${current.replace(/\s+$/,"")}\n\n${addition}`:addition}
+
+/** Compact header numbers: how many criteria the user has reviewed (current verdicts only), what is pending and what has no evidence. */
+export function progressOf(s:AcceptanceSummary):{reviewed:number;total:number;pending:number;withoutEvidence:number;percent:number}{
+  const reviewed=s.met+s.notMet;
+  return {reviewed,total:s.total,pending:s.pending,withoutEvidence:s.withoutEvidence,percent:s.total===0?0:Math.round(reviewed*100/s.total)};
+}
+
+/** The facts of a criterion as ONE list: each recorded fact once (even if several statements named it), with who named it. Statements stay a separate list. */
+export type NamedFact=AcceptanceFact&{namedBy:{agent:string|null;step:number}[]};
+export function uniqueFacts(claims:readonly AcceptanceClaim[]):NamedFact[]{
+  const byKey=new Map<string,NamedFact>();
+  for(const claim of claims)for(const fact of claim.evidence){
+    const key=`${fact.type}:${fact.subject}:${fact.id}`;
+    const dup=[...byKey.values()].find(f=>f.type===fact.type&&f.subject===fact.subject&&f.stale===fact.stale&&f.staleReason===fact.staleReason);
+    const named={agent:claim.agent,step:claim.step};
+    if(dup){if(!dup.namedBy.some(n=>n.agent===named.agent&&n.step===named.step))dup.namedBy.push(named);continue}
+    byKey.set(key,{...fact,namedBy:[named]});
+  }
+  const all=[...byKey.values()];
+  return [...all.filter(f=>!f.stale),...all.filter(f=>f.stale)];
+}

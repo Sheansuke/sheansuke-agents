@@ -21,6 +21,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, io};
 
 pub(super) const MAX_CRITERIA: usize = 8;
@@ -68,8 +69,25 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
             verdict TEXT NOT NULL CHECK(verdict IN ('met','notMet')),
             note TEXT,
             criterion_version INTEGER NOT NULL,
+            evidence_fingerprint TEXT NOT NULL DEFAULT '',
             reviewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );").map_err(db_err)
+        );
+        CREATE TABLE IF NOT EXISTS acceptance_review_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            criterion_id TEXT NOT NULL REFERENCES acceptance_criteria(id) ON DELETE CASCADE,
+            verdict TEXT NOT NULL CHECK(verdict IN ('met','notMet')),
+            note TEXT,
+            criterion_version INTEGER NOT NULL,
+            evidence_fingerprint TEXT NOT NULL DEFAULT '',
+            reviewed_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            ended_reason TEXT NOT NULL CHECK(ended_reason IN ('replaced','reset','criterionChanged','evidenceChanged'))
+        );
+        CREATE INDEX IF NOT EXISTS acceptance_review_history_by_criterion ON acceptance_review_history(criterion_id, id);").map_err(db_err)?;
+    // A table made by an earlier build of this feature has no fingerprint column.
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('acceptance_reviews') WHERE name='evidence_fingerprint')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { db.execute_batch("ALTER TABLE acceptance_reviews ADD COLUMN evidence_fingerprint TEXT NOT NULL DEFAULT '';").map_err(db_err)?; }
+    Ok(())
 }
 
 /// A criterion as the plan card and the agents see it.
@@ -185,7 +203,7 @@ fn same_file(recorded: &str, wanted: &str) -> bool {
 /// Returns the line the agent reads. Nothing here decides whether the criterion is met: that is the user's review.
 pub(super) fn claim_in(db: &mut Connection, flow: &str, position: i64, number: i64, status: &str, note: &str, files: &[String], commands: &[String], seen: &Observed) -> io::Result<String> {
     let claim = match status { "met" => "met", "not_met" | "notMet" => "notMet", _ => return Err(agent_err("invalidStatus", "\"status\" is \"met\" or \"not_met\"")) };
-    let tx = db.transaction().map_err(db_err)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     let step: Option<(String, i64)> = tx.query_row("SELECT status, attempts FROM flow_steps WHERE flow_id=?1 AND position=?2", params![flow, position], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
     let (step_status, attempt) = step.ok_or_else(|| agent_err("notFound", "this step does not exist"))?;
     if step_status != "running" { return Err(agent_err("notRunning", "your step is not running, so nothing can be reported now")); }
@@ -241,68 +259,118 @@ pub(super) fn frozen(criteria: &[Criterion]) -> Value {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The user's review
+// Evidence state, the user's review and when it stops counting
+//
+// RULE. A review is current only while BOTH hold: the criterion has the version the user reviewed, and the set of CURRENT evidence of THAT
+// criterion (agent statements and linked facts that are not stale) is the one that existed when the user reviewed. The set is summarised in a
+// fingerprint (SHA-256 over the criterion version and the ids of its current statements and facts). So a retry that discards the statements,
+// an undone file change, a command run that is no longer recorded or a new statement all make the review stale ("evidenceChanged"), and
+// rewording the criterion makes it stale ("criterionChanged"). Changes to OTHER criteria, to steps that never touched this one, or to things
+// that were already stale do not change its fingerprint, so they never invalidate it. A stale review is shown as such (never as the current
+// status), the criterion is pending again, and the old verdict is kept in the history with the reason it ended.
+//
+// CONCURRENCY. The user's review carries the fingerprint the screen showed. The engine recomputes it inside the same IMMEDIATE transaction
+// that stores the review (claims also write in an IMMEDIATE transaction), and refuses with "acceptance.evidenceChanged" when it differs, so a
+// verdict is never stored for evidence the user did not see.
 
-/// The user marks a criterion of the task's plan as met, not met, or pending again (which removes the review). The plan must have started
-/// ("acceptance.notStarted"); the criterion must belong to THIS plan ("acceptance.unknownCriterion", the same answer for one of another task).
-pub(super) fn review_in(db: &Connection, plan: &str, criterion: &str, verdict: &str, note: &str) -> io::Result<()> {
+struct Evidence { claims: Vec<Value>, valid_facts: i64, latest_claim: Option<String>, fingerprint: String }
+
+/// The attempts of the steps of the plan's flow, by position (read inside the caller's transaction).
+fn attempts_in(db: &Connection, plan: &str) -> io::Result<HashMap<i64, i64>> {
+    let mut q = db.prepare("SELECT s.position, s.attempts FROM flow_steps s JOIN plans p ON p.flow_id=s.flow_id WHERE p.id=?1").map_err(db_err)?;
+    let rows = q.query_map([plan], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).map_err(db_err)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+}
+
+fn evidence_in(db: &Connection, c: &Criterion, seen: &Observed, attempts: &HashMap<i64, i64>, agents: &HashMap<i64, String>) -> io::Result<Evidence> {
+    type Row = (String, i64, i64, i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, String);
+    let mut q = db.prepare("SELECT id, step, attempt, criterion_version, kind, claim_id, claim, ref_type, ref_id, subject, facts, note, created_at FROM acceptance_evidence WHERE criterion_id=?1 ORDER BY rowid").map_err(db_err)?;
+    let all: Vec<Row> = q.query_map([&c.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
+    let claim_stale = |version: i64, step: i64, attempt: i64| if version != c.version { Some("criterionChanged") } else if attempts.get(&step).is_some_and(|a| *a != attempt) { Some("retried") } else { None };
+    let (mut claims, mut parts, mut valid_facts, mut latest_claim) = (Vec::new(), vec![format!("v{}", c.version)], 0, None);
+    for (id, step, attempt, version, _, _, claim, _, _, _, _, note, at) in all.iter().filter(|r| r.4 == "agentClaim") {
+        let claim_reason = claim_stale(*version, *step, *attempt);
+        let mut evidence = Vec::new();
+        for (eid, _, _, _, _, _, _, ref_type, ref_id, subject, facts, _, _) in all.iter().filter(|r| r.4 == "automatic" && r.5.as_deref() == Some(id.as_str())) {
+            let own = match (ref_type.as_deref(), ref_id.as_deref()) {
+                (Some("file"), Some(entry)) => match seen.files.iter().find(|f| f.entry_id == entry) { Some(f) if f.undone => Some("fileUndone"), Some(_) => None, None => Some("fileGone") },
+                (Some("command"), Some(run)) => if seen.commands.iter().any(|x| x.id == run) { None } else { Some("commandGone") },
+                _ => Some("fileGone"),
+            };
+            let reason = claim_reason.or(own);
+            if reason.is_none() { valid_facts += 1; parts.push(format!("f:{eid}")); }
+            evidence.push(json!({"id": eid, "kind": "automatic", "type": ref_type, "subject": subject, "facts": serde_json::from_str::<Value>(facts).unwrap_or(Value::Null), "stale": reason.is_some(), "staleReason": reason}));
+        }
+        if claim_reason.is_none() { latest_claim = claim.clone(); parts.push(format!("c:{id}:{}", claim.as_deref().unwrap_or(""))); }
+        claims.push(json!({"id": id, "kind": "agentClaim", "step": step, "agent": agents.get(step), "claim": claim, "note": note, "createdAt": at, "stale": claim_reason.is_some(), "staleReason": claim_reason, "evidence": evidence}));
+    }
+    parts.sort();
+    let digest = Sha256::digest(parts.join("|").as_bytes());
+    Ok(Evidence { claims, valid_facts, latest_claim, fingerprint: format!("{digest:x}") })
+}
+
+/// The fingerprint of a criterion's current evidence (what the screen sends back with a review).
+pub(super) fn fingerprint_in(db: &Connection, plan: &str, criterion: &str, seen: &Observed) -> io::Result<String> {
+    let c = criteria_in(db, plan)?.into_iter().find(|c| c.id == criterion).ok_or_else(|| code("unknownCriterion"))?;
+    Ok(evidence_in(db, &c, seen, &attempts_in(db, plan)?, &HashMap::new())?.fingerprint)
+}
+
+fn review_stale(version_then: i64, version_now: i64, fingerprint_then: &str, fingerprint_now: &str) -> Option<&'static str> {
+    if version_then != version_now { Some("criterionChanged") } else if fingerprint_then != fingerprint_now { Some("evidenceChanged") } else { None }
+}
+
+/// The user marks a criterion of the task's plan as met, not met, or pending again (which removes the review). `expected` is the fingerprint of
+/// the evidence the user saw: required for met / not met, refused when the evidence changed meanwhile ("acceptance.evidenceChanged"). The plan
+/// must have started ("acceptance.notStarted"); the criterion must belong to THIS plan ("acceptance.unknownCriterion", the same answer for one
+/// of another task). The previous review, if any, moves to the history with the reason it ended (replaced, reset, criterionChanged, evidenceChanged).
+pub(super) fn review_in(db: &mut Connection, plan: &str, criterion: &str, verdict: &str, note: &str, expected: Option<&str>, seen: &Observed) -> io::Result<()> {
     let verdict = match verdict { "met" => "met", "not_met" | "notMet" => "notMet", "pending" => "pending", _ => return Err(code("invalidVerdict")) };
     let note = one_line(note, MAX_NOTE_CHARS + 1);
     if note.chars().count() > MAX_NOTE_CHARS { return Err(code("invalidNote")); }
-    let started: Option<(String, Option<String>)> = db.query_row("SELECT status, flow_id FROM plans WHERE id=?1", [plan], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
+    let started: Option<(String, Option<String>)> = tx.query_row("SELECT status, flow_id FROM plans WHERE id=?1", [plan], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
     let (status, flow) = started.ok_or_else(|| code("planNotFound"))?;
     if flow.is_none() || !matches!(status.as_str(), "approved" | "running" | "done") { return Err(code("notStarted")); }
-    let version: Option<i64> = db.query_row("SELECT version FROM acceptance_criteria WHERE id=?1 AND plan_id=?2", params![criterion, plan], |r| r.get(0)).optional().map_err(db_err)?;
-    let version = version.ok_or_else(|| code("unknownCriterion"))?;
-    if verdict == "pending" { db.execute("DELETE FROM acceptance_reviews WHERE criterion_id=?1", [criterion]).map_err(db_err)?; return Ok(()); }
-    db.execute("INSERT INTO acceptance_reviews(criterion_id, verdict, note, criterion_version) VALUES(?1,?2,?3,?4)
-        ON CONFLICT(criterion_id) DO UPDATE SET verdict=excluded.verdict, note=excluded.note, criterion_version=excluded.criterion_version, reviewed_at=CURRENT_TIMESTAMP",
-        params![criterion, verdict, Some(note).filter(|n| !n.is_empty()), version]).map_err(db_err)?;
-    Ok(())
+    let c = criteria_in(&tx, plan)?.into_iter().find(|c| c.id == criterion).ok_or_else(|| code("unknownCriterion"))?;
+    let ev = evidence_in(&tx, &c, seen, &attempts_in(&tx, plan)?, &HashMap::new())?;
+    if verdict != "pending" {
+        match expected { None => return Err(code("fingerprintRequired")), Some(e) if e != ev.fingerprint => return Err(code("evidenceChanged")), _ => {} }
+    }
+    let old: Option<(String, Option<String>, i64, String, String)> = tx.query_row("SELECT verdict, note, criterion_version, evidence_fingerprint, reviewed_at FROM acceptance_reviews WHERE criterion_id=?1", [criterion], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional().map_err(db_err)?;
+    if let Some((v, n, version, fp, at)) = old {
+        let reason = review_stale(version, c.version, &fp, &ev.fingerprint).unwrap_or(if verdict == "pending" { "reset" } else { "replaced" });
+        tx.execute("INSERT INTO acceptance_review_history(criterion_id, verdict, note, criterion_version, evidence_fingerprint, reviewed_at, ended_reason) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![criterion, v, n, version, fp, at, reason]).map_err(db_err)?;
+        tx.execute("DELETE FROM acceptance_reviews WHERE criterion_id=?1", [criterion]).map_err(db_err)?;
+    }
+    if verdict != "pending" {
+        tx.execute("INSERT INTO acceptance_reviews(criterion_id, verdict, note, criterion_version, evidence_fingerprint) VALUES(?1,?2,?3,?4,?5)", params![criterion, verdict, Some(note).filter(|n| !n.is_empty()), c.version, ev.fingerprint]).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // The view
 
-/// What the Acceptance tab shows: every criterion with its acceptance status (`pending` unless a current human review says otherwise), what
-/// the agents claimed and the facts linked to each claim, with stale ones flagged. `attempts` and `agents` come from the flow's steps (by position).
+/// What the Acceptance tab shows: every criterion with its acceptance status (`pending` unless a CURRENT human review says otherwise), what
+/// the agents claimed and the facts linked to each claim (stale ones flagged), the fingerprint to send back with a review, and the history of
+/// earlier verdicts. `attempts` and `agents` come from the flow's steps (by position).
 pub(super) fn view_in(db: &Connection, plan: &str, seen: &Observed, attempts: &HashMap<i64, i64>, agents: &HashMap<i64, String>) -> io::Result<Value> {
     let criteria = criteria_in(db, plan)?;
     let mut rows = Vec::new();
     let (mut met, mut not_met, mut without) = (0, 0, 0);
     for (i, c) in criteria.iter().enumerate() {
-        let review: Option<(String, Option<String>, i64, String)> = db.query_row("SELECT verdict, note, criterion_version, reviewed_at FROM acceptance_reviews WHERE criterion_id=?1", [&c.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().map_err(db_err)?;
-        let review_stale = review.as_ref().is_some_and(|r| r.2 != c.version);
-        let status = match &review { Some((verdict, ..)) if !review_stale => verdict.as_str(), _ => "pending" };
-        let mut q = db.prepare("SELECT id, step, attempt, criterion_version, kind, claim_id, claim, ref_type, ref_id, subject, facts, note, created_at FROM acceptance_evidence WHERE criterion_id=?1 ORDER BY rowid").map_err(db_err)?;
-        type Row = (String, i64, i64, i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, String);
-        let all: Vec<Row> = q.query_map([&c.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
-        let claim_stale = |version: i64, step: i64, attempt: i64| if version != c.version { Some("criterionChanged") } else if attempts.get(&step).is_some_and(|a| *a != attempt) { Some("retried") } else { None };
-        let mut claims = Vec::new();
-        let (mut valid_facts, mut latest_claim): (i64, Option<&str>) = (0, None);
-        for (id, step, attempt, version, kind, _, claim, _, _, _, _, note, at) in all.iter().filter(|r| r.4 == "agentClaim") {
-            let _ = kind;
-            let claim_reason = claim_stale(*version, *step, *attempt);
-            let mut evidence = Vec::new();
-            for (eid, _, _, _, _, claim_id, _, ref_type, ref_id, subject, facts, _, eat) in all.iter().filter(|r| r.4 == "automatic" && r.5.as_deref() == Some(id.as_str())) {
-                let _ = (claim_id, eat);
-                let own = match (ref_type.as_deref(), ref_id.as_deref()) {
-                    (Some("file"), Some(entry)) => match seen.files.iter().find(|f| f.entry_id == entry) { Some(f) if f.undone => Some("fileUndone"), Some(_) => None, None => Some("fileGone") },
-                    (Some("command"), Some(run)) => if seen.commands.iter().any(|x| x.id == run) { None } else { Some("commandGone") },
-                    _ => Some("fileGone"),
-                };
-                let reason = claim_reason.or(own);
-                if reason.is_none() { valid_facts += 1; }
-                evidence.push(json!({"id": eid, "kind": "automatic", "type": ref_type, "subject": subject, "facts": serde_json::from_str::<Value>(facts).unwrap_or(Value::Null), "stale": reason.is_some(), "staleReason": reason}));
-            }
-            if claim_reason.is_none() { latest_claim = claim.as_deref(); }
-            claims.push(json!({"id": id, "kind": "agentClaim", "step": step, "agent": agents.get(step), "claim": claim, "note": note, "createdAt": at, "stale": claim_reason.is_some(), "staleReason": claim_reason, "evidence": evidence}));
-        }
+        let ev = evidence_in(db, c, seen, attempts, agents)?;
+        let review: Option<(String, Option<String>, i64, String, String)> = db.query_row("SELECT verdict, note, criterion_version, evidence_fingerprint, reviewed_at FROM acceptance_reviews WHERE criterion_id=?1", [&c.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional().map_err(db_err)?;
+        let stale = review.as_ref().and_then(|r| review_stale(r.2, c.version, &r.3, &ev.fingerprint));
+        let status = match &review { Some((verdict, ..)) if stale.is_none() => verdict.as_str(), _ => "pending" };
+        let mut q = db.prepare("SELECT verdict, note, reviewed_at, ended_at, ended_reason FROM acceptance_review_history WHERE criterion_id=?1 ORDER BY id DESC LIMIT 5").map_err(db_err)?;
+        let history: Vec<Value> = q.query_map([&c.id], |r| Ok(json!({"verdict": r.get::<_, String>(0)?, "note": r.get::<_, Option<String>>(1)?, "reviewedAt": r.get::<_, String>(2)?, "endedAt": r.get::<_, String>(3)?, "endedReason": r.get::<_, String>(4)?}))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
         match status { "met" => met += 1, "notMet" => not_met += 1, _ => {} }
-        if valid_facts == 0 { without += 1; }
+        if ev.valid_facts == 0 { without += 1; }
         rows.push(json!({"id": c.id, "number": i + 1, "text": c.text, "version": c.version, "status": status,
-            "review": review.as_ref().map(|(verdict, note, _, at)| json!({"verdict": verdict, "note": note, "reviewedAt": at, "stale": review_stale, "staleReason": review_stale.then_some("criterionChanged")})),
-            "agentClaim": latest_claim, "evidenceCount": valid_facts, "claims": claims}));
+            "review": review.as_ref().map(|(verdict, note, _, _, at)| json!({"verdict": verdict, "note": note, "reviewedAt": at, "stale": stale.is_some(), "staleReason": stale})),
+            "history": history, "evidenceFingerprint": ev.fingerprint,
+            "agentClaim": ev.latest_claim, "evidenceCount": ev.valid_facts, "claims": ev.claims}));
     }
     Ok(json!({"criteria": rows, "summary": {"total": criteria.len(), "met": met, "notMet": not_met, "pending": criteria.len() - met - not_met, "withoutEvidence": without}}))
 }
@@ -325,6 +393,8 @@ mod tests {
         ensure(&db).unwrap();
         db
     }
+    /// A review as the screen sends it: with the fingerprint of the evidence it showed.
+    fn rv(db: &mut Connection, plan: &str, id: &str, verdict: &str, note: &str) -> io::Result<()> { let fp = fingerprint_in(db, plan, id, &seen()).ok(); review_in(db, plan, id, verdict, note, fp.as_deref(), &seen()) }
     fn texts(xs: &[&str]) -> Vec<String> { xs.iter().map(|x| x.to_string()).collect() }
     fn with_criteria(db: &Connection, plan: &str, xs: &[&str]) -> Vec<Criterion> { create_in(db, plan, &clean_texts(&texts(xs)).unwrap()).unwrap(); criteria_in(db, plan).unwrap() }
     fn seen() -> Observed {
@@ -338,7 +408,7 @@ mod tests {
 
     #[test]
     fn criteria_are_checked_stored_in_order_with_stable_ids_and_an_old_plan_has_none() {
-        let db = database();
+        let mut db = database();
         assert!(criteria_in(&db, "p1").unwrap().is_empty(), "a plan made before this feature has no criteria");
         assert_eq!(view(&db, "p1", &Observed::default())["summary"]["total"], 0);
         assert_eq!(clean_texts(&texts(&["  uno ", "", "uno", "dos"])).unwrap(), vec!["uno", "dos"], "blanks and repeats are dropped");
@@ -453,7 +523,7 @@ mod tests {
         let mut gone = seen(); gone.files.clear();
         assert_eq!(reasons(&view(&db, "p1", &gone))[0].as_deref(), Some("fileGone"));
         // Rewording the criterion (allowed after approval) makes the claim and everything linked to it stale, and the human review too.
-        review_in(&db, "p1", &made[0].id, "met", "ok").unwrap();
+        rv(&mut db, "p1", &made[0].id, "met", "ok").unwrap();
         assert_eq!(view(&db, "p1", &seen())["criteria"][0]["status"], "met");
         edit_in(&mut db, "p1", &[CriterionEdit { id: Some(made[0].id.clone()), text: "uno, más estricto".into() }]).unwrap();
         let v = view(&db, "p1", &seen());
@@ -462,32 +532,32 @@ mod tests {
         assert_eq!((c["review"]["stale"].as_bool(), c["review"]["verdict"].as_str()), (Some(true), Some("met")), "the old verdict is shown as stale, never as current");
         assert_eq!(v["summary"]["met"], 0);
         // Reviewing again confirms the new wording.
-        review_in(&db, "p1", &made[0].id, "met", "").unwrap();
+        rv(&mut db, "p1", &made[0].id, "met", "").unwrap();
         assert_eq!(view(&db, "p1", &seen())["criteria"][0]["status"], "met");
     }
 
     #[test]
     fn only_the_users_review_decides_and_it_is_checked_against_the_task() {
-        let db = database();
+        let mut db = database();
         let one = with_criteria(&db, "p1", &["uno", "dos"]);
         let other = with_criteria(&db, "p3", &["ajeno"]);
         with_criteria(&db, "p2", &["borrador"]);
         let draft = criteria_in(&db, "p2").unwrap();
-        assert_eq!(review_in(&db, "p2", &draft[0].id, "met", "").unwrap_err().to_string(), "acceptance.notStarted", "a plan that has not run cannot be reviewed");
-        assert_eq!(review_in(&db, "p1", &other[0].id, "met", "").unwrap_err().to_string(), "acceptance.unknownCriterion", "a criterion of another task");
-        assert_eq!(review_in(&db, "p1", "nope", "met", "").unwrap_err().to_string(), "acceptance.unknownCriterion");
-        assert_eq!(review_in(&db, "nope", &one[0].id, "met", "").unwrap_err().to_string(), "acceptance.planNotFound");
-        assert_eq!(review_in(&db, "p1", &one[0].id, "done", "").unwrap_err().to_string(), "acceptance.invalidVerdict");
-        assert_eq!(review_in(&db, "p1", &one[0].id, "met", &"x".repeat(MAX_NOTE_CHARS + 1)).unwrap_err().to_string(), "acceptance.invalidNote");
-        review_in(&db, "p1", &one[0].id, "met", "revisado\ncon cuidado").unwrap();
-        review_in(&db, "p1", &one[1].id, "not_met", "falta la prueba").unwrap();
+        assert_eq!(rv(&mut db, "p2", &draft[0].id, "met", "").unwrap_err().to_string(), "acceptance.notStarted", "a plan that has not run cannot be reviewed");
+        assert_eq!(rv(&mut db, "p1", &other[0].id, "met", "").unwrap_err().to_string(), "acceptance.unknownCriterion", "a criterion of another task");
+        assert_eq!(rv(&mut db, "p1", "nope", "met", "").unwrap_err().to_string(), "acceptance.unknownCriterion");
+        assert_eq!(rv(&mut db, "nope", &one[0].id, "met", "").unwrap_err().to_string(), "acceptance.planNotFound");
+        assert_eq!(rv(&mut db, "p1", &one[0].id, "done", "").unwrap_err().to_string(), "acceptance.invalidVerdict");
+        assert_eq!(rv(&mut db, "p1", &one[0].id, "met", &"x".repeat(MAX_NOTE_CHARS + 1)).unwrap_err().to_string(), "acceptance.invalidNote");
+        rv(&mut db, "p1", &one[0].id, "met", "revisado\ncon cuidado").unwrap();
+        rv(&mut db, "p1", &one[1].id, "not_met", "falta la prueba").unwrap();
         let v = view(&db, "p1", &Observed::default());
         assert_eq!((v["criteria"][0]["status"].as_str(), v["criteria"][1]["status"].as_str()), (Some("met"), Some("notMet")));
         assert_eq!(v["criteria"][0]["review"]["note"], "revisado con cuidado");
         assert_eq!((v["summary"]["met"].as_i64(), v["summary"]["notMet"].as_i64(), v["summary"]["pending"].as_i64()), (Some(1), Some(1), Some(0)));
         assert_eq!(v["criteria"][0]["evidenceCount"], 0, "a review needs no evidence, and does not invent any");
         // Back to pending removes the verdict; the other task's criterion stays untouched.
-        review_in(&db, "p1", &one[0].id, "pending", "").unwrap();
+        rv(&mut db, "p1", &one[0].id, "pending", "").unwrap();
         let v = view(&db, "p1", &Observed::default());
         assert_eq!((v["criteria"][0]["status"].as_str(), v["criteria"][0]["review"].is_null()), (Some("pending"), true));
         assert_eq!(view(&db, "p3", &Observed::default())["criteria"][0]["status"], "pending");
@@ -498,7 +568,7 @@ mod tests {
         let mut db = database();
         let made = with_criteria(&db, "p1", &["uno"]);
         claim_in(&mut db, "f1", 1, 1, "met", "", &[], &[], &seen()).unwrap();
-        review_in(&db, "p1", &made[0].id, "met", "").unwrap();
+        rv(&mut db, "p1", &made[0].id, "met", "").unwrap();
         db.execute("DELETE FROM plans WHERE id='p1'", []).unwrap();
         for table in ["acceptance_criteria", "acceptance_evidence", "acceptance_reviews"] {
             assert_eq!(db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
@@ -509,5 +579,102 @@ mod tests {
         assert!(items_of(Some(&json!({"task": "t"}))).is_empty(), "tasks frozen before this feature have none");
         let text = instruction(&items_of(Some(&task)), false);
         assert!(text.contains("1. uno\n2. dos") && text.contains("report_criterion") && text.contains("only your statement") && instruction(&[(1, "uno".into())], true).contains("solo tu afirmación"));
+    }
+
+    fn view2(db: &Connection, seen: &Observed, step1_attempt: i64) -> Value { view_in(db, "p1", seen, &HashMap::from([(1, step1_attempt), (2, 1)]), &HashMap::new()).unwrap() }
+    fn retry(db: &Connection) { db.execute("UPDATE flow_steps SET attempts=2 WHERE flow_id='f1' AND position=1", []).unwrap(); }
+
+    #[test]
+    fn a_met_review_does_not_survive_a_retry_that_invalidates_the_evidence_it_was_given_on() {
+        let mut db = database();
+        let made = with_criteria(&db, "p1", &["uno"]);
+        claim_in(&mut db, "f1", 1, 1, "met", "", &texts(&["report.md"]), &[], &seen()).unwrap();
+        rv(&mut db, "p1", &made[0].id, "met", "revisado").unwrap();
+        assert_eq!(view2(&db, &seen(), 1)["criteria"][0]["status"], "met");
+        // The step is retried: the statement and the file it named belong to a discarded attempt.
+        retry(&db);
+        let v = view2(&db, &seen(), 2);
+        let c = &v["criteria"][0];
+        assert_eq!((c["status"].as_str(), c["review"]["stale"].as_bool(), c["review"]["staleReason"].as_str(), c["review"]["verdict"].as_str()), (Some("pending"), Some(true), Some("evidenceChanged"), Some("met")), "{c}");
+        assert_eq!(v["summary"]["met"], 0);
+        // A new review on the new evidence is current again, and the earlier verdict is kept with the reason it ended.
+        claim_in(&mut db, "f1", 1, 1, "met", "otra vez", &texts(&["report.md"]), &[], &seen()).unwrap();
+        let mut attempts = HashMap::from([(1, 2), (2, 1)]);
+        let fp = fingerprint_in(&db, "p1", &made[0].id, &seen()).unwrap();
+        assert_ne!(fp, c["evidenceFingerprint"].as_str().unwrap());
+        review_in(&mut db, "p1", &made[0].id, "met", "de nuevo", Some(&fp), &seen()).unwrap();
+        attempts.insert(2, 1);
+        let v = view_in(&db, "p1", &seen(), &attempts, &HashMap::new()).unwrap();
+        assert_eq!(v["criteria"][0]["status"], "met");
+        assert_eq!(v["criteria"][0]["history"].as_array().unwrap().len(), 1);
+        assert_eq!((v["criteria"][0]["history"][0]["verdict"].as_str(), v["criteria"][0]["history"][0]["note"].as_str(), v["criteria"][0]["history"][0]["endedReason"].as_str()), (Some("met"), Some("revisado"), Some("evidenceChanged")));
+    }
+
+    #[test]
+    fn deleted_evidence_and_new_evidence_invalidate_a_review_but_changes_of_other_criteria_do_not() {
+        let mut db = database();
+        let made = with_criteria(&db, "p1", &["uno", "dos"]);
+        claim_in(&mut db, "f1", 1, 1, "met", "", &texts(&["report.md"]), &texts(&["npm test"]), &seen()).unwrap();
+        rv(&mut db, "p1", &made[0].id, "met", "").unwrap();
+        rv(&mut db, "p1", &made[1].id, "not_met", "").unwrap();
+        let status = |v: &Value, i: usize| v["criteria"][i]["status"].as_str().unwrap().to_owned();
+        // Evidence of ANOTHER criterion changes: this review stays current.
+        claim_in(&mut db, "f1", 1, 2, "met", "ahora sí", &[], &[], &seen()).unwrap();
+        let v = view2(&db, &seen(), 1);
+        assert_eq!((status(&v, 0), status(&v, 1)), ("met".into(), "pending".into()), "criterion 2 got a new statement after its review; criterion 1 is untouched");
+        assert_eq!(v["criteria"][1]["review"]["staleReason"], "evidenceChanged");
+        // The command run is no longer recorded: a deleted fact invalidates criterion 1.
+        let mut gone = seen(); gone.commands.clear();
+        assert_eq!(status(&view2(&db, &gone, 1), 0), "pending");
+        // The file change is undone: same.
+        let mut undone = seen(); undone.files[0].undone = true;
+        let v = view2(&db, &undone, 1);
+        assert_eq!((status(&v, 0), v["criteria"][0]["review"]["staleReason"].as_str()), ("pending".into(), Some("evidenceChanged")));
+        // Retrying a step that never touched a criterion (no statement of it) changes nothing for it.
+        let mut db2 = database();
+        let m2 = with_criteria(&db2, "p1", &["solo"]);
+        rv(&mut db2, "p1", &m2[0].id, "met", "sin evidencia").unwrap();
+        retry(&db2);
+        assert_eq!(view2(&db2, &seen(), 2)["criteria"][0]["status"], "met", "no statement, no fact: the retry is unrelated to this criterion");
+        // Evidence that was already stale going away is not a change either.
+        let mut db3 = database();
+        let m3 = with_criteria(&db3, "p1", &["tres"]);
+        claim_in(&mut db3, "f1", 1, 1, "met", "", &texts(&["report.md"]), &[], &seen()).unwrap();
+        retry(&db3);
+        rv(&mut db3, "p1", &m3[0].id, "met", "").unwrap();
+        let before = view2(&db3, &seen(), 2)["criteria"][0]["status"].as_str().unwrap().to_owned();
+        let mut undone = seen(); undone.files[0].undone = true;
+        assert_eq!((before.as_str(), view2(&db3, &undone, 2)["criteria"][0]["status"].as_str().unwrap()), ("met", "met"));
+    }
+
+    #[test]
+    fn a_review_made_on_evidence_that_changed_meanwhile_is_refused_and_stores_nothing() {
+        let mut db = database();
+        let made = with_criteria(&db, "p1", &["uno"]);
+        claim_in(&mut db, "f1", 1, 1, "met", "", &texts(&["report.md"]), &[], &seen()).unwrap();
+        // The user's screen shows this evidence...
+        let shown = fingerprint_in(&db, "p1", &made[0].id, &seen()).unwrap();
+        // ...and before the click the agent states something else (or the step is retried).
+        claim_in(&mut db, "f1", 1, 1, "not_met", "cambié de idea", &[], &[], &seen()).unwrap();
+        assert_eq!(review_in(&mut db, "p1", &made[0].id, "met", "", Some(&shown), &seen()).unwrap_err().to_string(), "acceptance.evidenceChanged");
+        let rows: i64 = db.query_row("SELECT (SELECT COUNT(*) FROM acceptance_reviews) + (SELECT COUNT(*) FROM acceptance_review_history)", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "nothing was stored");
+        // Same when the file change was undone after the screen was drawn.
+        claim_in(&mut db, "f1", 1, 1, "met", "con archivo", &texts(&["report.md"]), &[], &seen()).unwrap();
+        let mut undone = seen(); undone.files[0].undone = true;
+        let fresh = fingerprint_in(&db, "p1", &made[0].id, &seen()).unwrap();
+        assert_eq!(review_in(&mut db, "p1", &made[0].id, "met", "", Some(&fresh), &undone).unwrap_err().to_string(), "acceptance.evidenceChanged");
+        assert_eq!(review_in(&mut db, "p1", &made[0].id, "met", "", None, &seen()).unwrap_err().to_string(), "acceptance.fingerprintRequired");
+        // Resetting to pending never needs the fingerprint, and the history says why each verdict ended.
+        review_in(&mut db, "p1", &made[0].id, "met", "a", Some(&fresh), &seen()).unwrap();
+        review_in(&mut db, "p1", &made[0].id, "not_met", "b", Some(&fresh), &seen()).unwrap();
+        review_in(&mut db, "p1", &made[0].id, "pending", "", None, &seen()).unwrap();
+        let v = view2(&db, &seen(), 1);
+        let h = v["criteria"][0]["history"].as_array().unwrap();
+        assert_eq!(h.iter().map(|x| (x["verdict"].as_str().unwrap(), x["endedReason"].as_str().unwrap())).collect::<Vec<_>>(), vec![("notMet", "reset"), ("met", "replaced")], "newest first");
+        assert!(v["criteria"][0]["review"].is_null());
+        // The cascade removes the history too.
+        db.execute("DELETE FROM plans WHERE id='p1'", []).unwrap();
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM acceptance_review_history", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 }

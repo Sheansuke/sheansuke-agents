@@ -11,7 +11,8 @@ import {isStaleAutoPlanConflict} from "./dock";
 import {AdviceNotices} from "./Advice";
 import {sameStages} from "./turns";
 import {coordinatorStepText,coordinatorWorkingText} from "./coordinatorStep";
-import {MAX_CRITERIA,MAX_CRITERION_CHARS,criteriaDraftOf,criteriaEdits,criteriaOf,criteriaProblem,moveCriterion,type CriterionDraft} from "./criteria";
+import {criteriaDraftOf,criteriaEdits,criteriaOf,criteriaProblem,type CriterionDraft} from "./criteria";
+import {CriteriaEditor} from "./CriteriaEditor";
 import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
@@ -40,7 +41,7 @@ const copy={
     problems:{nobodyWorks:"Alguien tiene que trabajar: no saltes a todos.",missingTask:"Cada agente que participa necesita su tarea.",missingReason:"Cada agente que no participa necesita un motivo.",tooManyCriteria:"Hay demasiados criterios de aceptación."},
     runningNote:"El flujo del plan está en curso; al terminar se añade el resultado al archivo del plan.",doneNote:"Terminado: el resultado se añadió al archivo del plan.",close:"Cerrar",
     request:"Petición",
-    criteria:"Criterios de aceptación",criteriaCount:(n:number)=>`Criterios de aceptación (${n})`,criteriaHelp:"Qué hace aceptable el resultado. Tú los revisas al terminar en Tareas › Aceptación: nada se evalúa solo.",criteriaNote:"Se aprueban junto con el plan.",criteriaItem:(n:number)=>`Criterio ${n}`,criteriaAdd:"Agregar criterio",criteriaUp:(n:number)=>`Subir el criterio ${n}`,criteriaDown:(n:number)=>`Bajar el criterio ${n}`,criteriaRemove:(n:number)=>`Quitar el criterio ${n}`,criteriaLimit:(n:number)=>`Máximo ${n} criterios.`,criteriaNone:"Sin criterios: puedes añadirlos antes de aprobar.",
+    criteria:"Criterios de aceptación",criteriaCount:(n:number)=>`Criterios de aceptación (${n})`,criteriaHelp:"Qué hace aceptable el resultado. Tú los revisas al terminar en Tareas › Aceptación: nada se evalúa solo.",criteriaNote:"Se aprueban junto con el plan.",criteriaItem:(n:number)=>`Criterio ${n}`,criteriaAdd:"Agregar criterio",criteriaUp:(n:number)=>`Subir el criterio ${n}`,criteriaDown:(n:number)=>`Bajar el criterio ${n}`,criteriaRemove:(n:number)=>`Quitar el criterio ${n}`,criteriaLimit:(n:number)=>`Máximo ${n} criterios.`,criteriaActions:(n:number)=>`Acciones del criterio ${n}`,criteriaChars:(u:number,m:number)=>`${u}/${m}`,criteriaNone:"Sin criterios: puedes añadirlos antes de aprobar.",
     subtasks:"Subtareas",subtasksCount:(n:number)=>`Subtareas (${n})`,subtasksHelp:"Una lista corta para este agente. Puedes cambiarla ahora; después de aprobar queda fija y el agente informa cada una a medida que avanza.",
     subtaskItem:(n:number)=>`Subtarea ${n}`,subtaskAdd:"Agregar subtarea",subtaskUp:(n:number)=>`Subir la subtarea ${n}`,subtaskDown:(n:number)=>`Bajar la subtarea ${n}`,subtaskRemove:(n:number)=>`Quitar la subtarea ${n}`,subtaskLimit:(max:number)=>`Máximo ${max} por agente.`,
     noAgents:"El coordinador está activo, pero no hay agentes activos en el flujo: no tendrá con quién planificar.",noneToActivate:"Tampoco hay otros agentes en el departamento: agrega alguno.",activate:"Activar agentes",chip:"0 agentes",chipTitle:"El coordinador está activo pero no hay agentes en el flujo",
@@ -69,7 +70,7 @@ const copy={
     problems:{nobodyWorks:"Somebody has to work: do not skip everyone.",missingTask:"Every agent that takes part needs its task.",missingReason:"Every agent that does not take part needs a reason.",tooManyCriteria:"There are too many acceptance criteria."},
     runningNote:"The plan's flow is running; when it ends the result is added to the plan file.",doneNote:"Done: the result was added to the plan file.",close:"Close",
     request:"Request",
-    criteria:"Acceptance criteria",criteriaCount:(n:number)=>`Acceptance criteria (${n})`,criteriaHelp:"What makes the result acceptable. You review them when it ends in Tasks › Acceptance: nothing is evaluated automatically.",criteriaNote:"They are approved together with the plan.",criteriaItem:(n:number)=>`Criterion ${n}`,criteriaAdd:"Add criterion",criteriaUp:(n:number)=>`Move criterion ${n} up`,criteriaDown:(n:number)=>`Move criterion ${n} down`,criteriaRemove:(n:number)=>`Remove criterion ${n}`,criteriaLimit:(n:number)=>`At most ${n} criteria.`,criteriaNone:"No criteria: you can add some before approving.",
+    criteria:"Acceptance criteria",criteriaCount:(n:number)=>`Acceptance criteria (${n})`,criteriaHelp:"What makes the result acceptable. You review them when it ends in Tasks › Acceptance: nothing is evaluated automatically.",criteriaNote:"They are approved together with the plan.",criteriaItem:(n:number)=>`Criterion ${n}`,criteriaAdd:"Add criterion",criteriaUp:(n:number)=>`Move criterion ${n} up`,criteriaDown:(n:number)=>`Move criterion ${n} down`,criteriaRemove:(n:number)=>`Remove criterion ${n}`,criteriaLimit:(n:number)=>`At most ${n} criteria.`,criteriaActions:(n:number)=>`Actions for criterion ${n}`,criteriaChars:(u:number,m:number)=>`${u}/${m}`,criteriaNone:"No criteria: you can add some before approving.",
     subtasks:"Subtasks",subtasksCount:(n:number)=>`Subtasks (${n})`,subtasksHelp:"A short list for this agent. You can change it now; after you approve it is fixed and the agent reports each one as it goes.",
     subtaskItem:(n:number)=>`Subtask ${n}`,subtaskAdd:"Add subtask",subtaskUp:(n:number)=>`Move subtask ${n} up`,subtaskDown:(n:number)=>`Move subtask ${n} down`,subtaskRemove:(n:number)=>`Remove subtask ${n}`,subtaskLimit:(max:number)=>`At most ${max} per agent.`,
     noAgents:"The coordinator is on, but no agent is active in the flow: it will have nobody to plan with.",noneToActivate:"There are no other agents in the department either: add some.",activate:"Activate agents",chip:"0 agents",chipTitle:"The coordinator is on but there are no agents in the flow",
@@ -295,24 +296,6 @@ function SubtaskEditor({name,items,c,onChange}:{name:string;items:string[];c:typ
     </li>)}</ol>}
     <span className="inline-actions"><button type="button" className="alt compact" disabled={full} onClick={()=>onChange([...items,""])}>+ {c.subtaskAdd}</button>{full&&<small>{c.subtaskLimit(MAX_SUBTASKS)}</small>}</span>
   </div>;
-}
-
-/** The acceptance criteria of the draft while it is edited: add, reword, remove and reorder. Blank lines are dropped when saving. */
-function CriteriaEditor({items,c,onChange}:{items:CriterionDraft[];c:typeof copy.en;onChange:(items:CriterionDraft[])=>void}){
-  const full=items.length>=MAX_CRITERIA;
-  const set=(i:number,text:string)=>onChange(items.map((x,j)=>j===i?{...x,text}:x));
-  return <fieldset className="plan-editor-agent plan-subtask-editor" aria-label={c.criteria}>
-    <legend>{c.criteriaCount(items.length)}</legend>
-    <small>{c.criteriaHelp}</small>
-    {items.length===0&&<small>{c.criteriaNone}</small>}
-    {items.length>0&&<ol>{items.map((item,i)=><li key={item.id??`new-${i}`}>
-      <input value={item.text} maxLength={MAX_CRITERION_CHARS} aria-label={c.criteriaItem(i+1)} onChange={e=>set(i,e.target.value)}/>
-      <button type="button" className="alt compact icon-only" disabled={i===0} aria-label={c.criteriaUp(i+1)} title={c.criteriaUp(i+1)} onClick={()=>onChange(moveCriterion(items,i,-1))}><span aria-hidden="true">↑</span></button>
-      <button type="button" className="alt compact icon-only" disabled={i===items.length-1} aria-label={c.criteriaDown(i+1)} title={c.criteriaDown(i+1)} onClick={()=>onChange(moveCriterion(items,i,1))}><span aria-hidden="true">↓</span></button>
-      <button type="button" className="alt compact icon-only danger" aria-label={c.criteriaRemove(i+1)} title={c.criteriaRemove(i+1)} onClick={()=>onChange(items.filter((_,j)=>j!==i))}><span aria-hidden="true">✕</span></button>
-    </li>)}</ol>}
-    <span className="inline-actions"><button type="button" className="alt compact" disabled={full} onClick={()=>onChange([...items,{text:""}])}>+ {c.criteriaAdd}</button>{full&&<small>{c.criteriaLimit(MAX_CRITERIA)}</small>}</span>
-  </fieldset>;
 }
 
 /** The plan the coordinator proposed (or the one whose flow runs, or the latest that ended) above the chat composer,

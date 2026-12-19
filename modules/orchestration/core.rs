@@ -663,7 +663,7 @@ pub(super) async fn flow_steering(agent: &chat_storage::DepartmentAgent, text: &
 fn flow_failure(e: io::Error) -> Failure {
     let message = e.to_string();
     if matches!(message.as_str(), "flow.notFound" | "flow.departmentNotFound" | "task.notFound" | "task.departmentNotFound" | "acceptance.planNotFound") { failure(StatusCode::NOT_FOUND, message) }
-    else if matches!(message.as_str(), "acceptance.notStarted" | "acceptance.locked" | "acceptance.planClosed") { failure(StatusCode::CONFLICT, message) }
+    else if matches!(message.as_str(), "acceptance.notStarted" | "acceptance.locked" | "acceptance.planClosed" | "acceptance.evidenceChanged") { failure(StatusCode::CONFLICT, message) }
     else if message.starts_with("acceptance.") { failure(StatusCode::BAD_REQUEST, message) }
     else if matches!(message.as_str(), "flow.locked" | "flow.busy" | "flow.notPaused") { failure(StatusCode::CONFLICT, message) }
     else if message.starts_with("flow.") || message.starts_with("task.") { failure(StatusCode::BAD_REQUEST, message) }
@@ -826,12 +826,16 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             let department = text_field(&body, "departmentId")?.to_owned();
             let id = text_field(&body, "taskId")?.to_owned();
             let review = if action == "taskAcceptanceReview" { Some((text_field(&body, "criterionId")?.to_owned(), text_field(&body, "verdict")?.to_owned(), body.get("note").and_then(Value::as_str).unwrap_or_default().to_owned())) } else { None };
+            // The fingerprint of the evidence the user saw: the engine refuses the review if that evidence changed meanwhile.
+            let fingerprint = body.get("fingerprint").and_then(Value::as_str).map(str::to_owned);
             blocking_store(move || {
-                let db = flow_store::db()?;
+                let mut db = flow_store::db()?;
                 let detail = task_store::detail_in(&db, &department, &id, &[], &[])?;
                 let Some(plan) = detail["task"]["planId"].as_str().map(str::to_owned) else { return Ok(json!({"criteria": [], "summary": {"total": 0, "met": 0, "notMet": 0, "pending": 0, "withoutEvidence": 0}, "supported": false})) };
-                if let Some((criterion, verdict, note)) = &review { task_acceptance::review_in(&db, &plan, criterion, verdict, note)?; }
                 let seen = match detail["task"]["flowId"].as_str() { Some(flow) => task_acceptance::observed(&department, flow), None => task_acceptance::Observed::default() };
+                if let Some((criterion, verdict, note)) = &review { task_acceptance::review_in(&mut db, &plan, criterion, verdict, note, fingerprint.as_deref(), &seen)?; }
+                // Re-read after a review: the attempts come from the same state the review was checked against.
+                let detail = if review.is_some() { task_store::detail_in(&db, &department, &id, &[], &[])? } else { detail };
                 let steps = detail["steps"].as_array().cloned().unwrap_or_default();
                 let attempts: HashMap<i64, i64> = steps.iter().filter_map(|s| Some((s["position"].as_i64()?, s["attempts"].as_i64()?))).collect();
                 let agents: HashMap<i64, String> = steps.iter().filter_map(|s| Some((s["position"].as_i64()?, s["agentName"].as_str()?.to_owned()))).collect();
