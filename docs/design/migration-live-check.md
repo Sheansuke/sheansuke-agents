@@ -50,3 +50,21 @@ Per run we record: client and version, model, attempts, error codes, tool-call c
 - Quota use is an estimate; a model that loops on validation errors costs more. Stop rule: abort a run after 8 `migration_preview` calls.
 - The clients' MCP configuration formats differ (see the inbound MCP doc); a connection problem is a setup failure, not a model failure, and is recorded separately.
 - A real `kill -9` check of Apply is NOT part of this plan (no quota, separate manual step: kill the app during Apply, restart, see Resume).
+
+## 8. Results of the first live run (2026-12-19; 1 Claude run, 1 Codex run, isolated app, authorized scope)
+Raw reports stayed on the user's PC (`D:\tmp\migcheck-report`, no tokens). Criteria are judged from the app's data.
+
+| | Claude Code 2.1.352 (sonnet-5-5) | Codex 0.172.0 |
+|---|---|---|
+| `migration_preview` calls | 4 (3 rejected: `missing field provider`, `missing field preferred`, `manual.kind` outside the enum) | 2, both rejected (`missing field provider`, then `preferred`); stopped without a preview |
+| Criterion 1 (accepted in at most 3) | not met | not met |
+| Criteria 2-4 (shape, no invention, gap and manual items) | met | not reached |
+| Apply (once) and `migration_verify` | `operational_with_gaps`, 7 of 7 match, 0 drift, 2 manual pending, `notClaimed` listed | not reached |
+| Final message claims it works? | no | n/a |
+| Cost | 49 s, 14 tool calls, about 8k output tokens | 100 s, about 302k input tokens (258k cached) |
+
+Findings:
+1. The manifest requires `provider.preferred` for the coordinator and every agent even when the source does not say. Claude invented a placeholder and recorded an assumption; Codex refused ("would be inventing"). The contract forces a made-up value (decision pending: optional provider with an assumption).
+2. Guide gaps: the `manual.kind` enum and the provider rule were not in the first lines (fixed in the guide: `requiredRules`, step "call list_providers first").
+3. Harness gaps (this plan): the isolated profile had no enabled provider, so the first preview was `blocked`; the harness enabled claude and codex and re-sent the same manifest with a new token. Add "enable providers" to step 1. The CLIs also read the user's global config (`~/.codex` memories and Skills, a server from the real config): the working directory limits files, not the CLI's global configuration. A stricter isolation needs a separate CLI profile and was not attempted.
+4. Not verified: Codex end to end, retry with the same key using a real model, the discard button.

@@ -79,6 +79,7 @@ pub(super) fn guide() -> String {
         "status": "migration_preview checks and plans a migration; the USER reviews it in the app and applies it with one click (there is no apply tool). After the user says it was applied, call migration_verify and report ITS verdict, never your own. Saved is not the same as working: nothing has been run.",
         "steps": [
             "1. Read the source workflow where the user granted access. This MCP cannot read it for you.",
+            "2a. Call list_providers FIRST: every coordinator and agent needs `provider.preferred` set to an ENABLED provider (and `provider.fallback` optional). If the source names no model or provider, pick one from list_providers and record an assumption saying so; never leave provider out, the manifest is rejected without it.",
             "2. If the department exists, call list_departments / list_agents / get_flow / get_coordinator first and reuse what is there (reuse.match = agent id or exact name).",
             "3. Build ONE manifest (schema sheansuke.migration/2) and call migration_preview. Fix every issue it reports and call again.",
             "4. Tell the user to review the card in the app (Review migration, also available in Settings > MCPs) and apply it there. Report blocking gaps and manual items exactly as the preview lists them.",
@@ -93,6 +94,12 @@ pub(super) fn guide() -> String {
             "Reuse existing agents; changing one that already has instructions is an explicit onExisting choice and stays unselected until the user ticks it.",
             "Never put secrets, tokens or credentials in the manifest: they are refused."
         ],
+        "requiredRules": {
+            "provider": "coordinator and every agent: {\"preferred\": \"<enabled provider id from list_providers>\", \"fallback\": [optional ids]}. Required even when the source does not say.",
+            "manualKinds": manifest::MANUAL_KINDS,
+            "manualItem": "{agentRef?, kind (one of manualKinds), blocking: true|false, note}",
+            "skill": "{name, description, body, evidence:[{ref, quote}]}: a Skill without evidence is refused.",
+        },
         "limits": {"manifestBytes": 64 * 1024, "changes": planner::MAX_MIGRATION_CHANGES, "textChars": planner::MAX_MIGRATION_TEXT, "note": "A manifest over the 64 KiB request limit goes in parts: migration_begin, migration_put_part (whole agents or Skills per part, at most 48,000 bytes each), migration_commit (at most 512 KiB and 40 parts). Over that, split the source by department; never shorten texts silently."},
         "exampleManifest": manifest::example(),
     });
@@ -678,5 +685,14 @@ mod tests {
         d.execute("INSERT INTO agents(id,department_id,name,provider,default_model,instructions,flow_position,flow_stage) VALUES('x',?1,'Mine','claude','m','',1,1)", [&dept]).unwrap();
         assert_eq!(discard_in(&mut d, &r, &id).unwrap_err(), "migration.departmentNotEmpty");
         assert!(department_named(&d, "Content Lab").is_some());
+    }
+
+    #[test]
+    fn the_guide_states_the_rules_models_tripped_over_in_the_live_check() {
+        let g: Value = serde_json::from_str(&guide()).unwrap();
+        let text = g.to_string();
+        for kind in manifest::MANUAL_KINDS { assert!(text.contains(kind), "{kind}"); }
+        assert!(text.contains("list_providers") && text.contains("provider.preferred"));
+        assert!(g["steps"].as_array().unwrap()[1].as_str().unwrap().contains("list_providers"), "it is told before the manifest is built");
     }
 }
