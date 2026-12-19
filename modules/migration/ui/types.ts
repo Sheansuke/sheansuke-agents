@@ -19,4 +19,6 @@ export type MigrationPlan={
   items:MigrationItem[];gaps:MigrationGap[];assumptions:MigrationAssumption[];manual:MigrationManual[];warnings:MigrationWarning[];
   limits:{changes:number;maxChanges:number;textChars:number;maxTextChars:number};readiness:MigrationReadiness;wouldBeNoop:boolean;
 };
-export type MigrationPreview={id:string;tokenName:string;departmentId:string|null;departmentName:string;planHash:string;createdAt:number;plan:MigrationPlan};
+export type MigrationApplyResult={batchId:string;departmentId:string;applied:number;readiness:MigrationReadiness;savedNotVerified:boolean;gaps:MigrationGap[];manual:MigrationManual[];assumptions:MigrationAssumption[]};
+/** `applying`: an Apply started; with `interrupted` it waits for the user's decision in the department's settings. `applied`: saved, not yet closed. */
+export type MigrationPreview={id:string;tokenName:string;departmentId:string|null;departmentName:string;planHash:string;createdAt:number;status:"pending"|"applying"|"applied";interrupted:boolean;createdDepartment:boolean;result:MigrationApplyResult|null;plan:MigrationPlan};

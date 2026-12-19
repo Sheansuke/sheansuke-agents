@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {applyBlockers,defaultSelection,groupBySection,readiness,toggle} from "./logic.ts";
+import {applyBlockers,defaultSelection,groupBySection,needsConfirmation,readiness,toggle} from "./logic.ts";
 import type {MigrationItem,MigrationPlan} from "./types.ts";
 
 const row=(id:string,section:MigrationItem["section"],over:Partial<MigrationItem>={}):MigrationItem=>({id,section,kind:"x",action:"create",title:id,evidence:[],inferred:false,selectable:true,defaultSelected:true,dependsOn:[],problems:[],flags:[],meta:null,...over});
@@ -46,6 +46,17 @@ test("a ticked row with a problem blocks",()=>{
 });
 test("nothing selected blocks Apply; sections keep the card order",()=>{
   const p=full();
-  assert.deepEqual(applyBlockers(p,[]),["nothingSelected"]);
+  assert.deepEqual(applyBlockers(p,[]),["nothingSelected","incomplete"]);
   assert.deepEqual(groupBySection(p).map(g=>g.section),["department","coordinator","agents","instructions","flow"]);
+});
+
+test("a flagged row needs its own confirmation and an incomplete set needs the explicit choice",()=>{
+  const p=full();p.items[3].flags=["link"];
+  const all=defaultSelection(p);
+  assert.deepEqual(needsConfirmation(p,all).map(i=>i.id),["instructions:a"]);
+  assert.deepEqual(applyBlockers(p,all),["needsConfirmation"]);
+  assert.deepEqual(applyBlockers(p,all,["instructions:a"]),[]);
+  const partial=["department","agent:a"];
+  assert.ok(applyBlockers(p,partial,[]).includes("incomplete"));
+  assert.ok(!applyBlockers(p,partial,[],true).includes("incomplete"));
 });

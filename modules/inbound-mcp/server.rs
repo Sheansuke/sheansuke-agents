@@ -763,6 +763,21 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             Ok(json!({"proposals": proposals, "created": created, "folders": folders, "autoIds": auto_ids}))
         }
         "migrationPreviews" => Ok(json!({"previews": blocking(|db| super::inbound_migration::list_in(db)).await?})),
+        "migrationApply" => {
+            let id = text(&body, "previewId")?.to_owned();
+            let strings = |key: &str| -> Result<Vec<String>, String> { serde_json::from_value(body.get(key).cloned().unwrap_or(json!([]))).map_err(|_| "inbound.invalidRequest".to_owned()) };
+            let (selected, confirmed) = (strings("selected")?, strings("confirmed")?);
+            let accept = body.get("acceptIncomplete").and_then(Value::as_bool).unwrap_or(false);
+            let done = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let mut db = chat_storage::open_db().map_err(io_text)?;
+                let root = chat_storage::app_root().map_err(io_text)?;
+                let done = super::inbound_migration::apply_in(&mut db, &root, &id, &selected, &confirmed, accept, store::unix_now())?;
+                chat_storage::finish_agent_changed(&db);
+                Ok(done)
+            }).await.map_err(|_| "inbound.internal".to_owned())??;
+            agent_output::push(agent_output::Event::new("inbound", "migration.applied", "info").detail(format!("{} changes", done["applied"])));
+            Ok(done)
+        }
         "migrationPreviewDismiss" => {
             let id = text(&body, "previewId")?.to_owned();
             blocking(move |db| super::inbound_migration::dismiss_in(db, &id)).await?;

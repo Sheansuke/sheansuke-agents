@@ -1,9 +1,9 @@
 import React, {createContext, useCallback, useContext, useEffect, useRef, useState} from "react";
 import type {Language} from "../../../web/types";
 import {backgroundPollAllowed} from "../../notifications";
-import {dismissMigrationPreview, migrationPreviews} from "./api";
+import {applyMigrationPreview, dismissMigrationPreview, migrationPreviews} from "./api";
 import {migrationCopy} from "./copy";
-import {MigrationCard} from "./MigrationCard";
+import {MigrationCard, type ApplyRequest} from "./MigrationCard";
 import type {MigrationPreview} from "./types";
 import styles from "./Migration.module.css";
 
@@ -25,6 +25,8 @@ export function MigrationReview({language, children}: React.PropsWithChildren<{l
   const [seen, setSeen] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [applying, setApplying] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const generation = useRef(0);
   const refresh = useCallback(async () => {
     const current = ++generation.current;
@@ -66,6 +68,19 @@ export function MigrationReview({language, children}: React.PropsWithChildren<{l
       setBusy(null);
     }
   }
+  async function apply(id: string, r: ApplyRequest) {
+    setApplying(id);
+    setErrors(e => ({...e, [id]: ""}));
+    try {
+      await applyMigrationPreview(id, r.selected, r.confirmed, r.acceptIncomplete);
+    } catch (e) {
+      const code = String(e instanceof Error ? e.message : e).replace(/^Error:\s*/, "").match(/migration\.([A-Za-z]+)/)?.[1] ?? "generic";
+      setErrors(all => ({...all, [id]: c.errors[code] ?? c.errors.generic}));
+    } finally {
+      setApplying(null);
+      await refresh();
+    }
+  }
   return <ReviewContext.Provider value={{count: list.length, open}}>
     {children}
     {list.length > 0 && <aside className={styles.launcher}>
@@ -81,8 +96,8 @@ export function MigrationReview({language, children}: React.PropsWithChildren<{l
       <div className={styles.reviewBody}>
         {failed && <p role="alert">{c.loadFailed}</p>}
         {list.length === 0 && <p>{c.empty}</p>}
-        <ul className={styles.list}>{list.map(p => <MigrationCard key={p.id} preview={p} busy={busy === p.id}
-          onDismiss={() => void dismiss(p.id)} c={c}/>)}</ul>
+        <ul className={styles.list}>{list.map(p => <MigrationCard key={p.id} preview={p} busy={busy === p.id || applying === p.id} applying={applying === p.id} error={errors[p.id] ?? ""}
+          onApply={r => void apply(p.id, r)} onDismiss={() => void dismiss(p.id)} c={c}/>)}</ul>
       </div>
     </dialog>
   </ReviewContext.Provider>;
