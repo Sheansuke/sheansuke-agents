@@ -38,7 +38,8 @@ const start=(departmentId:string,conversationId:string,text:string)=>apiJson<{fl
 const column=(page:Page,id:string)=>page.locator(`.tkb-column.is-${id}`);
 const card=(page:Page,id:string,title:string)=>column(page,id).locator(".tkb-card",{hasText:title});
 const impactFixture={
-  files:[{path:"C:/fixture/src/example.ts",state:"analyzed",dependenciesTruncated:false,dependencies:[{specifier:"./util",resolution:"resolved",target:"C:/fixture/src/util.ts",line:2,text:'import {util} from "./util";',alsoChanged:false}]}],
+  files:[{path:"C:/fixture/src/example.ts",state:"analyzed",dependenciesTruncated:false,dependencies:[{specifier:"./util",resolution:"resolved",target:"C:/fixture/src/util.ts",line:2,text:'import {util} from "./util";',alsoChanged:true}]},
+    {path:"C:/fixture/src/util.ts",state:"analyzed",dependenciesTruncated:false,dependencies:[{specifier:"./nested",resolution:"resolved",target:"C:/fixture/src/nested.ts",line:4,text:'import "./nested";',alsoChanged:false}]}],
   omittedFiles:0,dependents:[{path:"C:/fixture/src/consumer.ts",specifier:"./example",line:3,text:'import {example} from "./example";',imports:"C:/fixture/src/example.ts"}],
   scan:{complete:false,reason:"depth",scanned:12,skipped:0,roots:1},supported:["ts","tsx"],
 };
@@ -114,8 +115,14 @@ test.describe.serial("Tasks board",()=>{
       const response=await route.fetch();
       const detail=await response.json();
       reviewFlow=detail.task.flowId;
-      detail.files=[{entryId:"fixture",step:0,kind:"edited",path:"C:/fixture/src/example.ts",undone:false}];
+      detail.files=[{entryId:"fixture",step:0,kind:"edited",path:"C:/fixture/src/example.ts",undone:false},{entryId:"created",step:0,kind:"created",path:"C:/fixture/src/util.ts",undone:false}];
       await route.fulfill({response,json:detail});
+    });
+    const actions:string[]=[];
+    await page.route("**/api/flow/taskFile",route=>{
+      const {operation,path}=route.request().postDataJSON();
+      actions.push(operation+" "+path);
+      return route.fulfill({json:{text:path.endsWith("util.ts")?'import "./nested";\nexport const util = 42;':"export const example = 1;"}});
     });
     await page.route("**/api/departments/*/git",route=>route.fulfill({json:{git:{available:true},repos:[{id:"fixture",root:"C:/fixture",state:"ok"}],worktrees:[],omitted:0}}));
     await page.route("**/api/departments/*/git/status?*",route=>route.fulfill({json:{id:"fixture",root:"C:/fixture",state:"ok",staged:[],unstaged:[{path:"src/example.ts",status:"modified"}],untracked:[],conflicts:[]}}));
@@ -128,6 +135,13 @@ test.describe.serial("Tasks board",()=>{
     await expect(drawer.getByText("Simulated execution.")).toBeVisible();
     const tabs=drawer.getByRole("tablist",{name:"Task detail"});
     await tabs.getByRole("tab",{name:/Changes/}).click();
+    await drawer.getByRole("button",{name:/util.ts/}).click();
+    await expect(drawer.getByText(/export const util/)).toBeVisible();
+    await drawer.getByRole("button",{name:"VS Code"}).click();
+    await expect.poll(()=>actions).toContain("code C:/fixture/src/util.ts");
+    await expect(drawer.getByRole("button",{name:"VS Code"})).toBeEnabled();
+    await page.screenshot({path:join(evidence,"task-changes-preview.png")});
+    await drawer.getByRole("button",{name:/example.ts/}).click();
     await drawer.getByRole("button",{name:"Check Git diff"}).click();
     const diff=drawer.locator("details summary").filter({hasText:"src/example.ts"});
     await expect(diff).toBeVisible();
@@ -137,13 +151,15 @@ test.describe.serial("Tasks board",()=>{
     await drawer.getByRole("button",{name:"Check commands"}).click();
     await expect(drawer.getByText(/Script Editor · Completed · exit 0/)).toBeVisible();
     await tabs.getByRole("tab",{name:"Impact"}).click();
-    await drawer.getByRole("button",{name:"Check impact"}).click();
+    await expect(drawer.getByRole("button",{name:"Refresh impact"})).toBeVisible();
     const impact=drawer.getByRole("tabpanel",{name:"Impact"});
     await expect(impact.getByRole("heading",{name:"Change impact"})).toBeVisible();
     await expect(impact.getByRole("region",{name:"Possible impact"})).toBeVisible();
     await expect(impact.getByRole("status")).toContainText("Search incomplete");
     await impact.getByRole("button",{name:/consumer.ts/}).click();
     await expect(impact.getByRole("complementary",{name:"File inspector"}).locator("code").filter({hasText:'import {example} from "./example";'})).toHaveText('import {example} from "./example";');
+    await impact.getByRole("button",{name:/nested.ts/}).click();
+    await expect(impact.getByRole("complementary",{name:"File inspector"})).toContainText('import "./nested";');
     await impact.getByRole("button",{name:/util/}).click();
     await expect(impact.getByRole("complementary",{name:"File inspector"}).locator("code").filter({hasText:'import {util} from "./util";'})).toHaveText('import {util} from "./util";');
     await impact.screenshot({path:join(evidence,"task-impact-light.png")});
@@ -173,7 +189,7 @@ test.describe.serial("Tasks board",()=>{
     await card(page,"attention","Review the Daymark launch script").locator(".tkb-card-main").click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
     await drawer.getByRole("tab",{name:"Impact"}).click();
-    await drawer.getByRole("button",{name:"Check impact"}).click();
+    await expect(drawer.getByRole("button",{name:"Refresh impact"})).toBeVisible();
     await drawer.getByRole("button",{name:/consumer.ts/}).click();
     await expect(drawer.getByRole("complementary",{name:"File inspector"})).toContainText('import {example} from "./example";');
     await expect.poll(()=>drawer.evaluate(el=>el.clientWidth>=window.innerWidth-2)).toBe(true);

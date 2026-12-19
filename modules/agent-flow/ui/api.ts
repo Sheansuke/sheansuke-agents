@@ -17,6 +17,8 @@ export const setFlowStages=(departmentId:string,stages:FlowStages)=>action<{orde
 export const startFlow=(body:{departmentId:string;conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:"es"|"en"})=>action<{flow:Flow}>("start",body);
 /** position: one failed step (retry / skip); without it, every failed step. */
 export const flowCommand=(command:"stop"|"retry"|"skip"|"accept"|"cancelResume",flowId:string,position?:number)=>action<{flow:Flow}>(command,position===undefined?{flowId}:{flowId,position});
+export const taskFile=(departmentId:string,taskId:string,path:string,operation:"preview"|"reveal"|"code"|"cursor")=>
+  action<{text?:string;truncated?:boolean;binary?:boolean}>("taskFile",{departmentId,taskId,path,operation});
 /** Shows a "#" reference of the department in the system file browser (a file is selected, never opened). */
 export const openReference=(departmentId:string,ref:string)=>action<{opened:boolean}>("openReference",{departmentId,ref});
 /** Latest flow and waiting approvals of every department (the switcher and scene status, desktop notifications). */

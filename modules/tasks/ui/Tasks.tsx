@@ -12,6 +12,7 @@ import {PanelResizeHandle} from "../../../web/PanelResizeHandle";
 import {Board} from "./Board";
 import {TaskReview,reviewable} from "./TaskReview";
 import {TaskEvidence} from "./TaskEvidence";
+import {TaskFile} from "./TaskFile";
 import {TaskImpact} from "./TaskImpact";
 import {Gutter,TaskTabs} from "./TaskTabs";
 import taskDetailStyles from "./TaskTabs.module.css";
@@ -259,7 +260,7 @@ function StepCard({step,c,language,now}:{step:TaskStep;c:Copy;language:Language;
   </li>;
 }
 
-function FilesChanged({files,steps,c,departmentId,flowId,language}:{files:FileChange[];steps:TaskStep[];c:Copy;departmentId:string;flowId:string|null;language:Language}){
+function FilesChanged({selected,onSelect,files,steps,c,departmentId,flowId,language}:{selected?:string;onSelect:(id:string)=>void;files:FileChange[];steps:TaskStep[];c:Copy;departmentId:string;flowId:string|null;language:Language}){
   const total=fileCounts(files);
   const names=new Map(steps.map(s=>[s.position,s.agentName]));
   const order=[...new Set(files.map(f=>f.step))].sort((a,b)=>(a??1e9)-(b??1e9));
@@ -269,7 +270,7 @@ function FilesChanged({files,steps,c,departmentId,flowId,language}:{files:FileCh
       <p className="tk-text"><b>{c.fileSummary(total)}</b></p>
       {order.map(step=>{const mine=files.filter(f=>f.step===step);return <div key={String(step)} className="tk-file-group">
         <h4>{step!==null&&names.get(step)?`${names.get(step)} · `:""}{c.stepLabel(step)} · {c.fileSummary(fileCounts(files,step??undefined))}</h4>
-        <ul className="tk-files">{mine.map(f=><li key={f.entryId} className={f.undone?"is-undone":""}><span className="tk-kind">{c.kind[f.kind]}</span> <code title={f.to?`${f.path} → ${f.to}`:f.path}>{shortPath(f.to??f.path)}</code>{f.undone&&<small> · {c.undone}</small>}</li>)}</ul>
+        <ul className="tk-files">{mine.map(f=><li key={f.entryId} className={f.undone?"is-undone":""}><button type="button" className={taskDetailStyles.file} aria-pressed={selected===f.entryId} onClick={()=>onSelect(f.entryId)}><span className="tk-kind">{c.kind[f.kind]}</span> <code title={f.to?`${f.path} → ${f.to}`:f.path}>{shortPath(f.to??f.path)}</code>{f.undone&&<small> · {c.undone}</small>}</button></li>)}</ul>
       </div>})}
     </>}
     {flowId&&files.length>0&&<div className="tk-undo"><UndoButton departmentId={departmentId} scope={{kind:"flow",flowId}} language={language}/><p className="tk-note">{c.undoNote}</p></div>}
@@ -290,12 +291,15 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
   useEffect(()=>{head.current?.focus()},[status==="ready"]);
   // Kept here, not in the tabs: the choice survives the detail's own refreshes, and every panel stays mounted with what it loaded.
   const [tab,setTab]=useState<TaskTab>("summary");
+  const [entry,setEntry]=useState<string>();
   const focusTab=useRef<((tab:TaskTab)=>void)|null>(null);
   const run:Run=(command,flowId,position)=>{onRun(command,flowId,position);window.setTimeout(refresh,600)};
   if(status==="loading")return <p className="tk-note" role="status">{c.loading}</p>;
   if(status==="gone")return <div className="tk-state"><p role="alert">{c.gone}</p><button type="button" className="alt compact" onClick={onBack}>{c.back}</button></div>;
   if(status==="error"||!detail)return <div className="tk-state"><p role="alert" className="tk-error">{c.failed}</p><button type="button" className="alt compact" onClick={refresh}>{c.retryLoad}</button></div>;
   const task=detail.task;
+  const readable=(f:FileChange)=>!f.undone&&f.kind!=="folder"&&f.kind!=="deleted";
+  const selected=detail.files.find(f=>f.entryId===entry)??detail.files.find(readable)??detail.files[0];
   const stages=groupStages(detail.steps);
   const planFile=detail.plan?.file;
   const draft=isPlanDraft(task);
@@ -328,11 +332,14 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
             {risks.length>0&&<details className="plan-notes"><summary>{c.risks} <small>({risks.length})</small></summary><ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul></details>}
           </section>}
         </>,
-        changes:<>
-          {task.flowId?<FilesChanged files={detail.files} steps={detail.steps} c={c} departmentId={departmentId} flowId={task.flowId} language={language}/>:<p className="tk-note">{c.noChangesYet}</p>}
-          {reviewable(detail)&&task.flowId&&<Gutter><TaskEvidence part="changes" key={task.departmentId+":"+task.flowId} departmentId={task.departmentId} flowId={task.flowId} files={detail.files} language={language}/></Gutter>}
-        </>,
-        impact:<Gutter>{reviewable(detail)?<TaskImpact key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} files={detail.files} language={language}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
+        changes:<Gutter><div className={taskDetailStyles.changes}><div className={taskDetailStyles.split}>
+          {task.flowId?<FilesChanged selected={selected?.entryId} onSelect={setEntry} files={detail.files} steps={detail.steps} c={c} departmentId={departmentId} flowId={task.flowId} language={language}/>:<p className="tk-note">{c.noChangesYet}</p>}
+          {selected&&task.flowId&&<div key={selected.entryId}>
+            {open&&tab==="changes"&&(readable(selected)?<TaskFile departmentId={task.departmentId} taskId={task.id} path={selected.to??selected.path} es={language==="es"}/>:<p>{selected.undone?c.undone:c.kind[selected.kind]} · {shortPath(selected.path)}</p>)}
+            {reviewable(detail)&&<TaskEvidence part="changes" departmentId={task.departmentId} flowId={task.flowId} files={[selected]} language={language}/>}
+          </div>}
+        </div></div></Gutter>,
+        impact:<Gutter>{reviewable(detail)?<TaskImpact active={open&&tab==="impact"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} files={detail.files} language={language}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
         execution:<>
           <section className="tk-section" aria-labelledby="tk-steps"><h3 id="tk-steps">{c.steps}</h3>
             {stages.length===0?<p className="tk-note">{c.noSteps}</p>:stages.map(group=><div key={group.stage} className="tk-stage">

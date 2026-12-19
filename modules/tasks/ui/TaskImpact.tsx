@@ -1,7 +1,8 @@
 import React,{useEffect,useMemo,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
+import {FileActions,type FileContext} from "./TaskFile";
 import {taskImpact} from "./api";
-import {impactEligible,impactNodes,impactSummary,resolveSelection,shortPath,type ImpactNode,type ImpactSelection} from "./impactView";
+import {pathKey,impactEligible,impactNodes,impactSummary,resolveSelection,shortPath,type ImpactNode,type ImpactSelection} from "./impactView";
 import type {FileChange,ImpactFile,ImpactScanReason,TaskImpact as Impact} from "./types";
 import styles from "./TaskImpact.module.css";
 
@@ -99,7 +100,29 @@ function FileIcon(){
   return <svg width="23" height="27" viewBox="0 0 24 28" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M3 2h11l7 7v17H3zM14 2v7h7"/></svg>
 }
 
-function Relations({node,selection,c,choose}:{node:ImpactNode;selection:ImpactSelection;c:Copy;choose:Choose}){
+function FurtherImports({node,ancestors,lookup,c,choose,selection,expanded}:{
+  node:ImpactNode;ancestors:string[];lookup:Map<string,ImpactNode>;c:Copy;choose:Choose;selection:ImpactSelection;expanded:boolean
+}){
+  const [show,setShow]=useState(expanded);
+  const [limit,setLimit]=useState(SHOWN);
+  if(ancestors.includes(node.key)||!node.imports.length)return null;
+  const trail=[...ancestors,node.key];
+  return <div className={styles.chain}>
+    <button type="button" aria-expanded={show} onClick={()=>setShow(!show)}>{show?"▾":"▸"} {c.importsTarget} ({node.imports.length})</button>
+    {show&&<ul>{node.imports.slice(0,limit).map((edge,index)=>{
+      const next=edge.target?lookup.get(pathKey(edge.target)):undefined;
+      const fk=JSON.stringify([...trail,index]);
+      return <li key={fk}><button type="button" data-fk={fk} title={edge.target??edge.specifier}
+        aria-pressed={selection.node===node.key&&selection.relation?.kind==="import"&&selection.relation.index===index}
+        onClick={()=>choose({node:node.key,relation:{kind:"import",index}},fk,true)}>
+        {fileName(edge.target??edge.specifier)} · L{edge.line}
+      </button>{next&&<FurtherImports node={next} ancestors={trail} lookup={lookup} c={c} choose={choose} selection={selection} expanded={false}/>}</li>
+    })}</ul>}
+    {show&&node.imports.length>limit&&<button type="button" onClick={()=>setLimit(limit+SHOWN)}>{c.more(Math.min(SHOWN,node.imports.length-limit))}</button>}
+  </div>
+}
+
+function Relations({node,lookup,selection,c,choose}:{node:ImpactNode;lookup:Map<string,ImpactNode>;selection:ImpactSelection;c:Copy;choose:Choose}){
   const [limit,setLimit]=useState(SHOWN);
   const groups=[
     {kind:"importer",label:c.possibleImpact,items:node.importers},
@@ -118,11 +141,13 @@ function Relations({node,selection,c,choose}:{node:ImpactNode;selection:ImpactSe
             const path="imports" in item?item.path:item.target??item.specifier;
             const note="resolution" in item&&item.resolution!=="resolved"?c[item.resolution]:label;
             const fk=kind+":"+index;
+            const next=kind==="import"?lookup.get(pathKey(path)):undefined;
             return <div key={fk} className={styles.branch} data-kind={kind}>
-              <button type="button" data-fk={fk} title={path} aria-pressed={selection.relation?.kind===kind&&selection.relation.index===index}
+              <div className={styles.branchBody}><i aria-hidden="true" className={styles.arrow}/><button type="button" data-fk={fk} title={path} aria-pressed={selection.node===node.key&&selection.relation?.kind===kind&&selection.relation.index===index}
                 onClick={()=>choose({node:node.key,relation:{kind,index}},fk,true)}>
-                <i aria-hidden="true" className={styles.arrow}/><FileIcon/><strong>{fileName(path)}</strong><small>{note} · L{item.line}</small>
+                <FileIcon/><strong>{fileName(path)}</strong><small>{note} · L{item.line}</small>
               </button>
+              {next&&<FurtherImports node={next} ancestors={[node.key]} lookup={lookup} c={c} choose={choose} selection={selection} expanded/>}</div>
             </div>
           })}
         </section>)}
@@ -145,13 +170,14 @@ function ImportLine({text}:{text:string}){
     :part)}</code>;
 }
 
-function Inspector({node,selection,c}:{node:ImpactNode;selection:ImpactSelection;c:Copy}){
+function Inspector({node,selection,c,context}:{context:FileContext;node:ImpactNode;selection:ImpactSelection;c:Copy}){
   const rel=selection.relation;
   if(rel){
     const item=rel.kind==="import"?node.imports[rel.index]:node.importers[rel.index];
     const path="imports" in item?item.path:node.path;
     return <>
       <div className={styles.identity}><FileIcon/><h5>{fileName(path)}</h5><Path path={path}/></div>
+      <FileActions key={path} {...context} path={path}/>
       <strong className={styles.tag}>{c.observedImport} · {c.line(item.line)}</strong>
       <div className={styles.snippet}><span>{item.line}</span><ImportLine text={item.text}/></div>
       <dl className={styles.fields}><Field label={c.importsTarget}>{"imports" in item?<Path path={item.imports}/>:item.target?<><Path path={item.target}/>{item.alsoChanged&&" · "+c.alsoChanged}</>:c[item.resolution]}</Field>
@@ -163,19 +189,22 @@ function Inspector({node,selection,c}:{node:ImpactNode;selection:ImpactSelection
     <Field label={c.inFile}><Path path={node.path}/></Field>
     <Field label={c.fileState}>{node.state?node.state==="analyzed"?c.analyzedState:c.states[node.state]:c.unlisted}</Field>
     <Field label={c.fileCounts}>{c.importsCount(node.imports.length)} · {c.importedBy(node.importers.length)}</Field>
-  </dl>{node.importsTruncated&&<p>{c.truncated}</p>}</>;
+  </dl><FileActions key={node.path} {...context} path={node.path}/>{node.importsTruncated&&<p>{c.truncated}</p>}</>;
 }
 
 /** The result as a list of files, a small relationship view for the selected one and an inspector. On a narrow container the inspector takes the whole width. */
-function ImpactExplorer({data,c}:{data:Impact;c:Copy}){
+function ImpactExplorer({data,c,context}:{context:FileContext;data:Impact;c:Copy}){
   const nodes=useMemo(()=>impactNodes(data),[data]);
+  const lookup=useMemo(()=>new Map(nodes.map(n=>[n.key,n])),[nodes]);
+  const [rootKey,setRootKey]=useState(nodes.find(n=>n.imports.length||n.importers.length)?.key??nodes[0]?.key);
+  const graphRoot=lookup.get(rootKey);
   const [picked,setPicked]=useState<ImpactSelection|null>(null);
   const [closed,setClosed]=useState(false);
   const [detail,setDetail]=useState(false);
   const root=useRef<HTMLDivElement>(null);
   const heading=useRef<HTMLHeadingElement>(null);
   const trigger=useRef<string|null>(null);
-  const selection=resolveSelection(nodes,picked);
+  const selection=resolveSelection(nodes,picked??{node:rootKey,relation:null});
   const node=selection&&nodes.find(n=>n.key===selection.node);
   const narrow=()=>(root.current?.clientWidth??Infinity)<=NARROW_PX;
   const choose:Choose=(next,from,open)=>{
@@ -192,21 +221,21 @@ function ImpactExplorer({data,c}:{data:Impact;c:Copy}){
       (target||root.current?.querySelector<HTMLElement>("[data-fk=file]"))?.focus();
     });
   };
-  if(!node||!selection)return null;
+  if(!graphRoot||!node||!selection)return null;
   return <div ref={root} className={styles.host}><div className={styles.explorer} data-closed={closed} data-detail={detail?"open":"closed"}>
     <div className={styles.master}>
       <div className={styles.toolbar}><h3>{c.title}</h3>
-        {nodes.length>1&&<select aria-label={c.files} value={node.key} onChange={e=>choose({node:e.target.value,relation:null},"file",false)}>
+        {nodes.length>1&&<select aria-label={c.files} value={rootKey} onChange={e=>{setRootKey(e.target.value);choose({node:e.target.value,relation:null},"file",false)}}>
           {nodes.map(n=><option key={n.key} value={n.key}>{shortPath(n.path)}</option>)}
         </select>}
       </div>
       <p>{c.intro}</p>
-      <Relations key={node.key} node={node} selection={selection} c={c} choose={choose}/>
+      <Relations key={rootKey} node={graphRoot} lookup={lookup} selection={selection} c={c} choose={choose}/>
     </div>
     <aside className={styles.inspector} aria-label={c.inspector}>
       <button type="button" className={styles.back} onClick={back}>← {c.back}</button>
       <h4 aria-label={c.inspector} ref={heading} tabIndex={-1}>{c.inspector}<button type="button" className={styles.close} aria-label={c.back} onClick={()=>{setClosed(true);back()}}>×</button></h4>
-      <Inspector node={node} selection={selection} c={c}/>
+      <Inspector context={context} node={node} selection={selection} c={c}/>
     </aside>
   </div></div>;
 }
@@ -215,7 +244,7 @@ function ImpactExplorer({data,c}:{data:Impact;c:Copy}){
 const filesSignature=(files:readonly FileChange[])=>files.filter(f=>!f.undone&&f.kind!=="folder").map(f=>`${f.kind}:${f.to??f.path}`).sort().join("|");
 
 /** Direct file dependencies of the files the task recorded, requested on demand. Observed imports and possible impact are kept apart. */
-export function TaskImpact({departmentId,taskId,files,language}:{departmentId:string;taskId:string;files:FileChange[];language:Language}){
+export function TaskImpact({departmentId,taskId,files,language,active}:{active:boolean;departmentId:string;taskId:string;files:FileChange[];language:Language}){
   const c=text[language==="es"?"es":"en"];
   const [state,setState]=useState<"idle"|"loading"|"error"|"ready">("idle");
   const [loaded,setLoaded]=useState<{data:Impact;signature:string;revision:number}|null>(null);
@@ -229,12 +258,18 @@ export function TaskImpact({departmentId,taskId,files,language}:{departmentId:st
     try{const value=await taskImpact(departmentId,taskId);if(request.current===mine){setLoaded({data:value,signature,revision:mine});setState("ready")}}
     catch{if(request.current===mine)setState("error")}
   }
+  const eligible=impactEligible(files)>0;
+  useEffect(()=>{
+    if(!active||!eligible||state!=="idle")return;
+    const timer=window.setTimeout(()=>void load(),0);
+    return ()=>window.clearTimeout(timer);
+  },[active,eligible,state,signature]);
   const data=loaded?.data??null;
   const summary=data?impactSummary(data):null;
   if(impactEligible(files)===0&&!data)return <p className={styles.note}>{c.noFiles}</p>;
   return <div className={styles.impact} aria-busy={state==="loading"}>
     {!data&&<><h3>{c.title}</h3><p>{c.intro}</p></>}
-    <button className={data?styles.refresh:undefined} type="button" disabled={state==="loading"} onClick={()=>void load()}>{state==="loading"?c.loading:state==="error"?c.retry:data?c.refresh:c.check}</button>
+    {(data||state==="error")&&<button className={data?styles.refresh:undefined} type="button" disabled={state==="loading"} onClick={()=>void load()}>{state==="loading"?c.loading:state==="error"?c.retry:data?c.refresh:c.check}</button>}
     {state==="loading"&&<p role="status">{c.loading}</p>}
     {state==="error"&&<p role="alert">{c.error}</p>}
     {data&&loaded&&loaded.signature!==signature&&state!=="loading"&&<p role="status" className={styles.warning}>{c.outdated}</p>}
@@ -243,7 +278,7 @@ export function TaskImpact({departmentId,taskId,files,language}:{departmentId:st
       {summary.empty==="noFiles"&&<p>{c.noFiles}</p>}
       {summary.empty==="nothingReadable"&&<p>{c.nothingReadable}</p>}
       {summary.empty==="noRelations"&&<p>{c.noRelations}</p>}
-      {summary.empty!=="noFiles"&&<ImpactExplorer key={loaded?.revision} data={data} c={c}/>}
+      {summary.empty!=="noFiles"&&<ImpactExplorer context={{departmentId,taskId,es:language==="es"}} key={loaded?.revision} data={data} c={c}/>}
       {!summary.searchComplete&&<p role="status" className={styles.warning}><strong>{c.incomplete}</strong>{data.scan.reason?" ("+c.reasons[data.scan.reason]+")":""}</p>}
       {summary.searchComplete&&summary.dependents===0&&data.scan.roots>0&&<p>{c.searchedNone}</p>}
       <p>{c.scanned(data.scan.scanned,data.scan.roots)}{data.scan.skipped>0?" "+c.skipped(data.scan.skipped):""}</p>

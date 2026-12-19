@@ -29,6 +29,9 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Coordinator, flows, and Tasks
 
+- Select a file in Changes to read its current text (up to 128 KiB), including new files without a Git diff. Open Impact to load relationships automatically and follow imports between analyzed files. Both views offer Show in folder, VS Code, Cursor and Copy path.
+- For selected Git, npm and Cargo commands, expand **Allow for this department** in the approval dialog. This lets all task agents repeat the exact command in the same folder until revoked in Agent commands. Scripts can change. Direct chats still ask every time.
+
 - Open a task in a full-width workspace to inspect recorded changes and explore direct relative imports. The textual search can miss dependencies and does not confirm regressions.
 
 - Ask the coordinator to propose a plan, review it, then approve it to start work. Automatic plan start is optional and configurable.
@@ -94,6 +97,9 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Referencia archivos y carpetas del departamento con `#`; adjunta imágenes y documentos de oficina compatibles.
 
 ### Coordinador, flujos y Tasks
+
+- En Cambios, selecciona un archivo para leer el texto actual (hasta 128 KiB), incluso si es nuevo y no tiene diff de Git. Impacto carga las relaciones al entrar y permite seguir imports entre archivos analizados. Ambas vistas permiten mostrar el archivo en su carpeta, abrirlo en VS Code o Cursor y copiar la ruta.
+- Para ciertos comandos de Git, npm y Cargo, despliega **Permitir en este departamento** al aprobar. Todos los agentes de las tareas podrán repetir ese comando exacto en la misma carpeta hasta que revoques el permiso en la actividad de comandos. Los scripts pueden cambiar. Los chats directos siguen pidiendo aprobación.
 
 - Abre una tarea a pantalla completa para revisar cambios registrados y explorar imports relativos directos. La búsqueda textual puede omitir dependencias y no confirma regresiones.
 

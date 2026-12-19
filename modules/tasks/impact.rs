@@ -259,6 +259,60 @@ fn targets(recorded: &[Recorded]) -> Vec<String> {
     out
 }
 
+
+/// Accept only recorded files or importers shown by the task inspector. Re-check the live roots on every action.
+pub(super) fn file_action(roots: &[Root], recorded: &[Recorded], raw: &str, operation: &str) -> std::io::Result<serde_json::Value> {
+    use std::io::{Error, Read};
+    use serde_json::json;
+    let denied = || Error::other("task.fileUnavailable");
+    let path = inspect(roots, raw).1.ok_or_else(denied)?.real;
+    let matches = |s: &str| Path::new(s) == path || s == raw;
+    if !targets(recorded).iter().any(|s| matches(s)) &&
+        (operation == "preview" || !analyze(roots, recorded).dependents.iter().any(|d| matches(&d.path))) {
+        return Err(denied());
+    }
+    match operation {
+        "preview" => {
+            const LIMIT: usize = 128 * 1024;
+            let mut bytes = Vec::new();
+            fs::File::open(path)?.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+            let truncated = bytes.len() > LIMIT;
+            bytes.truncate(LIMIT);
+            if bytes.contains(&0) { return Ok(json!({"binary":true})); }
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(text) => text,
+                Err(e) if truncated && e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default(),
+                Err(_) => return Ok(json!({"binary":true})),
+            };
+            return Ok(json!({"text":text,"truncated":truncated}));
+        }
+        "reveal" => super::chat_storage::reveal_in_explorer(&path, true)?,
+        "code" | "cursor" => {
+            use std::process::Command;
+            #[cfg(windows)]
+            let mut editor = {
+                let name = if operation == "code" { "Microsoft VS Code/Code.exe" } else { "Cursor/Cursor.exe" };
+                let exe = [("LOCALAPPDATA","Programs"), ("ProgramFiles","")].iter()
+                    .filter_map(|(key,sub)| std::env::var_os(key).map(|p| PathBuf::from(p).join(sub).join(name)))
+                    .find(|p| p.is_absolute() && p.is_file()).ok_or_else(denied)?;
+                Command::new(exe)
+            };
+            #[cfg(target_os="macos")]
+            let mut editor = {
+                let mut cmd = Command::new("/usr/bin/open");
+                cmd.args(["-a", if operation == "code" { "Visual Studio Code" } else { "Cursor" }]);
+                cmd
+            };
+            #[cfg(not(any(windows,target_os="macos")))]
+            let mut editor = Command::new(operation);
+            let mut child = editor.arg(path).spawn()?;
+            std::thread::spawn(move || { let _ = child.wait(); });
+        }
+        _ => return Err(denied()),
+    }
+    Ok(json!({"opened":true}))
+}
+
 fn could_target(specifier: &str, stems: &HashSet<String>) -> bool {
     if stems.contains("index") { return true; }
     let clean = specifier.split(['?', '#']).next().unwrap_or(specifier);
@@ -389,6 +443,18 @@ mod tests {
     }
     fn change(path: &Path) -> Recorded { Recorded { path: shown(path), to: None, kind: "edited".into(), undone: false } }
     fn file<'a>(impact: &'a Impact, name: &str) -> &'a FileImpact { impact.files.iter().find(|f| f.path.replace('\\', "/").ends_with(name)).unwrap_or_else(|| panic!("no file {name}")) }
+
+    #[test]
+    fn preview_checks_task_membership_scope_and_size() {
+        let (_tmp, roots, root) = setup();
+        let path = write(&root, "new.json", &"x".repeat(140000));
+        let preview = |p: &Path| file_action(&roots, &[change(p)], &shown(p), "preview");
+        assert_eq!(preview(&path).unwrap()["truncated"], true);
+        assert!(file_action(&roots, &[], &shown(&path), "preview").is_err());
+        assert!(preview(&write(&root, ".env", "secret")).is_err());
+        assert!(preview(&write(root.parent().unwrap(), "elsewhere/a.ts", "a")).is_err());
+        assert_eq!(preview(&write(&root, "binary.dat", "a\0b")).unwrap()["binary"], true);
+    }
 
     #[test]
     fn reads_relative_specifiers_with_their_line_and_ignores_comments_and_packages() {
