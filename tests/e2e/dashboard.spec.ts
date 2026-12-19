@@ -30,6 +30,55 @@ async function mock(page:Page,options:{activity?:unknown;activityStatus?:number;
 }
 const open=async(page:Page)=>{await page.goto("/?token=playwright-fixture-token-not-a-secret");await page.getByRole("button",{name:"Open the dashboard"}).click();await expect(page.getByRole("heading",{name:"Dashboard",level:2})).toBeVisible()};
 
+test("current work groups real board totals and keeps stale data on refresh failure",async({page},testInfo)=>{
+  await mock(page);
+  let fail=false;
+  const board={departments:2,inbox:[],columns:[
+    {id:"attention",total:1,hasMore:false,items:[{id:"t1",departmentId:"d1",departmentName:"Development",title:"Review authentication",stepsDone:2,stepsTotal:3}]},
+    {id:"approve",total:0,hasMore:false,items:[]},
+    {id:"running",total:1,hasMore:false,items:[{id:"t2",departmentId:"d2",departmentName:"Platform",title:"Build release",stepsDone:1,stepsTotal:2}]}
+  ]};
+  await page.route("**/api/tasks/board?*",route=>route.fulfill({status:fail?503:200,contentType:"application/json",body:JSON.stringify(board)}));
+  await open(page);
+  const work=page.getByRole("region",{name:"Current work"});
+  await expect(work.getByRole("button",{name:"Paused 1"})).toBeVisible();
+  await expect(work.getByText("Review authentication")).toBeVisible();
+  await work.getByRole("button",{name:"Running 1"}).click();
+  await expect(work.getByText("Build release")).toBeVisible();
+  await expect(work.getByText("Review authentication")).toHaveCount(0);
+  await work.getByRole("button",{name:"Paused 1"}).click();
+  await page.screenshot({path:testInfo.outputPath("current-work.png")});
+  fail=true;
+  await work.getByRole("button",{name:"Refresh work"}).click();
+  await expect(work.getByRole("alert")).toContainText("Showing the last available data");
+  await expect(work.getByText("Review authentication")).toBeVisible();
+  const department=await page.evaluate(async()=>((await (await fetch("/api/departments/active")).json()) as {departmentId:string}).departmentId);
+  board.columns[0].items[0].departmentId=department;
+  fail=false;
+  await work.getByRole("button",{name:"Refresh work"}).click();
+  await expect(work.getByRole("alert")).toHaveCount(0);
+  const detail=page.waitForRequest(req=>new URL(req.url()).pathname===`/api/departments/${department}/tasks/t1`);
+  await work.getByRole("button",{name:"Open task"}).click();
+  await detail;
+  await expect(page.getByRole("heading",{name:"Dashboard",level:2})).toBeHidden();
+});
+
+test("current work remains usable in a narrow dark dashboard",async({page},testInfo)=>{
+  await page.setViewportSize({width:420,height:850});
+  await page.addInitScript(()=>{localStorage.setItem("department-theme","dark")});
+  await mock(page);
+  await page.route("**/api/tasks/board?*",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({
+    departments:1,inbox:[],columns:[{id:"running",total:1,hasMore:false,items:[{id:"t2",departmentId:"d1",departmentName:"Development",title:"Build release",stepsDone:1,stepsTotal:2}]}]
+  })}));
+  await open(page);
+  await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
+  const work=page.getByRole("region",{name:"Current work"});
+  await work.getByRole("button",{name:"Running 1"}).click();
+  await expect(work.getByText("Build release")).toBeVisible();
+  expect(await work.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await work.screenshot({path:testInfo.outputPath("current-work-dark-narrow.png")});
+});
+
 test("limits come first, ordered by what needs attention, and unknown data is never a percentage",async({page})=>{
   await mock(page);await open(page);
   const cards=page.locator(".dash-card");
