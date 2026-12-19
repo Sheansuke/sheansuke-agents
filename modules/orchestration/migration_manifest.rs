@@ -78,9 +78,11 @@ pub(super) struct Evidence {
 }
 
 /// Suggestions only: the user decides in the card, and only enabled providers and the models they selected are accepted.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct ProviderSpec {
+    /// Empty = the source does not say: the app picks the first enabled provider (claude, codex, antigravity) and records an assumption.
+    #[serde(default)]
     pub preferred: String,
     #[serde(default)]
     pub fallback: Vec<String>,
@@ -94,6 +96,7 @@ pub(super) struct ProviderSpec {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct CoordinatorSpec {
     pub name: String,
+    #[serde(default)]
     pub provider: ProviderSpec,
     pub instructions: String,
     #[serde(default)]
@@ -126,6 +129,7 @@ pub(super) struct AgentSpec {
     pub inputs: Vec<String>,
     #[serde(default)]
     pub outputs: Vec<String>,
+    #[serde(default)]
     pub provider: ProviderSpec,
     pub instructions: String,
     #[serde(default)]
@@ -227,7 +231,7 @@ fn check_evidence(list: &[Evidence], path: &str, out: &mut Vec<Issue>) {
 }
 fn check_provider(p: &ProviderSpec, path: &str, out: &mut Vec<Issue>) {
     let id_ok = |s: &str| !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !id_ok(&p.preferred) { out.push(issue("invalidProvider", format!("{path}.preferred"), "a provider id such as claude, codex or antigravity")); }
+    if !p.preferred.is_empty() && !id_ok(&p.preferred) { out.push(issue("invalidProvider", format!("{path}.preferred"), "a provider id such as claude, codex or antigravity")); }
     if p.fallback.len() > 4 || p.fallback.iter().any(|f| !id_ok(f)) { out.push(issue("invalidProvider", format!("{path}.fallback"), "at most 4 provider ids")); }
     for (key, v) in [("model", &p.model), ("effort", &p.effort)] {
         if let Some(v) = v { if v.is_empty() || v.len() > 80 || !v.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/+".contains(c)) { out.push(issue("invalidProvider", format!("{path}.{key}"), "a plain model or thinking level id, or leave it out")); } }
@@ -517,5 +521,17 @@ mod tests {
         m.agents[0].skills[0].evidence.clear();
         let text = validate(&m).unwrap_err()[0].to_string();
         assert!(text.starts_with("migration.skillWithoutEvidence (agents[0].skills[0].evidence)"), "{text}");
+    }
+
+    #[test]
+    fn provider_is_optional_but_a_named_one_is_still_checked() {
+        let mut v = example();
+        v["coordinator"].as_object_mut().unwrap().remove("provider");
+        v["agents"][0].as_object_mut().unwrap().remove("provider");
+        v["agents"][1]["provider"] = json!({"fallback": ["claude"]});
+        let m = parse(&v).expect("a missing provider and a missing preferred both parse");
+        assert_eq!(validate(&m), Ok(()));
+        v["agents"][1]["provider"] = json!({"preferred": "Not A Provider"});
+        assert!(codes(&parse(&v).unwrap()).contains(&"invalidProvider"));
     }
 }

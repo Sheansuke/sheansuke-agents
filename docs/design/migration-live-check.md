@@ -64,7 +64,7 @@ Raw reports stayed on the user's PC (`D:\tmp\migcheck-report`, no tokens). Crite
 | Cost | 49 s, 14 tool calls, about 8k output tokens | 100 s, about 302k input tokens (258k cached) |
 
 Findings:
-1. The manifest requires `provider.preferred` for the coordinator and every agent even when the source does not say. Claude invented a placeholder and recorded an assumption; Codex refused ("would be inventing"). The contract forces a made-up value (decision pending: optional provider with an assumption).
-2. Guide gaps: the `manual.kind` enum and the provider rule were not in the first lines (fixed in the guide: `requiredRules`, step "call list_providers first").
+1. The manifest requires `provider.preferred` for the coordinator and every agent even when the source does not say. Claude invented a placeholder and recorded an assumption; Codex refused ("would be inventing"). The contract forces a made-up value (decided by the user on 2026-12-19: `provider` is now optional; when the source names none the app picks the first enabled provider in the order claude, codex, antigravity and shows it as an assumption; a named provider is still validated).
+2. Guide gaps: the `manual.kind` enum and the provider rule were not in the first lines (fixed in the guide: `requiredRules`; the provider rule is now "leave it out when the source does not say").
 3. Harness gaps (this plan): the isolated profile had no enabled provider, so the first preview was `blocked`; the harness enabled claude and codex and re-sent the same manifest with a new token. Add "enable providers" to step 1. The CLIs also read the user's global config (`~/.codex` memories and Skills, a server from the real config): the working directory limits files, not the CLI's global configuration. A stricter isolation needs a separate CLI profile and was not attempted.
 4. Not verified: Codex end to end, retry with the same key using a real model, the discard button.

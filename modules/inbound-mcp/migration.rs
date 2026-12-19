@@ -79,7 +79,7 @@ pub(super) fn guide() -> String {
         "status": "migration_preview checks and plans a migration; the USER reviews it in the app and applies it with one click (there is no apply tool). After the user says it was applied, call migration_verify and report ITS verdict, never your own. Saved is not the same as working: nothing has been run.",
         "steps": [
             "1. Read the source workflow where the user granted access. This MCP cannot read it for you.",
-            "2a. Call list_providers FIRST: every coordinator and agent needs `provider.preferred` set to an ENABLED provider (and `provider.fallback` optional). If the source names no model or provider, pick one from list_providers and record an assumption saying so; never leave provider out, the manifest is rejected without it.",
+            "2a. `provider` is optional. Set `provider.preferred` only when the SOURCE names a provider or model (call list_providers to see which are enabled). When the source does not say, LEAVE `provider` OUT: the app picks the first enabled one (claude, codex, antigravity), shows it to the user as an assumption and never invents one for you.",
             "2. If the department exists, call list_departments / list_agents / get_flow / get_coordinator first and reuse what is there (reuse.match = agent id or exact name).",
             "3. Build ONE manifest (schema sheansuke.migration/2) and call migration_preview. Fix every issue it reports and call again.",
             "4. Tell the user to review the card in the app (Review migration, also available in Settings > MCPs) and apply it there. Report blocking gaps and manual items exactly as the preview lists them.",
@@ -95,7 +95,7 @@ pub(super) fn guide() -> String {
             "Never put secrets, tokens or credentials in the manifest: they are refused."
         ],
         "requiredRules": {
-            "provider": "coordinator and every agent: {\"preferred\": \"<enabled provider id from list_providers>\", \"fallback\": [optional ids]}. Required even when the source does not say.",
+            "provider": "Optional on the coordinator and on every agent: {\"preferred\": \"<provider id>\", \"fallback\": [optional ids]}. Leave it out when the source does not say; do not guess.",
             "manualKinds": manifest::MANUAL_KINDS,
             "manualItem": "{agentRef?, kind (one of manualKinds), blocking: true|false, note}",
             "skill": "{name, description, body, evidence:[{ref, quote}]}: a Skill without evidence is refused.",
@@ -692,7 +692,24 @@ mod tests {
         let g: Value = serde_json::from_str(&guide()).unwrap();
         let text = g.to_string();
         for kind in manifest::MANUAL_KINDS { assert!(text.contains(kind), "{kind}"); }
-        assert!(text.contains("list_providers") && text.contains("provider.preferred"));
-        assert!(g["steps"].as_array().unwrap()[1].as_str().unwrap().contains("list_providers"), "it is told before the manifest is built");
+        assert!(text.contains("list_providers") && text.contains("provider.preferred") && text.contains("LEAVE `provider` OUT"));
+    }
+
+    #[test]
+    fn a_source_that_names_no_provider_gets_the_apps_choice_as_a_visible_assumption_and_applies() {
+        let (mut d, r) = (app_db(), root());
+        let mut m = manifest::example();
+        m["coordinator"].as_object_mut().unwrap().remove("provider");
+        for a in m["agents"].as_array_mut().unwrap() { a.as_object_mut().unwrap().remove("provider"); }
+        let id = previewed(&d, &r, m);
+        let plan = list_in(&d).unwrap().remove(0)["plan"].clone();
+        let assumed = plan["assumptions"].to_string();
+        assert!(assumed.contains("does not name a provider"), "{assumed}");
+        assert_eq!(plan["items"].as_array().unwrap().iter().filter(|i| i["meta"]["providerAssumed"] == true).count(), 3, "coordinator and both agents");
+        let selected = default_selection(&d, &id);
+        let out = apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap();
+        assert!(out["assumptions"].to_string().contains("does not name a provider"), "the result keeps the assumption");
+        let dept = department_named(&d, "Content Lab").unwrap();
+        assert!(agents_in(&d, &dept).iter().all(|a| a.2 == "claude"), "first enabled in the app's own order: {:?}", agents_in(&d, &dept));
     }
 }
