@@ -83,10 +83,18 @@ pub(super) fn preview(db: &Connection, root: &Path, who: &Principal, args: &Valu
     }
     let pending: i64 = db.query_row("SELECT COUNT(*) FROM migration_previews WHERE token_id=?1 AND status='pending'", [&who.token_id], |r| r.get(0)).map_err(|e| e.to_string())?;
     if pending >= MAX_PENDING_PER_TOKEN { return Err(format!("inbound.tooManyPending: {pending} migration previews are waiting; ask the user to dismiss some in the app")); }
-    let id = format!("mig-{}", &hash.trim_start_matches("sha256:")[..12.min(hash.len().saturating_sub(7))]);
+    // The id is global (primary key) while the dedup is per token, so it is derived from the token AND the plan: two tokens that send the
+    // same manifest get different previews.
+    let id = format!("mig-{}", &super::config_batch::sha256_hex(&format!("{}|{}", who.token_id, hash))[..16]);
+    // The same idempotency key with different content is NOT merged: it is a different plan (a different hash) and gets its own preview.
+    // The caller is told which earlier previews of this token carry the same key, so it can tell the user which one to trust.
+    let same_key: Vec<String> = { let mut st = db.prepare("SELECT id FROM migration_previews WHERE token_id=?1 AND idempotency_key=?2 AND status='pending'").map_err(|e| e.to_string())?;
+        st.query_map(params![who.token_id, key], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect() };
     db.execute("INSERT INTO migration_previews(id, token_id, token_name, department_id, department_name, idempotency_key, plan_hash, plan_json, status, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'pending',?9)",
         params![id, who.token_id, who.name, plan.department_id, plan.department_name, key, hash, plan_value.to_string(), now]).map_err(|e| e.to_string())?;
-    Ok(serde_json::to_string_pretty(&answer(&id, "pending", &plan_value, false)).unwrap_or_default())
+    let mut out = answer(&id, "pending", &plan_value, false);
+    if !same_key.is_empty() { out["sameKeyOtherContent"] = json!({"previewIds": same_key, "note": "These pending previews use the same idempotencyKey but different content. Each is a separate preview; tell the user which one is current, or use a new key for a new migration."}); }
+    Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
 }
 
 /// UI: the pending previews (full plans).
@@ -150,5 +158,56 @@ mod tests {
         dismiss_in(&d, "mig-1").unwrap();
         assert!(list_in(&d).unwrap().is_empty());
         assert!(dismiss_in(&d, "mig-1").is_err());
+    }
+
+    // A real (in-memory) database: previews are planned against it.
+    fn app_db() -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        super::super::chat_storage::prepare(&mut db).unwrap();
+        db.execute_batch("UPDATE providers SET enabled=0; UPDATE providers SET enabled=1 WHERE id IN ('claude','codex');").unwrap();
+        db
+    }
+    fn root() -> std::path::PathBuf { let p = std::env::temp_dir().join(format!("migprev-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(&p).unwrap(); p }
+    fn token(id: &str) -> Principal { Principal { token_id: id.into(), name: format!("tool-{id}"), scope: Scope::All, config: Config::Read, limits: Limits::default(), auto: None } }
+    fn rows(db: &Connection) -> i64 { db.query_row("SELECT COUNT(*) FROM migration_previews", [], |r| r.get(0)).unwrap() }
+
+    #[test]
+    fn the_same_manifest_from_two_tokens_gives_two_previews_and_a_retry_gives_the_same_one() {
+        let d = app_db();
+        let args = json!({"manifest": manifest::example()});
+        let first: Value = serde_json::from_str(&preview(&d, &root(), &token("t1"), &args, 1).unwrap()).unwrap();
+        let other: Value = serde_json::from_str(&preview(&d, &root(), &token("t2"), &args, 2).unwrap()).unwrap();
+        assert_ne!(first["previewId"], other["previewId"], "ids are global, so they must differ between tokens");
+        assert_eq!(rows(&d), 2);
+        let retry: Value = serde_json::from_str(&preview(&d, &root(), &token("t1"), &args, 3).unwrap()).unwrap();
+        assert_eq!((retry["previewId"].clone(), retry["alreadySubmitted"].clone()), (first["previewId"].clone(), json!(true)));
+        assert_eq!(rows(&d), 2);
+        assert_eq!(list_in(&d).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_same_key_with_different_content_is_a_separate_preview_and_says_so() {
+        let d = app_db();
+        let t = token("t1");
+        let a: Value = serde_json::from_str(&preview(&d, &root(), &t, &json!({"manifest": manifest::example()}), 1).unwrap()).unwrap();
+        assert!(a.get("sameKeyOtherContent").is_none());
+        let mut changed = manifest::example();
+        changed["objective"] = json!("A different objective, same idempotencyKey.");
+        let b: Value = serde_json::from_str(&preview(&d, &root(), &t, &json!({"manifest": changed}), 2).unwrap()).unwrap();
+        assert_ne!(a["previewId"], b["previewId"]);
+        assert_ne!(a["planHash"], b["planHash"]);
+        assert_eq!(b["sameKeyOtherContent"]["previewIds"], json!([a["previewId"]]));
+        assert_eq!(rows(&d), 2);
+    }
+
+    #[test]
+    fn a_dismissed_preview_is_not_resurrected_by_a_retry() {
+        let d = app_db();
+        let args = json!({"manifest": manifest::example()});
+        let a: Value = serde_json::from_str(&preview(&d, &root(), &token("t1"), &args, 1).unwrap()).unwrap();
+        dismiss_in(&d, a["previewId"].as_str().unwrap()).unwrap();
+        let again: Value = serde_json::from_str(&preview(&d, &root(), &token("t1"), &args, 2).unwrap()).unwrap();
+        assert_eq!((again["status"].clone(), again["previewId"].clone()), (json!("dismissed"), a["previewId"].clone()));
+        assert!(list_in(&d).unwrap().is_empty());
     }
 }
