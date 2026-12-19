@@ -56,6 +56,8 @@ test("simulated command approval is isolated from generic file approval and neve
   expect(approval?.id).toBeTruthy();
   const generic=await api.fetch(`/api/file-approvals/${approval!.id}`,{method:"POST",data:{approve:true}});
   expect(generic.ok()).toBe(false);
+  const shared=await api.fetch(`/api/command-approvals/${approval!.id}`,{method:"POST",data:{decision:"department"}});
+  expect(shared.ok()).toBe(false);
 
   await noProviders(page);await page.setViewportSize({width:1280,height:900});await page.goto("/?token="+token);
   // Plain words: it says a command is asked, shows it, and the dock names where to approve.

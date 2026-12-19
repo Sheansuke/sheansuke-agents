@@ -109,10 +109,10 @@ pub(super) struct ApprovalView {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CommandApproval { pub command: String, pub cwd: String, pub shell: String, pub os: String, pub can_remember: bool }
+pub(super) struct CommandApproval { pub command: String, pub cwd: String, pub shell: String, pub os: String, pub can_remember: bool, pub can_share: bool }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Decision { Reject, Approve, Remember }
+pub(super) enum Decision { Reject, Approve, Remember, Department }
 struct Pending { view: ApprovalView, token: String, reply: oneshot::Sender<Decision> }
 
 /// Output panel entry for an approval (the general activity log of the bottom panel).
@@ -337,7 +337,7 @@ pub(super) fn decide_command(id: &str, decision: Decision) -> Result<(), String>
 fn decide_in(gate: &Gate, id: &str, decision: Decision, command_endpoint: bool) -> Result<(), String> {
     let mut pending = gate.pending.lock().unwrap_or_else(|e| e.into_inner());
     let view = &pending.get(id).ok_or("files.approvalNotFound")?.view;
-    if command_endpoint != view.command.is_some() || (decision == Decision::Remember && !view.command.as_ref().is_some_and(|c| c.can_remember)) {
+    if (decision == Decision::Department && !view.command.as_ref().is_some_and(|c| c.can_share)) || command_endpoint != view.command.is_some() || (decision == Decision::Remember && !view.command.as_ref().is_some_and(|c| c.can_remember)) {
         return Err("files.invalidDecision".into());
     }
     let item = pending.remove(id).ok_or("files.approvalNotFound")?;
@@ -832,7 +832,7 @@ pub(super) async fn request_approval(gate: &Arc<Gate>, session: &Arc<Session>, a
 
 /// A separate command approval never uses the truncated generic preview. The engine must validate and canonicalize
 /// the directory and determine the shell before calling this; no command is run here.
-async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: String, cwd: String, shell: String, os: String, allow_remember: bool) -> Decision {
+async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: String, cwd: String, shell: String, os: String, allow_remember: bool, share: bool) -> Decision {
     if session.planning.is_some() || command.is_empty() || command.len() > 12_000 || cwd.is_empty() || shell.is_empty()
         || command.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
         return Decision::Reject;
@@ -844,13 +844,28 @@ async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: Stri
         op: Op::Ask, path: "Command".into(), to: None, reasons: vec![],
         preview: Preview { kind: "command", before: None, after: None, truncated: false, exists: true, is_dir: true, size: None },
         created_at: now, expires_at: now + APPROVAL_TIMEOUT.as_millis() as u64, flow_id: session.flow.as_ref().map(|f| f.flow_id.clone()),
-        command: Some(CommandApproval { command, cwd, shell, os, can_remember: allow_remember && session.flow.is_some() }),
+        command: Some(CommandApproval { can_share: share && allow_remember && session.flow.is_some(), command, cwd, shell, os, can_remember: allow_remember && session.flow.is_some() }),
     };
     let (reply, answer) = oneshot::channel();
     wait_for_user(gate, id.clone(), Pending { view, token: session.token.clone(), reply });
     let decision = tokio::time::timeout(APPROVAL_TIMEOUT, answer).await;
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     decision.ok().and_then(Result::ok).unwrap_or(Decision::Reject)
+}
+
+// Exact opt-in only. Even these commands can run project-controlled scripts.
+fn shareable_command(command: &str) -> bool {
+    matches!(command, "git --version" | "git status" | "git status --short" | "git diff --stat" |
+        "npm test" | "npm run test" | "npm run lint" | "npm run build" | "npm run render" |
+        "npm run typecheck" | "cargo test" | "cargo check" | "cargo build")
+}
+
+#[test]
+fn department_command_excludes_compound_and_arbitrary_shell() {
+    assert!(shareable_command("npm run render"));
+    for s in ["npm run render & dir", "git status\nother", "rmdir test", "npm install", "sh"] {
+        assert!(!shareable_command(s));
+    }
 }
 
 /// Supervises one proposed command. The UI decision and the command executed use the same complete values.
@@ -864,6 +879,8 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     let folder = text_arg(args, "cwd")?.to_owned();
     let target = access::resolve(scope, &folder).map_err(|e| e.message())?;
     if !target.exists || !target.is_dir { return Err("commands.invalidDirectory".into()); }
+    let share = matches!(target.place, access::Place::Root(_)) && !target.sensitive && !target.protected &&
+        !target.git_data && !target.via_link && shareable_command(command);
     let cwd = target.path;
     let cwd_text = cwd.to_str().ok_or("commands.invalidDirectory")?.to_owned();
     let shell = super::command_runner::shell().map_err(|_| "commands.shellUnavailable")?;
@@ -871,13 +888,20 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     let os = std::env::consts::OS;
     let flow_id = session.flow.as_ref().map(|f| f.flow_id.as_str());
     let rule = |flow| super::command_store::Scope { department_id: &session.department, flow_id: flow, agent_id: &session.agent_id, cwd: &cwd_text, command, os, shell: &shell_text };
+    let shared_rule = || super::command_store::department_rule(&rule(super::command_store::DEPARTMENT));
     let remembered = if let Some(flow) = flow_id {
         let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
         super::command_store::matches_in(&db, &rule(flow)).map_err(|_| "commands.databaseUnavailable")?
+            || (share && super::command_store::matches_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?)
     } else { false };
     if !remembered {
-        match request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true).await {
+        match request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true, share).await {
             Decision::Reject => return Err("commands.rejected: the command was not run".into()),
+            Decision::Department => {
+                if !share || flow_id.is_none() { return Err("commands.invalidScope".into()); }
+                let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
+                super::command_store::remember_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?;
+            }
             Decision::Remember => {
                 let flow = flow_id.ok_or("commands.invalidScope")?;
                 let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
@@ -910,7 +934,7 @@ pub(super) async fn simulated_request(agent: &super::chat_storage::DepartmentAge
 pub(super) async fn simulated_command(agent: &super::chat_storage::DepartmentAgent, flow: FlowLink) -> Option<bool> {
     let guard = open_for_flow(agent, Default::default(), flow, &uuid::Uuid::new_v4().to_string()).await.ok().flatten()?;
     let sample_folder = if cfg!(windows) { "C:\\demo\\project" } else { "/demo/project" };
-    let decision = request_command(&guard.gate, &guard.session, "npm run test".into(), sample_folder.into(), "simulated shell".into(), "simulation".into(), false).await;
+    let decision = request_command(&guard.gate, &guard.session, "npm run test".into(), sample_folder.into(), "simulated shell".into(), "simulation".into(), false, false).await;
     Some(decision != Decision::Reject)
 }
 
@@ -930,7 +954,7 @@ pub(super) fn files_note_direct(roots: &str) -> String {
 }
 
 pub(super) fn files_note(roots: &str) -> String {
-    format!("You have file tools from the Sheansuke Agents app (MCP server \"{SERVER_NAME}\": list_roots, list, read, find, write, edit, create_folder, move, delete, run_command). Use file tools when the user's request needs files: read before you change, prefer edit for small changes, and keep your work inside these folders:\n{roots}Paths: \"\" or \".\" is the primary folder listed first above; \"<alias>/…\" addresses another listed folder. Use the paths shown by list_roots or a full path. For file tools, anything outside these folders, sensitive files (.env, keys, credentials) and the app's own data need the user's approval; deletions go to the app's trash. Use run_command for necessary non-interactive shell commands: the app asks the user to approve them unless there is a remembered task rule. Commands can modify files outside the file controls and Undo. If an operation is rejected, do not retry it or look for a workaround: continue without it or ask the user. In your reply, say which files you created, changed, moved or deleted.")
+    format!("You have file tools from the Sheansuke Agents app (MCP server \"{SERVER_NAME}\": list_roots, list, read, find, write, edit, create_folder, move, delete, run_command). Use file tools when the user's request needs files: read before you change, prefer edit for small changes, and keep your work inside these folders:\n{roots}Paths: \"\" or \".\" is the primary folder listed first above; \"<alias>/…\" addresses another listed folder. Use the paths shown by list_roots or a full path. For file tools, anything outside these folders, sensitive files (.env, keys, credentials) and the app's own data need the user's approval; deletions go to the app's trash. Use run_command for necessary non-interactive shell commands: the app asks the user to approve them unless there is a matching task or department rule. Commands can modify files outside the file controls and Undo. If an operation is rejected, do not retry it or look for a workaround: continue without it or ask the user. In your reply, say which files you created, changed, moved or deleted.")
 }
 
 /// Text placed before the conversation of a planning turn: what the coordinator's file tools are (read only).
@@ -1035,7 +1059,7 @@ mod tests {
         let command = format!("echo {}", "x".repeat(7000));
         let expected = command.clone();
         let (g, s) = (gate.clone(), session.clone());
-        let waiting = tokio::spawn(async move { request_command(&g, &s, command, "C:/folder".into(), "cmd".into(), "windows".into(), true).await });
+        let waiting = tokio::spawn(async move { request_command(&g, &s, command, "C:/folder".into(), "cmd".into(), "windows".into(), true, false).await });
         let view = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 if let Some(view) = gate.pending.lock().unwrap().values().next().map(|p| p.view.clone()) { break view; }
@@ -1128,11 +1152,29 @@ mod tests {
         assert_eq!(super::super::command_runner::persisted_list("d-test").unwrap().len(), 2);
         assert!(super::super::command_store::revoke("d-test", &rules[0].id).unwrap());
         std::fs::remove_file(dept.join("marker.txt")).unwrap();
-        let third = submit(gate.clone(), session, scope);
-        decide(gate, Decision::Reject).await;
+        let third = submit(gate.clone(), session.clone(), scope.clone());
+        decide(gate.clone(), Decision::Reject).await;
         assert!(third.await.unwrap().is_err());
         assert!(!dept.join("marker.txt").exists());
         assert_eq!(super::super::command_runner::persisted_list("d-test").unwrap().len(), 2);
+
+        // Share an exact command across agents and flows. Revocation restores the prompt.
+        let check = |agent: Arc<Session>| {
+            let (gate, scope) = (gate.clone(), scope.clone());
+            tokio::spawn(async move { run_command(&gate, &agent, &scope, &json!({"command":"git --version","cwd":"."})).await })
+        };
+        let first = check(session.clone());
+        decide(gate.clone(), Decision::Department).await;
+        assert!(first.await.unwrap().is_ok());
+        let other = Arc::new(Session { agent_id:"other".into(), flow:Some(FlowLink { flow_id:"flow-two".into(), position:1, stage:1, parallel:false }), ..clone_session(&session) });
+        gate.sessions.lock().unwrap().insert(other.token.clone(), other.clone());
+        assert!(tokio::time::timeout(Duration::from_secs(5),check(other.clone())).await.unwrap().unwrap().is_ok());
+        let rules = super::super::command_store::list("d-test").unwrap();
+        assert_eq!(rules[0].flow_id, super::super::command_store::DEPARTMENT);
+        assert!(super::super::command_store::revoke("d-test",&rules[0].id).unwrap());
+        let last = check(other);
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(last.await.unwrap().is_err());
     }
 
     async fn post(port: u16, token: &str, body: Value, origin: Option<&str>) -> (u16, Value) {

@@ -1,0 +1,6 @@
+.actions, .preview header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.preview header { justify-content:space-between; }
+.preview { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:12px; padding:18px; border:1px solid var(--hybrid-line); border-radius:12px; background:var(--surface); }
+.preview h4 { margin:0; font-size:1.1rem; overflow-wrap:anywhere; }
+.preview small { color:var(--muted); overflow-wrap:anywhere; }
+.preview pre { margin:0; overflow:auto; max-height:46vh; background:color-mix(in srgb,var(--hybrid-active) 6%,var(--surface)); border-left:3px solid var(--hybrid-active); padding:16px; line-height:1.65; tab-size:2; white-space:pre; }

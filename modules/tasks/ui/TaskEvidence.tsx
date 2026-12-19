@@ -32,8 +32,11 @@ function DiffView({item,departmentId,es}:{item:ReviewDiff;departmentId:string;es
 
 type Evidence={diffs:ReviewDiff[];runs:CommandRun[];gitPartial:boolean;commandsFailed:boolean};
 /** Explicitly requested, read-only evidence. Git reflects the current checkout, command records the flow. */
-export function TaskEvidence({departmentId,flowId,files,language}:{departmentId:string;flowId:string;files:FileChange[];language:Language}){
+export function TaskEvidence({departmentId,flowId,files,language,part="all"}:{departmentId:string;flowId:string;files:FileChange[];language:Language;
+  /** "changes": the current Git diffs only; "commands": the task's recorded commands only. Each reads only its own source. */
+  part?:"all"|"changes"|"commands"}){
   const es=language==="es";
+  const showGit=part!=="commands",showCommands=part!=="changes";
   const [data,setData]=useState<Evidence|null>(null);
   const [loading,setLoading]=useState(false);
   const [revision,setRevision]=useState(0);
@@ -43,7 +46,7 @@ export function TaskEvidence({departmentId,flowId,files,language}:{departmentId:
     setLoading(true);
     const [git,commands]=await Promise.allSettled([
       (async()=>{
-        if(!files.some(f=>!f.undone&&f.kind!=="folder"))return {diffs:[] as ReviewDiff[],partial:false};
+        if(!showGit||!files.some(f=>!f.undone&&f.kind!=="folder"))return {diffs:[] as ReviewDiff[],partial:false};
         const overview=await gitOverview(departmentId);
         if(!overview.git.available)return {diffs:[] as ReviewDiff[],partial:true};
         const targets=reviewTargets(files,reviewRepos(overview));
@@ -54,7 +57,7 @@ export function TaskEvidence({departmentId,flowId,files,language}:{departmentId:
         }));
         return {diffs:results.flatMap(r=>r.status==="fulfilled"?r.value:[]),partial:overview.omitted>0||results.some(r=>r.status==="rejected")};
       })(),
-      commandRuns(departmentId)
+      showCommands?commandRuns(departmentId):Promise.resolve([] as CommandRun[])
     ]);
     if(active.current){
       setRevision(n=>n+1);
@@ -64,13 +67,16 @@ export function TaskEvidence({departmentId,flowId,files,language}:{departmentId:
     }
   }
   return <div className={styles.evidence}>
-    <button type="button" disabled={loading} onClick={()=>void load()}>{loading?(es?"Consultando…":"Loading…"):data?(es?"Actualizar evidencia":"Refresh evidence"):(es?"Consultar evidencia":"Check evidence")}</button>
+    <button type="button" disabled={loading} onClick={()=>void load()}>{loading?(es?"Consultando…":"Loading…"):part==="changes"?(data?(es?"Actualizar diff de Git":"Refresh Git diff"):(es?"Consultar diff de Git":"Check Git diff")):part==="commands"?(data?(es?"Actualizar comandos":"Refresh commands"):(es?"Consultar comandos":"Check commands")):data?(es?"Actualizar evidencia":"Refresh evidence"):(es?"Consultar evidencia":"Check evidence")}</button>
     {data&&<>
+      {showGit&&<>
       <h4>{es?"Diff actual de Git":"Current Git diff"}</h4>
       <p>{es?"El diff refleja el estado actual y puede incluir cambios ajenos o posteriores a la tarea.":"The diff reflects the current checkout and may include unrelated or later changes."}</p>
       {data.gitPartial&&<p role="alert">{es?"No se pudo consultar todo Git.":"Some Git data could not be read."}</p>}
       {data.diffs.length?data.diffs.map(item=><DiffView key={JSON.stringify([revision,item.repo,item.side,item.path])} item={item} departmentId={departmentId} es={es}/>)
         :<p>{es?"No hay diffs actuales disponibles para los archivos registrados.":"No current diffs available for recorded files."}</p>}
+      </>}
+      {showCommands&&<>
       <h4>{es?"Comandos registrados de la tarea":"Recorded task commands"}</h4>
       <p>{es?"El código de salida describe cada comando. Confirma cuáles corresponden a pruebas.":"Exit codes describe individual commands. Check which ones are tests."}</p>
       {data.commandsFailed&&<p role="alert">{es?"No se pudo leer la actividad de comandos.":"Could not read command activity."}</p>}
@@ -82,6 +88,7 @@ export function TaskEvidence({departmentId,flowId,files,language}:{departmentId:
         {run.result?.stderr&&<><p>{es?"Errores":"Errors"}{run.result.stderrTruncated?(es?" · recortados":" · truncated"):""}</p><pre tabIndex={0}>{run.result.stderr}</pre></>}
         {run.error&&<p role="alert">{es?"El registro indica un error al ejecutar o guardar el comando.":"The record indicates an execution or persistence error."}</p>}
       </details>)}
+      </>}
     </>}
   </div>;
 }

@@ -13,6 +13,16 @@ Use repository-relative paths. Read AGENTS.md and the relevant module entry in m
 - Trace the layout from the panel down to the control. Check the imports in web/main.tsx, inherited styles, CSS specificity, saved sizes and real data. Reproduce bugs with the reported window dimensions when possible. Distinguish an empty department from hidden content.
 - Keep the change in the owning module. For visual-only requests preserve existing actions, persistence, shortcuts and layout outside the requested area.
 
+## Design the interaction before laying out content
+
+For significant UI work, design the experience around the user's decisions and workflow. Inspect the current screen and its actual constraints first. Identify the primary task, secondary information, and what the user needs to compare or inspect.
+
+- Explore a small number of useful layouts when the current screen is crowded. Consider tabs for distinct work areas, a contextual inspector for selected items, inline disclosure for secondary details, and dialogs for decisions that need focused attention. Choose the simplest pattern that fits the task.
+- Avoid growing a single vertical page by default. Group related information, keep the primary action visible, and reveal detail when it becomes useful. Preserve context and selection when switching views.
+- Keep dialogs purposeful. Avoid nested dialogs, unnecessary confirmations, and panels that compete for space. On narrow panels, let an inspector become a full-width detail view with a clear Back action.
+- For a substantial redesign, show a visual proposal grounded in the app's actual components, colors, typography and available space. Label conceptual elements and explain the key trade-offs. Treat generated images as design references, then check feasibility in the real layout.
+- Check realistic states, including empty, loading, error, long labels, selection and keyboard navigation. Review the result at wide and narrow sizes in both themes when practical. Use Playwright screenshots of the actual UI to refine hierarchy, spacing and interactions.
+- Keep the effort proportional. Small fixes can follow existing patterns directly. For larger changes, agree on the direction when a material design decision is still open, and reuse the chosen patterns consistently.
 ## Style boundaries
 
 - Put feature styles next to the component in Component.module.css. Import the class map into React. Anchor every selector in a local class. Scope shared component variants to their host. A portal needs a local class on its rendered root.

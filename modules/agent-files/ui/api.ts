@@ -15,7 +15,7 @@ export async function decideFileApproval(id:string,approve:boolean):Promise<void
   if(isTauri())return invoke("decide_file_approval",{id,approve});
   const r=await fetch("/api/file-approvals/"+encodeURIComponent(id),{method:"POST",headers,body:JSON.stringify({approve})});if(!r.ok)throw await fail(r);
 }
-export async function decideCommandApproval(id:string,decision:"approve"|"remember"|"reject"):Promise<void>{
+export async function decideCommandApproval(id:string,decision:"approve"|"remember"|"department"|"reject"):Promise<void>{
   if(isTauri())return invoke("decide_command_approval",{id,decision});
   const r=await fetch("/api/command-approvals/"+encodeURIComponent(id),{method:"POST",headers,body:JSON.stringify({decision})});if(!r.ok)throw await fail(r);
 }

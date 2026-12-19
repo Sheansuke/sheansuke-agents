@@ -10,7 +10,13 @@ import {RunDetails} from "../../run-details";
 import {listTasks,taskDetail} from "./api";
 import {PanelResizeHandle} from "../../../web/PanelResizeHandle";
 import {Board} from "./Board";
-import {TaskReview} from "./TaskReview";
+import {TaskReview,reviewable} from "./TaskReview";
+import {TaskEvidence} from "./TaskEvidence";
+import {TaskFile} from "./TaskFile";
+import {TaskImpact} from "./TaskImpact";
+import {Gutter,TaskTabs} from "./TaskTabs";
+import taskDetailStyles from "./TaskTabs.module.css";
+import type {TaskTab} from "./taskTabNavigation";
 import {FILTERS,PAGE_SIZE,appendPage,isPlanDraft,subtaskSummary,durationMs,fileCounts,firstLine,formatDuration,groupStages,isLive,loadView,mergeFirstPage,parseEngineTime,relativeTime,saveView,statusKey,type StatusKey} from "./logic";
 import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,TaskFilter,TaskItem,TaskStep,TaskStepStatus,TasksView} from "./types";
 
@@ -51,6 +57,8 @@ const copy={
     undoNote:"Deshacer revierte archivos, no la tarea: sigue como «Hecha». Si otra tarea editó después el mismo archivo, Deshacer te lo pregunta.",
     plansFile:"Archivo del plan",showFile:"Mostrar el archivo del plan",showChat:"Ver en el chat",chatMissing:"Ese mensaje no está en el chat que se ve ahora (abre el chat general del departamento).",
     gone:"Esta tarea ya no existe.",
+    tabs:{label:"Detalle de la tarea",summary:"Resumen",changes:"Cambios",impact:"Impacto",execution:"Ejecución"},
+    notYetReviewable:"Esto se puede consultar cuando la tarea termine, se pause o se detenga.",noChangesYet:"Esta tarea todavía no tiene cambios de archivos.",
     subtasks:{title:"Subtareas",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} de ${s.total} hechas${s.failed?` · ${s.failed} ${s.failed===1?"falló":"fallaron"}`:""}${s.notReported?` · ${s.notReported} sin informar`:""}`,
       state:{pending:"Sin informar aún",done:"Hecha",failed:"Falló",notReported:"Sin informar"} as Record<SubtaskState,string>,
       note:"Solo se muestra lo que el agente informó: lo que no informó no se da por hecho.",row:(done:number,total:number)=>`${done} de ${total} subtareas informadas como hechas`},
@@ -89,6 +97,8 @@ const copy={
     undoNote:"Undo reverts files, not the task: it stays “Done”. If another task edited the same file afterwards, Undo asks you first.",
     plansFile:"Plan file",showFile:"Show the plan file",showChat:"Show in chat",chatMissing:"That message is not in the chat on screen (open the department's general chat).",
     gone:"This task no longer exists.",
+    tabs:{label:"Task detail",summary:"Summary",changes:"Changes",impact:"Impact",execution:"Execution"},
+    notYetReviewable:"This can be checked once the task finishes, pauses or is stopped.",noChangesYet:"This task has no file changes yet.",
     subtasks:{title:"Subtasks",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} of ${s.total} done${s.failed?` · ${s.failed} failed`:""}${s.notReported?` · ${s.notReported} not reported`:""}`,
       state:{pending:"Not reported yet",done:"Done",failed:"Failed",notReported:"Not reported"} as Record<SubtaskState,string>,
       note:"Only what the agent reported is shown: anything it did not report is never assumed done.",row:(done:number,total:number)=>`${done} of ${total} subtasks reported done`},
@@ -250,7 +260,7 @@ function StepCard({step,c,language,now}:{step:TaskStep;c:Copy;language:Language;
   </li>;
 }
 
-function FilesChanged({files,steps,c,departmentId,flowId,language}:{files:FileChange[];steps:TaskStep[];c:Copy;departmentId:string;flowId:string|null;language:Language}){
+function FilesChanged({selected,onSelect,files,steps,c,departmentId,flowId,language}:{selected?:string;onSelect:(id:string)=>void;files:FileChange[];steps:TaskStep[];c:Copy;departmentId:string;flowId:string|null;language:Language}){
   const total=fileCounts(files);
   const names=new Map(steps.map(s=>[s.position,s.agentName]));
   const order=[...new Set(files.map(f=>f.step))].sort((a,b)=>(a??1e9)-(b??1e9));
@@ -260,7 +270,7 @@ function FilesChanged({files,steps,c,departmentId,flowId,language}:{files:FileCh
       <p className="tk-text"><b>{c.fileSummary(total)}</b></p>
       {order.map(step=>{const mine=files.filter(f=>f.step===step);return <div key={String(step)} className="tk-file-group">
         <h4>{step!==null&&names.get(step)?`${names.get(step)} · `:""}{c.stepLabel(step)} · {c.fileSummary(fileCounts(files,step??undefined))}</h4>
-        <ul className="tk-files">{mine.map(f=><li key={f.entryId} className={f.undone?"is-undone":""}><span className="tk-kind">{c.kind[f.kind]}</span> <code title={f.to?`${f.path} → ${f.to}`:f.path}>{shortPath(f.to??f.path)}</code>{f.undone&&<small> · {c.undone}</small>}</li>)}</ul>
+        <ul className="tk-files">{mine.map(f=><li key={f.entryId} className={f.undone?"is-undone":""}><button type="button" className={taskDetailStyles.file} aria-pressed={selected===f.entryId} onClick={()=>onSelect(f.entryId)}><span className="tk-kind">{c.kind[f.kind]}</span> <code title={f.to?`${f.path} → ${f.to}`:f.path}>{shortPath(f.to??f.path)}</code>{f.undone&&<small> · {c.undone}</small>}</button></li>)}</ul>
       </div>})}
     </>}
     {flowId&&files.length>0&&<div className="tk-undo"><UndoButton departmentId={departmentId} scope={{kind:"flow",flowId}} language={language}/><p className="tk-note">{c.undoNote}</p></div>}
@@ -279,11 +289,17 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
   const {detail,status,error,refresh}=useTaskDetail(departmentId,id,open);
   const head=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{head.current?.focus()},[status==="ready"]);
+  // Kept here, not in the tabs: the choice survives the detail's own refreshes, and every panel stays mounted with what it loaded.
+  const [tab,setTab]=useState<TaskTab>("summary");
+  const [entry,setEntry]=useState<string>();
+  const focusTab=useRef<((tab:TaskTab)=>void)|null>(null);
   const run:Run=(command,flowId,position)=>{onRun(command,flowId,position);window.setTimeout(refresh,600)};
   if(status==="loading")return <p className="tk-note" role="status">{c.loading}</p>;
   if(status==="gone")return <div className="tk-state"><p role="alert">{c.gone}</p><button type="button" className="alt compact" onClick={onBack}>{c.back}</button></div>;
   if(status==="error"||!detail)return <div className="tk-state"><p role="alert" className="tk-error">{c.failed}</p><button type="button" className="alt compact" onClick={refresh}>{c.retryLoad}</button></div>;
   const task=detail.task;
+  const readable=(f:FileChange)=>!f.undone&&f.kind!=="folder"&&f.kind!=="deleted";
+  const selected=detail.files.find(f=>f.entryId===entry)??detail.files.find(readable)??detail.files[0];
   const stages=groupStages(detail.steps);
   const planFile=detail.plan?.file;
   const draft=isPlanDraft(task);
@@ -291,28 +307,51 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
   const card=draft&&renderPlan&&task.planId?renderPlan(task.planId,{onChanged:()=>{onPlanChanged();refresh()},onAskChanges}):null;
   const risks=detail.plan?.risks??[];
   return <div className="tk-detail">
-    <h3 ref={head} tabIndex={-1} className="tk-detail-title">{task.title}</h3>
-    <div className="tk-detail-meta"><StatusChip task={task} c={c}/><span>{reasonText(task,c,language)}</span></div>
-    <p className="tk-note">{c.when.created}: {relativeTime(parseEngineTime(task.createdAt),now,language)}{task.finishedAt?` · ${c.when.finished}: ${relativeTime(parseEngineTime(task.finishedAt),now,language)}`:` · ${c.when.updated}: ${relativeTime(parseEngineTime(task.updatedAt),now,language)}`} · {c.mode[task.mode]}{isLive(task)?` · ${c.live}`:""}</p>
-    {error&&<p className="tk-note tk-error" role="alert">{c.refreshFailed}</p>}
-    {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
-    <TaskActions task={task} c={c} busy={busy} onRun={run} onOpenPlan={draft&&!renderPlan?onReview:onOpenPlan} onOpenApproval={onOpenApproval} hidePlan={!!card} planLabel={draft&&!renderPlan?c.action.reviewPlan:undefined}/>
-    <TaskReview detail={detail} language={language}/>
-    <section className="tk-section" aria-labelledby="tk-request"><h3 id="tk-request">{c.request}</h3><p className="tk-text tk-quote">{detail.request}</p></section>
-    {card?<section className="tk-section tk-plan-actions" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>{card}</section>
-    :detail.plan&&!detail.plan.direct&&<section className="tk-section" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>
-      <p className="tk-text"><b>{detail.plan.goal}</b></p>{detail.plan.summary&&<p className="tk-text">{detail.plan.summary}</p>}
-      {detail.steps.length===0&&<><h4>{c.planTasks}</h4><ul className="tk-planned">{detail.plan.tasks.map(t=><li key={t.agentId}><b>{t.agentName}</b>: {t.skip?c.skipped(t.skipReason??""):t.task}</li>)}</ul></>}
-      {risks.length>0&&<details className="plan-notes"><summary>{c.risks} <small>({risks.length})</small></summary><ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul></details>}
-    </section>}
-    <section className="tk-section" aria-labelledby="tk-steps"><h3 id="tk-steps">{c.steps}</h3>
-      {stages.length===0?<p className="tk-note">{c.noSteps}</p>:stages.map(group=><div key={group.stage} className="tk-stage">
-        <h4>{c.stage(group.stage,group.steps.length>1)}</h4>
-        <ul className={"tk-steps"+(group.steps.length>1?" is-parallel":"")}>{group.steps.map(step=><StepCard key={step.position} step={step} c={c} language={language} now={now}/>)}</ul>
-      </div>)}
-    </section>
-    {task.flowId&&<FilesChanged files={detail.files} steps={detail.steps} c={c} departmentId={departmentId} flowId={task.flowId} language={language}/>}
-    <footer className="tk-footer">
+    <TaskTabs label={c.tabs.label} active={tab} onChange={setTab} focusRef={focusTab}
+      header={<div className={taskDetailStyles.header}>
+        <div className={taskDetailStyles.titleRow}><h3 ref={head} tabIndex={-1} className={taskDetailStyles.title}>{task.title}</h3><StatusChip task={task} c={c}/></div>
+        <div className={taskDetailStyles.meta}><span>{reasonText(task,c,language)}</span><span>· {c.when.created}: {relativeTime(parseEngineTime(task.createdAt),now,language)}{task.finishedAt?` · ${c.when.finished}: ${relativeTime(parseEngineTime(task.finishedAt),now,language)}`:` · ${c.when.updated}: ${relativeTime(parseEngineTime(task.updatedAt),now,language)}`} · {c.mode[task.mode]}{isLive(task)?` · ${c.live}`:""}</span></div>
+        {error&&<p className="tk-note tk-error" role="alert">{c.refreshFailed}</p>}
+        {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
+        <TaskActions task={task} c={c} busy={busy} onRun={run} onOpenPlan={draft&&!renderPlan?onReview:onOpenPlan} onOpenApproval={onOpenApproval} hidePlan={!!card} planLabel={draft&&!renderPlan?c.action.reviewPlan:undefined}/>
+      </div>}
+      tabs={[
+        {id:"summary",label:c.tabs.summary},
+        {id:"changes",label:c.tabs.changes,badge:detail.files.length?String(detail.files.length):undefined},
+        {id:"impact",label:c.tabs.impact},
+        {id:"execution",label:c.tabs.execution,badge:detail.steps.length?String(detail.steps.length):undefined},
+      ]}
+      panels={{
+        summary:<>
+          <TaskReview detail={detail} language={language} onOpenTab={next=>{setTab(next);window.requestAnimationFrame(()=>focusTab.current?.(next))}}/>
+          <section className="tk-section" aria-labelledby="tk-request"><h3 id="tk-request">{c.request}</h3><p className="tk-text tk-quote">{detail.request}</p></section>
+          {card?<section className="tk-section tk-plan-actions" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>{card}</section>
+          :detail.plan&&!detail.plan.direct&&<section className="tk-section" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>
+            <p className="tk-text"><b>{detail.plan.goal}</b></p>{detail.plan.summary&&<p className="tk-text">{detail.plan.summary}</p>}
+            {detail.steps.length===0&&<><h4>{c.planTasks}</h4><ul className="tk-planned">{detail.plan.tasks.map(t=><li key={t.agentId}><b>{t.agentName}</b>: {t.skip?c.skipped(t.skipReason??""):t.task}</li>)}</ul></>}
+            {risks.length>0&&<details className="plan-notes"><summary>{c.risks} <small>({risks.length})</small></summary><ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul></details>}
+          </section>}
+        </>,
+        changes:<Gutter><div className={taskDetailStyles.changes}><div className={taskDetailStyles.split}>
+          {task.flowId?<FilesChanged selected={selected?.entryId} onSelect={setEntry} files={detail.files} steps={detail.steps} c={c} departmentId={departmentId} flowId={task.flowId} language={language}/>:<p className="tk-note">{c.noChangesYet}</p>}
+          {selected&&task.flowId&&<div key={selected.entryId}>
+            {open&&tab==="changes"&&(readable(selected)?<TaskFile departmentId={task.departmentId} taskId={task.id} path={selected.to??selected.path} es={language==="es"}/>:<p>{selected.undone?c.undone:c.kind[selected.kind]} · {shortPath(selected.path)}</p>)}
+            {reviewable(detail)&&<TaskEvidence part="changes" departmentId={task.departmentId} flowId={task.flowId} files={[selected]} language={language}/>}
+          </div>}
+        </div></div></Gutter>,
+        impact:<Gutter>{reviewable(detail)?<TaskImpact active={open&&tab==="impact"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} files={detail.files} language={language}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
+        execution:<>
+          <section className="tk-section" aria-labelledby="tk-steps"><h3 id="tk-steps">{c.steps}</h3>
+            {stages.length===0?<p className="tk-note">{c.noSteps}</p>:stages.map(group=><div key={group.stage} className="tk-stage">
+              <h4>{c.stage(group.stage,group.steps.length>1)}</h4>
+              <ul className={"tk-steps"+(group.steps.length>1?" is-parallel":"")}>{group.steps.map(step=><StepCard key={step.position} step={step} c={c} language={language} now={now}/>)}</ul>
+            </div>)}
+          </section>
+          {reviewable(detail)&&task.flowId&&<Gutter><TaskEvidence part="commands" key={task.departmentId+":"+task.flowId} departmentId={task.departmentId} flowId={task.flowId} files={detail.files} language={language}/></Gutter>}
+        </>,
+      }}/>
+    <footer className={"tk-footer "+taskDetailStyles.footer}>
+      {tab==="impact"&&<><button type="button" className="alt" onClick={onBack}><Icon d="M20 12H4m7-7-7 7 7 7"/>{language==="es"?"Volver a tareas":"Back to tasks"}</button><button type="button" className={taskDetailStyles.review} onClick={()=>{setTab("changes");focusTab.current?.("changes")}}><Icon d="M5 12l4 4L19 6"/>{language==="es"?"Revisar cambios":"Review changes"}</button></>}
       {task.flowId&&<button type="button" className="alt compact" onClick={()=>onShowChat(task.flowId!)}>{c.showChat}</button>}
       {planFile&&<button type="button" className="alt compact" title={`plans/${planFile}`} onClick={()=>{setNote("");openReference(departmentId,`plans/${planFile}`).catch(e=>setNote(errorText(errorOf(e),language)||c.actionFailed))}}>{c.showFile}</button>}
       <p className="tk-note">{c.directNote}</p>
@@ -406,7 +445,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     if(card.departmentId!==departmentId){onReveal(card.departmentId,"inbox");return}
     setViewState("list");setNote("");
   };
-  return <aside ref={panelRef} id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")+(board?" is-board":"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
+  return <aside ref={panelRef} id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")+(board?" is-board":"")+(selected?" "+taskDetailStyles.workspace:"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
     <header className="tk-header">
       {selected&&<button type="button" className="tk-icon-button" aria-label={board?c.backBoard:c.back} title={board?c.backBoard:c.back} onClick={back}><Icon d="M15 5l-7 7 7 7"/></button>}
       <div className="tk-heading"><h2 ref={title} tabIndex={-1}>{c.title}</h2><small title={board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}>{board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}</small></div>
@@ -436,6 +475,6 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
         <p className="tk-note">{c.directNote}</p>
       </>}
     </div>
-    <PanelResizeHandle panel={panelRef} panelId="tasks-drawer" minWidth={board?620:380} maxWidth={1440} label={c.resizePanel}/>
+    {!selected&&<PanelResizeHandle panel={panelRef} panelId="tasks-drawer" minWidth={board?620:380} maxWidth={1440} label={c.resizePanel}/>}
   </aside>;
 }

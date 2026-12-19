@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Review current file contents beside the task file list, open files in editors, and follow nested imports when Impact loads.
+- Optionally remember selected exact commands across tasks and agents in one department and folder. Revoke them in command activity.
+
+- Tasks now opens a full-width review workspace with an interactive view of direct file imports and a contextual inspector. The text-based search can miss dependencies and does not verify regressions.
+
 - Tasks can open current Git diffs for recorded file paths and inspect recorded commands, exit codes and output for the same flow. Diffs can include later or unrelated edits, and commands are not automatically identified as tests.
 - Task details now include a review summary linking to recorded steps and file operations, with undone operations and simulation clearly labeled. Agent-reported tests remain unverified.
 - Team changes (configuration batches) are now journaled while they are applied: only one Apply can run, and if the app closes half way the department is locked and a card lets you resume, undo what was applied or leave it as it is. Nothing continues by itself.
