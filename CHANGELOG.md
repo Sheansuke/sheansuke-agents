@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-
+- Add team-migration previews over MCP (read access): an outside tool can send a migration manifest and you review it as one card in Settings > MCPs. Preview only: nothing is created or applied yet.
 
 ## [0.2.0-beta.6]
 
