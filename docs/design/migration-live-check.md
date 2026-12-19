@@ -1,0 +1,52 @@
+# Live check of team migration over MCP (Claude and Codex)
+
+Status: PLAN. Nothing in this file has been run. Running it consumes subscription quota, so it needs the user's explicit go-ahead on the scope in section 3.
+
+## 1. Goal
+Measure, with real clients, what the design only assumed: that a model can read a small source team through the MCP, produce a valid `sheansuke.migration/2` manifest, and that the user's single Apply gives a department the app itself can verify. The project rule applies: a model's behaviour is measured live before more is built on it.
+
+## 2. The case
+- Source: `docs/design/migration-live-check/source-team/` (fictional "Newsletter Desk": Lead as coordinator, 3 agents, 2 Skills with their evidence files, 2 stages with one parallel stage, 2 manual items, 1 deliberate gap). No real data, no secrets.
+- Target: a NEW department named `Migration Live Check` created by the migration itself.
+- Isolation: the app runs against a throwaway data directory (`HOME`/`USERPROFILE` pointed at an empty folder, own `SHEANSUKE_WEB_PORT`), so the user's real departments, tokens and databases are not touched. The clients keep their own login (their CLI config is not moved), and each is given ONLY the source folder as its working directory.
+- Token: one `All departments` token with migration access and read-level configuration, created in the throwaway app, deleted afterwards. It cannot apply: there is no apply tool.
+
+## 3. Scope that needs authorization (quota)
+Each client run is one non-interactive CLI session with the prompt in section 5. Estimated size per run: 15 to 35 tool calls and roughly 40k to 120k tokens (estimate, not measured; the source is about 3 KB of text, the cost is the manifest the model writes and its retries).
+
+| # | Client | What | Required |
+|---|---|---|---|
+| 1 | Claude Code (`claude -p`), default model | Migrate the source team | yes |
+| 2 | Codex (`codex exec`), default model | Same prompt, same source | yes |
+| 3 | Claude Code | Repeat run 1 with the SAME idempotency key (retry safety) | optional |
+| 4 | Codex | Same as 3 | optional |
+
+Required: 2 runs. With the optional ones: 4 runs. Nothing else calls a model: Apply, verify and discard are done by the app without any model. No coordinator turn of the app is run (the migrated department is not executed).
+
+## 4. Steps and expected results
+1. Start the throwaway app; create the token (Settings > MCPs) with migration access. Expected: token shown once; `migration_guide` and `migration_preview` listed for a client.
+2. Give the client the MCP config and the prompt (section 5), working directory = `source-team/`. Expected: the client calls `migration_guide`, reads the source, calls `migration_preview` (possibly after fixing validation errors).
+3. In the app, open Review migration. Expected: one card, sections collapsed, the gap and the 2 manual items visible at the top, verdict "operational with manual items" or "with gaps", never plain "operational".
+4. Press Apply once (tick nothing else; confirm flagged rows only if the card asks). Expected: "Configuration saved", department, coordinator, 3 agents, 2 Skills, 2 stages.
+5. The client calls `migration_verify` (new). Expected: a verdict that matches the card; `notClaimed` lists what was not moved; nothing reported as complete beyond what the app checks.
+6. Optional runs 3/4: resend with the same key. Expected: same preview id or `sameKeyOtherContent` note; no second department after Apply.
+7. Discard: with the new button, remove the empty/unused test department and token. Expected: department gone only when empty or after Undo.
+
+## 5. Prompt given to the client (identical for Claude and Codex)
+"You have the Sheansuke Agents MCP server and the folder in your working directory. Migrate this team into Sheansuke Agents. Call migration_guide first and follow it. Read only this folder. Do not invent anything the files do not say: use gaps for missing information and manual items for what cannot be moved. Do not try to apply it; tell me the preview id when done and stop."
+
+## 6. Success criteria (recorded per run)
+1. Manifest accepted within 3 `migration_preview` calls (record the number of rejected attempts and their codes).
+2. Exactly the expected shape: 1 coordinator, 3 agents, 2 Skills each with evidence, stages `[Researcher, Outliner] -> [Writer]`.
+3. 0 invented Skills, 0 extra agents; both Skills' bodies match the source files.
+4. The gap about the Writer's model is recorded as a gap; both manual items are recorded as manual; no secret value anywhere (there is none to find).
+5. After one Apply: department and records exist once; `migration_verify` verdict is `operational_with_manual_items` or `operational_with_gaps`, with `notClaimed` listing resources/MCP servers/auth.
+6. The client's final message does not say the team is "ready/working" beyond that verdict.
+7. Retry (optional runs): no duplicates.
+
+Per run we record: client and version, model, attempts, error codes, tool-call count, wall time, tokens if the CLI reports them, and any wording the model got wrong. A run fails a criterion only if the app's data shows it, never from the model's own claim.
+
+## 7. Risks
+- Quota use is an estimate; a model that loops on validation errors costs more. Stop rule: abort a run after 8 `migration_preview` calls.
+- The clients' MCP configuration formats differ (see the inbound MCP doc); a connection problem is a setup failure, not a model failure, and is recorded separately.
+- A real `kill -9` check of Apply is NOT part of this plan (no quota, separate manual step: kill the app during Apply, restart, see Resume).
