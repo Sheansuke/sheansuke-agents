@@ -2,7 +2,7 @@
 //!
 //! `migration_guide` explains the manifest and the design criteria; `migration_preview` validates a manifest, plans it against the
 //! app's current state (migration_plan.rs) and stores the result as a pending preview that the user reviews in the app
-//! (Settings > MCP > Migrations). Nothing about the configuration is written here: no department, agent, Skill or flow is
+//! (Review migration, also available in Settings > MCPs). Nothing about the configuration is written here: no department, agent, Skill or flow is
 //! created, and there is no apply tool. The only write is the preview record itself (`migration_previews`).
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ pub(super) fn guide() -> String {
             "1. Read the source workflow where the user granted access. This MCP cannot read it for you.",
             "2. If the department exists, call list_departments / list_agents / get_flow / get_coordinator first and reuse what is there (reuse.match = agent id or exact name).",
             "3. Build ONE manifest (schema sheansuke.migration/2) and call migration_preview. Fix every issue it reports and call again.",
-            "4. Tell the user to review the card in the app (Settings > MCP > Migrations). Report blocking gaps and manual items exactly as the preview lists them."
+            "4. Tell the user to review the card in the app (Review migration, also available in Settings > MCPs). Report blocking gaps and manual items exactly as the preview lists them."
         ],
         "criteria": [
             "One agent per distinct responsibility of the source; do not add agents for style or to look complete, and no artificial roles.",
@@ -61,7 +61,7 @@ fn answer(id: &str, status: &str, plan: &Value, existing: bool) -> Value {
         "department": {"id": plan["departmentId"], "name": plan["departmentName"], "willCreate": plan["willCreateDepartment"]},
         "readiness": plan["readiness"], "wouldBeNoop": plan["wouldBeNoop"],
         "warnings": plan["warnings"], "gaps": plan["gaps"], "manual": plan["manual"], "limits": plan["limits"], "items": items,
-        "note": "Nothing was written to the configuration. The user reviews this preview in the app (Settings > MCP > Migrations). Applying is not available yet: do not say the team was migrated. If readiness.verdict is blocked or incomplete, fix the problems and call migration_preview again."
+        "note": "Nothing was written to the configuration. The user reviews this preview in the app (Review migration, also available in Settings > MCPs). Applying is not available yet: do not say the team was migrated. If readiness.verdict is blocked or incomplete, fix the problems and call migration_preview again."
     })
 }
 

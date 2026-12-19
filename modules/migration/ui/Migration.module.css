@@ -34,3 +34,12 @@
 .primary { background: var(--accent); color: var(--on-accent, #fff); border-color: transparent; }
 .empty { color: var(--muted); font-size: .85rem; margin: 0; }
 .error { color: var(--danger-text, #b42318); font-size: .82rem; margin: 0; }
+.launcher { position: fixed; inset-inline-end: 1rem; top: 1rem; z-index: 50; display: grid; gap: .4rem; max-width: min(22rem, 90vw); padding: .65rem; background: var(--surface); color: var(--text); border: 1px solid var(--muted); border-radius: .75rem; overflow-wrap: anywhere; }
+.review { width: min(52rem, 94vw); max-height: 90vh; box-sizing: border-box; padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--muted); border-radius: .8rem; }
+.review[open] { display: flex; flex-direction: column; }
+.review::backdrop { background: rgb(0 0 0 / .55); }
+.reviewHeader { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem 1rem; }
+.reviewHeader h2 { margin: 0; }
+.reviewBody { overflow: auto; padding: 0 .75rem .75rem; }
+.section > summary::before { content: "▸"; }
+.section[open] > summary::before { content: "▾"; }
