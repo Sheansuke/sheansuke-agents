@@ -23,6 +23,7 @@ import type {CodexLogin,ProviderSettings} from "../../../web/transport";
 import type {UIStrings} from "../../../web/i18n";
 import {McpServers} from "../../app-mcps";
 import {InboundSettings,McpIcon} from "../../inbound-mcp";
+import {MigrationPreviews} from "../../migration";
 import {NotificationSettings} from "../../notifications";
 import {THEME_KEY,parseThemePref,resolveTheme,type Theme,type ThemePref} from "./theme";
 import providerStyles from "./ProviderCard.module.css";
@@ -141,7 +142,7 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
         <OllamaProviderCard language={language} ollama={ollama}/>
         </div>
         <ComingSoonProviders language={language}/>
-      </div>:section==="coordinator"?<CoordinatorSettings language={language} departments={agentProps.departments} agents={agentProps.agents} activeDepartmentId={agentProps.activeDepartmentId}/>:section==="mcps"?<><McpServers language={language}/><div className="settings-section ib-wrap"><InboundSettings language={language} departments={agentProps.departments}/></div></>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} ollamaEnabled={ollama.status.enabled} ollamaPlatform={ollama.status.platform} {...agentProps}/>}
+      </div>:section==="coordinator"?<CoordinatorSettings language={language} departments={agentProps.departments} agents={agentProps.agents} activeDepartmentId={agentProps.activeDepartmentId}/>:section==="mcps"?<><McpServers language={language}/><div className="settings-section ib-wrap"><InboundSettings language={language} departments={agentProps.departments}/><MigrationPreviews language={language}/></div></>:<AgentsManager key={agentProps.activeDepartmentId} language={language} t={t} busy={agentsLoading} ollamaEnabled={ollama.status.enabled} ollamaPlatform={ollama.status.platform} {...agentProps}/>}
     </div>
   </div>;
 }

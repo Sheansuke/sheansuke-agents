@@ -195,6 +195,13 @@ fn executor(kind: &str) -> Option<&'static dyn Executor> {
     }
 }
 
+/// The enabled providers in the order the app offers them (for the migration preview, which only reads).
+pub(super) fn migration_provider_ids(db: &Connection) -> io::Result<Vec<String>> {
+    Ok(kinds::providers_offered(db)?.iter().filter_map(|p| p["id"].as_str().map(str::to_owned)).collect())
+}
+/// What keeps a provider, model and thinking level from being applied (same rules as `agent.create`), for the migration preview.
+pub(super) fn migration_setup_problems(db: &Connection, provider: &str, model: Option<&str>, effort: Option<&str>) -> Vec<String> { kinds::setup_problems(db, provider, model, effort) }
+
 pub(super) fn sha256_hex(text: &str) -> String {
     let mut h = Sha256::new();
     h.update(text.as_bytes());
