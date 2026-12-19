@@ -718,8 +718,8 @@ Cada PR: rama `feature/<nombre>` (o `docs/<nombre>`), PR a `main`, tests propios
 7. [ ] `feature/migration-submit-department` — `migration_runs`, `migration_submit/status`, creación del departamento en la misma transacción que el batch, anti-duplicado (nombre + fingerprint), cancelación/caducidad (TTL 7 días), etiquetado, "Descartar departamento vacío" (si hace falta, incluye el borrado de departamento vacío). **Demo M2**: migración pequeña (coordinador + 2 agentes + 1 Skill + 2 etapas) aplicada con clic, reintento seguro y recuperación tras kill.
 
 **Hito M3 — "migración completa operativa"**
-8. [ ] `feature/migration-staging` — `migration_begin/put_part/commit`, TTL, topes, hashes.
-9. [ ] `feature/migration-verify` — `migration_verify` con `readiness` y veredictos; botón opcional de prueba simulada.
+8. [x] `feature/migration-staging` — `migration_begin/put_part/commit`, TTL, topes, hashes.
+9. [x] `feature/migration-verify` — `migration_verify` con `readiness` y veredictos; botón opcional de prueba simulada.
 10. [ ] `feature/migration-card` — tarjeta única de migración según la sección 14 (cabecera con aviso del departamento ya existente, resumen por secciones plegables, huecos/supuestos/avisos arriba, procedencia, filas de conflicto, confirmación contextual, Apply con recuento, estado parcial, Descartar, Undo); ES/EN; e2e Playwright. Se divide en 10a (solo lectura: cabecera, secciones, procedencia, avisos) y 10b (acciones: selección con dependencias, confirmaciones, Apply/Descartar/Undo/estado parcial).
 11. [ ] `feature/migration-live-check` — verificación en vivo con **Claude y Codex** migrando un flujo real de ejemplo (3–6 agentes, 2 etapas con paralelismo, 2 Skills, huecos y manuales): medir manifiestos válidos, agentes redundantes, Skills inventadas, uso de `gaps`; docs, README, reescritura de `get_app_context.migration`. **Demo final**: del flujo de origen a un departamento con veredicto `operational*`.
 

@@ -223,6 +223,12 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
         tools.push(tool("get_coordinator", &format!("Who the department's coordinator is (null when it has none), whether planning with it is on, whether a flow is unfinished (then it cannot change) and which agents could become the coordinator. {DATA_NOTE}"), schema(json!({"department": {"type": "string", "description": "Optional for a single-department token. Otherwise the department id or exact name from list_departments."}}), &[]), true));
         tools.push(tool("get_proposal_status", &format!("Status of a proposal this token made: pending, applied, rejected, expired, stale or failed, with the reason. {DATA_NOTE}"), schema(json!({"id": {"type": "string"}}), &["id"]), true));
         tools.push(tool("migration_guide", &format!("How to migrate an existing workflow into a department: the manifest contract (sheansuke.migration/2), the design criteria and a small valid example. Read it BEFORE migration_preview. {DATA_NOTE}"), schema(json!({}), &[]), true));
+        tools.push(tool("migration_begin", "Starts an upload in parts for a migration manifest too big for one request (over 64 KiB). Announce totalParts (at most 40), totalBytes (at most 512 KiB) and totalSha256 (SHA-256 of all part texts joined in index order). Then send each part with migration_put_part and call migration_commit. Over the limits: split the source by department; never shorten texts.",
+            schema(json!({"totalParts": {"type": "integer"}, "totalBytes": {"type": "integer"}, "totalSha256": {"type": "string"}}), &["totalParts", "totalBytes", "totalSha256"]), false));
+        tools.push(tool("migration_put_part", "Stores one part (index from 0): `part` is the JSON TEXT of an object holding whole top-level manifest keys, at most 48,000 bytes (lists such as agents are joined across parts; never split one agent or Skill); `sha256` is the SHA-256 of that exact text. Sending the same index and hash again changes nothing.",
+            schema(json!({"migrationId": {"type": "string"}, "index": {"type": "integer"}, "sha256": {"type": "string"}, "part": {"type": "string"}}), &["migrationId", "index", "sha256", "part"]), false));
+        tools.push(tool("migration_commit", "Checks every part and the total hash, assembles the manifest and returns the same preview as migration_preview (the user reviews and applies it in the app). If parts are missing it lists them: send only those and commit again.",
+            schema(json!({"migrationId": {"type": "string"}}), &["migrationId"]), false));
         tools.push(tool("migration_verify", "Reads the real state of a migration the user applied and returns a verdict (operational, operational_with_manual_items, operational_with_gaps, not_operational, drifted, incomplete or not_applied), per-item match or drift, what the user left out, what remains manual and a notClaimed list. Read only. Report ITS verdict, not your own: saved is not the same as working, and no task has been run.",
             schema(json!({"previewId": {"type": "string", "description": "The previewId from migration_preview."}}), &["previewId"]), true));
         tools.push(tool("migration_preview", "Validates a migration manifest and plans it against the app's current state, then stores it as a PREVIEW the user reviews in the app (Review migration, also available in Settings > MCPs). It writes NO department, agent, Skill or flow; only the user applies it, in the app: never tell the user the team was migrated before migration_verify says so. Returns the readiness verdict, blocking problems, warnings, gaps and manual items; fix them and call again. The same manifest returns the same preview.",
@@ -401,6 +407,16 @@ fn run_tool(ctx: &Ctx, who: &Principal, name: &str, args: &Value) -> Result<Stri
         "get_proposal_status" => config::get_proposal_status(&db, who, args),
         "list_providers" => config::list_providers(&db, who),
         "migration_guide" if who.config.can_read() => Ok(super::inbound_migration::guide()),
+        "migration_begin" | "migration_put_part" | "migration_commit" if who.config.can_read() => {
+            if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now(), who.limits.calls_per_min.max(120)) { Err("inbound.rateLimited".into()) } else {
+                let now = store::unix_now();
+                match name {
+                    "migration_begin" => super::inbound_migration_staging::begin(&db, who, args, now),
+                    "migration_put_part" => super::inbound_migration_staging::put_part(&db, who, args, now),
+                    _ => chat_storage::app_root().map_err(io_text).and_then(|root| super::inbound_migration_staging::commit(&db, &root, who, args, now)),
+                }
+            }
+        }
         "migration_verify" if who.config.can_read() => chat_storage::app_root().map_err(io_text).and_then(|root| super::inbound_migration::verify(&db, &root, who, args)),
         "migration_preview" if who.config.can_read() => {
             if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now(), who.limits.calls_per_min) { Err("inbound.rateLimited".into()) } else {

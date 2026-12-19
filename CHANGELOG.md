@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Team changes (configuration batches) are now journaled while they are applied: only one Apply can run, and if the app closes half way the department is locked and a card lets you resume, undo what was applied or leave it as it is. Nothing continues by itself.
+- Team migration over MCP, last pieces: `migration_verify` (read-only verdict from the real state: match or drift per item, what you left out, what is still manual, never "operational" while a criterion fails), upload in parts for manifests over 64 KiB (`migration_begin`, `migration_put_part`, `migration_commit`), a "created by this migration" label, and a button to remove the empty department an interrupted attempt left behind.
 - Apply a reviewed team migration with one click from the review dialog: it creates the department if needed, the coordinator, agents, instructions, Skills and stages in one journaled batch, can be retried without duplicates, and says "saved" rather than "working" until the team is tested. Existing instructions are not overwritten unless you confirm each flagged row.
 - Add team-migration previews over MCP (read access): an outside tool can send a migration manifest and you review it as one card in Settings > MCPs. Preview only: nothing is created or applied yet.
 

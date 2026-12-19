@@ -93,7 +93,7 @@ pub(super) fn guide() -> String {
             "Reuse existing agents; changing one that already has instructions is an explicit onExisting choice and stays unselected until the user ticks it.",
             "Never put secrets, tokens or credentials in the manifest: they are refused."
         ],
-        "limits": {"manifestBytes": 64 * 1024, "changes": planner::MAX_MIGRATION_CHANGES, "textChars": planner::MAX_MIGRATION_TEXT, "note": "A manifest over the 64 KiB request limit cannot be sent yet; split the source by department or shorten Skill bodies."},
+        "limits": {"manifestBytes": 64 * 1024, "changes": planner::MAX_MIGRATION_CHANGES, "textChars": planner::MAX_MIGRATION_TEXT, "note": "A manifest over the 64 KiB request limit goes in parts: migration_begin, migration_put_part (whole agents or Skills per part, at most 48,000 bytes each), migration_commit (at most 512 KiB and 40 parts). Over that, split the source by department; never shorten texts silently."},
         "exampleManifest": manifest::example(),
     });
     serde_json::to_string_pretty(&doc).unwrap_or_default()
