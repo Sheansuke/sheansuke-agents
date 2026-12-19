@@ -650,6 +650,7 @@ fn status(db: &Connection, who: &Principal, args: &Value) -> Result<String, Stri
             let followup = item.kind == "followup";
             let note = match item.status.as_str() {
                 "pending" if followup => "Waiting for the user to accept or reject this follow-up in the app. Its target is checked again when the user accepts.",
+                "accepted" if followup && item.outcome.as_ref().is_some_and(|o| o["result"] == "deliveryUnconfirmed") => "The message was saved in the chat, but the coordinator's turn may have been interrupted. Check the chat before sending a new follow-up.",
                 "accepted" if followup => "Accepted and delivered: `outcome` says where it went and when it takes effect.",
                 "rejected" if followup && item.outcome.is_some() => "Refused as stale when the user accepted it (see `outcome.why`): nothing was applied. Send a new follow-up if it still matters.",
                 "pending" => "Waiting for the user to accept or reject it in the app.",
@@ -971,14 +972,20 @@ where F: FnOnce(Value) -> Fut, Fut: std::future::Future<Output = Result<Value, S
             }
         }
         super::inbound_followup::Applied::Coordinator { conversation } => {
-            let request = json!({"departmentId": item.department_id, "conversationId": conversation, "text": store::chat_text(item), "references": item.references, "mode": mode, "language": language, "origin": "inbound", "inboundItem": id});
-            if let Err(e) = start(request).await {
+            let request = json!({"departmentId": item.department_id, "conversationId": conversation, "text": store::chat_text(item), "references": item.references, "mode": mode, "language": language, "origin": "inbound", "inboundItem": id, "followupDelivery": id});
+            let started = start(request).await;
+            if let Err(e) = started {
                 let o = open.clone(); let i = id.clone();
                 let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = o() { super::inbound_followup::give_back_in(&db, &i); } }).await;
                 return Err(e);
             }
+            if started.as_ref().ok().and_then(|v| v.get("planning")).and_then(Value::as_bool) == Some(false) {
+                let (o, i) = (open.clone(), id.clone());
+                let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = o() { super::inbound_followup::mark_unconfirmed_in(&db, &i); } }).await;
+            } else {
             let (o, i) = (open.clone(), id.clone());
             let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = o() { super::inbound_followup::mark_sent_in(&db, &i); } }).await;
+            }
         }
     }
     agent_output::push(agent_output::Event::new("inbound", "inbound.followupAccepted", "info").department(item.department_id.clone()).detail(&item.token_name));

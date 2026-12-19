@@ -840,6 +840,10 @@ async fn message(body: Value) -> Api<Value> {
     // An inbound MCP item accepted into the chat was written by an outside caller, not typed by the user.
     let user_asked = body.get("origin").and_then(Value::as_str) != Some("inbound");
     let inbound_item = body.get("inboundItem").and_then(Value::as_str).filter(|_| !user_asked).map(str::to_owned);
+    // Only the internal follow-up acceptance path supplies this marker.
+    let delivery_id = body.get("followupDelivery").and_then(Value::as_str)
+        .filter(|id| inbound_item.as_deref() == Some(*id))
+        .map(super::inbound_followup::delivery_message_id);
     if request.is_empty() || request.len() > flow_store::MAX_REQUEST_BYTES || !matches!(mode.as_str(), "simulated" | "live") { return Err(failure(StatusCode::BAD_REQUEST, "flow.invalidRequest")); }
     if references.len() > chat_refs::MAX_CHECKS || references.iter().any(|r| r.chars().count() > chat_refs::MAX_REF_CHARS) { return Err(failure(StatusCode::BAD_REQUEST, "refs.tooMany")); }
     if !references.is_empty() {
@@ -856,7 +860,7 @@ async fn message(body: Value) -> Api<Value> {
         let general: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", rusqlite::params![c, d], |r| r.get(0)).map_err(io::Error::other)?;
         if !general { return Err(io::Error::other("flow.invalidConversation")); }
         if !begin(&d) { return Err(io::Error::other("plan.busy")); }
-        let saved = db.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode) VALUES(?1,?2,'user',?3,?4,?5,?6)", rusqlite::params![Uuid::new_v4().to_string(), c, agent.id, agent.name, text_, m]);
+        let saved = db.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode) VALUES(?1,?2,'user',?3,?4,?5,?6)", rusqlite::params![delivery_id.unwrap_or_else(|| Uuid::new_v4().to_string()), c, agent.id, agent.name, text_, m]);
         if let Err(e) = saved { end(&d, None); return Err(io::Error::other(e)); }
         Ok(agent)
     }).await?;

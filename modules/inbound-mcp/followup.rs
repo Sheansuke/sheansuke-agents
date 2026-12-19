@@ -178,16 +178,28 @@ pub(super) fn mark_restarted_in(db: &Connection, id: &str) {
 pub(super) fn mark_sent_in(db: &Connection, id: &str) {
     let _ = db.execute("UPDATE inbound_items SET outcome=json_set(outcome,'$.result','sent') WHERE id=?1 AND kind='followup' AND status='accepted'", [id]);
 }
-/// After a restart of the engine (the one place where in-memory work is lost). A coordinator follow-up that was claimed but never delivered
-/// (`result: delivering`) is pending again: the user accepts it again and the target is checked again. A step follow-up keeps its indication
+/// Stable id of the coordinator's user message. Its presence proves the chat
+/// received the request, even if the process stopped before spawning the turn.
+pub(super) fn delivery_message_id(id: &str) -> String {
+    format!("inbound-followup:{id}")
+}
+pub(super) fn mark_unconfirmed_in(db: &Connection, id: &str) {
+    let _ = db.execute("UPDATE inbound_items SET outcome=json_set(outcome,'$.result','deliveryUnconfirmed') WHERE id=?1 AND kind='followup' AND status='accepted'", [id]);
+}
+/// After a restart, a coordinator follow-up with no saved chat message is pending again.
+/// If the message exists, delivery is unconfirmed and must not be repeated. A step follow-up keeps its indication
 /// (saved in the same transaction as the claim, so it is neither lost nor repeated), but if its immediate restart was never done (`restart: pending`)
 /// the outcome now says it goes with the retry of the interrupted step. Returns how many items changed.
 pub(super) fn recover_in(db: &Connection) -> io::Result<usize> {
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('inbound_items') WHERE name='outcome')", [], |r| r.get(0)).map_err(db_err)?;
     if !has { return Ok(0); }
+    // A saved chat message may already have started a turn. Never put it
+    // back in the Inbox for a second delivery. The user can inspect the chat
+    // and explicitly send a new request if the turn did not finish.
+    let saved = db.execute("UPDATE inbound_items SET outcome=json_set(outcome,'$.result','deliveryUnconfirmed') WHERE kind='followup' AND status='accepted' AND json_extract(outcome,'$.result')='delivering' AND EXISTS(SELECT 1 FROM messages WHERE id='inbound-followup:' || inbound_items.id)", []).map_err(db_err)?;
     let a = db.execute("UPDATE inbound_items SET status='pending', decided_at=NULL, outcome=NULL WHERE kind='followup' AND status='accepted' AND json_extract(outcome,'$.result')='delivering'", []).map_err(db_err)?;
     let b = db.execute("UPDATE inbound_items SET outcome=json_set(outcome,'$.restart','lost','$.when','onRetry') WHERE kind='followup' AND status='accepted' AND json_extract(outcome,'$.restart')='pending'", []).map_err(db_err)?;
-    Ok(a + b)
+    Ok(saved + a + b)
 }
 /// The coordinator turn could not start: the follow-up is pending again.
 pub(super) fn give_back_in(db: &Connection, id: &str) {
@@ -527,5 +539,24 @@ mod tests {
         assert_eq!(err(accept_in(&mut db, &id)), "inbound.staleTarget: planClosed");
         assert_eq!(item_status(&db, &id).0, "rejected");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_saved_coordinator_message_is_never_queued_for_delivery_again() {
+        let mut db = database();
+        let ana = who(&db, "ana");
+        let item = accepted(&db, &ana);
+        let plan = draft(&mut db);
+        store::set_plan_in(&db, &item.id, "d1", &plan.id).unwrap();
+        let id = send(&db, &ana, &item.id, "añade riesgos").unwrap()["inboxId"].as_str().unwrap().to_owned();
+        assert!(matches!(accept_in(&mut db, &id).unwrap(), Applied::Coordinator { .. }));
+        // Simulate the crash after the chat INSERT and before mark_sent.
+        db.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode) VALUES(?1,'g1','user','k','coord','añade riesgos','simulated')", [delivery_message_id(&id)]).unwrap();
+        assert_eq!(recover_in(&db).unwrap(), 1);
+        assert_eq!(recover_in(&db).unwrap(), 0);
+        let (status, outcome) = item_status(&db, &id);
+        assert_eq!(status, "accepted");
+        assert_eq!(outcome.unwrap()["result"], "deliveryUnconfirmed");
+        assert_eq!(err(accept_in(&mut db, &id)), "inbound.alreadyDecided");
     }
 }
