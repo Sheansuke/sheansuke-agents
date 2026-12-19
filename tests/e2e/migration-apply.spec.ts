@@ -56,3 +56,25 @@ test("one Apply sends the ticked rows, asks for the flagged row's confirmation a
   await expect(dialog.getByText(/Nobody has tested yet/)).toBeVisible();
   if (process.env.SHEANSUKE_EVIDENCE_DIR) await page.screenshot({path: join(process.env.SHEANSUKE_EVIDENCE_DIR, "migration-applied-dark-narrow.png")});
 });
+
+test("an empty department left by a stopped attempt is shown and can be removed with one explicit click", async ({page, baseURL}) => {
+  let discarded: Record<string, unknown> | null = null;
+  await page.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== new URL(baseURL!).origin) return route.abort();
+    if (url.pathname === "/api/inbound/migrationPreviews") return route.fulfill({json: {previews: discarded ? [] : [{id: "p2", tokenName: "Integration test", departmentId: "d9", departmentName: "Editorial", planHash: "sha256:b", createdAt: 1,
+      status: "pending", interrupted: false, createdDepartment: true, result: null, plan}]}});
+    if (url.pathname === "/api/inbound/migrationDiscard") { discarded = route.request().postDataJSON(); return route.fulfill({json: {discarded: "d9"}}); }
+    if (/^\/api\/(providers|usage|models)(\/|$)/.test(url.pathname)) return route.fulfill({json: []});
+    if (url.pathname.startsWith("/api/chat")) return route.abort();
+    return route.continue();
+  });
+  await page.setViewportSize({width: 420, height: 800});
+  await page.goto("/?token=playwright-fixture-token-not-a-secret");
+  await page.getByRole("button", {name: "Review migration (1)"}).click();
+  const dialog = page.getByRole("dialog", {name: "Migrations"});
+  await expect(dialog.getByText(/created this migration's department and nothing was applied/)).toBeVisible();
+  await dialog.getByRole("button", {name: "Remove the empty department"}).click();
+  await expect.poll(() => discarded).toMatchObject({previewId: "p2"});
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});

@@ -781,6 +781,16 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             agent_output::push(agent_output::Event::new("inbound", "migration.applied", "info").detail(format!("{} changes", done["applied"])));
             Ok(done)
         }
+        "migrationDiscard" => {
+            let id = text(&body, "previewId")?.to_owned();
+            let done = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let mut db = chat_storage::open_db().map_err(io_text)?;
+                let root = chat_storage::app_root().map_err(io_text)?;
+                super::inbound_migration::discard_in(&mut db, &root, &id)
+            }).await.map_err(|_| "inbound.internal".to_owned())??;
+            agent_output::push(agent_output::Event::new("inbound", "migration.discarded", "info"));
+            Ok(done)
+        }
         "migrationPreviewDismiss" => {
             let id = text(&body, "previewId")?.to_owned();
             blocking(move |db| super::inbound_migration::dismiss_in(db, &id)).await?;

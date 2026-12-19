@@ -24,7 +24,7 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
     db.execute_batch(DDL).map_err(io::Error::other)?;
     // Apply (M2b): the manifest the preview came from, the batch that applies it, the department it created and the stored result.
     // Guarded columns on the same table, no schema version.
-    for column in ["manifest_json", "batch_id", "created_department_id", "result_json", "department_intent"] {
+    for column in ["manifest_json", "batch_id", "created_department_id", "result_json", "department_intent", "closed"] {
         let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('migration_previews') WHERE name=?1)", [column], |r| r.get(0)).map_err(io::Error::other)?;
         if !has { db.execute_batch(&format!("ALTER TABLE migration_previews ADD COLUMN {column} TEXT;")).map_err(io::Error::other)?; }
     }
@@ -182,7 +182,7 @@ fn reconcile_in(db: &Connection) -> io::Result<()> {
 pub(super) fn list_in(db: &Connection) -> io::Result<Vec<Value>> {
     ensure(db)?;
     reconcile_in(db)?;
-    let mut st = db.prepare("SELECT id, token_name, department_id, department_name, plan_hash, plan_json, created_at, status, batch_id, created_department_id, result_json FROM migration_previews WHERE status IN ('pending','applying','applied') ORDER BY created_at DESC LIMIT 50").map_err(io::Error::other)?;
+    let mut st = db.prepare("SELECT id, token_name, department_id, department_name, plan_hash, plan_json, created_at, status, batch_id, created_department_id, result_json FROM migration_previews WHERE status IN ('pending','applying','applied') AND closed IS NULL ORDER BY created_at DESC LIMIT 50").map_err(io::Error::other)?;
     let rows: Vec<(String, String, Option<String>, String, String, String, i64, String, Option<String>, Option<String>, Option<String>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?))).map_err(io::Error::other)?.collect::<rusqlite::Result<_>>().map_err(io::Error::other)?;
     let mut out = vec![];
     for (id, token, dept, name, hash, plan, at, status, batch, created, result) in rows {
@@ -297,12 +297,42 @@ thread_local! { static DEPT_CRASH: std::cell::Cell<bool> = const { std::cell::Ce
 #[cfg(test)]
 fn take_hook(h: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> bool { h.with(|c| c.replace(false)) }
 
-/// UI: dismisses a pending preview. It stays recorded as dismissed, so the same plan is not resurrected by a retry.
+/// UI: dismisses a pending preview. It stays recorded as dismissed, so the same plan is not resurrected by a retry. An applied one is only
+/// closed (hidden from the review list); `migration_verify` still finds it.
 pub(super) fn dismiss_in(db: &Connection, id: &str) -> io::Result<()> {
     ensure(db)?;
     let n = db.execute("UPDATE migration_previews SET status='dismissed' WHERE id=?1 AND status='pending'", [id]).map_err(io::Error::other)?;
-    if n == 0 { return Err(io::Error::other("inbound.notFound")); }
+    if n == 0 {
+        let m = db.execute("UPDATE migration_previews SET closed='1' WHERE id=?1 AND status='applied'", [id]).map_err(io::Error::other)?;
+        if m == 0 { return Err(io::Error::other("inbound.notFound")); }
+    }
     Ok(())
+}
+
+/// UI: removes the department an earlier attempt of this migration created and nothing came of. Only when the preview is still pending
+/// (never applied, or undone) and the department is really empty: no agent, no flow, no message, no applied configuration. Never
+/// automatic, never recursive: folders are removed only if their subfolders are empty. An applied migration is undone first.
+pub(super) fn discard_in(db: &mut Connection, root: &Path, id: &str) -> Result<Value, String> {
+    ensure(db).map_err(|e| e.to_string())?;
+    let (status, _, _, _, created, _, _) = row_of(db, id).map_err(|e| e.to_string())?;
+    let Some(department) = created else { return Err("migration.noDepartmentToDiscard".into()) };
+    if status != "pending" { return Err("migration.departmentInUse".into()); }
+    let count = |sql: &str| -> Result<i64, String> { db.query_row(sql, [&department], |r| r.get(0)).map_err(|e| e.to_string()) };
+    let busy = count("SELECT COUNT(*) FROM agents WHERE department_id=?1")? + count("SELECT COUNT(*) FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE department_id=?1)")?
+        + count("SELECT COUNT(*) FROM config_batches WHERE department_id=?1 AND status NOT IN ('dismissed')")?;
+    if busy > 0 { return Err("migration.departmentNotEmpty".into()); }
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM conversations WHERE department_id=?1", [&department]).map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM departments WHERE id=?1", [&department]).map_err(|e| format!("migration.departmentNotEmpty: {e}"))?;
+    tx.execute("UPDATE migration_previews SET status='dismissed', created_department_id=NULL WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    // The folder: only what is empty goes; anything the user put there stays.
+    if let Ok(folder) = chat_storage::department_folder_in(root, &department) {
+        for sub in ["resources", "outputs", ".agents/skills", ".agents"] { let _ = std::fs::remove_dir(folder.join(sub)); }
+        let _ = std::fs::remove_dir(&folder);
+    }
+    chat_storage::finish_agent_changed(db);
+    Ok(json!({"discarded": department}))
 }
 
 #[cfg(test)]
@@ -602,5 +632,51 @@ mod tests {
         let v = verify_of(&d, &r, &tok, &id);
         assert_ne!(v["verdict"], json!("operational"));
         assert!(v["missing"].to_string().contains("coordinator") || v["verdict"] == json!("drifted"), "{v}");
+    }
+
+    #[test]
+    fn an_empty_department_left_by_a_stopped_migration_can_be_discarded_and_a_used_one_cannot() {
+        let (mut d, r) = (app_db(), root());
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        DEPT_CRASH.with(|c| c.set(true));
+        assert_eq!(apply_in(&mut d, &r, &id, &selected, &[], false, 5).unwrap_err(), "test.crash");
+        // The attempt left the department; the next read adopts nothing yet, so record it as the card would see it after a retry attempt stopped.
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, dept]).unwrap();
+        let folder = chat_storage::department_folder_in(&r, &dept).unwrap();
+        std::fs::create_dir_all(folder.join("resources")).unwrap();
+        let listed = list_in(&d).unwrap();
+        assert_eq!(listed[0]["createdDepartment"], json!(true));
+        assert_eq!(discard_in(&mut d, &r, &id).unwrap()["discarded"], json!(dept));
+        assert!(department_named(&d, "Content Lab").is_none());
+        assert!(!folder.exists(), "the empty folder went with it");
+        assert_eq!(list_in(&d).unwrap().len(), 0, "the preview is dismissed");
+        // A department with an agent, or a migration that was applied, is never discarded.
+        let mut m2 = manifest::example();
+        m2["department"] = json!({"create": {"name": "Content Lab Two"}});
+        let id2 = previewed(&d, &r, m2);
+        let sel2 = default_selection(&d, &id2);
+        apply_in(&mut d, &r, &id2, &sel2, &[], false, 6).unwrap();
+        assert_eq!(discard_in(&mut d, &r, &id2).unwrap_err(), "migration.departmentInUse");
+        assert!(department_named(&d, "Content Lab Two").is_some());
+        // Closing an applied result hides it from the review list but verify still finds it.
+        dismiss_in(&d, &id2).unwrap();
+        assert!(list_in(&d).unwrap().is_empty());
+        assert_ne!(verify_of(&d, &r, &token("t1"), &id2)["verdict"], json!("not_applied"));
+    }
+
+    #[test]
+    fn a_department_that_has_agents_is_not_discarded_even_if_the_preview_is_pending() {
+        let (mut d, r) = (app_db(), root());
+        let id = previewed(&d, &r, manifest::example());
+        let selected = default_selection(&d, &id);
+        DEPT_CRASH.with(|c| c.set(true));
+        let _ = apply_in(&mut d, &r, &id, &selected, &[], false, 5);
+        let dept = department_named(&d, "Content Lab").unwrap();
+        d.execute("UPDATE migration_previews SET created_department_id=?2 WHERE id=?1", params![id, dept]).unwrap();
+        d.execute("INSERT INTO agents(id,department_id,name,provider,default_model,instructions,flow_position,flow_stage) VALUES('x',?1,'Mine','claude','m','',1,1)", [&dept]).unwrap();
+        assert_eq!(discard_in(&mut d, &r, &id).unwrap_err(), "migration.departmentNotEmpty");
+        assert!(department_named(&d, "Content Lab").is_some());
     }
 }
