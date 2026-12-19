@@ -236,6 +236,8 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
     let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", params![new.conversation, new.department], |r| r.get(0)).map_err(db_err)?;
     if !general { return Err(code("invalidConversation")); }
     if unfinished_in(&tx, new.department)?.is_some() { return Err(code("busy")); }
+    // A team change that was interrupted half way locks the department like an unfinished flow until the user decides.
+    if super::config_batch::interrupted_in(&tx, new.department)?.is_some() { return Err(io::Error::other("config.interrupted")); }
     let mut steps = active_in(&tx, new.department)?;
     // A plan only runs the agents it gave a task; the stages (and positions) are renumbered without the others.
     if let Some(plan) = new.plan {
@@ -580,6 +582,16 @@ mod tests {
         // A hidden agent keeps its number but is left out, and the shown numbers stay 1..n.
         db.execute("UPDATE agents SET enabled=0 WHERE id='c'", []).unwrap();
         assert_eq!(active_in(&db, "d1").unwrap().iter().map(|e| (e.agent_id.as_str(), e.position)).collect::<Vec<_>>(), vec![("a", Some(1))]);
+    }
+
+    #[test]
+    fn a_team_change_interrupted_half_way_blocks_new_flows_until_the_user_decides() {
+        let mut db = database();
+        set_order_in(&mut db, "d1", &ids(&["b", "a"])).unwrap();
+        db.execute_batch("INSERT INTO config_batches(id, department_id, status, revision, created_at, applying_at, interrupted_at) VALUES('x','d1','pending','r',1,2,3);").unwrap();
+        assert_eq!(create_in(&mut db, &new("d1", "g1", "hola")).unwrap_err().to_string(), "config.interrupted");
+        db.execute("UPDATE config_batches SET status='applied', interrupted_at=NULL", []).unwrap();
+        create_in(&mut db, &new("d1", "g1", "hola")).unwrap();
     }
 
     #[test]

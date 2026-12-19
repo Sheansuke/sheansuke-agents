@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Team changes (configuration batches) are now journaled while they are applied: only one Apply can run, and if the app closes half way the department is locked and a card lets you resume, undo what was applied or leave it as it is. Nothing continues by itself.
 - Add team-migration previews over MCP (read access): an outside tool can send a migration manifest and you review it as one card in Settings > MCPs. Preview only: nothing is created or applied yet.
 
 ## [0.2.0-beta.6]

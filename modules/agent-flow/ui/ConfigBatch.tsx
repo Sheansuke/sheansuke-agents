@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from "react";
 import type {Language} from "../../../web/types";
-import {configAccept,configApply,configDismiss,configEdit,configRestore,configUndo} from "./api";
+import {configAccept,configApply,configDismiss,configEdit,configLeave,configRestore,configResume,configUndo,configUndoPartial} from "./api";
 import {originOf} from "./agentOrigin";
 import {compositionOf,dependentsOf,toggleChange,type BatchComposition} from "./batchTicks";
 import {applyCheck,confirmedToSend,diffCounts,foldDiff,isSkillKind,type SkillMeta} from "./skillChange";
@@ -28,6 +28,7 @@ const copy={
     blocked:"No se puede aplicar mientras haya un problema.",
     problem:(p:string)=>({providerUnavailable:"Este proveedor no está disponible en tu equipo.",modelUnavailable:"Este modelo no está entre los que elegiste para el proveedor.",effortNeedsModel:"El nivel de pensamiento necesita un modelo.",effortInvalid:"Ese nivel de pensamiento no existe para este proveedor.",
       agentBusy:"El agente está trabajando ahora: espera a que termine para aplicar este cambio (o desmárcalo y aplica el resto).",secretInText:"El texto nuevo contiene algo que parece una clave o un token. No se puede aplicar: desmárcalo y pide el cambio sin ese dato.",invalidSkill:"El texto de esta Skill no es válido.",agentGone:"El agente ya no existe."} as Record<string,string>)[p]??p,
+    interruptedTitle:"Cambio de equipo interrumpido",interruptedNote:"La app se cerró mientras aplicaba un cambio. Mientras no decidas, el departamento queda bloqueado: no arranca ningún flujo.",doneLabel:"Aplicado",todoLabel:"Falta",uncertainLabel:"Puede haberse aplicado (no se sabe)",resume:"Reanudar",resumeHint:"Aplica solo lo que falta.",undoPartial:"Deshacer lo aplicado",leave:"Dejar como está",uncertainBlocks:"Hay pasos dudosos: no se puede reanudar. Deshaz lo aplicado o déjalo como está.",skippedAfterUndo:(n:string[])=>`No se deshizo porque cambió después: ${n.join(", ")}.`,
     appliedTitle:"Lote de configuración aplicado",undo:"Deshacer",undoNote:"Deshacer revierte todo el lote (se rechaza si algo cambió después, para no pisar tus cambios). Aceptar lo da por bueno: la tarjeta se cierra y ya no se puede deshacer.",
     accept:"Aceptar",acceptOnly:"Aceptar lo da por bueno y cierra esta tarjeta.",
     skillNew:(skill:string,agent:string,isNew:boolean)=>`Skill nueva «${skill}» para ${agent}${isNew?" (agente nuevo de esta propuesta)":""}`,skillEdit:(skill:string,agent:string)=>`Cambia la Skill «${skill}» de ${agent}`,
@@ -61,6 +62,7 @@ const copy={
     blocked:"It cannot be applied while there is a problem.",
     problem:(p:string)=>({providerUnavailable:"This provider is not available on your PC.",modelUnavailable:"This model is not among the ones you selected for the provider.",effortNeedsModel:"The thinking level needs a model.",effortInvalid:"That thinking level does not exist for this provider.",
       agentBusy:"The agent is working right now: wait until it finishes to apply this change (or untick it and apply the rest).",secretInText:"The new text contains something that looks like a key or token. It cannot be applied: untick it and ask for the change without it.",invalidSkill:"This Skill's text is not valid.",agentGone:"The agent no longer exists."} as Record<string,string>)[p]??p,
+    interruptedTitle:"Team change interrupted",interruptedNote:"The app closed while applying a change. Until you decide the department is locked: no flow starts.",doneLabel:"Applied",todoLabel:"Still to do",uncertainLabel:"May have been applied (unknown)",resume:"Resume",resumeHint:"Applies only what is left.",undoPartial:"Undo what was applied",leave:"Leave as it is",uncertainBlocks:"Some steps are uncertain: it cannot be resumed. Undo what was applied or leave it as it is.",skippedAfterUndo:(n:string[])=>`Not undone because it changed afterwards: ${n.join(", ")}.`,
     appliedTitle:"Configuration batch applied",undo:"Undo",undoNote:"Undo reverts the whole batch (refused if anything changed afterwards, so your changes are not overwritten). Accept keeps it: the card closes and it can no longer be undone.",
     accept:"Accept",acceptOnly:"Accept keeps it and closes this card.",
     skillNew:(skill:string,agent:string,isNew:boolean)=>`New Skill "${skill}" for ${agent}${isNew?" (a new agent of this proposal)":""}`,skillEdit:(skill:string,agent:string)=>`Changes the Skill "${skill}" of ${agent}`,
@@ -253,6 +255,22 @@ export function ConfigBatches({state,language,departmentId}:{state:FlowState;lan
   if(!batches)return null;
   async function act(f:()=>Promise<unknown>){setBusy(true);setError("");try{await f();await state.refresh()}catch(e){setError(errorText(e,language))}finally{setBusy(false)}}
   return <>
+    {batches.interrupted&&<section className="advice-notice" aria-label={c.interruptedTitle}>
+      <p className="advice-head"><strong>⚠ {c.interruptedTitle}</strong></p>
+      <small className="advice-small">{c.interruptedNote}</small>
+      <ul className="config-list">
+        {batches.interrupted.applied.map(l=><li key={"a"+l}><small>✓ {c.doneLabel}: {l}</small></li>)}
+        {batches.interrupted.uncertain.map(l=><li key={"u"+l}><small>? {c.uncertainLabel}: {l}</small></li>)}
+        {batches.interrupted.todo.map(l=><li key={"t"+l}><small>○ {c.todoLabel}: {l}</small></li>)}
+      </ul>
+      {batches.interrupted.uncertain.length>0&&<small role="status">{c.uncertainBlocks}</small>}
+      <span className="inline-actions">
+        <button type="button" className="compact" disabled={busy||state.unfinished||batches.interrupted.uncertain.length>0} title={c.resumeHint} onClick={()=>void act(()=>configResume(departmentId,batches.interrupted!.id))}>{c.resume}</button>
+        <button type="button" className="alt compact" disabled={busy||state.unfinished} onClick={()=>void act(()=>configUndoPartial(batches.interrupted!.id).then(r=>{if(r.skipped.length)setError(c.skippedAfterUndo(r.skipped))}))}>{c.undoPartial}</button>
+        <button type="button" className="alt compact" disabled={busy} onClick={()=>void act(()=>configLeave(batches.interrupted!.id))}>{c.leave}</button>
+      </span>
+      {error&&<small role="alert" className="error">{error}</small>}
+    </section>}
     {batches.pending&&<Pending pending={batches.pending} state={state} language={language} departmentId={departmentId}/>}
     {batches.applied.map(b=><section key={b.id} className="advice-notice is-applied" aria-label={c.appliedTitle}>
       <p className="advice-head"><strong>{c.appliedTitle}</strong> <small>{b.labels.join(" · ")}</small></p>
@@ -269,4 +287,4 @@ export function ConfigBatches({state,language,departmentId}:{state:FlowState;lan
 }
 
 /** Whether there is anything for the card to show (the dock must stay on screen for a pending proposal). */
-export const hasConfigBatches=(state:FlowState)=>{const b=state.coordinator?.configBatches;return !!b&&(!!b.pending||b.applied.length>0)};
+export const hasConfigBatches=(state:FlowState)=>{const b=state.coordinator?.configBatches;return !!b&&(!!b.pending||!!b.interrupted||b.applied.length>0)};

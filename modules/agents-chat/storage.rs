@@ -40,6 +40,8 @@ pub(super) fn initialize() -> io::Result<()> {
     }
     // Flows that were running when the engine stopped are marked interrupted (retry, pass on or stop from the chat).
     match super::flow_store::recover_in(&db) { Ok(0) => (), Ok(n) => eprintln!("[sheansuke] {n} flujo(s) quedaron interrumpidos al cerrar el motor."), Err(e) => eprintln!("[sheansuke] No se pudieron revisar los flujos interrumpidos: {e}") }
+    // A team change (configuration batch) that was being applied when the engine stopped: never continued by itself, the user decides.
+    match super::config_batch::recover_in(&mut db, &root, super::plan_store::unix_now()) { Ok(0) => (), Ok(n) => eprintln!("[sheansuke] {n} cambio(s) de equipo quedaron a medias al cerrar el motor."), Err(e) => eprintln!("[sheansuke] No se pudieron revisar los cambios de equipo a medias: {e}") }
     super::command_store::recover_runs_in(&db)?;
     refresh_folder_labels_in(&db, &root);
     Ok(())

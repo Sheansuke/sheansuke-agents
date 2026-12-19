@@ -51,7 +51,9 @@ export type ConfigChange={id:string;index:number;kind:string;label:string;depend
 export type ConfigPending={id:string;createdAt:number;stale:boolean;changes:ConfigChange[]};
 /** `undoable`: nothing it touched changed after Apply. `restorable`: Undo is refused, but "Restore previous version" can propose the old Skill text back. */
 export type ConfigApplied={id:string;appliedAt:number|null;labels:string[];undoable?:boolean;restorable?:boolean};
-export type ConfigBatchesState={enabled:boolean;pending:ConfigPending|null;applied:ConfigApplied[];locked:boolean};
+/** An Apply the app closed (or a rollback failed) half way: what was applied, what is left, and what may or may not have happened. */
+export type ConfigInterrupted={id:string;createdAt:number;interruptedAt:number|null;applied:string[];todo:string[];uncertain:string[]};
+export type ConfigBatchesState={enabled:boolean;pending:ConfigPending|null;applied:ConfigApplied[];locked:boolean;interrupted?:ConfigInterrupted|null};
 /** What the coordinator is doing in its running turn (from its last tool call). `detail`: the Skill or agent it reads. */
 export type CoordinatorStep={kind:"thinking"|"team"|"agent"|"files"|"skill"|"instructions"|"plan"|"config";detail:string|null};
 /** What the engine says about planning in a department. */
