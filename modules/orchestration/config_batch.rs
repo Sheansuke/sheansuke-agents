@@ -81,6 +81,13 @@ pub(super) fn ensure_config_batches(db: &Connection) -> io::Result<()> {
     // Accept ("keep it"): the user confirmed an applied batch; its card goes away and Undo ends. A guarded column, like config_writes.
     let accepted: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('config_batches') WHERE name='accepted_at')", [], |r| r.get(0)).map_err(db_err)?;
     if !accepted { db.execute_batch("ALTER TABLE config_batches ADD COLUMN accepted_at INTEGER;").map_err(db_err)?; }
+    // The write-ahead journal of Apply (see "Apply" below). `applying_at`: Apply claimed the batch; `interrupted_at`: the app closed or a
+    // rollback failed half way, so only the user may decide (resume, undo what was applied, or leave it). `started`/`picked` are per change.
+    for (table, column, ddl) in [("config_batches", "applying_at", "INTEGER"), ("config_batches", "interrupted_at", "INTEGER"),
+        ("config_changes", "started", "INTEGER NOT NULL DEFAULT 0"), ("config_changes", "picked", "INTEGER NOT NULL DEFAULT 0")] {
+        let has: bool = db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}')"), [], |r| r.get(0)).map_err(db_err)?;
+        if !has { db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ddl};")).map_err(db_err)?; }
+    }
     Ok(())
 }
 
@@ -102,7 +109,7 @@ pub(super) fn set_config_writes_in(db: &Connection, department: &str, enabled: b
     db.execute("UPDATE departments SET config_writes=?2 WHERE id=?1", params![department, enabled as i64]).map_err(db_err)?;
     if !enabled {
         // A draft nobody can apply any more is dropped, like a dismissed one (nothing was written).
-        db.execute("UPDATE config_batches SET status='dismissed' WHERE department_id=?1 AND status='pending'", [department]).map_err(db_err)?;
+        db.execute("UPDATE config_batches SET status='dismissed' WHERE department_id=?1 AND status='pending' AND applying_at IS NULL AND interrupted_at IS NULL", [department]).map_err(db_err)?;
     }
     Ok(())
 }
@@ -302,7 +309,15 @@ fn load_in(db: &Connection, batch: &str) -> io::Result<Batch> {
 }
 
 fn pending_id(db: &Connection, department: &str) -> io::Result<Option<String>> {
-    db.query_row("SELECT id FROM config_batches WHERE department_id=?1 AND status='pending'", [department], |r| r.get(0)).optional().map_err(db_err)
+    db.query_row("SELECT id FROM config_batches WHERE department_id=?1 AND status='pending' AND interrupted_at IS NULL", [department], |r| r.get(0)).optional().map_err(db_err)
+}
+/// The batch whose Apply was interrupted (the app closed, or a rollback failed) and waits for the user's decision, if any. While there is
+/// one the department's team is locked like during an unfinished flow: no flow starts and no other draft can be saved.
+pub(super) fn interrupted_in(db: &Connection, department: &str) -> io::Result<Option<String>> {
+    // Older databases (and the unit tests of other modules) may not have the batch tables yet.
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('config_batches') WHERE name='interrupted_at')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { return Ok(None); }
+    db.query_row("SELECT id FROM config_batches WHERE department_id=?1 AND status='pending' AND interrupted_at IS NOT NULL", [department], |r| r.get(0)).optional().map_err(db_err)
 }
 
 /// Whether the team is not what the draft was written against any more.
@@ -338,10 +353,12 @@ pub(super) fn state_with(db: &Connection, root: &Path, department: &str) -> io::
                     "text": preview.as_ref().map(|p| p.text.clone()), "meta": preview.as_ref().map(|p| p.meta.clone()).unwrap_or(Value::Null),
                     "problems": problems, "editable": exec.map(|e| e.editable()).unwrap_or(&[]), "before": preview.and_then(|p| p.before)}));
             }
-            json!({"id": b.id, "createdAt": b.created_at, "stale": stale, "changes": changes})
+            let applying: bool = db.query_row("SELECT applying_at IS NOT NULL FROM config_batches WHERE id=?1", [&b.id], |r| r.get(0)).map_err(db_err)?;
+            json!({"id": b.id, "createdAt": b.created_at, "stale": stale, "applying": applying, "changes": changes})
         }
         _ => Value::Null,
     };
+    let interrupted = match interrupted_in(db, department)? { Some(id) => interrupted_view(db, &root, &id)?, None => Value::Null };
     let mut q = db.prepare("SELECT id FROM config_batches WHERE department_id=?1 AND status='applied' AND accepted_at IS NULL ORDER BY applied_at DESC, rowid DESC LIMIT 3").map_err(db_err)?;
     let ids: Vec<String> = q.query_map([department], |r| r.get(0)).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
     let mut applied = Vec::new();
@@ -352,7 +369,7 @@ pub(super) fn state_with(db: &Connection, root: &Path, department: &str) -> io::
         let restorable = !undoable && !restore_changes(db, &root, &b).is_empty();
         applied.push(json!({"id": b.id, "appliedAt": b.applied_at, "labels": b.changes.iter().filter(|c| c.applied).map(|c| c.label.clone()).collect::<Vec<_>>(), "undoable": undoable, "restorable": restorable}));
     }
-    Ok(json!({"enabled": enabled, "pending": pending, "applied": applied, "locked": locked}))
+    Ok(json!({"enabled": enabled, "pending": pending, "applied": applied, "locked": locked, "interrupted": interrupted}))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -383,6 +400,7 @@ pub(super) fn apply_checked_in(db: &mut Connection, root: &Path, department: &st
     let b = load_in(db, batch)?;
     if b.department != department { return Err(code("batchNotFound")); }
     if b.status != "pending" { return Err(code("notPending")); }
+    if db.query_row("SELECT applying_at IS NOT NULL OR interrupted_at IS NOT NULL FROM config_batches WHERE id=?1", [batch], |r| r.get::<_, bool>(0)).map_err(db_err)? { return Err(code("alreadyApplying")); }
     if !config_writes_in(db, department) { return Err(code("disabled")); }
     if flow_store::unfinished_in(db, department)?.is_some() { return Err(io::Error::other("flow.locked")); }
     let picked = selection_in(&b, selected)?;
@@ -399,29 +417,183 @@ pub(super) fn apply_checked_in(db: &mut Connection, root: &Path, department: &st
         if !made.is_empty() { earlier.push(&c.payload); }
         planned.extend(made);
     }
+    // The atomic claim: only one Apply can win, and from here on the journal says what happened, so a closing app leaves a record.
+    let claimed = db.execute("UPDATE config_batches SET applying_at=?2 WHERE id=?1 AND status='pending' AND applying_at IS NULL AND interrupted_at IS NULL", params![batch, now]).map_err(db_err)?;
+    if claimed == 0 { return Err(code("alreadyApplying")); }
+    for &i in &picked { db.execute("UPDATE config_changes SET picked=1 WHERE id=?1", [&b.changes[i].id]).map_err(db_err)?; }
+    run_steps(db, root, department, &b, &picked, true, now)
+}
+
+// Where a test may "kill the app": after the step's `started` mark (`"started"`) or after its result was saved (`"done"`). Tests only.
+#[cfg(test)]
+thread_local! { static CRASH: std::cell::Cell<Option<(usize, &'static str)>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+pub(super) fn crash_at(step: usize, phase: &'static str) { CRASH.with(|c| c.set(Some((step, phase)))); }
+#[cfg(test)]
+fn crash_now(step: usize, phase: &str) -> bool { CRASH.with(|c| if c.get().is_some_and(|(s, p)| s == step && p == phase) { c.set(None); true } else { false }) }
+#[cfg(not(test))]
+fn crash_now(_: usize, _: &str) -> bool { false }
+
+/// Runs the given steps one by one, writing each step's mark BEFORE it runs and its result (before/after/undo) right AFTER, each in its
+/// own commit, so what a killed app leaves can be told apart (see `recover_in`). `fresh`: the first run of an Apply; a failure then undoes
+/// this run's steps and puts the batch back to pending. A resumed run keeps what was applied and stays interrupted when it fails.
+fn run_steps(db: &mut Connection, root: &Path, department: &str, b: &Batch, steps: &[usize], fresh: bool, now: i64) -> io::Result<Value> {
     let mut done: Vec<(usize, Applied)> = Vec::new();
-    for &i in &picked {
+    for &i in steps {
         let c = &b.changes[i];
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
-        match exec.apply(db, root, department, &c.payload) {
-            Ok(a) => done.push((i, a)),
+        db.execute("UPDATE config_changes SET started=1 WHERE id=?1", [&c.id]).map_err(db_err)?;
+        if crash_now(i, "started") { return Err(io::Error::other("test.crash")); }
+        let result = exec.apply(db, root, department, &c.payload).and_then(|a| {
+            if crash_now(i, "applied") { return Err(io::Error::other("test.crash")); }
+            let hash = exec.state_hash(db, root, department, &c.payload).unwrap_or_default();
+            db.execute("UPDATE config_changes SET applied=1, before=?2, after=?3, after_hash=?4, undo=?5 WHERE id=?1",
+                params![c.id, a.before.to_string(), a.after.to_string(), hash, a.undo.to_string()]).map_err(db_err)?;
+            Ok(a)
+        });
+        match result {
+            Ok(a) => { done.push((i, a)); if crash_now(i, "done") { return Err(io::Error::other("test.crash")); } }
+            Err(e) if e.to_string() == "test.crash" => return Err(e),
             Err(e) => {
+                if !fresh { db.execute("UPDATE config_batches SET interrupted_at=?2 WHERE id=?1", params![b.id, now]).map_err(db_err)?; return Err(e); }
                 let mut clean = true;
                 for (j, a) in done.iter().rev() { clean &= executor(&b.changes[*j].kind).map(|x| x.undo(db, root, department, a).is_ok()).unwrap_or(false); }
-                return Err(if clean { e } else { code("rollbackIncomplete") });
+                if clean { reset_batch(db, &b.id)?; return Err(e); }
+                // Part of it could not be put back: nothing more happens by itself; the user decides (resume, undo or leave).
+                db.execute("UPDATE config_batches SET interrupted_at=?2 WHERE id=?1", params![b.id, now]).map_err(db_err)?;
+                return Err(code("rollbackIncomplete"));
             }
         }
     }
+    finish_in(db, root, &b.id, now)
+}
+
+/// Back to a clean pending draft: nothing is applied, no mark is left.
+fn reset_batch(db: &Connection, batch: &str) -> io::Result<()> {
+    db.execute("UPDATE config_changes SET started=0, picked=0, applied=0, before=NULL, after=NULL, after_hash=NULL, undo=NULL WHERE batch_id=?1", [batch]).map_err(db_err)?;
+    db.execute("UPDATE config_batches SET applying_at=NULL, interrupted_at=NULL WHERE id=?1", [batch]).map_err(db_err)?;
+    Ok(())
+}
+
+/// Every picked change is applied: record the final state of each (after all of them ran) and close the batch, in one transaction.
+fn finish_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -> io::Result<Value> {
+    let b = load_in(db, batch)?;
     let tx = db.transaction().map_err(db_err)?;
-    for (i, a) in &done {
-        let c = &b.changes[*i];
-        let after_hash = executor(&c.kind).map(|e| e.state_hash(&tx, root, department, &c.payload)).transpose()?.unwrap_or_default();
-        tx.execute("UPDATE config_changes SET applied=1, before=?2, after=?3, after_hash=?4, undo=?5 WHERE id=?1",
-            params![c.id, a.before.to_string(), a.after.to_string(), after_hash, a.undo.to_string()]).map_err(db_err)?;
+    let mut applied = 0;
+    for c in b.changes.iter().filter(|c| c.applied) {
+        let after_hash = executor(&c.kind).map(|e| e.state_hash(&tx, root, &b.department, &c.payload)).transpose()?.unwrap_or_default();
+        tx.execute("UPDATE config_changes SET after_hash=?2 WHERE id=?1", params![c.id, after_hash]).map_err(db_err)?;
+        applied += 1;
     }
-    tx.execute("UPDATE config_batches SET status='applied', applied_at=?2 WHERE id=?1", params![batch, now]).map_err(db_err)?;
+    tx.execute("UPDATE config_batches SET status='applied', applied_at=?2, applying_at=NULL, interrupted_at=NULL WHERE id=?1", params![batch, now]).map_err(db_err)?;
     tx.commit().map_err(db_err)?;
-    Ok(json!({"batchId": batch, "applied": done.len(), "skipped": b.changes.len() - done.len()}))
+    Ok(json!({"batchId": batch, "applied": applied, "skipped": b.changes.len() - applied}))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Recovery of an interrupted Apply (the app was closed or killed half way). Nothing here continues by itself.
+
+/// Run when the engine starts. For every batch an Apply claimed but did not finish: a step that was started but has no saved result is
+/// "not applied" when what it touches is still as it was proposed, otherwise "uncertain" (it may have happened); if every picked step is
+/// applied the batch is simply closed, if none ran it goes back to pending, otherwise it becomes interrupted for the user to decide.
+/// Returns how many batches ended up interrupted.
+pub(super) fn recover_in(db: &mut Connection, root: &Path, now: i64) -> io::Result<usize> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('config_batches') WHERE name='applying_at')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { return Ok(0); }
+    let ids: Vec<String> = {
+        let mut q = db.prepare("SELECT id FROM config_batches WHERE status='pending' AND applying_at IS NOT NULL AND interrupted_at IS NULL").map_err(db_err)?;
+        q.query_map([], |r| r.get(0)).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?
+    };
+    let mut interrupted = 0;
+    for id in ids {
+        let b = load_in(db, &id)?;
+        let picked: Vec<&Change> = b.changes.iter().filter(|c| c.picked(db)).collect();
+        let applied = picked.iter().filter(|c| c.applied).count();
+        let uncertain = picked.iter().filter(|c| !c.applied && started(db, &c.id) && !untouched(db, root, &b.department, c)).count();
+        if applied == picked.len() && !picked.is_empty() { finish_in(db, root, &id, now)?; }
+        else if applied == 0 && uncertain == 0 { reset_batch(db, &id)?; }
+        else {
+            for c in picked.iter().filter(|c| !c.applied && started(db, &c.id) && untouched(db, root, &b.department, c)) { db.execute("UPDATE config_changes SET started=0 WHERE id=?1", [&c.id]).map_err(db_err)?; }
+            db.execute("UPDATE config_batches SET interrupted_at=?2 WHERE id=?1", params![id, now]).map_err(db_err)?;
+            interrupted += 1;
+        }
+    }
+    Ok(interrupted)
+}
+
+impl Change { fn picked(&self, db: &Connection) -> bool { db.query_row("SELECT picked FROM config_changes WHERE id=?1", [&self.id], |r| r.get::<_, i64>(0)).unwrap_or(0) == 1 } }
+fn started(db: &Connection, change: &str) -> bool { db.query_row("SELECT started FROM config_changes WHERE id=?1", [change], |r| r.get::<_, i64>(0)).unwrap_or(0) == 1 }
+/// Whether what a change touches is still exactly as it was when the draft was written (so an unsaved step did not happen).
+fn untouched(db: &Connection, root: &Path, department: &str, c: &Change) -> bool {
+    executor(&c.kind).and_then(|e| e.state_hash(db, root, department, &c.payload).ok()).is_some_and(|h| h == c.state_hash)
+}
+
+/// What the card of an interrupted Apply shows: labels of what was applied, what is still to do, and what may or may not have happened.
+fn interrupted_view(db: &Connection, root: &Path, batch: &str) -> io::Result<Value> {
+    let b = load_in(db, batch)?;
+    let at: Option<i64> = db.query_row("SELECT interrupted_at FROM config_batches WHERE id=?1", [batch], |r| r.get(0)).map_err(db_err)?;
+    let (mut applied, mut todo, mut uncertain) = (Vec::new(), Vec::new(), Vec::new());
+    for c in b.changes.iter().filter(|c| c.picked(db)) {
+        if c.applied { applied.push(c.label.clone()); }
+        else if started(db, &c.id) && !untouched(db, root, &b.department, c) { uncertain.push(c.label.clone()); }
+        else { todo.push(c.label.clone()); }
+    }
+    Ok(json!({"id": b.id, "createdAt": b.created_at, "interruptedAt": at, "applied": applied, "todo": todo, "uncertain": uncertain}))
+}
+
+/// "Resume": runs only the steps that did not run, in the same order, refused while any step is uncertain (the user must undo or leave
+/// first) and while a flow is unfinished. Each step is re-validated against the team as it is now; a step that no longer fits stops the run.
+pub(super) fn resume_in(db: &mut Connection, root: &Path, department: &str, batch: &str, now: i64) -> io::Result<Value> {
+    let b = load_in(db, batch)?;
+    if b.department != department { return Err(code("batchNotFound")); }
+    if interrupted_in(db, department)?.as_deref() != Some(batch) { return Err(code("notInterrupted")); }
+    if flow_store::unfinished_in(db, department)?.is_some() { return Err(io::Error::other("flow.locked")); }
+    let view = interrupted_view(db, root, batch)?;
+    if !view["uncertain"].as_array().is_none_or(|a| a.is_empty()) { return Err(code("uncertain")); }
+    let steps: Vec<usize> = b.changes.iter().filter(|c| c.picked(db) && !c.applied).map(|c| c.idx as usize).collect();
+    let mut planned: Vec<String> = Vec::new();
+    let mut earlier: Vec<&Value> = Vec::new();
+    for c in b.changes.iter().filter(|c| c.picked(db)) {
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        if !c.applied {
+            exec.validate_planned(db, root, department, &c.payload, &planned)?;
+            if !exec.problems_planned(db, root, department, &c.payload, &earlier).is_empty() { return Err(code("hasProblems")); }
+        }
+        let made = exec.creates(&c.payload);
+        if !made.is_empty() { earlier.push(&c.payload); }
+        planned.extend(made);
+    }
+    let claimed = db.execute("UPDATE config_batches SET interrupted_at=NULL, applying_at=?2 WHERE id=?1 AND status='pending' AND interrupted_at IS NOT NULL", params![batch, now]).map_err(db_err)?;
+    if claimed == 0 { return Err(code("alreadyApplying")); }
+    run_steps(db, root, department, &b, &steps, false, now)
+}
+
+/// "Undo what was applied": puts back every applied step in reverse order, skipping (and listing) a step whose target changed after it was
+/// applied, so nothing the user did since is overwritten. The batch ends as undone; steps that may have happened (uncertain) are only listed.
+pub(super) fn undo_interrupted_in(db: &mut Connection, root: &Path, batch: &str, now: i64) -> io::Result<Value> {
+    let b = load_in(db, batch)?;
+    if interrupted_in(db, &b.department)?.as_deref() != Some(batch) { return Err(code("notInterrupted")); }
+    if flow_store::unfinished_in(db, &b.department)?.is_some() { return Err(io::Error::other("flow.locked")); }
+    let (mut undone, mut skipped) = (0, Vec::new());
+    for c in b.changes.iter().rev().filter(|c| c.applied) {
+        let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        if exec.state_hash(db, root, &b.department, &c.payload)? != c.after_hash.clone().unwrap_or_default() { skipped.push(c.label.clone()); continue; }
+        let a = Applied { before: c.before.clone().unwrap_or(Value::Null), after: c.after.clone().unwrap_or(Value::Null), undo: c.undo.clone().unwrap_or(Value::Null) };
+        exec.undo(db, root, &b.department, &a)?;
+        db.execute("UPDATE config_changes SET applied=0 WHERE id=?1", [&c.id]).map_err(db_err)?;
+        undone += 1;
+    }
+    let uncertain = interrupted_view(db, root, batch)?["uncertain"].clone();
+    db.execute("UPDATE config_batches SET status='undone', undone_at=?2, applying_at=NULL, interrupted_at=NULL WHERE id=?1", params![batch, now]).map_err(db_err)?;
+    Ok(json!({"departmentId": b.department, "undone": undone, "skipped": skipped, "uncertain": uncertain}))
+}
+
+/// "Leave as it is": the user accepts the partial result. The batch is recorded as applied and accepted (no Undo), and the department is unlocked.
+pub(super) fn leave_in(db: &mut Connection, batch: &str, now: i64) -> io::Result<String> {
+    let b = load_in(db, batch)?;
+    if interrupted_in(db, &b.department)?.as_deref() != Some(batch) { return Err(code("notInterrupted")); }
+    db.execute("UPDATE config_batches SET status='applied', applied_at=?2, accepted_at=?2, applying_at=NULL, interrupted_at=NULL WHERE id=?1", params![batch, now]).map_err(db_err)?;
+    Ok(b.department)
 }
 
 /// `apply_checked_in` with every ticked change confirmed (tests of kinds that have no detector).
@@ -496,6 +668,7 @@ pub(super) fn accept_in(db: &Connection, batch: &str, now: i64) -> io::Result<St
 pub(super) fn edit_in(db: &mut Connection, root: &Path, department: &str, batch: &str, change: &str, patch: &Value) -> io::Result<()> {
     let b = load_in(db, batch)?;
     if b.department != department || b.status != "pending" { return Err(code("notPending")); }
+    if db.query_row("SELECT applying_at IS NOT NULL OR interrupted_at IS NOT NULL FROM config_batches WHERE id=?1", [batch], |r| r.get::<_, bool>(0)).map_err(db_err)? { return Err(code("alreadyApplying")); }
     if !config_writes_in(db, department) { return Err(code("disabled")); }
     let c = b.changes.iter().find(|c| c.id == change).ok_or_else(|| code("invalidSelection"))?;
     let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
@@ -525,7 +698,7 @@ pub(super) fn edit_in(db: &mut Connection, root: &Path, department: &str, batch:
 
 /// Discards the pending draft. Nothing was written.
 pub(super) fn dismiss_in(db: &Connection, department: &str, batch: &str) -> io::Result<()> {
-    let n = db.execute("UPDATE config_batches SET status='dismissed' WHERE id=?1 AND department_id=?2 AND status='pending'", params![batch, department]).map_err(db_err)?;
+    let n = db.execute("UPDATE config_batches SET status='dismissed' WHERE id=?1 AND department_id=?2 AND status='pending' AND applying_at IS NULL AND interrupted_at IS NULL", params![batch, department]).map_err(db_err)?;
     if n == 0 { return Err(code("notPending")); }
     Ok(())
 }
@@ -564,6 +737,10 @@ pub(super) fn explain(error: &str) -> String {
         "config.tooMany" => "A proposal has at most 10 changes: split it and propose the rest after the user applies this part.",
         "config.tooLarge" => "A change is too large: shorten its text.",
         "config.empty" => "The proposal has no changes.",
+        "config.alreadyApplying" => "This proposal is being applied or was interrupted half way: only the user can resume it, undo what was applied or leave it as it is.",
+        "config.interrupted" => "A team change was interrupted half way in this department. Tell the user to resume, undo or leave it (the card in the department's settings) before anything else changes.",
+        "config.notInterrupted" => "That proposal is not waiting for a decision after an interruption.",
+        "config.uncertain" => "Some steps may or may not have happened. The user must undo what was applied or leave it as it is; they cannot resume.",
         "config.pending" => "This department already has a pending proposal: the user has to apply or dismiss it before another one can be saved.",
         "config.disabled" => "Team changes are switched off in this department: tell the user they can turn them on in the department settings.",
         "config.invalidArguments" => return format!("The arguments of propose_config are not valid ({}): send {{\"changes\": [ ... ]}} with typed changes.", error.split_once(':').map(|x| x.1.trim()).unwrap_or("")),
@@ -991,5 +1168,134 @@ mod tests {
             assert!(executor(kind).is_none(), "{kind} is forbidden or not built yet");
         }
         assert!(executor("flow.layout").is_some() && executor("agent.create").is_some() && executor("skill.create").is_some() && executor("skill.edit").is_some() && executor("agent.settings").is_some() && executor("agent.instructions").is_some());
+    }
+
+    // ----- The journal: what a closing app leaves, and what the user can do about it -----
+    fn three(db: &mut Connection, r: &Path) -> (String, Vec<String>) {
+        on(db);
+        let b = propose_in(db, r, "d1", "t", &[setting("one", "1", vec![]), setting("two", "2", vec![]), setting("three", "3", vec![])], 1).unwrap();
+        let sel = ids(db, &b);
+        (b, sel)
+    }
+    fn killed(db: &mut Connection, r: &Path, step: usize, phase: &'static str) -> String {
+        let (b, sel) = three(db, r);
+        crash_at(step, phase);
+        assert_eq!(err(apply_in(db, r, "d1", &b, &sel, 2)), "test.crash");
+        b
+    }
+    fn view(db: &Connection, r: &Path, b: &str) -> Value { interrupted_view(db, r, b).unwrap() }
+
+    #[test]
+    fn a_kill_between_steps_is_recovered_as_interrupted_and_resume_finishes_without_duplicates() {
+        let (mut db, r) = (database(), root());
+        let b = killed(&mut db, &r, 0, "done");
+        assert_eq!(recover_in(&mut db, &r, 3).unwrap(), 1);
+        let v = view(&db, &r, &b);
+        assert_eq!((v["applied"].clone(), v["todo"].clone(), v["uncertain"].clone()), (json!(["set one"]), json!(["set two", "set three"]), json!([])));
+        assert_eq!(interrupted_in(&db, "d1").unwrap().as_deref(), Some(b.as_str()));
+        assert_eq!(recover_in(&mut db, &r, 4).unwrap(), 0, "recovering twice changes nothing");
+        let done = resume_in(&mut db, &r, "d1", &b, 5).unwrap();
+        assert_eq!(done["applied"], 3);
+        assert_eq!((value(&db, "one"), value(&db, "two"), value(&db, "three")), (Some("1".into()), Some("2".into()), Some("3".into())));
+        assert_eq!(load_in(&db, &b).unwrap().status, "applied");
+        assert!(interrupted_in(&db, "d1").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_kill_before_a_step_ran_leaves_it_to_do_and_a_kill_before_anything_ran_restores_the_draft() {
+        let (mut db, r) = (database(), root());
+        let b = killed(&mut db, &r, 1, "started");
+        recover_in(&mut db, &r, 3).unwrap();
+        let v = view(&db, &r, &b);
+        assert_eq!((v["applied"].clone(), v["uncertain"].clone()), (json!(["set one"]), json!([])), "step two was marked but its target is untouched");
+        assert_eq!(resume_in(&mut db, &r, "d1", &b, 4).unwrap()["applied"], 3);
+        let (mut db2, r2) = (database(), root());
+        let b2 = killed(&mut db2, &r2, 0, "started");
+        assert_eq!(recover_in(&mut db2, &r2, 3).unwrap(), 0);
+        let loaded = load_in(&db2, &b2).unwrap();
+        assert_eq!(loaded.status, "pending");
+        assert!(interrupted_in(&db2, "d1").unwrap().is_none());
+        let sel = ids(&db2, &b2);
+        assert_eq!(apply_in(&mut db2, &r2, "d1", &b2, &sel, 5).unwrap()["applied"], 3, "the draft can be applied again");
+    }
+
+    #[test]
+    fn a_kill_after_the_last_step_just_closes_the_batch() {
+        let (mut db, r) = (database(), root());
+        let b = killed(&mut db, &r, 2, "done");
+        assert_eq!(recover_in(&mut db, &r, 3).unwrap(), 0);
+        let loaded = load_in(&db, &b).unwrap();
+        assert_eq!((loaded.status.as_str(), loaded.applied_at), ("applied", Some(3)));
+        assert!(loaded.changes.iter().all(|c| c.applied && c.after_hash.is_some()));
+        assert!(undo_in(&mut db, &r, &b, 4).is_ok(), "the closed batch can be undone like any other");
+    }
+
+    #[test]
+    fn a_step_that_happened_but_was_not_recorded_is_uncertain_and_blocks_resume_but_not_undo() {
+        let (mut db, r) = (database(), root());
+        let b = killed(&mut db, &r, 1, "applied");
+        recover_in(&mut db, &r, 3).unwrap();
+        let v = view(&db, &r, &b);
+        assert_eq!((v["applied"].clone(), v["uncertain"].clone()), (json!(["set one"]), json!(["set two"])));
+        assert_eq!(err(resume_in(&mut db, &r, "d1", &b, 4)), "config.uncertain");
+        let out = undo_interrupted_in(&mut db, &r, &b, 5).unwrap();
+        assert_eq!((out["undone"].clone(), out["uncertain"].clone()), (json!(1), json!(["set two"])));
+        assert_eq!((value(&db, "one"), value(&db, "two")), (None, Some("2".into())), "the uncertain step is reported, never guessed at or deleted");
+        assert_eq!(load_in(&db, &b).unwrap().status, "undone");
+        assert!(interrupted_in(&db, "d1").unwrap().is_none());
+    }
+
+    #[test]
+    fn undoing_a_partial_apply_skips_what_the_user_changed_since() {
+        let (mut db, r) = (database(), root());
+        let b = killed(&mut db, &r, 1, "done");
+        recover_in(&mut db, &r, 3).unwrap();
+        db.execute("UPDATE config_demo SET value='mine' WHERE key='one'", []).unwrap();
+        let out = undo_interrupted_in(&mut db, &r, &b, 4).unwrap();
+        assert_eq!((out["undone"].clone(), out["skipped"].clone()), (json!(1), json!(["set one"])));
+        assert_eq!((value(&db, "one"), value(&db, "two")), (Some("mine".into()), None));
+    }
+
+    #[test]
+    fn an_interrupted_batch_locks_the_department_until_the_user_decides() {
+        let (mut db, r) = (database(), root());
+        let b = killed(&mut db, &r, 0, "done");
+        recover_in(&mut db, &r, 3).unwrap();
+        assert_eq!(err(propose_in(&mut db, &r, "d1", "t", &[setting("x", "1", vec![])], 4)), "config.pending");
+        assert_eq!(err(dismiss_in(&db, "d1", &b)), "config.notPending");
+        let sel = ids(&db, &b);
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 4)), "config.alreadyApplying");
+        set_config_writes_in(&db, "d1", false).unwrap();
+        assert_eq!(interrupted_in(&db, "d1").unwrap().as_deref(), Some(b.as_str()), "switching the coordinator's writes off does not drop it");
+        let state = state_with(&db, &r, "d1").unwrap();
+        assert!(state["pending"].is_null());
+        set_config_writes_in(&db, "d1", true).unwrap();
+        assert_eq!(state_with(&db, &r, "d1").unwrap()["interrupted"]["applied"], json!(["set one"]));
+        assert_eq!(leave_in(&mut db, &b, 5).unwrap(), "d1");
+        let loaded = load_in(&db, &b).unwrap();
+        assert_eq!(loaded.status, "applied");
+        assert!(accepted(&db, &b).unwrap(), "no Undo after leaving it");
+        assert!(interrupted_in(&db, "d1").unwrap().is_none());
+    }
+
+    #[test]
+    fn only_one_apply_can_claim_a_batch() {
+        let (mut db, r) = (database(), root());
+        let (b, sel) = three(&mut db, &r);
+        db.execute("UPDATE config_batches SET applying_at=2 WHERE id=?1", [&b]).unwrap();
+        assert_eq!(err(apply_in(&mut db, &r, "d1", &b, &sel, 3)), "config.alreadyApplying");
+        assert_eq!((value(&db, "one"), load_in(&db, &b).unwrap().status.as_str().to_owned()), (None, "pending".to_owned()));
+    }
+
+    #[test]
+    fn a_failed_resume_keeps_what_was_applied_and_stays_interrupted() {
+        let (mut db, r) = (database(), root());
+        let b = killed(&mut db, &r, 0, "done");
+        recover_in(&mut db, &r, 3).unwrap();
+        db.execute_batch("DROP TABLE config_demo; CREATE TABLE config_demo (department_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL CHECK(key<>'three'), PRIMARY KEY(department_id, key)); INSERT INTO config_demo VALUES('d1','one','1');").unwrap();
+        assert!(resume_in(&mut db, &r, "d1", &b, 4).is_err());
+        assert_eq!((value(&db, "one"), value(&db, "two")), (Some("1".into()), Some("2".into())));
+        assert_eq!(interrupted_in(&db, "d1").unwrap().as_deref(), Some(b.as_str()));
+        assert_eq!(view(&db, &r, &b)["applied"], json!(["set one", "set two"]));
     }
 }

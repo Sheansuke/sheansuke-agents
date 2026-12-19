@@ -45,6 +45,9 @@ export const setConfigWrites=(departmentId:string,enabled:boolean)=>action<{ok:b
 export const configApply=(departmentId:string,batchId:string,selected:string[],confirmed:string[]=[])=>action<{batchId:string;applied:number;skipped:number}>("configApply",{departmentId,batchId,selected,confirmed});
 export const configRestore=(batchId:string)=>action<{batchId:string}>("configRestore",{batchId});
 export const configUndo=(batchId:string)=>action<{undone:number}>("configUndo",{batchId});
+export const configResume=(departmentId:string,batchId:string)=>action<{batchId:string;applied:number}>("configResume",{departmentId,batchId});
+export const configUndoPartial=(batchId:string)=>action<{undone:number;skipped:string[];uncertain:string[]}>("configUndoPartial",{batchId});
+export const configLeave=(batchId:string)=>action<{ok:boolean}>("configLeave",{batchId});
 export const configAccept=(batchId:string)=>action<{ok:boolean}>("configAccept",{batchId});
 export const configDismiss=(departmentId:string,batchId:string)=>action<{ok:boolean}>("configDismiss",{departmentId,batchId});
 export const configEdit=(departmentId:string,batchId:string,changeId:string,patch:Record<string,string|null>)=>action<{ok:boolean}>("configEdit",{departmentId,batchId,changeId,patch});

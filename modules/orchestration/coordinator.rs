@@ -623,7 +623,7 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
             Ok(json!({"ok": true}))
         }
         "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" => advice_action(action, body).await,
-        "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configDevPropose" => config_action(action, body).await,
+        "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configResume" | "configUndoPartial" | "configLeave" | "configDevPropose" => config_action(action, body).await,
         "planMessage" => message(body).await,
         "planApprove" => approve(text(&body, "planId")?.to_owned()).await,
         "planEdit" => {
@@ -725,6 +725,35 @@ async fn config_action(action: &str, body: Value) -> Api<Value> {
             }).await?;
             config_batch::report(done["departmentId"].as_str().unwrap_or_default(), "config.undone", "info", format!("{} undone", done["undone"]));
             Ok(done)
+        }
+        "configResume" => {
+            let (department, batch) = (text(&body, "departmentId")?.to_owned(), text(&body, "batchId")?.to_owned());
+            let d = department.clone();
+            let done = blocking(move || {
+                let mut db = flow_store::db()?;
+                let done = config_batch::resume_in(&mut db, &chat_storage::app_root()?, &d, &batch, plan_store::unix_now())?;
+                chat_storage::finish_agent_changed(&db);
+                Ok(done)
+            }).await?;
+            config_batch::report(&department, "config.resumed", "info", format!("{} applied", done["applied"]));
+            Ok(done)
+        }
+        "configUndoPartial" => {
+            let batch = text(&body, "batchId")?.to_owned();
+            let done = blocking(move || {
+                let mut db = flow_store::db()?;
+                let done = config_batch::undo_interrupted_in(&mut db, &chat_storage::app_root()?, &batch, plan_store::unix_now())?;
+                chat_storage::finish_agent_changed(&db);
+                Ok(done)
+            }).await?;
+            config_batch::report(done["departmentId"].as_str().unwrap_or_default(), "config.undone", "info", format!("{} undone", done["undone"]));
+            Ok(done)
+        }
+        "configLeave" => {
+            let batch = text(&body, "batchId")?.to_owned();
+            let department = blocking(move || config_batch::leave_in(&mut flow_store::db()?, &batch, plan_store::unix_now())).await?;
+            config_batch::report(&department, "config.left", "info", String::new());
+            Ok(json!({"ok": true}))
         }
         "configAccept" => {
             let batch = text(&body, "batchId")?.to_owned();
