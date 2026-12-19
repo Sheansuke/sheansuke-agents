@@ -22,6 +22,8 @@ pub struct UpdateInfo {
 }
 
 fn configured() -> bool {
+    // Microsoft Store owns updates for packages built with this feature.
+    if cfg!(feature = "store-distribution") { return false; }
     serde_json::from_str::<serde_json::Value>(include_str!("../tauri.conf.json"))
         .ok().and_then(|v| v["plugins"]["updater"]["pubkey"].as_str().map(|s| !s.trim().is_empty()))
         .unwrap_or(false)
