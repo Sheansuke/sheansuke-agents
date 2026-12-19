@@ -406,6 +406,100 @@ pub(super) fn snapshot_in(db: &Connection, root: &Path, m: &Manifest) -> io::Res
     Ok(Snapshot { department: None, name_match, providers })
 }
 
+/// What the plan says about the team right now, without the notes of the manifest: Apply compares it with the one the user reviewed
+/// and refuses (`migration.planChanged`) when the team changed in between.
+pub(super) fn fingerprint(p: &Plan) -> String {
+    config_batch::sha256_hex(&format!("{}|{}|{}", p.department_id.clone().unwrap_or_default(), p.will_create_department, serde_json::to_string(&p.items).unwrap_or_default()))
+}
+
+/// The changes of the ticked rows, in the order that does the least harm if it stops half way: agents (inactive, inert) with their
+/// instructions, then edits of existing agents, then Skills, then the coordinator, and the flow layout last. `items[i]` lists the plan
+/// rows change `i` stands for (a new agent and its instructions are one change). The ticked rows must already be checked
+/// (`check_selection`).
+pub(super) struct Built { pub changes: Vec<config_batch::ProposedChange>, pub items: Vec<Vec<String>> }
+
+pub(super) fn changes_for(db: &Connection, root: &Path, m: &Manifest, plan: &Plan, selected: &[String]) -> Result<Built, String> {
+    let on = |id: &str| selected.iter().any(|s| s == id);
+    let row = |id: &str| plan.items.iter().find(|i| i.id == id);
+    let mut out = Built { changes: Vec::new(), items: Vec::new() };
+    let mut push = |kind: &str, label: String, payload: Value, depends_on: Vec<usize>, items: Vec<String>| -> usize {
+        out.changes.push(config_batch::ProposedChange { kind: kind.to_owned(), label, payload, depends_on });
+        out.items.push(items);
+        out.changes.len() - 1
+    };
+    let setup = |it: &Item| -> (Value, Value, Value) { (it.meta["provider"].clone(), it.meta["model"].clone(), it.meta["effort"].clone()) };
+    let mut created_at: Vec<(String, usize)> = Vec::new();
+    // 1. New agents, with their own instructions when that row is ticked
+    for a in &m.agents {
+        let id = format!("agent:{}", a.reference);
+        let Some(it) = row(&id).filter(|i| i.kind == "agent.create" && on(&i.id)) else { continue };
+        let (provider, model, effort) = setup(it);
+        let ins_id = format!("instructions:{}", a.reference);
+        let mut payload = json!({"name": chat_storage::clean_agent_name(&a.name), "provider": provider, "scratch": true});
+        if !model.is_null() { payload["model"] = model; }
+        if !effort.is_null() { payload["effort"] = effort; }
+        let mut rows = vec![id.clone()];
+        if on(&ins_id) { payload["instructions"] = json!(a.instructions); rows.push(ins_id); }
+        let idx = push("agent.create", it.title.clone(), payload, vec![], rows);
+        created_at.push((a.reference.clone(), idx));
+    }
+    // 2. Instructions of existing agents the user chose to update
+    for a in &m.agents {
+        let Some(it) = row(&format!("instructions:{}", a.reference)).filter(|i| i.action == "update" && on(&i.id)) else { continue };
+        let base = it.meta["baseHash"].as_str().ok_or("migration.internal: baseHash")?;
+        push("agent.instructions", it.title.clone(), json!({"agent": chat_storage::clean_agent_name(&a.name), "instructions": a.instructions, "baseHash": base}), vec![], vec![it.id.clone()]);
+    }
+    // 3. Skills
+    for a in &m.agents {
+        let dep: Vec<usize> = created_at.iter().filter(|(r, _)| *r == a.reference).map(|(_, i)| *i).collect();
+        for sk in &a.skills {
+            let Some(it) = row(&format!("skill:{}:{}", a.reference, sk.name)).filter(|i| i.selectable && on(&i.id)) else { continue };
+            let agent = chat_storage::clean_agent_name(&a.name);
+            if it.kind == "skill.edit" {
+                let agent_id = plan.items.iter().find(|i| i.id == format!("agent:{}", a.reference)).and_then(|i| i.meta["existingId"].as_str().map(str::to_owned)).ok_or("migration.internal: agent")?;
+                let current = config_batch::read_own_skill(root, &agent_id, &sk.name).map_err(|e| e.to_string())?.ok_or("migration.planChanged")?;
+                push("skill.edit", format!("{} · {}", agent, sk.name), json!({"agent": agent, "name": sk.name, "description": sk.description, "body": sk.body, "baseHash": config_batch::skill_hash(&current)}), vec![], vec![it.id.clone()]);
+            } else {
+                push("skill.create", format!("{} · {}", agent, sk.name), json!({"agent": agent, "name": sk.name, "description": sk.description, "body": sk.body}), dep.clone(), vec![it.id.clone()]);
+            }
+        }
+    }
+    // 4. The coordinator
+    if let (Some(it), Some(c)) = (row("coordinator").filter(|i| i.action == "create" && on(&i.id)), m.coordinator.as_ref()) {
+        let (provider, model, effort) = setup(it);
+        let mut payload = json!({"name": chat_storage::clean_agent_name(&c.name), "provider": provider, "scratch": true, "instructions": c.instructions});
+        if !model.is_null() { payload["model"] = model; }
+        if !effort.is_null() { payload["effort"] = effort; }
+        push("coordinator.set", it.title.clone(), payload, vec![], vec![it.id.clone()]);
+    }
+    // 5. The flow
+    if let (Some(it), Some(_)) = (row("flow").filter(|i| i.action == "set" && on(&i.id)), m.flow.as_ref()) {
+        let stages = it.meta["stages"].clone();
+        push("flow.layout", "flow".into(), json!({"stages": stages}), created_at.iter().map(|(_, i)| *i).collect(), vec![it.id.clone()]);
+    }
+    let _ = db;
+    Ok(out)
+}
+
+/// The engine's own check of what the user ticked (the card only helps): known and selectable rows, what each one needs ticked as well,
+/// nothing with a real problem, and a set that leaves the team without coordinator, agents or flow is refused unless the user confirmed
+/// that on purpose (`accept_incomplete`). Detector-flagged rows need their own confirmation (`confirmed`).
+pub(super) fn check_selection(plan: &Plan, selected: &[String], confirmed: &[String], accept_incomplete: bool) -> Result<(), String> {
+    if selected.is_empty() { return Err("migration.nothingSelected".into()); }
+    for id in selected {
+        let it = plan.items.iter().find(|i| &i.id == id).ok_or("migration.invalidSelection")?;
+        if !it.selectable { return Err("migration.invalidSelection".into()); }
+        if !it.problems.is_empty() { return Err(format!("migration.hasProblems: {}", it.id)); }
+        for dep in &it.depends_on {
+            if plan.items.iter().any(|d| &d.id == dep && d.selectable) && !selected.contains(dep) { return Err(format!("migration.dependency: {} needs {}", it.id, dep)); }
+        }
+        if !it.flags.is_empty() && !confirmed.contains(id) { return Err(format!("migration.needsConfirmation: {}", it.id)); }
+    }
+    let r = readiness(plan, selected);
+    if r.verdict == "incomplete" && !accept_incomplete { return Err(format!("migration.incomplete: {}", r.missing.join(","))); }
+    Ok(())
+}
+
 /// Validate, read the state and plan: what `migration_preview` does. Read only.
 pub(super) fn preview_in(db: &Connection, root: &Path, manifest: &Value) -> Result<Plan, String> {
     let m = super::migration_manifest::parse(manifest).map_err(|e| e[0].to_string())?;

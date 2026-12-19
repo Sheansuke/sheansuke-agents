@@ -45,14 +45,18 @@ export function groupBySection(plan:MigrationPlan):Array<{section:MigrationSecti
 /** Rows the user should see open: anything with a problem or a detector flag. */
 export const needsAttention=(i:MigrationItem)=>i.problems.length>0||i.flags.length>0||i.action==="conflict";
 export function selectedCount(plan:MigrationPlan,selected:string[]):number{return plan.items.filter(i=>i.selectable&&selected.includes(i.id)).length}
-/** Why Apply cannot be pressed (empty list = nothing in the way). M1 never applies; this is what the sticky footer explains. */
-export function applyBlockers(plan:MigrationPlan,selected:string[]):string[]{
+/** Why Apply cannot be pressed (empty list = nothing in the way). The engine checks the same things again; this only explains the button. */
+export function applyBlockers(plan:MigrationPlan,selected:string[],confirmed:string[]=[],acceptIncomplete=false):string[]{
   const out:string[]=[];
   if(selectedCount(plan,selected)===0)out.push("nothingSelected");
   if(plan.items.some(i=>selected.includes(i.id)&&i.problems.length))out.push("problems");
   const r=readiness(plan,selected);
   if(r.verdict==="blocked")out.push("blocked");
+  if(needsConfirmation(plan,selected).some(i=>!confirmed.includes(i.id)))out.push("needsConfirmation");
+  if(r.verdict==="incomplete"&&!acceptIncomplete)out.push("incomplete");
   return out;
 }
+/** Ticked rows the detector flagged: each needs the user's own second confirmation. */
+export const needsConfirmation=(plan:MigrationPlan,selected:string[])=>plan.items.filter(i=>i.selectable&&selected.includes(i.id)&&i.flags.length>0);
 /** Only a fully ready verdict may be shown as operational. */
 export const showsAsOperational=(r:MigrationReadiness)=>r.verdict==="operational"||r.verdict==="operational_with_manual_items"||r.verdict==="operational_with_gaps";

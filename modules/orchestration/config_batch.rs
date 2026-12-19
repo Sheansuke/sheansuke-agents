@@ -34,6 +34,8 @@ const MAX_PAYLOAD_BYTES: usize = 60_000;
 const MAX_LABEL_CHARS: usize = 120;
 /// Most characters of text (instructions, Skill text) one batch may write, so one card stays readable (design 10.3.3).
 pub(super) const MAX_BATCH_TEXT: usize = 40_000;
+/// The source of a batch a team migration applies (see inbound-mcp/migration.rs).
+pub(super) const MIGRATION_SOURCE: &str = "migration";
 /// Kinds that change existing agents (their Skills, their instructions, their provider/model/thinking level): only a planning turn that
 /// started from the user's own message may propose them.
 pub(super) const USER_ASKED_KINDS: [&str; 4] = [skill_kinds::SKILL_CREATE, skill_kinds::SKILL_EDIT, settings_kinds::AGENT_SETTINGS, instructions_kinds::AGENT_INSTRUCTIONS];
@@ -198,6 +200,7 @@ fn executor(kind: &str) -> Option<&'static dyn Executor> {
         skill_kinds::SKILL_EDIT => Some(&skill_kinds::SkillEdit),
         settings_kinds::AGENT_SETTINGS => Some(&settings_kinds::AgentSettings),
         instructions_kinds::AGENT_INSTRUCTIONS => Some(&instructions_kinds::AgentInstructions),
+        migration_kinds::COORDINATOR_SET => Some(&migration_kinds::CoordinatorSet),
         _ => None,
     }
 }
@@ -241,9 +244,13 @@ fn revision_of(layout: &str, hashes: &[String]) -> String { sha256_hex(&format!(
 /// Saves a draft batch. Applies nothing. Refused when the switch is off, when the batch is empty or too large, when one is
 /// already pending, and when a change is unknown, malformed or points at a later change.
 pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, source: &str, changes: &[ProposedChange], now: i64) -> io::Result<String> {
-    if !config_writes_in(db, department) { return Err(code("disabled")); }
+    // A migration is the user's own single Apply of a reviewed preview: it has its own larger caps and does not need the coordinator's
+    // switch (the department may not even exist yet, so it has no coordinator). Every other source keeps the original rules.
+    let migration = source == MIGRATION_SOURCE;
+    let (max_changes, max_text) = if migration { (super::migration_plan::MAX_MIGRATION_CHANGES, super::migration_plan::MAX_MIGRATION_TEXT) } else { (MAX_CHANGES, MAX_BATCH_TEXT) };
+    if !migration && !config_writes_in(db, department) { return Err(code("disabled")); }
     if changes.is_empty() { return Err(code("empty")); }
-    if changes.len() > MAX_CHANGES { return Err(code("tooMany")); }
+    if changes.len() > max_changes { return Err(code("tooMany")); }
     let pending: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM config_batches WHERE department_id=?1 AND status='pending')", [department], |r| r.get(0)).map_err(db_err)?;
     if pending { return Err(code("pending")); }
     let mut rows = Vec::new();
@@ -252,11 +259,12 @@ pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, sou
     let (mut targets, mut text) = (Vec::<String>::new(), 0usize);
     for (i, c) in changes.iter().enumerate() {
         let exec = executor(&c.kind).ok_or_else(|| code("unsupportedKind"))?;
+        if !migration && c.kind == migration_kinds::COORDINATOR_SET { return Err(code("unsupportedKind")); }
         if c.payload.to_string().len() > MAX_PAYLOAD_BYTES { return Err(code("tooLarge")); }
         // One change per target: two edits of the same Skill in one batch would hide one behind the other.
         for t in exec.targets(&c.payload) { if targets.contains(&t) { return Err(code("duplicateTarget")); } targets.push(t); }
         text += exec.text_chars(&c.payload);
-        if text > MAX_BATCH_TEXT { return Err(code("tooMuchText")); }
+        if text > max_text { return Err(code("tooMuchText")); }
         if c.depends_on.iter().any(|&d| d >= i) { return Err(code("invalidDependency")); }
         let planned = planned_before(changes[..i].iter().map(|p| (p.kind.as_str(), &p.payload)));
         exec.validate_planned(db, root, department, &c.payload, &planned)?;
@@ -291,11 +299,11 @@ pub(super) fn propose_in(db: &mut Connection, root: &Path, department: &str, sou
 
 struct Change { id: String, idx: i64, kind: String, label: String, payload: Value, depends_on: Vec<usize>, state_hash: String, applied: bool,
     before: Option<Value>, after: Option<Value>, after_hash: Option<String>, undo: Option<Value> }
-struct Batch { id: String, department: String, status: String, revision: String, created_at: i64, applied_at: Option<i64>, changes: Vec<Change> }
+struct Batch { id: String, source: String, department: String, status: String, revision: String, created_at: i64, applied_at: Option<i64>, changes: Vec<Change> }
 
 fn load_in(db: &Connection, batch: &str) -> io::Result<Batch> {
-    let mut b = db.query_row("SELECT id, department_id, status, revision, created_at, applied_at FROM config_batches WHERE id=?1", [batch],
-        |r| Ok(Batch { id: r.get(0)?, department: r.get(1)?, status: r.get(2)?, revision: r.get(3)?, created_at: r.get(4)?, applied_at: r.get(5)?, changes: Vec::new() }))
+    let mut b = db.query_row("SELECT id, department_id, status, revision, created_at, applied_at, source FROM config_batches WHERE id=?1", [batch],
+        |r| Ok(Batch { id: r.get(0)?, department: r.get(1)?, status: r.get(2)?, revision: r.get(3)?, created_at: r.get(4)?, applied_at: r.get(5)?, source: r.get(6)?, changes: Vec::new() }))
         .optional().map_err(db_err)?.ok_or_else(|| code("batchNotFound"))?;
     let json_of = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Value>(&s).ok());
     let mut q = db.prepare("SELECT id, idx, kind, label, payload, depends_on, state_hash, applied, before, after, after_hash, undo FROM config_changes WHERE batch_id=?1 ORDER BY idx").map_err(db_err)?;
@@ -401,7 +409,7 @@ pub(super) fn apply_checked_in(db: &mut Connection, root: &Path, department: &st
     if b.department != department { return Err(code("batchNotFound")); }
     if b.status != "pending" { return Err(code("notPending")); }
     if db.query_row("SELECT applying_at IS NOT NULL OR interrupted_at IS NOT NULL FROM config_batches WHERE id=?1", [batch], |r| r.get::<_, bool>(0)).map_err(db_err)? { return Err(code("alreadyApplying")); }
-    if !config_writes_in(db, department) { return Err(code("disabled")); }
+    if b.source != MIGRATION_SOURCE && !config_writes_in(db, department) { return Err(code("disabled")); }
     if flow_store::unfinished_in(db, department)?.is_some() { return Err(io::Error::other("flow.locked")); }
     let picked = selection_in(&b, selected)?;
     if is_stale(db, root, &b)? { return Err(code("stale")); }
@@ -478,6 +486,18 @@ fn run_steps(db: &mut Connection, root: &Path, department: &str, b: &Batch, step
         }
     }
     finish_in(db, root, &b.id, now)
+}
+
+/// The ids of every change of a batch, in order (what a migration ticks when it applies the whole batch it just proposed).
+pub(super) fn change_ids_in(db: &Connection, batch: &str) -> io::Result<Vec<String>> { Ok(load_in(db, batch)?.changes.into_iter().map(|c| c.id).collect()) }
+/// What a batch is now: (status, applying, interrupted). `None` when it does not exist.
+pub(super) fn batch_state_in(db: &Connection, batch: &str) -> io::Result<Option<(String, bool, bool)>> {
+    db.query_row("SELECT status, applying_at IS NOT NULL, interrupted_at IS NOT NULL FROM config_batches WHERE id=?1", [batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(db_err)
+}
+/// Drops a draft nobody applied (a migration whose Apply failed cleanly): nothing was written for it.
+pub(super) fn discard_pending_in(db: &Connection, batch: &str) -> io::Result<()> {
+    db.execute("UPDATE config_batches SET status='dismissed' WHERE id=?1 AND status='pending' AND applying_at IS NULL AND interrupted_at IS NULL", [batch]).map_err(db_err)?;
+    Ok(())
 }
 
 /// Back to a clean pending draft: nothing is applied, no mark is left.
@@ -851,6 +871,9 @@ mod settings_kinds;
 
 #[path = "config_instructions.rs"]
 mod instructions_kinds;
+
+#[path = "config_migration.rs"]
+mod migration_kinds;
 
 /// An agent's instructions hash, for the coordinator's `instructions_read` (`baseHash` of `agent.instructions`).
 pub(super) fn instructions_hash(text: &str) -> String { instructions_kinds::instructions_hash(text) }

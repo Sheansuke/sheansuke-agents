@@ -43,3 +43,8 @@
 .reviewBody { overflow: auto; padding: 0 .75rem .75rem; }
 .section > summary::before { content: "▸"; }
 .section[open] > summary::before { content: "▾"; }
+.confirm { display: flex; gap: 8px; align-items: flex-start; font-size: .8rem; }
+.section > summary { list-style: none; }
+.section > summary::-webkit-details-marker { display: none; }
+.section > summary::before { content: "▸"; display: inline-block; width: 1em; color: var(--muted); }
+.section[open] > summary::before { content: "▾"; }

@@ -5,7 +5,7 @@ import {needsAttention} from "./logic";
 import type {MigrationItem} from "./types";
 
 /** One change: checkbox, full text on demand, evidence, problems and detector flags (text marks, not color only). */
-export function MigrationRow({item,checked,disabled,onToggle,c}:{item:MigrationItem;checked:boolean;disabled:boolean;onToggle:()=>void;c:MigrationCopy}){
+export function MigrationRow({item,checked,disabled,onToggle,c,confirmed,onConfirm}:{item:MigrationItem;checked:boolean;disabled:boolean;onToggle:()=>void;c:MigrationCopy;confirmed:boolean;onConfirm:()=>void}){
   const [open,setOpen]=useState(needsAttention(item));
   const id=`mig-row-${item.id.replace(/[^a-z0-9]/gi,"-")}`;
   const blocked=item.problems.length>0;
@@ -20,6 +20,7 @@ export function MigrationRow({item,checked,disabled,onToggle,c}:{item:MigrationI
     {item.problems.map(p=><p key={p} className={styles.problem} role="alert"><span aria-hidden="true">⛔ </span>{c.problemsTitle}: {c.problem[p]??p}</p>)}
     {item.inferred&&<p className={styles.flag}><span aria-hidden="true">⚠ </span>{c.inferred}</p>}
     {item.flags.length>0&&<p className={styles.flag}><span aria-hidden="true">⚠ </span>{c.flagsTitle}: {item.flags.map(f=>c.flag[f]??f).join(", ")}</p>}
+    {checked&&item.flags.length>0&&<label className={styles.confirm}><input type="checkbox" checked={confirmed} disabled={disabled} onChange={onConfirm}/> {c.confirmFlag}</label>}
     {(item.text||item.before)&&<details open={open} onToggle={e=>setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>{c.showText}</summary>
       {item.before&&<><b>{c.before}</b><pre className={styles.text} tabIndex={0}>{item.before}</pre></>}
