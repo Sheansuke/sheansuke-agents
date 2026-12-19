@@ -372,14 +372,19 @@ fn simulated_proposal(layout: &plan_store::Layout, request: &str, es: bool) -> P
         subtasks: if with_subtasks { (1..=3).map(|n| if es { format!("Subtarea {n} de {}", a.name) } else { format!("Subtask {n} of {}", a.name) }).collect() } else { Vec::new() },
         ..Default::default() }).collect();
     Proposal { request: text.clone(), goal: text.chars().take(80).collect(), summary: if es { "Plan de prueba generado sin llamar a ningún agente.".into() } else { "Test plan generated without calling any agent.".into() }, tasks,
-        assumptions: vec![if es { "Es una simulación".into() } else { "This is a simulation".into() }], ..Default::default() }
+        assumptions: vec![if es { "Es una simulación".into() } else { "This is a simulation".into() }],
+        // Test marker "[sim:criterios]" / "[sim:criteria]": the plan carries three acceptance criteria (the simulated agents report on them, see core.rs).
+        acceptance_criteria: if lower.contains("[sim:criterios]") || lower.contains("[sim:criteria]") { if es { vec!["La entrega responde a lo que pidió el usuario".into(), "Hay un archivo de resultado que se puede abrir".into(), "Se documentó cómo comprobarlo".into()] } else { vec!["The delivery answers what the user asked".into(), "There is a result file that can be opened".into(), "How to verify it is documented".into()] } } else { Vec::new() },
+        ..Default::default() }
 }
 
 /// `language`: the language of the reply, of the plan and of the agents' work (the user's message, else the interface's);
 /// `ui`: the interface language, for the app's own fixed notices; `detected`: `language` came from the message.
 struct Turn { department: String, conversation: String, request: String, references: Vec<String>, mode: String, language: Language, ui: Language, detected: bool, agent: chat_storage::DepartmentAgent,
     /// The message was typed by the user in the chat (not an inbound MCP item accepted into it): Skill changes may be proposed.
-    user_asked: bool }
+    user_asked: bool,
+    /// The Inbox item this turn answers (an accepted MCP request or follow-up): the engine links the draft it leaves and stores the reply on it.
+    inbound_item: Option<String> }
 
 /// Read-only, text-only synthesis after the last stage when it ran in parallel. The flow driver owns retry and
 /// persistence; this function only calls the department's existing coordinator agent.
@@ -490,6 +495,18 @@ async fn planning_task(t: Turn) {
     let report_chat = |kind: &str, level: &'static str, detail: &str| agent_output::push(agent_output::Event::new("chat", kind, level).department(t.department.clone()).agent(t.agent.id.clone(), t.agent.name.clone()).detail(detail));
     report_chat("chat.started", "info", &t.agent.provider);
     let outcome = run_turn(&t).await;
+    // B1 + B3: for an accepted Inbox item, the engine itself links the draft THIS turn left (by id, never by comparing text) and keeps the coordinator's answer.
+    if let (Some(item), Ok((reply, _))) = (t.inbound_item.clone(), &outcome) {
+        let (department, conversation, reply, before) = (t.department.clone(), t.conversation.clone(), reply.clone(), before.clone());
+        let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let db = flow_store::db()?;
+            super::inbound_store::set_reply_in(&db, &item, &department, &reply)?;
+            if let Some(plan) = plan_store::current_in(&db, &department)? {
+                if plan.status == "draft" && plan.conversation_id == conversation && before != Some((plan.id.clone(), plan.revision)) { super::inbound_store::set_plan_in(&db, &item, &department, &plan.id)?; }
+            }
+            Ok(())
+        }).await;
+    }
     let saved = match &outcome {
         Ok((text, _)) => {
             report_chat("chat.done", "success", &t.agent.provider);
@@ -551,12 +568,13 @@ async fn auto_approve(department: &str, conversation: &str, before: Option<(Stri
 fn plan_failure(e: io::Error) -> Failure {
     let message = e.to_string();
     match message.as_str() {
-        "plan.notFound" | "plan.departmentNotFound" | "flow.notFound" | "flow.departmentNotFound" => failure(StatusCode::NOT_FOUND, message),
+        "plan.notFound" | "plan.departmentNotFound" | "flow.notFound" | "flow.departmentNotFound" | "acceptance.planNotFound" => failure(StatusCode::NOT_FOUND, message),
+        "acceptance.locked" | "acceptance.planClosed" | "acceptance.notStarted" => failure(StatusCode::CONFLICT, message),
         "plan.notDraft" | "plan.layoutChanged" | "plan.busy" | "flow.locked" | "flow.busy" | "plan.noCoordinator" => failure(StatusCode::CONFLICT, message),
         "advice.stale" | "advice.undoChanged" | "advice.alreadyUndone" | "advice.nameTaken" => failure(StatusCode::CONFLICT, message),
         "config.stale" | "config.undoChanged" | "config.alreadyUndone" | "config.notPending" | "config.notApplied" | "config.pending" | "config.rollbackIncomplete" => failure(StatusCode::CONFLICT, message),
         "config.batchNotFound" => failure(StatusCode::NOT_FOUND, message),
-        m if m.starts_with("plan.") || m.starts_with("flow.") || m.starts_with("refs.") || m.starts_with("advice.") || m.starts_with("config.") || m.starts_with("skill.") || m.starts_with("policy.") => failure(StatusCode::BAD_REQUEST, message),
+        m if m.starts_with("plan.") || m.starts_with("acceptance.") || m.starts_with("flow.") || m.starts_with("refs.") || m.starts_with("advice.") || m.starts_with("config.") || m.starts_with("skill.") || m.starts_with("policy.") => failure(StatusCode::BAD_REQUEST, message),
         _ => { eprintln!("[sheansuke] Error del plan: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "plan.disk") }
     }
 }
@@ -629,7 +647,18 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
         "planEdit" => {
             let id = text(&body, "planId")?.to_owned();
             let edits: Vec<plan_store::TaskEdit> = serde_json::from_value(body.get("edits").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
-            let plan = blocking(move || { let mut db = flow_store::db()?; let plan = plan_store::edit_in(&mut db, &id, &edits)?; plan_store::write_file(&db, &plan, None); plan_store::load_in(&db, &plan.id) }).await?;
+            // "criteria" (optional): the user's whole new list of acceptance criteria, [{id?, text}]. A draft may change it freely; after approval only the
+            // wording of the existing ones (task_acceptance::edit_in).
+            let criteria: Option<Vec<super::task_acceptance::CriterionEdit>> = match body.get("criteria") { Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?), _ => None };
+            let plan = blocking(move || {
+                let mut db = flow_store::db()?;
+                // Tasks are saved first, then the criteria; the engine validates each list on its own.
+                let tx_plan = if edits.is_empty() && criteria.is_some() { plan_store::load_in(&db, &id)? } else { plan_store::edit_in(&mut db, &id, &edits)? };
+                if let Some(list) = &criteria { super::task_acceptance::edit_in(&mut db, &tx_plan.id, list)?; }
+                let plan = plan_store::load_in(&db, &tx_plan.id)?;
+                plan_store::write_file(&db, &plan, None);
+                Ok(plan)
+            }).await?;
             Ok(json!({"plan": plan}))
         }
         "planDiscard" => {
@@ -810,6 +839,11 @@ async fn message(body: Value) -> Api<Value> {
     let references: Vec<String> = serde_json::from_value(body.get("references").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
     // An inbound MCP item accepted into the chat was written by an outside caller, not typed by the user.
     let user_asked = body.get("origin").and_then(Value::as_str) != Some("inbound");
+    let inbound_item = body.get("inboundItem").and_then(Value::as_str).filter(|_| !user_asked).map(str::to_owned);
+    // Only the internal follow-up acceptance path supplies this marker.
+    let delivery_id = body.get("followupDelivery").and_then(Value::as_str)
+        .filter(|id| inbound_item.as_deref() == Some(*id))
+        .map(super::inbound_followup::delivery_message_id);
     if request.is_empty() || request.len() > flow_store::MAX_REQUEST_BYTES || !matches!(mode.as_str(), "simulated" | "live") { return Err(failure(StatusCode::BAD_REQUEST, "flow.invalidRequest")); }
     if references.len() > chat_refs::MAX_CHECKS || references.iter().any(|r| r.chars().count() > chat_refs::MAX_REF_CHARS) { return Err(failure(StatusCode::BAD_REQUEST, "refs.tooMany")); }
     if !references.is_empty() {
@@ -826,7 +860,7 @@ async fn message(body: Value) -> Api<Value> {
         let general: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", rusqlite::params![c, d], |r| r.get(0)).map_err(io::Error::other)?;
         if !general { return Err(io::Error::other("flow.invalidConversation")); }
         if !begin(&d) { return Err(io::Error::other("plan.busy")); }
-        let saved = db.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode) VALUES(?1,?2,'user',?3,?4,?5,?6)", rusqlite::params![Uuid::new_v4().to_string(), c, agent.id, agent.name, text_, m]);
+        let saved = db.execute("INSERT INTO messages(id, conversation_id, role, agent_id, agent_name, body, mode) VALUES(?1,?2,'user',?3,?4,?5,?6)", rusqlite::params![delivery_id.unwrap_or_else(|| Uuid::new_v4().to_string()), c, agent.id, agent.name, text_, m]);
         if let Err(e) = saved { end(&d, None); return Err(io::Error::other(e)); }
         Ok(agent)
     }).await?;
@@ -834,7 +868,7 @@ async fn message(body: Value) -> Api<Value> {
         end(&department, Some(format!("flow.providerDisabled: {}", agent.provider)));
         return Ok(json!({"planning": false}));
     }
-    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked }));
+    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked, inbound_item }));
     Ok(json!({"planning": true}))
 }
 

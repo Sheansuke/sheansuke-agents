@@ -11,6 +11,8 @@ import {isStaleAutoPlanConflict} from "./dock";
 import {AdviceNotices} from "./Advice";
 import {sameStages} from "./turns";
 import {coordinatorStepText,coordinatorWorkingText} from "./coordinatorStep";
+import {criteriaDraftOf,criteriaEdits,criteriaOf,criteriaProblem,type CriterionDraft} from "./criteria";
+import {CriteriaEditor} from "./CriteriaEditor";
 import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
@@ -36,9 +38,10 @@ const copy={
     approve:"Aprobar y empezar",edit:"Editar tareas",changes:"Pedir cambios",discard:"Descartar",save:"Guardar cambios",
     approveBlocked:"Hay un flujo sin terminar: espera a que termine para aprobar.",stale:"Las etapas del flujo cambiaron después de hacer este plan (por ejemplo, aplicaste un cambio de configuración). Pide al coordinador que lo rehaga con las etapas actuales.",revise:"Revisar con las etapas actuales",reviseText:"Las etapas del flujo cambiaron después de tu plan. Revisa el plan con las etapas y los agentes activos actuales, y conserva el resto del objetivo.",discardConfirm:"¿Descartar este plan?",discardYes:"Sí, descartar",
     editTask:(name:string)=>`Tarea de ${name}`,editOutput:(name:string)=>`Resultado esperado de ${name}`,editSkip:"No participa en esta petición",editReason:"Motivo",
-    problems:{nobodyWorks:"Alguien tiene que trabajar: no saltes a todos.",missingTask:"Cada agente que participa necesita su tarea.",missingReason:"Cada agente que no participa necesita un motivo."},
+    problems:{nobodyWorks:"Alguien tiene que trabajar: no saltes a todos.",missingTask:"Cada agente que participa necesita su tarea.",missingReason:"Cada agente que no participa necesita un motivo.",tooManyCriteria:"Hay demasiados criterios de aceptación."},
     runningNote:"El flujo del plan está en curso; al terminar se añade el resultado al archivo del plan.",doneNote:"Terminado: el resultado se añadió al archivo del plan.",close:"Cerrar",
     request:"Petición",
+    criteria:"Criterios de aceptación",criteriaCount:(n:number)=>`Criterios de aceptación (${n})`,criteriaHelp:"Qué hace aceptable el resultado. Tú los revisas al terminar en Tareas › Aceptación: nada se evalúa solo.",criteriaNote:"Se aprueban junto con el plan.",criteriaItem:(n:number)=>`Criterio ${n}`,criteriaAdd:"Agregar criterio",criteriaUp:(n:number)=>`Subir el criterio ${n}`,criteriaDown:(n:number)=>`Bajar el criterio ${n}`,criteriaRemove:(n:number)=>`Quitar el criterio ${n}`,criteriaLimit:(n:number)=>`Máximo ${n} criterios.`,criteriaActions:(n:number)=>`Acciones del criterio ${n}`,criteriaChars:(u:number,m:number)=>`${u}/${m}`,criteriaNone:"Sin criterios: puedes añadirlos antes de aprobar.",
     subtasks:"Subtareas",subtasksCount:(n:number)=>`Subtareas (${n})`,subtasksHelp:"Una lista corta para este agente. Puedes cambiarla ahora; después de aprobar queda fija y el agente informa cada una a medida que avanza.",
     subtaskItem:(n:number)=>`Subtarea ${n}`,subtaskAdd:"Agregar subtarea",subtaskUp:(n:number)=>`Subir la subtarea ${n}`,subtaskDown:(n:number)=>`Bajar la subtarea ${n}`,subtaskRemove:(n:number)=>`Quitar la subtarea ${n}`,subtaskLimit:(max:number)=>`Máximo ${max} por agente.`,
     noAgents:"El coordinador está activo, pero no hay agentes activos en el flujo: no tendrá con quién planificar.",noneToActivate:"Tampoco hay otros agentes en el departamento: agrega alguno.",activate:"Activar agentes",chip:"0 agentes",chipTitle:"El coordinador está activo pero no hay agentes en el flujo",
@@ -64,9 +67,10 @@ const copy={
     approve:"Approve and start",edit:"Edit tasks",changes:"Ask for changes",discard:"Discard",save:"Save changes",
     approveBlocked:"A flow is unfinished: wait for it to end before approving.",stale:"The flow stages changed after this plan was made (for example you applied a configuration change). Ask the coordinator to redo it with the current stages.",revise:"Revise with current stages",reviseText:"The flow stages changed after your plan. Revise the plan with the current stages and active agents, keeping the rest of the goal.",discardConfirm:"Discard this plan?",discardYes:"Yes, discard",
     editTask:(name:string)=>`Task of ${name}`,editOutput:(name:string)=>`Expected output of ${name}`,editSkip:"Does not take part in this request",editReason:"Reason",
-    problems:{nobodyWorks:"Somebody has to work: do not skip everyone.",missingTask:"Every agent that takes part needs its task.",missingReason:"Every agent that does not take part needs a reason."},
+    problems:{nobodyWorks:"Somebody has to work: do not skip everyone.",missingTask:"Every agent that takes part needs its task.",missingReason:"Every agent that does not take part needs a reason.",tooManyCriteria:"There are too many acceptance criteria."},
     runningNote:"The plan's flow is running; when it ends the result is added to the plan file.",doneNote:"Done: the result was added to the plan file.",close:"Close",
     request:"Request",
+    criteria:"Acceptance criteria",criteriaCount:(n:number)=>`Acceptance criteria (${n})`,criteriaHelp:"What makes the result acceptable. You review them when it ends in Tasks › Acceptance: nothing is evaluated automatically.",criteriaNote:"They are approved together with the plan.",criteriaItem:(n:number)=>`Criterion ${n}`,criteriaAdd:"Add criterion",criteriaUp:(n:number)=>`Move criterion ${n} up`,criteriaDown:(n:number)=>`Move criterion ${n} down`,criteriaRemove:(n:number)=>`Remove criterion ${n}`,criteriaLimit:(n:number)=>`At most ${n} criteria.`,criteriaActions:(n:number)=>`Actions for criterion ${n}`,criteriaChars:(u:number,m:number)=>`${u}/${m}`,criteriaNone:"No criteria: you can add some before approving.",
     subtasks:"Subtasks",subtasksCount:(n:number)=>`Subtasks (${n})`,subtasksHelp:"A short list for this agent. You can change it now; after you approve it is fixed and the agent reports each one as it goes.",
     subtaskItem:(n:number)=>`Subtask ${n}`,subtaskAdd:"Add subtask",subtaskUp:(n:number)=>`Move subtask ${n} up`,subtaskDown:(n:number)=>`Move subtask ${n} down`,subtaskRemove:(n:number)=>`Remove subtask ${n}`,subtaskLimit:(max:number)=>`At most ${max} per agent.`,
     noAgents:"The coordinator is on, but no agent is active in the flow: it will have nobody to plan with.",noneToActivate:"There are no other agents in the department either: add some.",activate:"Activate agents",chip:"0 agents",chipTitle:"The coordinator is on but there are no agents in the flow",
@@ -312,6 +316,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const plan=view==="draft"?(found?.status==="draft"?found:null):(found&&found.status!=="draft"?found:null);
   const [editing,setEditing]=useState(false);
   const [drafts,setDrafts]=useState<Record<string,TaskDraft>>({});
+  const [criteriaDraft,setCriteriaDraft]=useState<CriterionDraft[]>([]);
   const [confirmDiscard,setConfirmDiscard]=useState(false);
   const [note,setNote]=useState("");
   const planKey=plan?`${plan.id}:${plan.revision}:${plan.status}`:"";
@@ -322,15 +327,15 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const error=coordinatorError||(co?.plan?.status==="draft"?"":localError)||"";
   const settled=view==="settled";
   if(!plan&&!(settled&&(co?.busy||error)))return null;
-  const problem=editing?draftProblem(drafts):null;
+  const problem=editing?(draftProblem(drafts)??(criteriaProblem(criteriaDraft)?"tooManyCriteria":null)):null;
   const rows=plan?planRows(plan):[];
   const stale=!!plan&&plan.status==="draft"&&state.order.length>0&&!sameStages(state.stages,plan.layout.map(stage=>stage.map(a=>a.agentId)));
   const approvable=canApprove(plan,state.unfinished)&&!stale;
   const busy=state.busy;
   async function approve(){if(plan&&approvable&&!busy&&await state.approvePlan(plan.id))onChanged?.()}
   async function discard(){if(plan&&await state.discardPlan(plan.id))onChanged?.()}
-  function startEditing(){if(!plan)return;setDrafts(draftsOf(plan));setEditing(true);setConfirmDiscard(false)}
-  async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts);if(edits.length===0){setEditing(false);return}if(await state.editPlan(plan.id,edits)){setEditing(false);onChanged?.()}}
+  function startEditing(){if(!plan)return;setDrafts(draftsOf(plan));setCriteriaDraft(criteriaDraftOf(plan));setEditing(true);setConfirmDiscard(false)}
+  async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts),criteria=criteriaEdits(plan,criteriaDraft);if(edits.length===0&&!criteria){setEditing(false);return}if(await state.editPlan(plan.id,edits,criteria)){setEditing(false);onChanged?.()}}
   async function revise(){if(!plan||busy||co?.busy)return;try{await state.sendToCoordinator({conversationId:plan.conversationId,text:c.reviseText,references:plan.references,mode:plan.mode,language});onChanged?.()}catch(e){setNote(planErrorText(e instanceof Error?e.message:String(e),language))}}
   function changes(){if(onAskChanges){onAskChanges();return}const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
   function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
@@ -355,8 +360,10 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
           <label>{c.editOutput(a.name)}<input value={d.expectedOutput} maxLength={800} onChange={e=>patch(a.agentId,{expectedOutput:e.target.value})}/></label>
           <SubtaskEditor name={a.name} items={d.subtasks} c={c} onChange={subtasks=>patch(a.agentId,{subtasks})}/></>}
       </fieldset>})}
+        <CriteriaEditor items={criteriaDraft} c={c} onChange={setCriteriaDraft}/>
         {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
       </div>}
+      {!editing&&criteriaOf(plan).length>0&&<details className="plan-notes" open={plan.status==="draft"}><summary>{c.criteria} <small>({criteriaOf(plan).length})</small></summary>{plan.status==="draft"&&<small>{c.criteriaNote}</small>}<ol>{criteriaOf(plan).map(item=><li key={item.id}>{item.text}</li>)}</ol></details>}
       {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/><Notes title={c.risks} items={plan.risks}/><Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
       {!editing&&plan.status==="draft"&&!settled&&<AdviceNotices state={state} language={language} departmentId={departmentId}/>}
       {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}

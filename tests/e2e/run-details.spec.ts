@@ -110,6 +110,8 @@ test("Tasks shows the same run details on its agent step",async({page})=>{
   await page.getByRole("button",{name:"Open the department's tasks"}).click();
   const drawer=page.getByRole("complementary",{name:"Tasks"});
   await drawer.getByRole("button",{name:/Review authentication flow/}).click();
+  // Step run details live in the Execution tab (tabbed task detail).
+  await drawer.getByRole("tab",{name:/Execution/}).click();
   const card=drawer.locator(".tk-detail .run-details");
   await expect(card).toBeVisible();
   await card.locator("summary").click();

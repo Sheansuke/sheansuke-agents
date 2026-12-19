@@ -53,8 +53,28 @@ export type ImpactDependent={path:string;specifier:string;line:number;text:strin
 export type ImpactScanReason="time"|"visited"|"reads"|"results"|"depth"|"unreadable"|"textLimit";
 export type ImpactScan={complete:boolean;reason:ImpactScanReason|null;scanned:number;skipped:number;roots:number};
 export type TaskImpact={files:ImpactFile[];omittedFiles:number;dependents:ImpactDependent[];scan:ImpactScan;supported:string[]};
+/** Same shapes as modules/tasks/acceptance.rs (camelCase JSON). Acceptance is the USER's review of the plan's criteria: it is separate from the
+ *  task's execution status, and only a current human review makes a criterion met or not met. */
+export type AcceptanceStatus="pending"|"met"|"notMet";
+export type EvidenceStaleReason="criterionChanged"|"retried"|"fileUndone"|"fileGone"|"commandGone";
+/** A fact the ENGINE recorded (a file change or a command run) that an agent's statement named explicitly. */
+export type AcceptanceFact={id:string;kind:"automatic";type:"file"|"command"|null;subject:string|null;
+  facts:{change?:string;step?:number|null;status?:string;exitCode?:number|null;agent?:string}|null;stale:boolean;staleReason:EvidenceStaleReason|null};
+/** What an AGENT said about the criterion (not a result), with the recorded facts it named. */
+export type AcceptanceClaim={id:string;kind:"agentClaim";step:number;agent:string|null;claim:"met"|"notMet";note:string|null;createdAt:string;stale:boolean;staleReason:EvidenceStaleReason|null;evidence:AcceptanceFact[]};
+/** A review stays current only while the criterion keeps its wording and its CURRENT evidence is the one the user saw (engine rule, acceptance.rs). */
+export type ReviewStaleReason="criterionChanged"|"evidenceChanged";
+export type AcceptanceReview={verdict:"met"|"notMet";note:string|null;reviewedAt:string;stale:boolean;staleReason:ReviewStaleReason|null};
+/** An earlier verdict and why it stopped counting. */
+export type ReviewHistoryEntry={verdict:"met"|"notMet";note:string|null;reviewedAt:string;endedAt:string;endedReason:"replaced"|"reset"|ReviewStaleReason};
+export type AcceptanceCriterion={id:string;number:number;text:string;version:number;status:AcceptanceStatus;review:AcceptanceReview|null;history:ReviewHistoryEntry[];/** Send it back with a review: the engine refuses the review when the evidence changed since. */evidenceFingerprint:string;agentClaim:"met"|"notMet"|null;evidenceCount:number;claims:AcceptanceClaim[]};
+export type AcceptanceSummary={total:number;met:number;notMet:number;pending:number;withoutEvidence:number};
+/** `supported:false`: the task has no plan (a direct flow), so it has no criteria. `started:false`: nothing ran yet, so nothing can be reviewed. */
+export type TaskAcceptance={criteria:AcceptanceCriterion[];summary:AcceptanceSummary;supported?:boolean;started?:boolean};
 export type TaskPlan={id:string;goal:string;summary:string;revision:number;status:string;file:string|null;direct:boolean;
-  tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null;subtasks?:string[]}[];assumptions:string[];risks:string[];suggestions:string[]};
+  tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null;subtasks?:string[]}[];assumptions:string[];risks:string[];suggestions:string[];
+  /** Acceptance criteria approved with the plan (none for plans made before the feature). */
+  criteria?:{id:string;text:string;version:number}[]};
 export type TaskDetail={task:TaskItem;request:string;references:string[];conversationId:string|null;startMessageId:string|null;plan:TaskPlan|null;steps:TaskStep[];files:FileChange[];language:"es"|"en"|null};
 
 /** The board (Kanban view): the same tasks of EVERY department, grouped by their derived status (engine: task_store::board_in).

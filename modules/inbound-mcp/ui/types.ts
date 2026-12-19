@@ -11,7 +11,10 @@ export type InboundLogRow={id:number;at:string;tokenName:string;departmentId:str
 export type InboundPending={departmentId:string;count:number;callers:string[]};
 export type InboundOverview={enabled:boolean;running:boolean;port:number;defaultPort:number;url:string;error:string|null;tokens:InboundToken[];pending:InboundPending[];configRevision:number;dataFingerprint:string;proposalsPending:InboundPending[];defaults:InboundLimits;log:InboundLogRow[]};
 export type InboundStatus="pending"|"accepted"|"rejected"|"expired";
-export type InboundItem={id:string;departmentId:string;tokenId:string;tokenName:string;title:string;text:string;references:string[];status:InboundStatus;createdAt:string;decidedAt:string|null;planId:string|null;conversationId:string|null};
+export type InboundItem={id:string;departmentId:string;tokenId:string;tokenName:string;title:string;text:string;references:string[];status:InboundStatus;createdAt:string;decidedAt:string|null;planId:string|null;conversationId:string|null;
+  /** "followup": a message about an existing task; accepting it delivers it where `target` says, after the engine checks the task again. */
+  kind?:"task"|"followup";parentId?:string|null;target?:FollowupTarget|null;reply?:string|null;outcome?:{result:string;to?:string;when?:string;why?:string}|null};
+export type FollowupTarget={route:"step"|"coordinator";planId:string|null;planRevision:number|null;step:number|null;agent:string|null;stepStatus:string|null};
 /** What creating or rotating a token returns: the token text exists only in this answer. */
 export type InboundSecret={token:InboundToken;secret:string;url:string};
 export type InboundMode="simulated"|"live";

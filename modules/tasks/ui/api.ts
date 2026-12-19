@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {Board,TaskDetail,TaskFilter,TaskImpact,TaskList} from "./types";
+import type {AcceptanceStatus,Board,TaskAcceptance,TaskDetail,TaskFilter,TaskImpact,TaskList} from "./types";
 
 /** Engine reads of the task history. Both transports reach the same engine code (flow action "tasks" / "task"); errors carry a
  *  "task.*" code. Nothing here writes: the actions of a task are the existing flow commands. */
@@ -22,4 +22,15 @@ export async function taskImpact(departmentId:string,taskId:string):Promise<Task
 export async function taskBoard(perColumn:number,doneLimit:number):Promise<Board>{
   if(isTauri())return invoke<Board>("agent_flow",{action:"board",body:{perColumn,doneLimit}}).catch(e=>{throw Error(String(e))});
   const r=await fetch(`/api/tasks/board?perColumn=${perColumn}&doneLimit=${doneLimit}`);if(!r.ok)throw await fail(r);return r.json();
+}
+/** Acceptance criteria of a task with their evidence and the user's reviews (read only). */
+export async function taskAcceptance(departmentId:string,taskId:string):Promise<TaskAcceptance>{
+  if(isTauri())return invoke<TaskAcceptance>("agent_flow",{action:"taskAcceptance",body:{departmentId,taskId}}).catch(e=>{throw Error(String(e))});
+  const r=await fetch(`${department(departmentId)}/tasks/${encodeURIComponent(taskId)}/acceptance`);if(!r.ok)throw await fail(r);return r.json();
+}
+/** The user's own review of one criterion (the engine checks it belongs to this task); answers with the refreshed view. "pending" removes the review. */
+export async function reviewCriterion(departmentId:string,taskId:string,criterionId:string,verdict:AcceptanceStatus,note:string,fingerprint:string):Promise<TaskAcceptance>{
+  const body={departmentId,taskId,criterionId,verdict:verdict==="notMet"?"not_met":verdict,note,fingerprint};
+  if(isTauri())return invoke<TaskAcceptance>("agent_flow",{action:"taskAcceptanceReview",body}).catch(e=>{throw Error(String(e))});
+  const r=await fetch("/api/flow/taskAcceptanceReview",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw await fail(r);return r.json();
 }

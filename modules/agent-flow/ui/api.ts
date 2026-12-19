@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {AdvicePreview,CoordinatorState,Flow,FlowOrderEntry,FlowStages,Plan,PlanTaskEdit} from "./types";
+import type {AdvicePreview,CoordinatorState,Flow,FlowOrderEntry,FlowStages,Plan,PlanCriterionEdit,PlanTaskEdit} from "./types";
 
 /** Engine calls for the ordered flows (phase D.1). Errors carry a "flow.*" (or "refs.*") code. */
 const headers={"Content-Type":"application/json","X-Sheansuke-UI":"v1"};
@@ -35,7 +35,8 @@ export const setCoordinator=(departmentId:string,agentId:string|null)=>action<{o
 export const setCoordinatorEnabled=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setCoordinatorEnabled",{departmentId,enabled});
 export const setAutoRun=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setAutoRun",{departmentId,enabled});
 export const approvePlan=(planId:string)=>action<{plan:Plan;flow:Flow}>("planApprove",{planId});
-export const editPlan=(planId:string,edits:PlanTaskEdit[])=>action<{plan:Plan}>("planEdit",{planId,edits});
+/** `criteria`: the whole new list of acceptance criteria (omit it to leave them as they are). */
+export const editPlan=(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[])=>action<{plan:Plan}>("planEdit",criteria?{planId,edits,criteria}:{planId,edits});
 export const discardPlan=(planId:string)=>action<{plan:Plan}>("planDiscard",{planId});
 
 /** Advice about redundant agents: only the user's clicks call these (see advice.rs). */

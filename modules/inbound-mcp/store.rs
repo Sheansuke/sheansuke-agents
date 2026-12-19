@@ -354,12 +354,25 @@ pub(super) struct Item {
     pub decided_at: Option<String>,
     pub plan_id: Option<String>,
     pub conversation_id: Option<String>,
+    /// "task" (submit_task) or "followup" (send_followup: a message about an existing task that only the user's Accept delivers).
+    pub kind: String,
+    /// For a follow-up: the Inbox item of the same token it was sent about (None when it names a task of the department).
+    pub parent_id: Option<String>,
+    /// For a follow-up: where it would go, as seen when it was sent (followup.rs: `Target`).
+    pub target: Option<serde_json::Value>,
+    /// The coordinator's last text answer to this item (bounded; written by the engine after the planning turn).
+    pub reply: Option<String>,
+    pub reply_at: Option<String>,
+    /// For a follow-up: what happened when the user decided (applied to a step, sent to the coordinator, or refused as stale).
+    pub outcome: Option<serde_json::Value>,
 }
-const ITEM_COLUMNS: &str = "id, department_id, token_id, token_name, title, text, references_json, status, created_at, decided_at, plan_id, conversation_id";
+const ITEM_COLUMNS: &str = "id, department_id, token_id, token_name, title, text, references_json, status, created_at, decided_at, plan_id, conversation_id, kind, parent_id, target, reply, reply_at, outcome";
 fn item_row(r: &rusqlite::Row) -> rusqlite::Result<Item> {
     let refs: String = r.get(6)?;
     Ok(Item { id: r.get(0)?, department_id: r.get(1)?, token_id: r.get(2)?, token_name: r.get(3)?, title: r.get(4)?, text: r.get(5)?,
-        references: serde_json::from_str(&refs).unwrap_or_default(), status: r.get(7)?, created_at: r.get(8)?, decided_at: r.get(9)?, plan_id: r.get(10)?, conversation_id: r.get(11)? })
+        references: serde_json::from_str(&refs).unwrap_or_default(), status: r.get(7)?, created_at: r.get(8)?, decided_at: r.get(9)?, plan_id: r.get(10)?, conversation_id: r.get(11)?,
+        kind: r.get(12)?, parent_id: r.get(13)?, target: r.get::<_, Option<String>>(14)?.and_then(|t| serde_json::from_str(&t).ok()), reply: r.get(15)?, reply_at: r.get(16)?,
+        outcome: r.get::<_, Option<String>>(17)?.and_then(|t| serde_json::from_str(&t).ok()) })
 }
 
 /// Cleans submitted text: Windows line ends become \n and the ends are trimmed. Rejects empty text, text over the limit and control
@@ -398,6 +411,10 @@ pub(super) fn submit_in(db: &Connection, who: &Principal, department: &str, titl
     db.execute("INSERT INTO inbound_items(id, department_id, token_id, token_name, title, text, references_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![id, department, who.token_id, who.name, title, text, serde_json::to_string(references).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
     item_in(db, &id)
+}
+/// An item of THIS token named by its id or by its plan id (for the coordinator's reply).
+pub(super) fn own_item_by_ref_in(db: &Connection, token: &str, reference: &str) -> io::Result<Option<Item>> {
+    db.query_row(&format!("SELECT {ITEM_COLUMNS} FROM inbound_items WHERE token_id=?1 AND (id=?2 OR plan_id=?2) ORDER BY (id=?2) DESC, rowid DESC LIMIT 1"), params![token, reference], item_row).optional().map_err(db_err)
 }
 pub(super) fn item_in(db: &Connection, id: &str) -> io::Result<Item> {
     db.query_row(&format!("SELECT {ITEM_COLUMNS} FROM inbound_items WHERE id=?1"), [id], item_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))
@@ -463,6 +480,7 @@ pub(super) struct Accepted { pub item: Item, pub conversation: String, pub text:
 pub(super) fn claim_in(db: &Connection, id: &str) -> io::Result<Accepted> {
     expire_in(db)?;
     let item = item_in(db, id)?;
+    if item.kind != "task" { return Err(code("notATask")); }
     if item.status != "pending" { return Err(code("alreadyDecided")); }
     require_coordinator_on(db, &item.department_id)?;
     let conversation: String = db.query_row("SELECT id FROM conversations WHERE department_id=?1 AND kind='general' AND deleted_at IS NULL ORDER BY created_at, rowid LIMIT 1", [&item.department_id], |r| r.get(0)).optional().map_err(db_err)?.ok_or_else(|| code("noChat"))?;
@@ -591,7 +609,7 @@ pub(super) fn next_auto_item_in(db: &Connection, department: &str) -> io::Result
 
 pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
-    if version >= 17 { ensure_auto(db)?; return ensure_limits(db); }
+    if version >= 17 { ensure_auto(db)?; ensure_limits(db)?; return ensure_followups(db); }
     let tx = db.transaction().map_err(db_err)?;
     let have: Vec<String> = { let mut q = tx.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
     for (name, definition) in [
@@ -627,7 +645,30 @@ pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
     }
     tx.commit().map_err(db_err)?;
     ensure_auto(db)?;
-    ensure_limits(db)
+    ensure_limits(db)?;
+    ensure_followups(db)
+}
+/// Follow-ups (send_followup) and the coordinator's reply (get_coordinator_reply): plain added columns of `inbound_items`, guarded by their existence
+/// (no schema version). An older build never reads them; items made before are tasks with no reply.
+pub(super) fn ensure_followups(db: &Connection) -> io::Result<()> {
+    let have: Vec<String> = { let mut q = db.prepare("SELECT name FROM pragma_table_info('inbound_items')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
+    if have.is_empty() { return Ok(()); }
+    for (name, definition) in [("kind", "TEXT NOT NULL DEFAULT 'task'"), ("parent_id", "TEXT"), ("target", "TEXT"), ("reply", "TEXT"), ("reply_at", "TEXT"), ("outcome", "TEXT")] {
+        if have.iter().any(|h| h == name) { continue; }
+        db.execute_batch(&format!("ALTER TABLE inbound_items ADD COLUMN {name} {definition};")).map_err(db_err)?;
+    }
+    Ok(())
+}
+/// Longest coordinator answer kept for an item (characters).
+pub(super) const MAX_REPLY_CHARS: usize = 4000;
+/// B1: the plan a planning turn drafted for an accepted item (set once, by the engine, from the turn itself; never from text matching).
+pub(super) fn set_plan_in(db: &Connection, item: &str, department: &str, plan: &str) -> io::Result<()> {
+    db.execute("UPDATE inbound_items SET plan_id=?3 WHERE id=?1 AND department_id=?2 AND kind='task' AND status='accepted' AND plan_id IS NULL", params![item, department, plan]).map(|_| ()).map_err(db_err)
+}
+/// B3: the coordinator's text answer to an accepted item, bounded and without control characters. The latest one wins.
+pub(super) fn set_reply_in(db: &Connection, item: &str, department: &str, text: &str) -> io::Result<()> {
+    let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).take(MAX_REPLY_CHARS).collect();
+    db.execute("UPDATE inbound_items SET reply=?3, reply_at=CURRENT_TIMESTAMP WHERE id=?1 AND department_id=?2 AND status='accepted'", params![item, department, clean]).map(|_| ()).map_err(db_err)
 }
 /// The per-token call rate and pending-proposal limits (0 = off): plain added columns guarded by their existence. A token that existed
 /// before keeps what it had (10 calls a minute, 20 pending proposals); new tokens start with both off.

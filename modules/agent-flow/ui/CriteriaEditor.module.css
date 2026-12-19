@@ -1,0 +1,17 @@
+.editor { display: grid; gap: var(--ui-space-2, 8px); min-width: 0; margin: 0; padding: var(--ui-space-3, 12px); border: 1px solid var(--hybrid-line, var(--muted)); border-radius: var(--ui-radius, 10px); background: var(--surface); }
+.editor legend { padding: 0 var(--ui-space-2, 8px); font-weight: 650; font-size: var(--ui-body, 1rem); }
+.help { margin: 0; color: var(--muted); font-size: var(--ui-secondary, .85rem); line-height: 1.4; }
+.list { display: grid; gap: var(--ui-space-2, 8px); margin: 0; padding: 0; list-style: none; }
+.row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--ui-space-2, 8px); align-items: start; }
+.number { padding-top: 8px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 1.2em; text-align: right; }
+.field { display: grid; gap: 2px; min-width: 0; }
+.field textarea { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; min-height: 3.2em; font: inherit; line-height: 1.4; }
+.count { color: var(--muted); text-align: right; }
+.tools { display: flex; gap: var(--ui-space-1, 4px); align-items: center; padding-top: 4px; }
+.tools button { margin: 0; }
+.footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2, 8px); }
+.editor :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 520px) {
+  .row { grid-template-columns: auto minmax(0, 1fr); }
+  .tools { grid-column: 2; justify-content: flex-end; }
+}
