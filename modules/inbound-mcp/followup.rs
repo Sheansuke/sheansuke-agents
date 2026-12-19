@@ -85,26 +85,20 @@ pub(super) fn route_now(db: &Connection, plan_id: Option<&str>, conversation: Op
     }
 }
 
-/// Sends a follow-up: resolves what `id` names (an accepted Inbox item of this token, or a task of the department), previews where it would go
+/// Sends a follow-up: resolves what `id` names (an accepted Inbox item of THIS token, or the plan the engine linked to it), previews where it would go
 /// and files it as a PENDING item. The same text sent again while it is pending returns the same item (`duplicate: true`); a different text while one
 /// is pending for the same task is refused ("inbound.followupPending").
 pub(super) fn send_in(db: &Connection, who: &Principal, department: &str, id: &str, text: &str, step: Option<i64>) -> io::Result<Value> {
     let text = store::clean_text(text, store::MAX_TEXT_CHARS, "emptyText")?;
     store::require_coordinator_on(db, department)?;
     store::expire_in(db)?;
-    let (parent, plan_id, conversation, title): (Option<String>, Option<String>, Option<String>, String) = match store::item_in(db, id) {
-        Ok(mut item) if item.token_id == who.token_id && item.department_id == department => {
-            if item.kind != "task" { return Err(code("invalidTarget")); }
-            if item.status != "accepted" { return Err(code("notAccepted")); }
-            store::link_plan_in(db, &mut item)?;
-            (Some(item.id.clone()), item.plan_id.clone(), item.conversation_id.clone(), item.title.clone())
-        }
-        _ => {
-            let detail = super::task_store::detail_in(db, department, id, &[], &[])?;
-            let plan = detail["task"]["planId"].as_str().map(str::to_owned).ok_or_else(|| code("notFollowable"))?;
-            (None, Some(plan), None, detail["task"]["title"].as_str().unwrap_or_default().to_owned())
-        }
-    };
+    // Only what THIS token asked for: its own accepted request, named by its inboxId or by the plan the engine linked to it. Anything else
+    // (another token's item or task, a task nobody sent through this token, an unknown id) gets the same answer, so nothing is revealed.
+    let mut item = match store::own_item_by_ref_in(db, &who.token_id, id)? { Some(i) if i.department_id == department => i, _ => return Err(io::Error::other("task.notFound")) };
+    if item.kind != "task" { return Err(code("invalidTarget")); }
+    if item.status != "accepted" { return Err(code("notAccepted")); }
+    store::link_plan_in(db, &mut item)?;
+    let (parent, plan_id, conversation, title) = (Some(item.id.clone()), item.plan_id.clone(), item.conversation_id.clone(), if item.title.is_empty() { item.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect() } else { item.title.clone() });
     let target = route_now(db, plan_id.as_deref(), conversation.as_deref(), step)?;
     // Duplicates: one pending follow-up per token and task.
     let key = target.plan_id.clone().or_else(|| parent.clone()).unwrap_or_default();
@@ -164,17 +158,36 @@ pub(super) fn accept_in(db: &mut Connection, id: &str) -> io::Result<Applied> {
             let (flow, position) = (now.flow_id.clone().unwrap_or_default(), now.step.unwrap_or_default());
             let text = format!("[via {}] {}", item.token_name, item.text);
             super::flow_store::add_steering_in(&tx, &flow, position, &text).map_err(|e| if e.to_string() == "flow.steeringTooLong" { code("steeringTooLong") } else { e })?;
-            tx.execute("UPDATE inbound_items SET status='accepted', decided_at=CURRENT_TIMESTAMP, outcome=?2 WHERE id=?1 AND status='pending'", params![id, outcome(json!({}))]).map_err(db_err)?;
+            tx.execute("UPDATE inbound_items SET status='accepted', decided_at=CURRENT_TIMESTAMP, outcome=?2 WHERE id=?1 AND status='pending'", params![id, outcome(json!({"restart": if now.step_status.as_deref() == Some("running") { "pending" } else { "none" }}))]).map_err(db_err)?;
             tx.commit().map_err(db_err)?;
             Ok(Applied::Step { flow, position, restart: now.step_status.as_deref() == Some("running") })
         }
         _ => {
             let conversation: String = match now.conversation.clone() { Some(c) => c, None => return Err(code("invalidTarget")) };
-            tx.execute("UPDATE inbound_items SET status='accepted', decided_at=CURRENT_TIMESTAMP, outcome=?2, conversation_id=?3 WHERE id=?1 AND status='pending'", params![id, outcome(json!({})), conversation]).map_err(db_err)?;
+            tx.execute("UPDATE inbound_items SET status='accepted', decided_at=CURRENT_TIMESTAMP, outcome=?2, conversation_id=?3 WHERE id=?1 AND status='pending'", params![id, outcome(json!({"result": "delivering"})), conversation]).map_err(db_err)?;
             tx.commit().map_err(db_err)?;
             Ok(Applied::Coordinator { conversation })
         }
     }
+}
+/// The step restart was requested (the indication itself was saved with the claim).
+pub(super) fn mark_restarted_in(db: &Connection, id: &str) {
+    let _ = db.execute("UPDATE inbound_items SET outcome=json_set(outcome,'$.restart','requested') WHERE id=?1 AND kind='followup' AND status='accepted'", [id]);
+}
+/// The coordinator turn started: the message was delivered.
+pub(super) fn mark_sent_in(db: &Connection, id: &str) {
+    let _ = db.execute("UPDATE inbound_items SET outcome=json_set(outcome,'$.result','sent') WHERE id=?1 AND kind='followup' AND status='accepted'", [id]);
+}
+/// After a restart of the engine (the one place where in-memory work is lost). A coordinator follow-up that was claimed but never delivered
+/// (`result: delivering`) is pending again: the user accepts it again and the target is checked again. A step follow-up keeps its indication
+/// (saved in the same transaction as the claim, so it is neither lost nor repeated), but if its immediate restart was never done (`restart: pending`)
+/// the outcome now says it goes with the retry of the interrupted step. Returns how many items changed.
+pub(super) fn recover_in(db: &Connection) -> io::Result<usize> {
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('inbound_items') WHERE name='outcome')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { return Ok(0); }
+    let a = db.execute("UPDATE inbound_items SET status='pending', decided_at=NULL, outcome=NULL WHERE kind='followup' AND status='accepted' AND json_extract(outcome,'$.result')='delivering'", []).map_err(db_err)?;
+    let b = db.execute("UPDATE inbound_items SET outcome=json_set(outcome,'$.restart','lost','$.when','onRetry') WHERE kind='followup' AND status='accepted' AND json_extract(outcome,'$.restart')='pending'", []).map_err(db_err)?;
+    Ok(a + b)
 }
 /// The coordinator turn could not start: the follow-up is pending again.
 pub(super) fn give_back_in(db: &Connection, id: &str) {
@@ -420,6 +433,99 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         assert_eq!(steering(&db, &flow_id, 1).matches("hazlo corto").count(), 1, "applied exactly once");
         assert_eq!(flow_store::load_in(&db, &flow_id).unwrap().steps[0].status, "pending", "accepting a follow-up starts nothing");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_token_that_asked_for_a_task_can_follow_it_up_and_everything_else_answers_the_same() {
+        let mut db = database();
+        let (ana, bob) = (who(&db, "ana"), who(&db, "bob"));
+        let item = accepted(&db, &ana);
+        let plan = draft(&mut db);
+        store::set_plan_in(&db, &item.id, "d1", &plan.id).unwrap();
+        // The owner: by inboxId and by the plan id of its own request.
+        assert!(send(&db, &ana, &item.id, "uno").is_ok());
+        assert_eq!(send(&db, &ana, &plan.id, "uno").unwrap()["duplicate"], true);
+        // Another token of the same department: the item, the plan and an unknown id all get the same answer; nothing is created.
+        let same = ["task.notFound"; 3];
+        assert_eq!([err(send(&db, &bob, &item.id, "yo")), err(send(&db, &bob, &plan.id, "yo")), err(send(&db, &bob, "no-existe", "yo"))], same);
+        // A task of the department that nobody asked for through this token (a plan made in the app) is not followable either.
+        let own_plan = draft(&mut db);
+        assert_eq!(err(send(&db, &ana, &own_plan.id, "x")), "task.notFound");
+        assert_eq!(db.query_row::<i64, _, _>("SELECT COUNT(*) FROM inbound_items WHERE kind='followup' AND token_id=?1", [&bob.token_id], |r| r.get(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_crash_after_accepting_a_step_followup_neither_loses_it_nor_applies_it_twice() {
+        let dir = std::env::temp_dir().join(format!("sheansuke-followup-crash-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.sqlite");
+        let (flow_id, id) = {
+            let mut db = Connection::open(&path).unwrap();
+            prepare(&mut db);
+            let ana = who(&db, "ana");
+            let item = accepted(&db, &ana);
+            let plan = draft(&mut db);
+            store::set_plan_in(&db, &item.id, "d1", &plan.id).unwrap();
+            let flow = run(&mut db, &plan);
+            flow_store::step_started_in(&db, &flow.id, 1, &json!({})).unwrap();
+            let id = send(&db, &ana, &item.id, "hazlo corto").unwrap()["inboxId"].as_str().unwrap().to_owned();
+            // The user accepts: the claim and the indication are ONE transaction. The engine dies right here, before it wakes the step.
+            assert!(matches!(accept_in(&mut db, &id).unwrap(), Applied::Step { restart: true, .. }));
+            (flow.id, id)
+        };
+        // The engine starts again (the same recovery storage.rs runs on every start).
+        let mut db = Connection::open(&path).unwrap();
+        assert_eq!(flow_store::recover_in(&db).unwrap(), 1);
+        assert_eq!(recover_in(&db).unwrap(), 1);
+        assert_eq!(recover_in(&db).unwrap(), 0, "recovering twice changes nothing");
+        let (status, outcome) = item_status(&db, &id);
+        let outcome = outcome.unwrap();
+        assert_eq!((status.as_str(), outcome["result"].as_str(), outcome["restart"].as_str(), outcome["when"].as_str()), ("accepted", Some("applied"), Some("lost"), Some("onRetry")), "not 'accepted without applied', and honest about the restart that never happened: {outcome}");
+        assert_eq!(steering(&db, &flow_id, 1), "[via ana] hazlo corto", "the indication survived the restart, once");
+        let flow = flow_store::load_in(&db, &flow_id).unwrap();
+        assert_eq!((flow.status.as_str(), flow.steps[0].status.as_str()), ("interrupted", "failed"), "the user retries the interrupted step and the indication goes with it");
+        assert_eq!(err(accept_in(&mut db, &id)), "inbound.alreadyDecided", "accepting again cannot apply it twice");
+        assert_eq!(steering(&db, &flow_id, 1).matches("hazlo corto").count(), 1);
+        // A restart that happened normally keeps its outcome: mark it requested and a later recovery leaves it alone.
+        mark_restarted_in(&db, &id);
+        assert_eq!(item_status(&db, &id).1.unwrap()["restart"], "requested");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_crash_after_claiming_a_coordinator_followup_puts_it_back_in_the_inbox_and_the_target_is_checked_again() {
+        let dir = std::env::temp_dir().join(format!("sheansuke-followup-crash2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.sqlite");
+        let (id, plan_id) = {
+            let mut db = Connection::open(&path).unwrap();
+            prepare(&mut db);
+            let ana = who(&db, "ana");
+            let item = accepted(&db, &ana);
+            let plan = draft(&mut db);
+            store::set_plan_in(&db, &item.id, "d1", &plan.id).unwrap();
+            let id = send(&db, &ana, &item.id, "añade riesgos").unwrap()["inboxId"].as_str().unwrap().to_owned();
+            assert!(matches!(accept_in(&mut db, &id).unwrap(), Applied::Coordinator { .. }));
+            // Claimed, "delivering": the engine dies before the coordinator receives the message.
+            assert_eq!(item_status(&db, &id).1.unwrap()["result"], "delivering");
+            (id, plan.id)
+        };
+        let mut db = Connection::open(&path).unwrap();
+        assert_eq!(recover_in(&db).unwrap(), 1);
+        let (status, outcome) = item_status(&db, &id);
+        assert_eq!((status.as_str(), outcome.is_none()), ("pending", true), "the message was never delivered, so it is waiting for the user again");
+        // Accept again: valid while nothing changed, and it is marked as sent once the coordinator turn started.
+        assert!(matches!(accept_in(&mut db, &id).unwrap(), Applied::Coordinator { .. }));
+        mark_sent_in(&db, &id);
+        assert_eq!(item_status(&db, &id).1.unwrap()["result"], "sent");
+        assert_eq!(recover_in(&db).unwrap(), 0, "a delivered follow-up is never put back");
+        // And if the plan changed while the engine was down, the recovered item is refused as stale instead of delivered.
+        db.execute("UPDATE inbound_items SET status='accepted', outcome='{\"result\":\"delivering\"}' WHERE id=?1", [&id]).unwrap();
+        recover_in(&db).unwrap();
+        db.execute("UPDATE plans SET status='superseded' WHERE id=?1", [&plan_id]).unwrap();
+        assert_eq!(err(accept_in(&mut db, &id)), "inbound.staleTarget: planClosed");
+        assert_eq!(item_status(&db, &id).0, "rejected");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
