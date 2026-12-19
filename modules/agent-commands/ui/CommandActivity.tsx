@@ -30,7 +30,7 @@ export function CommandActivity({departmentId,language}:{departmentId:string;lan
   // Keep the chat clear when there is nothing to inspect. A failed read remains visible so the user can diagnose it.
   if(!loaded||(!runs.length&&!rules?.length&&!error))return null;
   const needle=search.trim().toLocaleLowerCase();
-  const visibleRules=(rules??[]).filter(rule=>[rule.agentName,rule.taskLabel,rule.command,rule.cwd,rule.shell].some(value=>value.toLocaleLowerCase().includes(needle)));
+  const visibleRules=(rules??[]).map(rule=>rule.flowId==="@department"?{...rule,agentName:language==="es"?"Todos los agentes":"All agents",taskLabel:language==="es"?"Todas las tareas en esta carpeta":"All tasks in this folder"}:rule).filter(rule=>[rule.agentName,rule.taskLabel,rule.command,rule.cwd,rule.shell].some(value=>value.toLocaleLowerCase().includes(needle)));
   const groups=visibleRules.reduce<Array<{id:string;name:string;items:Rule[]}>>((all,rule)=>{
     let group=all.find(item=>item.id===rule.agentId);
     if(!group){group={id:rule.agentId,name:rule.agentName,items:[]};all.push(group)}

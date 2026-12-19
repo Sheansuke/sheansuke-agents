@@ -1,8 +1,14 @@
-//! Persisted command approvals. These rules are only for an exact command in one flow, never an executable wildcard.
+//! Persisted command approvals. These rules are only for an exact command in one flow or an explicitly approved department folder, never an executable wildcard.
 //! This store is not exposed to agents: only a user's explicit approval may create a rule.
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::io;
+
+// Reserved scope values cannot collide with generated agent/flow UUIDs.
+pub(super) const DEPARTMENT: &str = "@department";
+pub(super) fn department_rule<'a>(scope: &Scope<'a>) -> Scope<'a> {
+    Scope { flow_id: DEPARTMENT, agent_id: DEPARTMENT, ..*scope }
+}
 
 fn db_err(error: rusqlite::Error) -> io::Error { io::Error::other(error) }
 
@@ -125,6 +131,21 @@ pub(super) fn revoke(department: &str, id: &str) -> io::Result<bool> { revoke_in
 mod tests {
     use super::*;
     fn scope<'a>(command: &'a str) -> Scope<'a> { Scope { department_id:"d", flow_id:"f", agent_id:"a", cwd:"C:/work", command, os:"windows", shell:"cmd" } }
+    #[test]
+    fn department_command_is_exact_and_revocable() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        let original = scope("npm test");
+        remember_in(&db, &department_rule(&original)).unwrap();
+        let other = Scope { agent_id:"b", flow_id:"another", ..original };
+        assert!(matches_in(&db, &department_rule(&other)).unwrap());
+        for changed in [Scope {cwd:"elsewhere", ..other}, Scope {department_id:"other", ..other}, scope("npm test && other")] {
+            assert!(!matches_in(&db, &department_rule(&changed)).unwrap());
+        }
+        let id:String = db.query_row("SELECT id FROM command_rules", [], |r| r.get(0)).unwrap();
+        assert!(revoke_in(&db,"d",&id).unwrap());
+        assert!(!matches_in(&db, &department_rule(&other)).unwrap());
+    }
     #[test]
     fn rules_match_every_field_and_can_be_reviewed_and_revoked() {
         let mut db = Connection::open_in_memory().unwrap();

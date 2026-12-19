@@ -9,7 +9,7 @@ import {backgroundPollAllowed} from "../../notifications/ui/notify";
 const copy={
   es:{
     waiting:"Espero tu aprobación.",accept:"Aceptar",reject:"Rechazar",details:"Revisar y aprobar",close:"Cerrar",
-    commandTitle:"quiere ejecutar un comando",runCommand:(agent:string,cmd:string)=>`${agent} quiere ejecutar un comando: ${cmd}`,review:"Revisar y aprobar",commandLabel:"Comando completo",commandFolder:"Carpeta",commandShell:"Shell y sistema",commandRisk:"Se ejecutará sin sandbox y con los permisos de tu usuario: puede leer o modificar otros archivos y usar la red. Los scripts del proyecto pueden ejecutar código arbitrario. El comando y su salida se guardan en la base de datos local; sus cambios no pasan por el control de archivos ni se pueden revertir con Undo.",commandSimulation:"Simulación: no se ejecutará ningún comando.",commandOnce:"Aprobar una vez",commandRemember:"Aprobar este comando para esta tarea",
+    commandTitle:"quiere ejecutar un comando",runCommand:(agent:string,cmd:string)=>`${agent} quiere ejecutar un comando: ${cmd}`,review:"Revisar y aprobar",commandLabel:"Comando completo",commandFolder:"Carpeta",commandShell:"Shell y sistema",commandRisk:"Se ejecutará sin sandbox y con los permisos de tu usuario: puede leer o modificar otros archivos y usar la red. Los scripts del proyecto pueden ejecutar código arbitrario. El comando y su salida se guardan en la base de datos local; sus cambios no pasan por el control de archivos ni se pueden revertir con Undo.",commandSimulation:"Simulación: no se ejecutará ningún comando.",share:"Permitir en este departamento",scope:"Todos los agentes de futuras tareas podrán repetir este comando exacto en esta carpeta, incluso si cambian los scripts. Revócalo en la actividad de comandos.",commandOnce:"Aprobar una vez",commandRemember:"Aprobar este comando para esta tarea",
     wants:(agent:string,op:string)=>`${agent} quiere ${op}`,to:"a",reasonsTitle:"Por qué pide permiso",expires:(min:number)=>min<=1?"Se rechaza sola en menos de 1 min":`Se rechaza sola en ${min} min`,
     pendingTitle:(n:number)=>n===1?"1 operación espera tu aprobación":`${n} operaciones esperan tu aprobación`,
     content:"Contenido que escribiría",current:"Contenido actual",before:"Texto que reemplaza",after:"Texto nuevo",cut:"Vista previa recortada.",
@@ -27,7 +27,7 @@ const copy={
   },
   en:{
     waiting:"Waiting for your approval.",accept:"Accept",reject:"Reject",details:"Review and approve",close:"Close",
-    commandTitle:"wants to run a command",runCommand:(agent:string,cmd:string)=>`${agent} wants to run a command: ${cmd}`,review:"Review and approve",commandLabel:"Full command",commandFolder:"Folder",commandShell:"Shell and system",commandRisk:"It runs without a sandbox and with your user permissions: it can read or modify other files and use the network. Project scripts can execute arbitrary code. The command and its output are stored in the local database; its changes bypass file controls and cannot be reverted with Undo.",commandSimulation:"Simulation: no command will run.",commandOnce:"Approve once",commandRemember:"Approve this command for this task",
+    commandTitle:"wants to run a command",runCommand:(agent:string,cmd:string)=>`${agent} wants to run a command: ${cmd}`,review:"Review and approve",commandLabel:"Full command",commandFolder:"Folder",commandShell:"Shell and system",commandRisk:"It runs without a sandbox and with your user permissions: it can read or modify other files and use the network. Project scripts can execute arbitrary code. The command and its output are stored in the local database; its changes bypass file controls and cannot be reverted with Undo.",commandSimulation:"Simulation: no command will run.",share:"Allow for this department",scope:"All agents in future tasks can repeat this exact command in this folder, even if scripts change. Revoke in command activity.",commandOnce:"Approve once",commandRemember:"Approve this command for this task",
     wants:(agent:string,op:string)=>`${agent} wants to ${op}`,to:"to",reasonsTitle:"Why it asks",expires:(min:number)=>min<=1?"Rejected automatically in under 1 min":`Rejected automatically in ${min} min`,
     pendingTitle:(n:number)=>n===1?"1 operation is waiting for your approval":`${n} operations are waiting for your approval`,
     content:"Content it would write",current:"Current content",before:"Text it replaces",after:"New text",cut:"Preview cut.",
@@ -94,7 +94,7 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
   const c=copy[language];
   const [commandError,setCommandError]=useState(false);
   const [commandPending,setCommandPending]=useState(false);
-  const commandDecide=async(decision:"approve"|"remember"|"reject")=>{setCommandPending(true);try{await decideCommandApproval(item.id,decision);onClose()}catch{setCommandError(true);setCommandPending(false)}};
+  const commandDecide=async(decision:"approve"|"remember"|"department"|"reject")=>{setCommandPending(true);try{await decideCommandApproval(item.id,decision);onClose()}catch{setCommandError(true);setCommandPending(false)}};
   const first=useRef<HTMLButtonElement>(null);
   const back=useRef<Element|null>(null);
   useEffect(()=>{back.current=document.activeElement;first.current?.focus();return()=>{if(back.current instanceof HTMLElement)back.current.focus()}},[]);
@@ -114,7 +114,7 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
         {p.kind==="list"&&<p>{c.listNote}</p>}
         {p.kind==="request"&&p.after&&<><small>{c.requestDetails}</small><pre>{p.after}</pre></>}
         {p.kind==="mcp"&&<>{p.before&&<><small>{c.toolDescription}</small><pre>{p.before}</pre></>}<small>{c.toolArgs}</small><pre className="is-after">{p.after}</pre><p>{c.mcpNote}</p></>}
-        {item.command&&<>{item.command.os==="simulation"&&<p role="status">{c.commandSimulation}</p>}<small>{c.commandLabel}</small><pre>{item.command.command}</pre><small>{c.commandFolder}</small><pre>{item.command.cwd}</pre><small>{c.commandShell}</small><pre>{item.command.shell} · {item.command.os}</pre><p>{c.commandRisk}</p></>}
+        {item.command&&<>{item.command.os==="simulation"&&<p role="status">{c.commandSimulation}</p>}<small>{c.commandLabel}</small><pre>{item.command.command}</pre><small>{c.commandFolder}</small><pre>{item.command.cwd}</pre><small>{c.commandShell}</small><pre>{item.command.shell} · {item.command.os}</pre><p>{c.commandRisk}</p>{item.command.canShare&&<details><summary>{c.share}</summary><p>{c.scope}</p><button type="button" disabled={commandPending} onClick={()=>void commandDecide("department")}>{c.share}</button></details>}</>}
         {p.truncated&&<small>{c.cut}</small>}
       </div>
       <small className="file-approval-expiry">{c.expires(minutesLeft(item))}</small>

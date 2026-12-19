@@ -145,7 +145,7 @@ mod engine {
     pub fn file_approvals(department_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(file_gate::pending(&department_id)).map_err(|e|e.to_string()) }
     pub fn decide_file_approval(id:String,approve:bool) -> Result<(),String> { file_gate::decide(&id,approve) }
     pub fn decide_command_approval(id:String,decision:String) -> Result<(),String> {
-        let decision=match decision.as_str() { "approve"=>file_gate::Decision::Approve, "remember"=>file_gate::Decision::Remember, "reject"=>file_gate::Decision::Reject, _=>return Err("files.invalidDecision".into()) };
+        let decision=match decision.as_str() { "approve"=>file_gate::Decision::Approve, "remember"=>file_gate::Decision::Remember, "department" => file_gate::Decision::Department, "reject"=>file_gate::Decision::Reject, _=>return Err("files.invalidDecision".into()) };
         file_gate::decide_command(&id,decision)
     }
     pub fn command_runs(department_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(command_runner::persisted_list(&department_id).map_err(|e|e.to_string())?).map_err(|e|e.to_string()) }
