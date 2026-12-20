@@ -75,10 +75,12 @@ test("reviewing a task shows commits and requires confirmation before publicatio
     }
     await review.getByText("Commits and differences").click();
     await expect(review.getByText(/Worktree change/)).toBeVisible();
-    await review.getByRole("button",{name:"Publish and create PR"}).click();
+    const publish=review.getByRole("button",{name:"Publish and create PR"});
+    await publish.focus();
+    await page.keyboard.press("Enter");
     await expect(review.getByRole("group",{name:"Confirm operation"})).toBeVisible();
     await expect(review.getByLabel("PR title")).toHaveValue("Review delivery fixture");
-    await review.getByRole("button",{name:"Cancel"}).click();
+    await review.getByRole("button",{name:"Cancel"}).press("Enter");
     await expect(review.getByRole("group",{name:"Confirm operation"})).toHaveCount(0);
     await expect(review.getByRole("button",{name:"Clean up worktree"})).toBeDisabled();
     await page.setViewportSize({width:420,height:900});
@@ -90,7 +92,12 @@ test("reviewing a task shows commits and requires confirmation before publicatio
     await expect(review.getByRole("heading",{name:"Review and publication"})).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
     await expect(review.getByText("feature/one")).toBeVisible();
-    await review.getByText("Commits and differences").click();
+    await review.getByText("Commits and differences").press("Enter");
+    expect(await review.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+    await publish.focus();
+    await expect(publish).toBeInViewport();
+    await page.setViewportSize({width:420,height:1450});
+    await review.evaluate(el=>el.scrollIntoView({block:"center"}));
     if(process.env.SHEANSUKE_EVIDENCE_DIR){
       await mkdir(process.env.SHEANSUKE_EVIDENCE_DIR,{recursive:true});
       await review.screenshot({path:join(process.env.SHEANSUKE_EVIDENCE_DIR,"delivery-review-dark.png")});

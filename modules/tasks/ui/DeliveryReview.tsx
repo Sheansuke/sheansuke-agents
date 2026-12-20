@@ -66,7 +66,7 @@ export function DeliveryReview({department,task,done,language,initialTitle}:{dep
     <p>{es?"Revisa los commits y cambios del checkout de la tarea antes de publicar.":"Review the task checkout's commits and changes before publishing."}</p>
     {!view?.removed&&<form onSubmit={e=>{e.preventDefault();void load("view")}}>
       <label>{es?"Rama base local":"Local base branch"}<input value={base} maxLength={240} onChange={e=>{setBase(e.target.value);setConfirm(null)}} required/></label>
-      <button disabled={busy} type="submit">{es?"Revisar cambios":"Review changes"}</button>
+      <button className="alt" disabled={busy} type="submit">{es?"Revisar cambios":"Review changes"}</button>
     </form>}
     {error&&<p role="alert">{errorText(error,es)}</p>}
     {busy&&<p role="status">{es?"Procesando…":"Working…"}</p>}
@@ -85,9 +85,9 @@ export function DeliveryReview({department,task,done,language,initialTitle}:{dep
         {view?.commands?.length?<ul>{view.commands.map((c,i)=><li key={i}><code>{c.command}</code> · {c.status} · {c.exitCode??"—"}</li>)}</ul>:<p>{es?"Sin resultados registrados.":"No recorded results."}</p>}
       </details>
       {done&&view?.managed&&<div className={styles.actions}>
-        {review.repository&&<button type="button" disabled={busy||!valid} onClick={()=>void load("refresh")}>{es?"Consultar PR en GitHub":"Check GitHub PR"}</button>}
+        {review.repository&&<button className="alt" type="button" disabled={busy||!valid} onClick={()=>void load("refresh")}>{es?"Consultar PR en GitHub":"Check GitHub PR"}</button>}
         <button type="button" disabled={busy||!canPublish} onClick={()=>{setBody(review?.commits.map(c=>c.split("\t").slice(1).join(" ")).join("\n")??"");setConfirm("publish")}}>{es?"Publicar y crear PR":"Publish and create PR"}</button>
-        <button type="button" disabled={busy||!canClean} onClick={()=>setConfirm("cleanup")}>{es?"Limpiar worktree":"Clean up worktree"}</button>
+        <button className="alt" type="button" disabled={busy||!canClean} onClick={()=>setConfirm("cleanup")}>{es?"Limpiar worktree":"Clean up worktree"}</button>
       </div>}
       {!view?.managed&&<p>{es?"La publicación y limpieza requieren un worktree administrado creado para la tarea.":"Publishing and cleanup require a managed worktree for the task."}</p>}
       {view?.managed&&<p>{es?"Para limpiar, deselecciona el worktree en Worktrees. Se conserva la rama local.":"To clean up, deselect the worktree in Worktrees. The local branch is kept."}</p>}
@@ -100,7 +100,7 @@ export function DeliveryReview({department,task,done,language,initialTitle}:{dep
         </>:<p>{es?"Se comprobará el PR fusionado y se eliminará el checkout sin forzar. La rama se conserva.":"The merged PR will be checked and the checkout removed without force. The branch is kept."}</p>}
         <div className={styles.actions}>
           <button type="button" disabled={busy||(confirm==="publish"&&!title.trim())} onClick={()=>void load(confirm,review)}>{es?"Confirmar":"Confirm"}</button>
-          <button type="button" disabled={busy} onClick={()=>setConfirm(null)}>{es?"Cancelar":"Cancel"}</button>
+          <button className="alt" type="button" disabled={busy} onClick={()=>setConfirm(null)}>{es?"Cancelar":"Cancel"}</button>
         </div>
       </div>}
     </>}
