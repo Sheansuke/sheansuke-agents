@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The coordinator can evaluate an existing team against authorized project files and propose minimal configuration changes for review. Department and project selectors now align with the worktree control.
+
 - The Dashboard now shows current work across departments: paused tasks, plans awaiting approval, pending MCP Inbox items and running tasks. Open the existing task detail or Inbox from the list. The view refreshes while open and makes no changes itself.
 
 - MCP clients can now identify a department's coordinator (`list_departments`), follow an accepted request reliably (`planId`), read the coordinator's text answer (`get_coordinator_reply`) and send a follow-up about an existing task (`send_followup`). A follow-up only files an Inbox item: you accept it, the card shows where it will go and when it takes effect (the working step restarts with it, it waits for a step that has not started, or it goes with a retry, or it goes to the coordinator), and the app refuses it if the task changed or finished meanwhile. Nothing is approved or started by it. A follow-up can only be about a request that same tool made, it survives an engine restart without being lost or applied twice, and even a tool in automatic mode cannot get one applied without you.
