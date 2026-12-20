@@ -6,7 +6,7 @@ import {expect,request as playwrightRequest,test,type APIRequestContext,type Pag
 const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const token="playwright-fixture-token-not-a-secret";
 const repo=fileURLToPath(new URL("../..",import.meta.url));
-const evidence=join(repo,"evidencias");
+const evidence=process.env.SHEANSUKE_EVIDENCE_DIR??join(repo,"evidencias");
 const simulatedCwd=process.platform==="win32"?"C:\\demo\\project":"/demo/project";
 let api:APIRequestContext;
 let departmentId="";
@@ -76,4 +76,57 @@ test("simulated command approval is isolated from generic file approval and neve
   expect(accepted.ok()).toBe(true);
   await expect.poll(()=>apiJson<unknown[]>(`/api/departments/${departmentId}/command-runs`)).toHaveLength(0);
   await expect.poll(()=>apiJson<unknown[]>(`/api/departments/${departmentId}/command-rules`)).toHaveLength(0);
+});
+
+test("project permission preview and revocation with simulated responses",async({page})=>{
+  await noProviders(page);
+  const target=departmentId||"default";
+  let granted=false;
+  const rule={id:"fixture",flowId:"@project:department\n/demo/project",agentId:"@department",command:"npm test",cwd:"/demo/project",createdAt:"2026-12-20 12:00:00",os:"simulation",shell:"simulated shell"};
+  await page.route("**/file-approvals",route=>route.fulfill({json:granted?[]:[{
+    id:"fixture",departmentId:target,agentId:"fixture",agentName:"Worker",op:"ask",path:"Command",reasons:[],
+    preview:{kind:"command"},createdAt:Date.now(),expiresAt:Date.now()+600000,
+    command:{...rule,canRemember:true,canShare:true,project:rule.cwd}
+  }]}));
+  await page.route("**/command-approvals/fixture",route=>{
+    expect(route.request().postDataJSON().decision).toBe("project");granted=true;return route.fulfill({json:{}});
+  });
+  await page.route("**/command-mode",route=>route.fulfill({json:"remember"}));
+  let revoked=false;
+  await page.route("**/command-rules",route=>route.fulfill({json:granted&&!revoked?[rule]:[]}));
+  await page.route("**/command-rules/fixture/revoke",route=>{revoked=true;return route.fulfill({json:{}})});
+  await page.goto("/?token="+token);
+  await mkdir(evidence,{recursive:true});
+  for(const theme of ["light","dark"]){
+    await page.setViewportSize({width:theme==="light"?1280:420,height:900});
+    await page.evaluate(t=>localStorage.setItem("department-theme",t),theme);
+    await page.reload();
+    await page.locator(".status-dock-review").press("Enter");
+    const dialog=page.getByRole("dialog");
+    await expect(dialog.getByRole("button",{name:"Reject"})).toBeFocused();
+    await dialog.getByLabel("Permission scope").selectOption("project");
+    await expect(dialog.getByText(/without a sandbox/)).toBeVisible();
+    expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+    await dialog.screenshot({path:join(evidence,"project-grant-"+theme+".png")});
+  }
+  await page.getByRole("button",{name:"Allow for this project"}).press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  for(const theme of ["light","dark"]){
+    await page.setViewportSize({width:theme==="light"?1280:420,height:900});
+    await page.evaluate(t=>localStorage.setItem("department-theme",t),theme);
+    await page.reload();
+    await page.getByRole("button",{name:"Open file explorer"}).click();
+    const panel=page.locator("#file-explorer");
+    await panel.getByRole("tab",{name:"Commands"}).press("Enter");
+    await panel.getByText("Remembered permissions (1)").press("Enter");
+    await panel.locator("summary").filter({hasText:"npm test"}).press("Enter");
+    await expect(panel.getByText(/Granted ·/)).toBeVisible();
+    await panel.getByRole("button",{name:"Revoke permission"}).focus();
+    await expect(panel.getByRole("button",{name:"Revoke permission"})).toBeInViewport();
+    await panel.screenshot({path:join(evidence,"project-rules-"+theme+".png")});
+  }
+  await page.getByRole("button",{name:"Revoke permission"}).press("Enter");
+  await expect(page.getByText("Permission revoked")).toBeVisible();
+  await expect(page.getByText("There are no remembered permissions.")).toBeVisible();
+  await page.locator("#file-explorer").screenshot({path:join(evidence,"project-revoked.png")});
 });

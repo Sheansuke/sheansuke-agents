@@ -1023,6 +1023,14 @@ pub(super) fn task_location(roots: &[Root], project: &str, worktree: Option<&str
     task_location_with(&ctx, roots, project, worktree)
 }
 
+/// Reject nested repositories and stale checkout selections.
+pub(super) fn command_project(roots:&[Root], project:&str, tree:Option<&str>, cwd:&Path) -> Option<TaskLocation> {
+    let (ctx,_) = Ctx::system().ok()?;
+    let location = task_location_with(&ctx,roots,project,tree).ok()?;
+    let actual = discover(&ctx,cwd).ok()??;
+    (show(&actual.toplevel)==location.worktree_path).then_some(location)
+}
+
 fn task_location_with(ctx: &Ctx, roots: &[Root], project: &str, worktree: Option<&str>) -> Result<TaskLocation, Problem> {
     let found = discover_all(ctx, roots);
     let repo = found.groups.iter().find(|g| g.id == project).ok_or_else(|| Problem::new("repoNotFound"))?;

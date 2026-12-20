@@ -1,3 +1,4 @@
+import policy from "./CommandScope.module.css";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import type {Language} from "../../../web/types";
@@ -94,7 +95,9 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
   const c=copy[language];
   const [commandError,setCommandError]=useState(false);
   const [commandPending,setCommandPending]=useState(false);
-  const commandDecide=async(decision:"approve"|"remember"|"department"|"reject")=>{setCommandPending(true);try{await decideCommandApproval(item.id,decision);onClose()}catch{setCommandError(true);setCommandPending(false)}};
+  const [grant,setGrant]=useState<"approve"|"remember"|"project"|"department">("approve");
+  const es=language==="es";
+  const commandDecide=async(decision:"approve"|"remember"|"project"|"department"|"reject")=>{setCommandPending(true);try{await decideCommandApproval(item.id,decision);onClose()}catch{setCommandError(true);setCommandPending(false)}};
   const first=useRef<HTMLButtonElement>(null);
   const back=useRef<Element|null>(null);
   useEffect(()=>{back.current=document.activeElement;first.current?.focus();return()=>{if(back.current instanceof HTMLElement)back.current.focus()}},[]);
@@ -114,12 +117,25 @@ function ApprovalDetails({item,language,onDecide,onClose}:{item:FileApproval;lan
         {p.kind==="list"&&<p>{c.listNote}</p>}
         {p.kind==="request"&&p.after&&<><small>{c.requestDetails}</small><pre>{p.after}</pre></>}
         {p.kind==="mcp"&&<>{p.before&&<><small>{c.toolDescription}</small><pre>{p.before}</pre></>}<small>{c.toolArgs}</small><pre className="is-after">{p.after}</pre><p>{c.mcpNote}</p></>}
-        {item.command&&<>{item.command.os==="simulation"&&<p role="status">{c.commandSimulation}</p>}<small>{c.commandLabel}</small><pre>{item.command.command}</pre><small>{c.commandFolder}</small><pre>{item.command.cwd}</pre><small>{c.commandShell}</small><pre>{item.command.shell} · {item.command.os}</pre><p>{c.commandRisk}</p>{item.command.canShare&&<details><summary>{c.share}</summary><p>{c.scope}</p><button type="button" disabled={commandPending} onClick={()=>void commandDecide("department")}>{c.share}</button></details>}</>}
+        {item.command&&<>{item.command.os==="simulation"&&<p role="status">{c.commandSimulation}</p>}<small>{c.commandLabel}</small><pre>{item.command.command}</pre><small>{c.commandFolder}</small><pre>{item.command.cwd}</pre><small>{c.commandShell}</small><pre>{item.command.shell} · {item.command.os}</pre><p>{c.commandRisk}</p>{item.command.canRemember&&<div className={policy.scope}>
+          <label>{es?"Alcance del permiso":"Permission scope"}
+            <select value={grant} disabled={commandPending} onChange={e=>setGrant(e.target.value as typeof grant)}>
+              <option value="approve">{c.commandOnce}</option>
+              <option value="remember">{es?"Recordar para esta tarea":"Remember for this task"}</option>
+              {item.command.project&&<option value="project">{es?"Permitir en este proyecto":"Allow for this project"}</option>}
+              {item.command.canShare&&<option value="department">{c.share}</option>}
+            </select>
+          </label>
+          {grant==="project"&&<code>{item.command.project}</code>}
+          {grant==="department"&&<strong>{es?"Cualquier proyecto del departamento en esta carpeta":"Any department project in this folder"}</strong>}
+          {(grant==="project"||grant==="department")&&<p>{c.scope}</p>}
+          {grant==="remember"&&<p>{es?"Solo este agente y esta tarea, en la misma carpeta y shell.":"Only this agent and task, in the same folder and shell."}</p>}
+        </div>}</>}
         {p.truncated&&<small>{c.cut}</small>}
       </div>
       <small className="file-approval-expiry">{c.expires(minutesLeft(item))}</small>
       {commandError&&<small role="alert" className="error">{c.decideFailed}</small>}
-      {item.command?<div className="file-approval-actions"><button type="button" disabled={commandPending} onClick={()=>void commandDecide("approve")}>{c.commandOnce}</button>{item.command.canRemember&&<button type="button" disabled={commandPending} onClick={()=>void commandDecide("remember")}>{c.commandRemember}</button>}<button ref={first} type="button" className="alt is-reject" disabled={commandPending} onClick={()=>void commandDecide("reject")}>{c.reject}</button></div>:<div className="file-approval-actions"><button ref={first} type="button" onClick={()=>onDecide(true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(false)}>{c.reject}</button></div>}
+      {item.command?<div className="file-approval-actions"><button type="button" disabled={commandPending} onClick={()=>void commandDecide(grant)}>{grant==="approve"?c.commandOnce:grant==="department"?c.share:grant==="project"?(es?"Permitir en este proyecto":"Allow for this project"):c.commandRemember}</button><button ref={first} type="button" className="alt is-reject" disabled={commandPending} onClick={()=>void commandDecide("reject")}>{c.reject}</button></div>:<div className="file-approval-actions"><button ref={first} type="button" onClick={()=>onDecide(true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(false)}>{c.reject}</button></div>}
     </div>
   </div>,document.body);
 }
@@ -137,7 +153,7 @@ export function ApprovalBubble({items,language,onDecide}:{items:FileApproval[];l
     <span>{c.waiting}{items.length>1&&<b> ×{items.length}</b>}</span>
     <span className="file-approval-bubble-op" title={item.command?item.command.command:item.path}>{item.command?`${c.commandTitle}: ${shortCommand(item.command.command,40)}`:`${c.ops[item.op]}: ${item.op==="mcp"||item.op==="ask"?item.path:item.path.split(/[\\/]/).pop()}`}</span>
     <span className="file-approval-bubble-actions">{!item.command&&<><button type="button" onClick={()=>onDecide(item.id,true)}>{c.accept}</button><button type="button" className="alt" onClick={()=>onDecide(item.id,false)}>{c.reject}</button></>}<button type="button" className="alt" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
-    {shown&&<ApprovalDetails item={shown} language={language} onClose={()=>details.setOpen(null)} onDecide={approve=>{details.setOpen(null);onDecide(shown.id,approve)}}/>}
+    {shown&&<ApprovalDetails key={shown.id} item={shown} language={language} onClose={()=>details.setOpen(null)} onDecide={approve=>{details.setOpen(null);onDecide(shown.id,approve)}}/>}
   </span>;
 }
 
@@ -164,7 +180,7 @@ export function ApprovalNotices({state,language}:{state:FileApprovalsState;langu
       <span className="file-approval-notice-actions">{!item.command&&<><button type="button" className="compact" onClick={()=>void state.decide(item.id,true)}>{c.accept}</button><button type="button" className="alt compact" onClick={()=>void state.decide(item.id,false)}>{c.reject}</button></>}<button type="button" className="alt compact" aria-haspopup="dialog" onClick={()=>details.setOpen(item.id)}>{c.details}</button></span>
     </div>)}
     {state.error&&<small role="alert" className="error">{c.decideFailed}</small>}
-    {shown&&<ApprovalDetails item={shown} language={language} onClose={()=>details.setOpen(null)} onDecide={approve=>{details.setOpen(null);void state.decide(shown.id,approve)}}/>}
+    {shown&&<ApprovalDetails key={shown.id} item={shown} language={language} onClose={()=>details.setOpen(null)} onDecide={approve=>{details.setOpen(null);void state.decide(shown.id,approve)}}/>}
   </div>;
 }
 

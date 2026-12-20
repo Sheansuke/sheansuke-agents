@@ -215,6 +215,19 @@ mod tests {
         assert_eq!(audit_metrics(&db,"d","f").unwrap(),serde_json::json!({"approvals":1,"rejections":1,"automaticQueries":1,"commandErrors":1,"executionMs":52,"waitMs":50,"expired":0}));
     }
     #[test]
+    fn project_rule_matches_only_the_authorized_execution_context() {
+        let mut db=Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        let grant=Scope {flow_id:"@project:folder:1\nC:/work",agent_id:DEPARTMENT,..scope("npm test")};
+        remember_in(&db,&grant).unwrap();
+        assert!(matches_in(&db,&grant).unwrap());
+        for changed in [Scope {flow_id:"@project:folder:2\nC:/work",..grant},
+            Scope {department_id:"other",..grant},Scope {command:"npm test --watch",..grant},
+            Scope {cwd:"C:/work/sub",..grant},Scope {shell:"other",..grant}] {
+            assert!(!matches_in(&db,&changed).unwrap());
+        }
+    }
+    #[test]
     fn department_command_is_exact_and_revocable() {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();

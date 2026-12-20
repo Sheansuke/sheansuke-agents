@@ -824,7 +824,7 @@ struct FileDecision { approve: bool }
 struct CommandDecision { decision: String }
 async fn decide_command_approval_api(UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(body): Json<CommandDecision>) -> Api<StatusCode> {
     ui_write(&headers)?;
-    let decision = match body.decision.as_str() { "approve" => file_gate::Decision::Approve, "remember" => file_gate::Decision::Remember, "department" => file_gate::Decision::Department, "reject" => file_gate::Decision::Reject, _ => return Err(failure(StatusCode::BAD_REQUEST, "files.invalidDecision")) };
+    let decision = match body.decision.as_str() { "approve" => file_gate::Decision::Approve, "remember" => file_gate::Decision::Remember, "project" => file_gate::Decision::Project, "department" => file_gate::Decision::Department, "reject" => file_gate::Decision::Reject, _ => return Err(failure(StatusCode::BAD_REQUEST, "files.invalidDecision")) };
     file_gate::decide_command(&id, decision).map_err(|code| failure(StatusCode::BAD_REQUEST, code))?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -51,3 +51,14 @@
   background: var(--surface);
   border-radius: 4px;
 }
+
+.panel .policy summary .command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: none;
+  font-size: var(--ui-secondary);
+}
+.panel .policy button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
