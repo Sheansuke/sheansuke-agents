@@ -549,11 +549,13 @@ button.danger:not(:disabled):hover{background:#912018}
 .department-title h2{margin-bottom:0}
 .department-switcher{position:relative}
 .department-context-switchers{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0}
-.department-title:has(.department-scope)>.department-context-switchers{flex:1 1 100%;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;margin-top:2px}
-.department-scope{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),320px));align-items:center;gap:8px;min-width:0}
+.department-title:has(.department-scope)>.department-context-switchers{container:work-context / inline-size;flex:1 1 100%;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;margin-top:2px}
+@container work-context (max-width:510px){.department-scope{grid-column:1/-1}}
+@container work-context (max-width:300px){.department-scope .department-worktree-picker{grid-template-columns:minmax(0,1fr)}}
+.department-scope{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:center;gap:8px;min-width:0}
 .department-scope.is-all{display:flex;align-items:center;flex-wrap:wrap;}
-.department-worktree-picker{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;max-width:320px;padding:5px 8px;border:1px solid var(--border,#cfdadd);border-radius:9px;background:var(--surface);color:var(--muted);font-size:.74rem;font-weight:650}
-.department-worktree-picker>span{white-space:nowrap}
+.department-worktree-picker{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;padding:5px 8px;border:1px solid var(--border,#cfdadd);border-radius:9px;background:var(--surface);color:var(--muted);font-size:.74rem;font-weight:650}
+.department-worktree-picker>span:first-child{white-space:nowrap}
 .department-worktree-picker select{width:100%;max-width:100%;min-width:0;padding:4px 24px 4px 7px;border:1px solid var(--border,#cfdadd);border-radius:6px;background:var(--muted-surface);color:var(--text);font:inherit;font-weight:600}
 .department-worktree-picker small{max-width:240px;font-weight:500}
 .department-worktree-picker .department-worktree-error,.department-scope .department-worktree-error{color:#a51f1f}
@@ -1375,7 +1377,7 @@ p.flow-order-locked{margin:0;padding:6px 8px;border:2px solid #c98a2b;background
 :root[data-theme="dark"] .settings-flow-order .flow-order-row { background: var(--surface); }
 :is(.settings-nav button, .space-item, .chat-conversation-switch button):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 @media(max-width:600px) {
-  .settings-nav { overflow-x: auto; overscroll-behavior-inline: contain; }
+  .settings-nav { overflow-x: auto; overscroll-behavior-inline: contain; margin-inline-end: 56px; padding-inline-end: 10px; min-width: 0; }
   .settings-nav button, .settings-nav > strong { flex: 0 0 auto; }
   .settings-row { gap: 14px; }
   .mcp-card { padding: 14px; }
@@ -2134,7 +2136,7 @@ p.tk-error { margin: 0; padding: 4px 16px; font-size: .82rem; overflow-wrap: any
 .tk-drawer .tk-footer button { width: auto; margin: 0; }
 @media (forced-colors: active) { .tk-chip, .tk-step, .tk-filter { border: 1px solid CanvasText; } }
 /* Tasks: List | Board switch and the board (Kanban view of every department). Columns are the engine's derived statuses: no drag. */
-.tk-view { display: flex; flex: none; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--tk-line); }
+.tk-view { display: flex; flex-wrap: wrap; flex: none; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--tk-line); }
 .tk-drawer .tk-view-button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; margin: 0; padding: 8px 14px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: .86rem; font-weight: 650; box-shadow: none; cursor: pointer; width: auto; }
 .tk-view-button svg { width: 15px; height: 15px; flex: none; }
 .tk-drawer .tk-view-button:not(:disabled):hover { background: var(--muted-surface); color: var(--text); }

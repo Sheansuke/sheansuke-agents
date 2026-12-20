@@ -8,6 +8,7 @@ const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const uiToken="playwright-fixture-token-not-a-secret";
 const evidence=join(fileURLToPath(new URL("../..",import.meta.url)),"evidencias");
 let api:APIRequestContext;
+const longTitle="Beta plan to review the complete project and confirm all acceptance criteria in a separate worktree before delivery";
 const made={alpha:"",beta:"",alphaChat:"",betaChat:""};
 
 async function apiJson<T>(path:string,init?:Parameters<APIRequestContext["fetch"]>[1]):Promise<T>{
@@ -29,7 +30,9 @@ async function isolateProviders(page:Page){
       return route.fulfill({response,json:body});
     }
     if(/^\/api\/departments\/[^/]+\/tasks\/[^/]+$/.test(url.pathname)){
-      const response=await route.fetch();const body=await response.json() as {plan?:{risks?:string[]}|null};
+      const response=await route.fetch();const body=await response.json() as {task:{title:string};plan?:{risks?:string[]}|null};
+      // Simulated plans cap their generated goal at 80 characters. Exercise a full detail response.
+      if(body.task.title.startsWith("Beta plan to review"))body.task.title=longTitle;
       if(body.plan)body.plan.risks=["The simulated agents may overwrite each other's files"];
       return route.fulfill({response,json:body});
     }
@@ -93,12 +96,33 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(plan).toBeVisible();
     await expect(plan).toContainText("Alpha plan to review");
     await expect(plan).toContainText("PlanAna");
-    await expect(plan.getByText("Risks")).toBeVisible();
+    const risks=detail.locator("details").filter({has:page.locator("summary",{hasText:/^Potential risks/})});
+    await expect(risks).toHaveCount(1);
+    await expect(risks.getByText(/These may not have occurred/)).toBeVisible();
+    await expect(risks.getByRole("listitem")).toBeVisible();
     for(const name of ["Approve and start","Edit tasks","Ask for changes","Discard"])await expect(plan.getByRole("button",{name,exact:true})).toBeVisible();
     // The chat's own card stays the one the chat reveals (the Tasks one is marked).
     await expect(page.locator(".plan-card.is-draft:not(.is-tasks)")).toHaveCount(1);
     await page.screenshot({path:join(evidence,"tasks-plan-review-light.png")});
 
+    await expect(plan.locator(".plan-head")).toHaveCSS("position","static");
+    const viewport=page.viewportSize()!;
+    await page.setViewportSize({width:1100,height:620});
+    await risks.locator("summary").press("Enter");
+    await expect(risks.getByRole("list")).toBeHidden();
+    await risks.locator("summary").press("Enter");
+    const scroller=drawer.locator(".tk-body");
+    await scroller.evaluate(el=>el.scrollTop=el.scrollHeight);
+    await expect.poll(()=>scroller.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(()=>plan.locator(".plan-head").evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      const header=el.closest(".tk-detail")!.querySelector('[role="tablist"]')!.parentElement!;
+      const bounds=header.getBoundingClientRect();
+      const y=Math.min(bounds.bottom-4,Math.max(bounds.top+4,box.top+8));
+      return header.contains(document.elementFromPoint(box.left+12,y));
+    })).toBe(true);
+    await page.screenshot({path:join(evidence,"tasks-summary-scrolled.png")});
+    await page.setViewportSize(viewport);
     // Edit the tasks from here: the same editor and the same engine call as the chat.
     await plan.getByRole("button",{name:"Edit tasks",exact:true}).click();
     await plan.getByLabel("Task of PlanAna").fill("Edited from the Tasks detail");
@@ -118,6 +142,13 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(plan).toHaveCount(0);
     await expect(detail.locator(".tk-step").first()).toContainText("PlanAna",{timeout:10_000});
     await expect.poll(async()=>(await apiJson<{flow:{status:string}|null}>(`/api/departments/${made.alpha}/flow`)).flow?.status).toMatch(/running|done/);
+    const toggle=risks.locator("summary");
+    await expect(toggle).toContainText("Potential risks");
+    await toggle.scrollIntoViewIfNeeded();
+    await expect(risks.getByRole("listitem")).toBeVisible();
+    await risks.screenshot({path:join(evidence,"tasks-plan-risks.png")});
+    await toggle.press("Enter");
+    await expect(risks.getByRole("list")).toBeHidden();
     await drawer.getByRole("button",{name:"Back to the board"}).click();
     await expect(card(page,"approve","Alpha plan to review")).toHaveCount(0);
     await expect(page.locator(".tkb-column.is-running, .tkb-column.is-done").locator(".tkb-card",{hasText:"Alpha plan to review"})).toBeVisible({timeout:15_000});
@@ -140,10 +171,14 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await page.screenshot({path:join(evidence,"tasks-plan-review-dark.png")});
 
     await page.setViewportSize({width:520,height:900});
+    const heading=drawer.getByRole("heading",{name:longTitle,exact:true});
+    await expect(heading).toBeVisible();
+    expect(await heading.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1)).toBe(true);
     for(const name of ["Approve and start","Edit tasks","Ask for changes","Discard"])await expect(plan.getByRole("button",{name,exact:true})).toBeVisible();
     const overflow=await drawer.evaluate(el=>el.scrollWidth-el.clientWidth);
     expect(overflow,"no horizontal scroll in the drawer").toBeLessThanOrEqual(1);
     await expect.poll(async()=>{const bounds=await plan.boundingBox();return bounds?bounds.x+bounds.width:Infinity},{message:"the entire plan card stays visible after resizing"}).toBeLessThanOrEqual(520);
+    await drawer.locator(".tk-body").evaluate(el=>el.scrollTop=0);
     await page.screenshot({path:join(evidence,"tasks-plan-review-narrow-dark.png")});
 
     await plan.getByRole("button",{name:"Discard",exact:true}).click();

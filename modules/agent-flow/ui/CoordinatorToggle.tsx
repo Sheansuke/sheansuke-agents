@@ -12,7 +12,7 @@ const copy={
     noCoordinator:"Add a coordinator in the scene to use it",locked:"A flow is unfinished: the coordinator cannot be changed until it ends or you stop it"},
 };
 
-export function CoordinatorToggle({state,language,variant,disabled}:{state:FlowState;language:Language;variant:"chat"|"scene";disabled?:boolean}){
+export function CoordinatorToggle({state,language,variant,disabled}:{state:FlowState;language:Language;variant:"chat"|"scene"|"settings";disabled?:boolean}){
   const c=copy[language];
   const t=toggleState(state.coordinator,state.unfinished);
   const blocked=!t.allowed||state.busy||!!disabled;
@@ -41,7 +41,7 @@ const autoCopy={
 };
 /** Autonomous mode 2: "the coordinator's plan starts without my approval". Per department, off by default, only offered while planning is on.
  * Turning it ON asks first (warning text); turning it OFF is one press. The chip shows it while it is on. */
-export function AutoRunToggle({state,language,variant}:{state:FlowState;language:Language;variant:"chat"|"scene"}){
+export function AutoRunToggle({state,language,variant}:{state:FlowState;language:Language;variant:"chat"|"scene"|"settings"}){
   const c=autoCopy[language];
   const co=state.coordinator;
   const planning=!!co&&co.enabled&&!!co.agentId;
@@ -78,7 +78,7 @@ const configCopy={
 };
 /** The second switch (design: docs/design/coordinator-config-writes.md): per department, off by default, only offered while planning is on.
  * One press turns it on or off; turning it on allows proposals only, every change still needs the user's confirmation. */
-export function ConfigWritesToggle({state,language,variant}:{state:FlowState;language:Language;variant:"chat"|"scene"}){
+export function ConfigWritesToggle({state,language,variant}:{state:FlowState;language:Language;variant:"chat"|"scene"|"settings"}){
   const c=configCopy[language];
   const co=state.coordinator;
   const planning=!!co&&co.enabled&&!!co.agentId;

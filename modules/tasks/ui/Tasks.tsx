@@ -28,7 +28,7 @@ import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,T
 const copy={
   es:{
     open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",resizePanel:"Cambiar ancho del panel de tareas",back:"Volver a la lista",backBoard:"Volver al tablero",
-    view:{label:"Vista de las tareas",list:"Tareas",board:"Tablero"},allDepartments:"Todos los departamentos",
+    view:{label:"Vista de las tareas",list:"Tareas",board:"Tablero",proposals:"Cambios propuestos"},allDepartments:"Todos los departamentos",
     hint:"Consulta los planes, pasos y archivos modificados de cada tarea.",
     filters:"Filtrar tareas",filter:{all:"Todas",attention:"Necesitan atención",running:"En curso",done:"Hechas"} as Record<TaskFilter,string>,
     loading:"Cargando…",failed:"No se pudieron cargar las tareas.",retryLoad:"Reintentar",refreshFailed:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
@@ -48,7 +48,7 @@ const copy={
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"No se pudo hacer.",
     viewResult:"Ver resultado",shared:(names:string[])=>`También trabaja en ${names.join(", ")}: comparten una carpeta asignada, así que podrían pisarse los archivos.`,
     when:{created:"Pedida",finished:"Terminó",updated:"Última actividad"},live:"Se actualiza sola.",mode:{live:"real",simulated:"simulado"},
-    request:"Pedido original",plan:"Plan",risks:"Riesgos",planTasks:"Lo que el plan asignaba",skipped:(reason:string)=>`no participa${reason?`: ${reason}`:""}`,
+    request:"Pedido original",plan:"Plan",risks:"Riesgos potenciales",riskHint:"Posibles problemas identificados durante la planificación. Es posible que nunca hayan ocurrido.",planTasks:"Lo que el plan asignaba",skipped:(reason:string)=>`no participa${reason?`: ${reason}`:""}`,
     steps:"Pasos",stage:(n:number,parallel:boolean)=>`Etapa ${n}${parallel?" (a la vez)":""}`,noSteps:"Esta tarea no llegó a empezar: no hay pasos todavía.",
     stepStatus:{pending:"Sin empezar",running:"Trabajando",waitingApproval:"Espera aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} as Record<TaskStepStatus,string>,
     details:"Detalle",instruction:"Tarea que recibió",expected:"Resultado esperado",result:"Resultado",steering:"Indicaciones tuyas",error:"Error",
@@ -69,7 +69,7 @@ const copy={
   },
   en:{
     open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",resizePanel:"Resize tasks panel",back:"Back to the list",backBoard:"Back to the board",
-    view:{label:"Tasks view",list:"Tasks",board:"Board"},allDepartments:"All departments",
+    view:{label:"Tasks view",list:"Tasks",board:"Board",proposals:"Proposed changes"},allDepartments:"All departments",
     hint:"Review each task’s plan, steps and changed files.",
     filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
     loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",
@@ -89,7 +89,7 @@ const copy={
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"It could not be done.",
     viewResult:"View result",shared:(names:string[])=>`Also working in ${names.join(", ")}: they share an assigned folder, so their files could overwrite each other.`,
     when:{created:"Asked",finished:"Finished",updated:"Last activity"},live:"It updates by itself.",mode:{live:"live",simulated:"simulated"},
-    request:"Original request",plan:"Plan",risks:"Risks",planTasks:"What the plan assigned",skipped:(reason:string)=>`not taking part${reason?`: ${reason}`:""}`,
+    request:"Original request",plan:"Plan",risks:"Potential risks",riskHint:"Possible issues identified during planning. These may not have occurred.",planTasks:"What the plan assigned",skipped:(reason:string)=>`not taking part${reason?`: ${reason}`:""}`,
     steps:"Steps",stage:(n:number,parallel:boolean)=>`Stage ${n}${parallel?" (at the same time)":""}`,noSteps:"This task never started: there are no steps yet.",
     stepStatus:{pending:"Not started",running:"Working",waitingApproval:"Waiting for approval",done:"Done",failed:"Failed",skipped:"Passed over",stopped:"Stopped"} as Record<TaskStepStatus,string>,
     details:"Details",instruction:"Task it was given",expected:"Expected output",result:"Result",steering:"Your indications",error:"Error",
@@ -315,7 +315,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
   const risks=detail.plan?.risks??[];
   return <div className="tk-detail">
     <TaskTabs label={c.tabs.label} active={tab} onChange={setTab} focusRef={focusTab}
-      header={<div className={taskDetailStyles.header}>
+      header={<div className={taskDetailStyles.header} data-long-title={task.title.length>180||undefined}>
         <div className={taskDetailStyles.titleRow}><h3 ref={head} tabIndex={-1} className={taskDetailStyles.title}>{task.title}</h3><StatusChip task={task} c={c}/></div>
         <div className={taskDetailStyles.meta}><span>{reasonText(task,c,language)}</span><span>· {c.when.created}: {relativeTime(parseEngineTime(task.createdAt),now,language)}{task.finishedAt?` · ${c.when.finished}: ${relativeTime(parseEngineTime(task.finishedAt),now,language)}`:` · ${c.when.updated}: ${relativeTime(parseEngineTime(task.updatedAt),now,language)}`} · {c.mode[task.mode]}{isLive(task)?` · ${c.live}`:""}</span></div>
         {error&&<p className="tk-note tk-error" role="alert">{c.refreshFailed}</p>}
@@ -333,12 +333,16 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
       panels={{
         summary:<>
           <TaskReview detail={detail} language={language} onOpenTab={next=>{setTab(next);window.requestAnimationFrame(()=>focusTab.current?.(next))}}/>
+          {risks.length>0&&<details open className={taskDetailStyles.risks}>
+            <summary><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 2 21h20L12 3Z M12 9v5 M12 17h.01"/></svg>{c.risks} <span>{risks.length}</span></summary>
+            <p>{c.riskHint}</p>
+            <ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul>
+          </details>}
           <section className="tk-section" aria-labelledby="tk-request"><h3 id="tk-request">{c.request}</h3><p className="tk-text tk-quote">{detail.request}</p></section>
           {card?<section className="tk-section tk-plan-actions" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>{card}</section>
           :detail.plan&&!detail.plan.direct&&<section className="tk-section" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>
             <p className="tk-text"><b>{detail.plan.goal}</b></p>{detail.plan.summary&&<p className="tk-text">{detail.plan.summary}</p>}
             {detail.steps.length===0&&<><h4>{c.planTasks}</h4><ul className="tk-planned">{detail.plan.tasks.map(t=><li key={t.agentId}><b>{t.agentName}</b>: {t.skip?c.skipped(t.skipReason??""):t.task}</li>)}</ul></>}
-            {risks.length>0&&<details className="plan-notes"><summary>{c.risks} <small>({risks.length})</small></summary><ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul></details>}
           </section>}
         </>,
         changes:<Gutter><div className={taskDetailStyles.changes}><div className={taskDetailStyles.split}>
@@ -373,7 +377,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
 
 /** Sidebar with the department's task history. Mount with key={departmentId}; it keeps its state while closed.
  *  `onChanged` runs after an action so the flow state and the status of all departments refresh at once. */
-export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,onAskChanges,renderPlan,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId,tourBoard,onRequestCorrection}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
+export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,onAskChanges,renderPlan,proposalCount=0,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId,tourBoard,onRequestCorrection}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
   /** Closes the drawer and puts the cursor in the chat's message box: changes to a plan are asked there, to the coordinator. */
   onAskChanges:()=>void;
   /** A correction request prepared from an acceptance criterion: the app closes the drawer and puts it in the chat's message box for the user to send. */
@@ -385,6 +389,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
   /** For a card of ANOTHER department: switch to it, then show its plan card, its approval, its Inbox or the chat message of a flow. */
   onReveal:(departmentId:string,target:"plan"|"approval"|"inbox"|{flowId:string}|{task:string})=>void;
   /** One-off view to open in (after a switch to see another department's Inbox); the saved choice is not changed. */
+  proposalCount?:number;
   initialView?:TasksView;
   /** One-off task detail to open in (after a switch from "Review and approve" on another department's card). */
   initialTaskId?:string;
@@ -466,18 +471,16 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
       <button type="button" className="tk-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>{list.reset();setRefreshSignal(n=>n+1)}}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
       <button type="button" className="tk-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
-    {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board"] as const).map(v=><button key={v} type="button" data-tour={v==="board"?"tasks-board":undefined} className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}</button>)}</div>}
+    {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board","proposals"] as const).map(v=><button key={v} type="button" data-tour={v==="board"?"tasks-board":undefined} className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="proposals"?"M5 4h14v16H5zM8 9h8M8 14h5":v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}{v==="proposals"&&view!==v&&proposalCount>0&&<span className="ib-count">{proposalCount}</span>}</button>)}</div>}
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
-      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges} onRequestCorrection={onRequestCorrection}/>:board?<>
-        <Proposals departmentId={departmentId} language={language} open={open} pending={inboxPending} onApplied={onChanged}/>
+      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges} onRequestCorrection={onRequestCorrection}/>:view==="proposals"?<Proposals key={departmentId} departmentId={departmentId} language={language} open={open} pending={proposalCount} refreshSignal={refreshSignal} onApplied={onChanged}/>:board?<>
         <Board language={language} open={open} now={now} busy={busy} activeDepartment={departmentId} departmentLabel={departmentLabel}
           chip={task=><StatusChip task={task} c={c}/>} statusLabel={task=>c.status[statusKey(task)]} reason={task=>reasonText(task,c,language)}
           onOpen={(item:BoardItem)=>{setNote("");setSelected({id:item.id,departmentId:item.departmentId})}} onReview={review} onRun={(command,flowId,position)=>run(command,flowId,position)}
           onReveal={reveal} onInbox={openInbox} refreshSignal={refreshSignal}/>
       </>:<>
         <Inbox departmentId={departmentId} language={language} open={open} pending={inboxPending} coordinatorOn={coordinatorOn} coordinatorBusy={coordinatorBusy} onAccepted={onChanged}/>
-        <Proposals departmentId={departmentId} language={language} open={open} pending={inboxPending} onApplied={onChanged}/>
         <p className="tk-hint">{c.hint}</p>
         <div className="tk-filters" role="group" aria-label={c.filters}>{FILTERS.map(f=><button key={f} type="button" className={"tk-filter"+(filter===f?" is-on":"")} aria-pressed={filter===f} onClick={()=>setFilter(f)}>{c.filter[f]}</button>)}</div>
         {list.status==="loading"&&<p className="tk-note" role="status">{c.loading}</p>}

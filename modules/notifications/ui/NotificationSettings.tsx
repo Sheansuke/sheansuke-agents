@@ -6,8 +6,8 @@ import {NOTIFICATION_EVENTS,lastNotifyAttempt,notificationPrefs,notificationSupp
 const isMac=typeof navigator!=="undefined"&&/Mac/i.test(navigator.userAgent);
 const copy={
   es:{
-    title:"Notificaciones de escritorio",enable:"Avisarme cuando la app no está en primer plano",
-    hint:"Solo avisan si la ventana o pestaña no tiene el foco: lo que ves en la app no se repite. Se vigila el departamento activo.",
+    title:"Notificaciones de escritorio",enable:"Activar avisos de escritorio",
+    hint:"Los avisos también llegan con la app activa, salvo las respuestas del departamento que estás viendo.",
     events:{reply:"Un agente responde en el chat (o no pudo responder)",flowDone:"Un flujo termina y entrega el resultado",flowFailed:"Un flujo se detiene por un fallo",approval:"Un agente espera tu aprobación (archivos, MCP o un paso del flujo) o llega una petición de otra herramienta a la bandeja",inbound:"Otra herramienta (MCP entrante) crea agentes o envía tareas y cambios que se aplican solos"} satisfies Record<NotificationEvent,string>,
     sound:"Sonido corto al terminar un flujo, al fallar y al pedir aprobación (no por cada paso)",
     soundHint:isTauri()?"El sonido es el de las notificaciones del sistema; en Windows, si ya suena el aviso por defecto, ese lo controlas en Configuración › Sistema › Notificaciones.":"En el navegador el sonido se genera aquí y solo suena si ya interactuaste con la página.",
@@ -25,8 +25,8 @@ const copy={
     howSteps:["Pulsa el icono a la izquierda de la dirección (candado o ajustes) › Configuración del sitio › Notificaciones › Permitir, y recarga la página.","En Windows: Configuración › Sistema › Notificaciones: activa las notificaciones y la de tu navegador, y desactiva el Asistente de concentración o «No molestar».","Si usas varios navegadores, el permiso es de cada uno y de cada dirección (127.0.0.1 y localhost cuentan por separado)."],
   },
   en:{
-    title:"Desktop notifications",enable:"Notify me when the app is not in the foreground",
-    hint:"They only appear when the window or tab is not focused: what you see in the app is not repeated. The active department is watched.",
+    title:"Desktop notifications",enable:"Enable desktop notifications",
+    hint:"Alerts also appear in the foreground, except for replies in the department you are viewing.",
     events:{reply:"An agent replies in the chat (or could not reply)",flowDone:"A flow finishes and delivers its result",flowFailed:"A flow stops on a failure",approval:"An agent waits for your approval (files, MCP or a flow step) or another tool leaves a request in the Inbox",inbound:"Another tool (inbound MCP) creates agents or sends tasks and changes that apply on their own"} satisfies Record<NotificationEvent,string>,
     sound:"Short sound when a flow finishes, fails or needs approval (not on every step)",
     soundHint:isTauri()?"The sound is the one of the system notifications; on Windows, if the default notice sound already plays, you control that one in Settings › System › Notifications.":"In the browser the sound is generated here and only plays once you have interacted with the page.",

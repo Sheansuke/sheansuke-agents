@@ -1,5 +1,5 @@
 import styles from "./Department.module.css";
-import React,{useEffect,useRef,useState} from "react";
+import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import {catalogKey} from "../../../web/types";
 import {OllamaWarning} from "../../ollama";
@@ -84,7 +84,7 @@ export function Department({coordinatorBadge,coordinatorSlot,addAgentSlot,header
   /** Something the agent needs from the user (file approvals); shown instead of its thought bubble. */
   agentNotice?:(agent:DepartmentAgent)=>React.ReactNode;everyone:DepartmentAgent[];departments:DepartmentInfo[];activeDepartmentId:string;locked:boolean;onMove:(id:AgentId,departmentId:string|null)=>Promise<boolean>;onDuplicate:(id:AgentId,departmentId:string|null,name:string)=>Promise<boolean>;
   /** Renders the instructions editor for an agent inside the scene panel (provided by the app, owned by settings). */
-  instructionsEditor?:(agent:DepartmentAgent,close:()=>void)=>React.ReactNode;
+  instructionsEditor?:(agent:DepartmentAgent,close:()=>void,policy:boolean)=>React.ReactNode;
   /** Renders the skills manager for an agent inside the scene panel (provided by the app, owned by agent-skills). */
   skillsEditor?:(agent:DepartmentAgent,close:()=>void)=>React.ReactNode;
   guardrailsEditor?:(agent:DepartmentAgent,close:()=>void)=>React.ReactNode;
@@ -107,8 +107,47 @@ export function Department({coordinatorBadge,coordinatorSlot,addAgentSlot,header
   const defaultModels=Object.fromEntries(agents.map(agent=>[agent.id,agent.defaultModel]));
   const defaultEfforts=Object.fromEntries(agents.map(agent=>[agent.id,agent.defaultEffort]));
   const [scene,setScene]=useState<HTMLDivElement|null>(null);
+  // Measure against the actual desk row. A notice on a lower row may
+  // already have enough space even when the mode controls wrap.
+  useLayoutEffect(()=>{
+    if(!scene)return;
+    const wall=scene.querySelector<HTMLElement>(".department-wall");
+    if(!wall)return;
+    let observed:HTMLElement[]=[];
+    const measure=()=>{
+      const wallBox=wall.getBoundingClientRect();
+      if(!wallBox.height)return;
+      let boundary=wallBox.top;
+      let top=wallBox.bottom;
+      for(const el of observed){
+        const box=el.getBoundingClientRect();
+        if(el.matches(".flow-mode-scene,.scene-config-toggle"))boundary=Math.max(boundary,box.bottom);
+        else top=Math.min(top,box.top);
+      }
+      const extra=(boundary+12-top)*wall.offsetHeight/wallBox.height;
+      scene.style.setProperty("--notice-wall",Math.max(0,Math.ceil(wall.offsetHeight+extra))+"px");
+    };
+    const sizes=new ResizeObserver(measure);
+    const refresh=()=>{
+      const notices=Array.from(scene.querySelectorAll<HTMLElement>(".workstation > :is(.thought,.scene-bubble-stack)"));
+      const next=notices.length?[...notices,...scene.querySelectorAll<HTMLElement>(".flow-mode-scene,.scene-config-toggle")]:[];
+      if(next.length===observed.length&&next.every((el,i)=>el===observed[i]))return;
+      observed=next;
+      sizes.disconnect();
+      if(!next.length){scene.style.removeProperty("--notice-wall");return}
+      for(const el of next)sizes.observe(el);
+      sizes.observe(scene);
+      measure();
+    };
+    refresh();
+    const changes=new MutationObserver(refresh);
+    changes.observe(scene,{childList:true,subtree:true});
+    return ()=>{changes.disconnect();sizes.disconnect();scene.style.removeProperty("--notice-wall")};
+  },[scene]);
   const {floorHeight,setFloorHeight,floorRef,handleProps}=useSceneHeight(sceneHeightKey??SCENE_HEIGHT_KEY,language==="es");
   // Agent whose instructions are open over the scene (the agent menu closes while they are open).
+  const [policy,setPolicy]=useState(false);
+  const policyLabel=language==="es"?"Política del coordinador":"Coordinator policy";
   const [instructionsFor,setInstructionsFor]=useState<AgentId|null>(null);
   const instructionsAgent=instructionsFor?agents.find(agent=>agent.id===instructionsFor):undefined;
   useEffect(()=>{if(instructionsFor&&!instructionsAgent)setInstructionsFor(null)},[instructionsFor,instructionsAgent]);
@@ -161,7 +200,7 @@ export function Department({coordinatorBadge,coordinatorSlot,addAgentSlot,header
     </svg>
     <button className="agent-label" title={`${agentNames[agent.id]} · ${plate(agent)}`} aria-expanded={menu===agent.id} onClick={()=>setMenu(menu===agent.id?null:agent.id)}><strong>{agentNames[agent.id]}</strong><span>{plate(agent)} · ⋯</span></button>
     {agent.runtime!=="ollama"&&<UsageDisplay t={t} language={language} name={agentNames[agent.id]} snapshot={usage[agent.provider]} onRefresh={()=>onRefreshUsage(agent.provider)} onOpen={()=>setMenu(null)} scene={scene}/>}
-    {menu===agent.id&&scene&&createPortal(<div data-department-panel-for={agent.id} className="agent-menu" role="group" aria-label={`${t.agentOptions} ${agentNames[agent.id]}`}><button disabled={disabled} onClick={()=>onAddress(agent.id)}>{t.directMessage}</button>{agentMenuExtra?.(agent)}{instructionsEditor&&<button type="button" className="agent-menu-instructions" aria-haspopup="dialog" onClick={()=>{setMenu(null);setSkillsFor(null);setGuardrailsFor(null);setInstructionsFor(agent.id)}}><span>{t.instructionsButton}</span><small>{agent.instructions?`📝 ${t.instructionsSet}`:t.instructionsNone}</small></button>}{skillsEditor&&<button type="button" className="agent-menu-instructions agent-menu-skills" aria-haspopup="dialog" onClick={()=>{setMenu(null);setInstructionsFor(null);setGuardrailsFor(null);setSkillsFor(agent.id)}}><span>{t.skillsButton}</span><small>{t.skillsManage}</small></button>}{guardrailsEditor&&<button type="button" className="agent-menu-instructions agent-menu-guardrails" aria-haspopup="dialog" onClick={()=>{setMenu(null);setInstructionsFor(null);setSkillsFor(null);setGuardrailsFor(agent.id)}}><span>{t.guardrailsButton}</span><small>{t.guardrailsManage}</small></button>}<form className="model-setting" onSubmit={e=>{e.preventDefault();void onRename(agent.id,nameDraft).then(ok=>setNameError(!ok))}}><label htmlFor={`agent-name-${agent.id}`}>{t.agentName}</label><input id={`agent-name-${agent.id}`} value={nameDraft} maxLength={24} onChange={e=>{setNameDraft(e.target.value);setNameError(false)}} aria-invalid={nameError} aria-describedby={nameError?`agent-name-error-${agent.id}`:undefined}/><small>{t.agentNameHint}</small>{nameError&&<small className="error" id={`agent-name-error-${agent.id}`}>{t.agentNameError}</small>}<button type="submit">{t.saveName}</button></form><label className="model-setting">{t.modelSetting}<select value={defaultModels[agent.id]??""} disabled={disabled} onChange={e=>onSetModel(agent.id,e.target.value)}><option value="">{t.clientDefault}</option>{defaultModels[agent.id]&&!catalog[catalogKey(agent)].some(m=>m.id===defaultModels[agent.id])&&<option value={defaultModels[agent.id]??""}>{defaultModels[agent.id]} ({t.unverified})</option>}{catalog[catalogKey(agent)].map(model=><option key={model.id} value={model.id}>{model.label}</option>)}</select></label><label className="model-setting">{t.thinkingLevel}<select value={defaultEfforts[agent.id]??""} disabled={disabled||!(catalog[catalogKey(agent)].find(model=>model.id===defaultModels[agent.id])?.efforts.length)} onChange={e=>onSetEffort(agent.id,e.target.value)}><option value="">{t.clientDefault}</option>{(catalog[catalogKey(agent)].find(model=>model.id===defaultModels[agent.id])?.efforts??[]).map(level=><option key={level} value={level}>{level}</option>)}</select></label><button disabled={catalogLoading[catalogKey(agent)]} onClick={()=>void onRefresh(catalogKey(agent))}>{catalogLoading[catalogKey(agent)]?t.loadingModelsButton:t.refreshModels}</button>{agent.runtime==="ollama"&&<OllamaWarning language={language}/>}{catalogError[catalogKey(agent)]&&<small>{t.catalogError} {localizeMessage(catalogError[catalogKey(agent)]!,language)}</small>}<AgentOrganize language={language} t={t} agent={agent} everyone={everyone} departments={departments} activeDepartmentId={activeDepartmentId} disabled={disabled} locked={locked} onMove={onMove} onDuplicate={onDuplicate} onMoved={()=>{setMenu(null);setTimeout(()=>document.querySelector<HTMLElement>(".department-scene .agent-label, .department-team-control button")?.focus(),0)}}/><AgentFolder agent={agent} language={language} className="is-scene"/><button disabled={disabled} onClick={()=>void onRemove(agent.id)}>{t.removeAgent}</button><small>{t.removeHint}</small>{agentDanger?.(agent)}</div>,scene)}
+    {menu===agent.id&&scene&&createPortal(<div data-department-panel-for={agent.id} className="agent-menu" role="group" aria-label={`${t.agentOptions} ${agentNames[agent.id]}`}><button disabled={disabled} onClick={()=>onAddress(agent.id)}>{t.directMessage}</button>{agentMenuExtra?.(agent)}{instructionsEditor&&<button type="button" className="agent-menu-instructions" aria-haspopup="dialog" onClick={()=>{setMenu(null);setSkillsFor(null);setGuardrailsFor(null);setPolicy(false);setInstructionsFor(agent.id)}}><span>{t.instructionsButton}</span><small>{agent.instructions?`📝 ${t.instructionsSet}`:t.instructionsNone}</small></button>}{instructionsEditor&&agent.isCoordinator&&agent.departmentId&&<button type="button" aria-haspopup="dialog" onClick={()=>{setMenu(null);setSkillsFor(null);setGuardrailsFor(null);setPolicy(true);setInstructionsFor(agent.id)}}>{policyLabel}</button>}{skillsEditor&&<button type="button" className="agent-menu-instructions agent-menu-skills" aria-haspopup="dialog" onClick={()=>{setMenu(null);setInstructionsFor(null);setGuardrailsFor(null);setSkillsFor(agent.id)}}><span>{t.skillsButton}</span><small>{t.skillsManage}</small></button>}{guardrailsEditor&&<button type="button" className="agent-menu-instructions agent-menu-guardrails" aria-haspopup="dialog" onClick={()=>{setMenu(null);setInstructionsFor(null);setSkillsFor(null);setGuardrailsFor(agent.id)}}><span>{t.guardrailsButton}</span><small>{t.guardrailsManage}</small></button>}<form className="model-setting" onSubmit={e=>{e.preventDefault();void onRename(agent.id,nameDraft).then(ok=>setNameError(!ok))}}><label htmlFor={`agent-name-${agent.id}`}>{t.agentName}</label><input id={`agent-name-${agent.id}`} value={nameDraft} maxLength={24} onChange={e=>{setNameDraft(e.target.value);setNameError(false)}} aria-invalid={nameError} aria-describedby={nameError?`agent-name-error-${agent.id}`:undefined}/><small>{t.agentNameHint}</small>{nameError&&<small className="error" id={`agent-name-error-${agent.id}`}>{t.agentNameError}</small>}<button type="submit">{t.saveName}</button></form><label className="model-setting">{t.modelSetting}<select value={defaultModels[agent.id]??""} disabled={disabled} onChange={e=>onSetModel(agent.id,e.target.value)}><option value="">{t.clientDefault}</option>{defaultModels[agent.id]&&!catalog[catalogKey(agent)].some(m=>m.id===defaultModels[agent.id])&&<option value={defaultModels[agent.id]??""}>{defaultModels[agent.id]} ({t.unverified})</option>}{catalog[catalogKey(agent)].map(model=><option key={model.id} value={model.id}>{model.label}</option>)}</select></label><label className="model-setting">{t.thinkingLevel}<select value={defaultEfforts[agent.id]??""} disabled={disabled||!(catalog[catalogKey(agent)].find(model=>model.id===defaultModels[agent.id])?.efforts.length)} onChange={e=>onSetEffort(agent.id,e.target.value)}><option value="">{t.clientDefault}</option>{(catalog[catalogKey(agent)].find(model=>model.id===defaultModels[agent.id])?.efforts??[]).map(level=><option key={level} value={level}>{level}</option>)}</select></label><button disabled={catalogLoading[catalogKey(agent)]} onClick={()=>void onRefresh(catalogKey(agent))}>{catalogLoading[catalogKey(agent)]?t.loadingModelsButton:t.refreshModels}</button>{agent.runtime==="ollama"&&<OllamaWarning language={language}/>}{catalogError[catalogKey(agent)]&&<small>{t.catalogError} {localizeMessage(catalogError[catalogKey(agent)]!,language)}</small>}<AgentOrganize language={language} t={t} agent={agent} everyone={everyone} departments={departments} activeDepartmentId={activeDepartmentId} disabled={disabled} locked={locked} onMove={onMove} onDuplicate={onDuplicate} onMoved={()=>{setMenu(null);setTimeout(()=>document.querySelector<HTMLElement>(".department-scene .agent-label, .department-team-control button")?.focus(),0)}}/><AgentFolder agent={agent} language={language} className="is-scene"/><button disabled={disabled} onClick={()=>void onRemove(agent.id)}>{t.removeAgent}</button><small>{t.removeHint}</small>{agentDanger?.(agent)}</div>,scene)}
   </div>;
   return <section className={`department ${styles.office}`} aria-label={t.departmentLabel}>
     <div className="department-heading"><div><div className="department-title"><h2>{t.department}</h2>{switcher}</div><p>{t.departmentSubtitle}</p></div><div className="department-heading-side"><span className="department-status">{status}</span>{headerAction}</div></div>
@@ -182,7 +221,7 @@ export function Department({coordinatorBadge,coordinatorSlot,addAgentSlot,header
           {addAgentSlot}
         </div>
       </div>
-      {instructionsAgent&&instructionsEditor&&<div className="agent-menu scene-config agent-instructions-panel" role="dialog" aria-label={`${t.instructionsFor} ${instructionsAgent.name}`}>{instructionsEditor(instructionsAgent,closeInstructions)}</div>}
+      {instructionsAgent&&instructionsEditor&&<div className="agent-menu scene-config agent-instructions-panel" role="dialog" aria-label={`${policy?policyLabel:t.instructionsFor} ${instructionsAgent.name}`}>{instructionsEditor(instructionsAgent,closeInstructions,policy)}</div>}
       {guardrailsAgent&&guardrailsEditor&&<div className="agent-menu scene-config agent-instructions-panel agent-guardrails-panel" role="dialog" aria-label={`${t.guardrailsFor} ${guardrailsAgent.name}`}>{guardrailsEditor(guardrailsAgent,closeGuardrails)}</div>}
       {skillsAgent&&skillsEditor&&<div className="agent-menu scene-config agent-instructions-panel agent-skills-panel" role="dialog" aria-label={`${t.skillsFor} ${skillsAgent.name}`}>{skillsEditor(skillsAgent,closeSkills)}</div>}
     </div>

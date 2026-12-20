@@ -16,6 +16,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Departments and reusable agents
 
+- Open an agent’s menu in Settings or the office to edit instructions. Coordinator policy is a separate action for planning rules.
+
 - Organize agents, conversations, history, and project folders into departments.
 - Give agents roles, instructions, skills, providers, models, and thinking settings. Add department or agent guardrails; these guide the model and are not enforced controls.
 - Configure external MCP servers for compatible provider clients so agents can use the tools those servers expose. Support and setup depend on the provider/client; this is separate from Sheansuke Agents' own MCP server.
@@ -28,6 +30,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 - Reference department files and folders with `#`; attach supported images and office documents to a conversation.
 
 ### Coordinator, flows, and Tasks
+
+- Review MCP configuration requests in Tasks → Proposed changes. Task requests stay in the Inbox on the Tasks list.
 
 - Select a file in Changes to read its current text (up to 128 KiB), including new files without a Git diff. Open Impact to load relationships automatically and follow imports between analyzed files. Both views offer Show in folder, VS Code, Cursor and Copy path.
 - Plans can include acceptance criteria that you edit and approve with the plan. The Acceptance tab in Tasks shows each criterion as pending, met or not met, with the files and commands the app recorded when an agent named them, and lets you review them yourself or prepare a correction request. Only your review marks a criterion as met; nothing is evaluated automatically.
@@ -75,8 +79,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 - Prepare a beta bug report in Help, review the report details and technical diagnostics, then explicitly confirm before sending it to the maintainer through Cloudflare to a private Notion database. Diagnostics are generated locally and redaction is best effort; inspect the content and remove anything private before sending. The existing web report form remains available.
 - Follow recorded activity in Output, and use the integrated terminal for your own commands.
 - Agents can request commands through the app's approval flow. Approved commands run with the user's operating-system permissions and are not sandboxed.
-- Files → Commands shows history, cancellation and revocable permissions. Ask first honors exact task grants. Remember also enables exact department grants for eligible commands. Automatic additionally allows only git --version, git status, git status --short and git diff --stat in authorized folders with Git checks. Direct chats always ask. Changing mode affects future requests. Only trust projects you know. Shell commands can reach the network, read sensitive files and bypass Undo.
-- Desktop notifications are optional. The app runs on your computer and uses provider programs and accounts you configure.
+- Settings → Permissions → Commands shows history, cancellation and revocable permissions. Ask first honors exact task grants. Remember also enables exact department grants for eligible commands. Automatic additionally allows only git --version, git status, git status --short and git diff --stat in authorized folders with Git checks. Direct chats always ask. Changing mode affects future requests. Only trust projects you know. Shell commands can reach the network, read sensitive files and bypass Undo.
+- Desktop notifications are optional. Enabled alerts can appear in the foreground, except for replies in the active department. The app runs on your computer and uses provider programs and accounts you configure.
 
 ## Español
 
@@ -94,6 +98,8 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 
 ### Departamentos y agentes reutilizables
 
+- Abre el menú del agente en Ajustes o en la oficina para editar instrucciones. La política del coordinador se abre por separado para configurar la planificación.
+
 - Organiza agentes, conversaciones, historial y carpetas de proyectos por departamentos.
 - Configura roles, instrucciones, skills, proveedor, modelo y nivel de pensamiento por agente. Añade guardrails al departamento o al agente; orientan al modelo, pero no son controles impuestos por la app.
 - Configura servidores MCP externos para clientes de proveedores compatibles y permite que los agentes usen las herramientas que ofrecen. El soporte y la configuración dependen del proveedor/cliente; esto es distinto del servidor MCP propio de Sheansuke Agents.
@@ -106,6 +112,8 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Referencia archivos y carpetas del departamento con `#`; adjunta imágenes y documentos de oficina compatibles.
 
 ### Coordinador, flujos y Tasks
+
+- Revisa las solicitudes de configuración de MCP en Tareas → Cambios propuestos. Las peticiones de tareas siguen en la bandeja de la lista de tareas.
 
 - En Cambios, selecciona un archivo para leer el texto actual (hasta 128 KiB), incluso si es nuevo y no tiene diff de Git. Impacto carga las relaciones al entrar y permite seguir imports entre archivos analizados. Ambas vistas permiten mostrar el archivo en su carpeta, abrirlo en VS Code o Cursor y copiar la ruta.
 - Los planes pueden incluir criterios de aceptación que editas y apruebas con el plan. La pestaña Aceptación de Tareas muestra cada criterio como pendiente, cumplido o no cumplido, con los archivos y comandos que la app registró cuando un agente los nombró, y te deja revisarlos tú o preparar una petición de corrección. Solo tu revisión marca un criterio como cumplido; nada se evalúa solo.
@@ -152,5 +160,5 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Abre el Dashboard desde la barra lateral para ver los límites del plan de cada proveedor habilitado (porcentaje restante, duración de la ventana y hora de reinicio cuando el proveedor los informa, con las tarjetas que requieren atención primero) y un resumen de la actividad que registró Sheansuke Agents. Se coloca sobre la oficina, así que los agentes y procesos siguen en marcha; lo desconocido se muestra como no disponible, nunca como 0 % o 100 %. Ollama muestra su estado y los modelos instalados, porque los modelos locales no tienen cuota de plan. La actividad cubre solo lo que la app registró: las respuestas de chat directo que fallan no se guardan, un paso de flujo conserva solo su último intento, las respuestas antiguas no tienen detalles y todavía no hay estimación de costo ni gráfico. Un selector de Departamento limita la actividad a un departamento y lista sus agentes (solicitudes, fallos, tokens por proveedor, nunca sumados entre proveedores, y duración media; los agentes eliminados se marcan). Las respuestas de chat privado cuentan en el departamento actual del agente, porque el chat se mueve con él; los límites del plan no cambian con el departamento.
 - Sigue la actividad registrada en Output y usa el terminal integrado para tus propios comandos.
 - Los agentes pueden solicitar comandos mediante la aprobación de la app. Los comandos aprobados se ejecutan con los permisos del sistema operativo del usuario y no están aislados en un sandbox.
-- Archivos → Comandos muestra historial, cancelación y permisos revocables. Preguntar primero respeta permisos exactos de tarea. Recordar habilita también los permisos exactos de departamento para comandos admitidos. Automático solo añade git --version, git status, git status --short y git diff --stat en carpetas autorizadas con controles Git. Los chats directos siempre preguntan. Cambiar el modo afecta a las próximas solicitudes. Usa proyectos de confianza. El shell puede acceder a la red y a archivos sensibles y sus efectos quedan fuera de Undo.
-- Las notificaciones de escritorio son opcionales. La app se ejecuta en tu computadora y usa los programas y cuentas de proveedores que configures.
+- Ajustes → Permisos → Comandos muestra historial, cancelación y permisos revocables. Preguntar primero respeta permisos exactos de tarea. Recordar habilita también los permisos exactos de departamento para comandos admitidos. Automático solo añade git --version, git status, git status --short y git diff --stat en carpetas autorizadas con controles Git. Los chats directos siempre preguntan. Cambiar el modo afecta a las próximas solicitudes. Usa proyectos de confianza. El shell puede acceder a la red y a archivos sensibles y sus efectos quedan fuera de Undo.
+- Las notificaciones de escritorio son opcionales. Los avisos activados también pueden aparecer en primer plano, salvo las respuestas del departamento activo. La app se ejecuta en tu computadora y usa los programas y cuentas de proveedores que configures.

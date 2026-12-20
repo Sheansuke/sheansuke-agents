@@ -104,3 +104,23 @@ test("a large remembered height keeps the office resize handle in view",async({p
   const team=await office.locator(".department-team").boundingBox();
   expect(team!.y).toBeGreaterThan((await handle.boundingBox())!.y);
 });
+
+test("resizing the message area moves the chat edge and resets on double click",async({page})=>{
+  await page.goto("/?token="+token);
+  const chat=page.locator(".chat-panel");
+  const grip=chat.getByRole("separator",{name:"Resize the messages area"});
+  await expect(grip).toBeVisible();
+  const initial=(await chat.boundingBox())!.height;
+  const box=(await grip.boundingBox())!;
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width/2,box.y-150,{steps:5});
+  await page.mouse.up();
+  await expect.poll(async()=>(await chat.boundingBox())!.height).toBeLessThan(initial-100);
+  const reduced=(await chat.boundingBox())!.height;
+  await grip.press("ArrowDown");
+  await expect.poll(async()=>(await chat.boundingBox())!.height).toBeGreaterThan(reduced+30);
+  await page.screenshot({path:"evidencias/chat-resized.png"});
+  await grip.dblclick();
+  await expect.poll(async()=>(await chat.boundingBox())!.height).toBeCloseTo(initial,0);
+});

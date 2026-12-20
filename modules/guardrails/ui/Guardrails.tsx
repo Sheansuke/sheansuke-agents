@@ -91,7 +91,7 @@ export function GuardrailsEditor({owner,name,language,disabled=false,variant="se
       <strong id={`${id}-title`}>{title}</strong>
       {onClose&&<button type="button" className="agent-instructions-close" aria-label={c.close} onClick={onClose}>×</button>}
     </div>
-    <p className="agent-instructions-hint">{hint}</p>
+    <details className="agent-instructions-hint"><summary title={hint}>{language==="es"?"Guía para el modelo, sin aplicación obligatoria":"Model guidance only · How rules work"}</summary>{hint}</details>
     {!view&&!error&&<small role="status">{c.loading}</small>}
     {!view&&error&&<div className="agent-instructions-confirm" role="alert"><span>{error}</span><button type="button" className="alt compact" onClick={()=>void load()}>{c.reload}</button></div>}
     {view&&<>

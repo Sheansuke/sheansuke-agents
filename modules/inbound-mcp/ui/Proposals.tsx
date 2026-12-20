@@ -79,7 +79,7 @@ function Card({p,c,language,folders,busy,onApply,onReject}:{p:InboundProposal;c:
 }
 
 /** The department's proposed changes (Tasks drawer, under the Inbox): what outside tools asked to change, waiting for Apply or Reject. */
-export function Proposals({departmentId,language,open,pending,onApplied}:{departmentId:string;language:Language;open:boolean;pending:number;onApplied:()=>void}){
+export function Proposals({departmentId,language,open,pending,refreshSignal,onApplied}:{departmentId:string;language:Language;open:boolean;pending:number;refreshSignal:number;onApplied:()=>void}){
   const c=copy[language];
   const [data,setData]=useState<{proposals:InboundProposal[];created:InboundCreated[];folders:string[];autoIds?:string[]}|null>(null);
   const [failed,setFailed]=useState(false);
@@ -90,7 +90,7 @@ export function Proposals({departmentId,language,open,pending,onApplied}:{depart
   useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
   const load=useCallback(async()=>{try{const next=await inboundProposals(departmentId);if(alive.current){setData(next);setFailed(false)}}catch{if(alive.current)setFailed(true)}},[departmentId]);
   useEffect(()=>{if(!open)return;void load();const timer=window.setInterval(()=>{if(backgroundPollAllowed())void load()},5000);return()=>window.clearInterval(timer)},[open,load]);
-  useEffect(()=>{if(open)void load()},[pending,open,load]);
+  useEffect(()=>{if(open)void load()},[pending,refreshSignal,open,load]);
   async function decide(p:InboundProposal,apply:boolean){
     setWorking(p.id);setError("");setNotice("");
     try{
@@ -105,7 +105,6 @@ export function Proposals({departmentId,language,open,pending,onApplied}:{depart
   const waiting=(data?.proposals??[]).filter(p=>p.status==="pending").sort((a,b)=>Number(!!a.obsolete)-Number(!!b.obsolete));
   const decided=(data?.proposals??[]).filter(p=>p.status!=="pending");
   const created=data?.created??[];
-  if(data!==null&&data.proposals.length===0&&created.length===0&&!failed&&!notice&&!error)return null;
   return <section className="ib-inbox" aria-labelledby="ib-prop-title">
     <h3 id="ib-prop-title">{c.title}{waiting.length>0&&<span className="ib-count" aria-label={String(waiting.length)}>{waiting.length}</span>}</h3>
     <p className="tk-hint">{c.hint}</p>

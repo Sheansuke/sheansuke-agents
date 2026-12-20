@@ -68,6 +68,7 @@ pub fn quit_needs_confirmation(status: &Status) -> bool { status.working() || st
 /// What the engine can see between two looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub proposals_pending: usize,
     pub approval_ids: BTreeSet<String>,
     pub inbox_pending: usize,
     /// Latest flow of each department: flow id → status.
@@ -75,7 +76,7 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeKind { Approval, Inbox, FlowDone, FlowFailed }
+pub enum NoticeKind { Approval, Inbox, Proposals, FlowDone, FlowFailed }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Notice { pub kind: NoticeKind, pub count: usize }
 
@@ -93,6 +94,7 @@ impl Watcher {
         let approvals = now.approval_ids.difference(&prev.approval_ids).count();
         if approvals > 0 { out.push(Notice { kind: NoticeKind::Approval, count: approvals }); }
         if now.inbox_pending > prev.inbox_pending { out.push(Notice { kind: NoticeKind::Inbox, count: now.inbox_pending - prev.inbox_pending }); }
+        if now.proposals_pending > prev.proposals_pending { out.push(Notice { kind: NoticeKind::Proposals, count: now.proposals_pending - prev.proposals_pending }); }
         let ended = |to: &str| now.flows.iter().filter(|(id, status)| status.as_str() == to && prev.flows.get(*id).is_some_and(|s| s == "running")).count();
         let (done, failed) = (ended("done"), ended("failed"));
         if done > 0 { out.push(Notice { kind: NoticeKind::FlowDone, count: done }); }
@@ -107,6 +109,8 @@ pub fn notice_text(notice: Notice, es: bool) -> (&'static str, String) {
     match (notice.kind, es) {
         (NoticeKind::Approval, true) => ("Necesita tu aprobación", if n == 1 { "Un agente espera tu respuesta. Si no contestas en 10 minutos se rechaza.".into() } else { format!("{n} agentes esperan tu respuesta. Si no contestas en 10 minutos se rechazan.") }),
         (NoticeKind::Approval, false) => ("Needs your approval", if n == 1 { "An agent is waiting for your answer. With no answer in 10 minutes it is refused.".into() } else { format!("{n} agents are waiting for your answer. With no answer in 10 minutes they are refused.") }),
+        (NoticeKind::Proposals, true) => ("Cambios pendientes de aprobación", format!("Revisa las propuestas nuevas en Tareas → Cambios propuestos ({n}).")),
+        (NoticeKind::Proposals, false) => ("Changes waiting for your approval", format!("Review new proposals in Tasks → Proposed changes ({n}).")),
         (NoticeKind::Inbox, true) => ("Petición en la bandeja de entrada", if n == 1 { "Otra herramienta dejó una petición que espera tu aprobación.".into() } else { format!("Otras herramientas dejaron {n} peticiones que esperan tu aprobación.") }),
         (NoticeKind::Inbox, false) => ("Request in the Inbox", if n == 1 { "Another tool left a request waiting for your approval.".into() } else { format!("Other tools left {n} requests waiting for your approval.") }),
         (NoticeKind::FlowDone, true) => ("Flujo terminado", if n == 1 { "Un flujo terminó y entregó su resultado.".into() } else { format!("{n} flujos terminaron.") }),
@@ -259,12 +263,13 @@ pub fn read() -> (Status, Snapshot) {
     let approval_ids: BTreeSet<String> = super::file_gate::pending_ids().into_iter().collect();
     let db = super::chat_storage::open_db().ok();
     let inbox_pending = db.as_ref().and_then(|db| super::inbound_store::pending_in(db).ok()).map(|all| all.iter().map(|e| e.1.max(0) as usize).sum()).unwrap_or(0);
+    let proposals_pending = db.as_ref().and_then(|db| super::inbound_store::pending_proposal_count_in(db).ok()).unwrap_or(0);
     // Guarded columns (they exist once those features ran): a missing one reads as off.
     let auto_modes = db.as_ref().is_some_and(|db| {
         let one = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0) == 1;
         one("SELECT EXISTS(SELECT 1 FROM inbound_tokens WHERE revoked_at IS NULL AND auto_accept=1)") || one("SELECT EXISTS(SELECT 1 FROM departments WHERE auto_run=1)")
     });
-    let snapshot = Snapshot { approval_ids, inbox_pending, flows };
+    let snapshot = Snapshot { approval_ids, inbox_pending, proposals_pending, flows };
     let status = Status {
         flows_running: count_flows(&snapshot),
         replies_running: super::chat_steering::active_count() + super::coordinator::planning_count(),
@@ -283,7 +288,7 @@ mod tests {
 
     fn busy() -> Status { Status { flows_running: 1, ..Default::default() } }
     fn snap(approvals: &[&str], inbox: usize, flows: &[(&str, &str)]) -> Snapshot {
-        Snapshot { approval_ids: approvals.iter().map(|s| s.to_string()).collect(), inbox_pending: inbox, flows: flows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+        Snapshot { proposals_pending: 0, approval_ids: approvals.iter().map(|s| s.to_string()).collect(), inbox_pending: inbox, flows: flows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
     }
 
     #[test]
@@ -497,6 +502,15 @@ mod tests {
         let read = auto_starts_in(&db);
         assert_eq!(read.values().collect::<Vec<_>>(), vec!["Marketing"]);
         assert!(start_text(&"x".repeat(500), false).1.len() < 140, "a very long name is cut");
+    }
+
+    #[test]
+    fn hidden_proposals_notify_once_even_when_inbox_shrinks() {
+        let mut watcher = Watcher::default();
+        assert!(watcher.observe(snap(&[], 1, &[]), true, true).is_empty());
+        let next = || Snapshot { proposals_pending: 1, ..snap(&[], 0, &[]) };
+        assert_eq!(watcher.observe(next(), true, true), vec![Notice { kind: NoticeKind::Proposals, count: 1 }]);
+        assert!(watcher.observe(next(), true, true).is_empty());
     }
 
     #[test]

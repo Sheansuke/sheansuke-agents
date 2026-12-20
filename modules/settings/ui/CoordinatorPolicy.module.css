@@ -82,3 +82,11 @@
   line-height: 1.65;
 }
 .settings :global(.agent-instructions-actions) { margin-top: var(--ui-space-2); gap: var(--ui-space-2); }
+
+.editor:global(.agent-instructions.is-scene) { grid-template-rows: none; grid-template-columns: minmax(0,1fr); align-content: start; gap: 12px; }
+.editor:global(.is-scene) .grid { grid-template-columns: repeat(auto-fit,minmax(min(15rem,100%),1fr)); gap: 16px; }
+.editor:global(.is-scene) .scope { flex-flow: row wrap; gap: 12px; }
+.editor:global(.is-scene) :is(.scope label,.check) { display: flex; align-items: center; gap: 8px; }
+.editor:global(.is-scene) :is(.scope,.check) input { width: 16px; height: 16px; margin: 0; flex: none; }
+.editor:global(.is-scene) .check input { order: -1; }
+.editor:global(.is-scene) .check small { display: block; margin-top: 4px; }

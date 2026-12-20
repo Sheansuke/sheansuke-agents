@@ -156,9 +156,12 @@ struct FlowRow { id: String, plan_id: Option<String>, status: String, error: Opt
 #[derive(Default)]
 struct StepAgg { total: i64, done: i64, stages: i64, current_stage: Option<i64> }
 
-/// A title from free text: first non-empty line, spaces collapsed, cut with an ellipsis.
+/// The detail keeps the full first non-empty line, including long identifiers.
+fn full_title(text: &str) -> String {
+    text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).find(|l| !l.is_empty()).unwrap_or_default()
+}
 fn title_of(text: &str) -> String {
-    let line = text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).find(|l| !l.is_empty()).unwrap_or_default();
+    let line = full_title(text);
     if line.chars().count() <= MAX_TITLE_CHARS { line } else { format!("{}…", line.chars().take(MAX_TITLE_CHARS - 1).collect::<String>().trim_end()) }
 }
 fn cut(text: String, max: usize) -> String { if text.chars().count() <= max { text } else { format!("{}…", text.chars().take(max).collect::<String>()) } }
@@ -376,7 +379,7 @@ fn step_runs_in(db: &Connection, flow: &str) -> io::Result<HashMap<i64, super::r
 pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[Waiting], shared: &[String]) -> io::Result<Value> {
     if !department_exists(db, department)? { return Err(code("departmentNotFound")); }
     let items = items_in(db, department, waiting, shared)?;
-    let item = items.iter().find(|i| i.id == id).or_else(|| items.iter().find(|i| i.flow_id.as_deref() == Some(id))).cloned().ok_or_else(|| code("notFound"))?;
+    let mut item = items.iter().find(|i| i.id == id).or_else(|| items.iter().find(|i| i.flow_id.as_deref() == Some(id))).cloned().ok_or_else(|| code("notFound"))?;
     let plan = match &item.plan_id { Some(p) => Some(plan_store::load_in(db, p)?), None => None };
     let flow = match &item.flow_id { Some(f) => Some(flow_store::load_in(db, f)?), None => None };
     let reports = match &flow { Some(f) => subtasks::reports_in(db, f)?, None => HashMap::new() };
@@ -390,6 +393,7 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
             "task": s.task, "steering": s.steering, "result": s.result, "run": runs.get(&s.position), "subtasks": subtasks::views(s, reports.get(&s.position).unwrap_or(&HashMap::new()))})
     }).collect()).unwrap_or_default();
     let request = plan.as_ref().map(|p| p.request.clone()).or_else(|| flow.as_ref().map(|f| f.request.clone())).unwrap_or_default();
+    item.title = full_title(plan.as_ref().map(|p| p.goal.as_str()).unwrap_or(&request));
     let message: Option<String> = match &item.flow_id {
         Some(f) => db.query_row("SELECT id FROM messages WHERE flow_id=?1 AND role='user' ORDER BY rowid LIMIT 1", [f], |r| r.get(0)).optional().map_err(db_err)?,
         None => None,
@@ -821,6 +825,17 @@ mod tests {
         assert_eq!(item(&items, &mine.id).also_running_in, shared, "only a running task carries the warning");
         flow_store::stop_in(&db, &mine.id).unwrap();
         assert!(item(&items_in(&db, "d1", &[], &shared).unwrap(), &mine.id).also_running_in.is_empty());
+    }
+
+    #[test]
+    fn detail_keeps_the_full_title_while_cards_stay_short() {
+        let mut db = database();
+        let goal = format!("{}final", "revisión ".repeat(14));
+        flow_store::set_stages_in(&mut db, "d1", &stages(&[&["a"]])).unwrap();
+        let plan = draft_plan(&mut db, &goal, &["a"]);
+        let items = items_in(&db, "d1", &[], &[]).unwrap();
+        assert!(items[0].title.ends_with('…'));
+        assert_eq!(detail_in(&db, "d1", &plan.id, &[], &[]).unwrap()["task"]["title"], goal);
     }
 
     #[test]

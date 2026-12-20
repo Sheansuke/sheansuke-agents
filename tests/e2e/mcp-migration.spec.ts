@@ -117,6 +117,8 @@ test("MCP configures a reusable team and hands it a simulated task",async({page}
   // Review and apply the pending MCP proposals through the normal user-facing gate.
   await page.getByRole("button",{name:"Open the department's tasks"}).click();
   const tasks=page.getByRole("complementary",{name:"Tasks"});
+  await expect(tasks.getByRole("heading",{name:"Proposed changes"})).toHaveCount(0);
+  await tasks.getByRole("button",{name:/^Proposed changes/}).click();
   const proposed=tasks.getByRole("heading",{name:"Proposed changes"});
   await expect(proposed).toBeVisible({timeout:15_000});
   await expect(tasks).toContainText("This text came from another tool, not from you.");
@@ -139,6 +141,7 @@ test("MCP configures a reusable team and hands it a simulated task",async({page}
   });
   expect(submitted.inboxId).toBeTruthy();
   await page.getByRole("button",{name:"Open the department's tasks"}).click();
+  await tasks.getByRole("button",{name:"Tasks",exact:true}).click();
   await expect(tasks.getByRole("heading",{name:"Inbox"})).toBeVisible({timeout:15_000});
   await expect(tasks).toContainText("Create a short video about pixel-art games");
   await expect(tasks.getByLabel("Mode")).toHaveValue("simulated");

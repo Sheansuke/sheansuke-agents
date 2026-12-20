@@ -1,6 +1,6 @@
 /* A remembered height is a preference. Only the desks may force the column to scroll. */
 .office > .scene { --wall-height: 105px; --frame: 7px; border-width: var(--frame); }
-.scene > :global(.department-wall) { height: var(--wall-height); }
+.scene > :global(.department-wall) { height: max(var(--wall-height), var(--notice-wall, 0px)); }
 @media (max-width: 680px) {
   .office > .scene { --wall-height: 125px; }
 }
@@ -18,7 +18,7 @@
     min-height: min-content;
   }
   .office > .scene.sized {
-    max-height: calc(var(--preferred-floor-height) + var(--wall-height) + 2 * var(--frame));
+    max-height: calc(var(--preferred-floor-height) + max(var(--wall-height), var(--notice-wall, 0px)) + 2 * var(--frame));
   }
   .scene > :global(.department-wall), .office > :not(.scene) { flex-shrink: 0; }
   .scene > .floor { flex: 1 0 auto; }
@@ -47,3 +47,9 @@
 .resize::after { content: ""; position: absolute; left: 50%; top: 4px; width: 48px; height: 4px; margin-left: -24px; border-radius: 3px; background: var(--border-strong, #b7c4cb); opacity: .7; }
 .resize:hover::after, .resize:focus-visible::after { background: var(--accent, #3b9e9b); opacity: 1; }
 .resize:focus-visible { outline: 2px solid var(--focus, #1f6f8b); outline-offset: -2px; }
+
+.scene .floor :global(.workstation) > :global(:is(.thought.scene-bubble,.scene-bubble-stack)) { bottom: calc(100% - 36px); max-height: min(260px, 40dvh); overflow-y: auto; }
+.scene .floor :global(.scene-bubble-stack > .thought), .scene .floor :global(.thought.scene-bubble > *) { flex-shrink: 0; }
+
+.scene .floor :global(.workstation > .thought.scene-bubble)::before, .scene .floor :global(.workstation > .thought.scene-bubble)::after { display: none; }
+.scene > :global(.flow-mode-scene) { max-width: calc(100% - 128px); }

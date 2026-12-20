@@ -38,22 +38,17 @@ const notice={
     changesTitle:(dept:string)=>dept?`Changes waiting for your approval · ${dept}`:"Changes waiting for your approval",changesBody:(n:number,callers:string)=>`${n} ${n===1?"change":"changes"} proposed by ${callers} ${n===1?"is":"are"} waiting for your Apply in Tasks.`},
 };
 /** A desktop notification when a department's Inbox gets a new request, or a new change waits for the user's Apply (never on the first read: what was
- *  already waiting is not news). Same rules as every notification: the "approval" switch, and nothing while the user is looking at the app, except
- *  when the Tasks drawer of that department is closed (or it is another department): then nothing on screen shows it but a small badge. One
- *  notification covers everything that arrived together. */
-export function useInboundNotifications({language,overview,departmentName,activeDepartment,tasksOpen}:{language:Language;overview:InboundOverview|null;departmentName:(id:string)=>string;activeDepartment:string;tasksOpen:boolean}){
+ *  already waiting is not news). One notification covers everything that arrived together. */
+export function useInboundNotifications({language,overview,departmentName}:{language:Language;overview:InboundOverview|null;departmentName:(id:string)=>string}){
   const lastLog=useRef<number|null>(null);
   const seen=useRef<{items:Map<string,number>;changes:Map<string,number>}|null>(null);
-  const active=useRef(activeDepartment);active.current=activeDepartment;
-  const drawer=useRef(tasksOpen);drawer.current=tasksOpen;
   useEffect(()=>{
     if(!overview)return;
     const now={items:new Map(overview.pending.map(p=>[p.departmentId,p.count])),changes:new Map((overview.proposalsPending??[]).map(p=>[p.departmentId,p.count]))};
     if(seen.current){
       const c=notice[language];
-      const looking=(department:string)=>department===active.current&&drawer.current;
-      for(const p of newPending(seen.current.items,overview.pending))notify("approval",c.title(departmentName(p.departmentId)),c.body(p.count,callersLabel(p.callers)),{tag:"inbound-"+p.departmentId,otherDepartment:!looking(p.departmentId)});
-      for(const p of newPending(seen.current.changes,overview.proposalsPending??[]))notify("approval",c.changesTitle(departmentName(p.departmentId)),c.changesBody(p.count,callersLabel(p.callers)),{tag:"inbound-changes-"+p.departmentId,otherDepartment:!looking(p.departmentId)});
+      for(const p of newPending(seen.current.items,overview.pending))notify("approval",c.title(departmentName(p.departmentId)),c.body(p.count,callersLabel(p.callers)),{tag:"inbound-"+p.departmentId});
+      for(const p of newPending(seen.current.changes,overview.proposalsPending??[]))notify("approval",c.changesTitle(departmentName(p.departmentId)),c.changesBody(p.count,callersLabel(p.callers)),{tag:"inbound-changes-"+p.departmentId});
     }
     seen.current=now;
     // Another tool changed things on its own (created agents, or sent tasks/changes that apply without waiting): one notification per token per
@@ -64,7 +59,7 @@ export function useInboundNotifications({language,overview,departmentName,active
       const {last,groups}=newActivity(lastLog.current,log);
       lastLog.current=last;
       const c=notice[language];
-      for(const g of groups)notify("inbound",c.activityTitle(g.token),c.activityBody(g),{tag:"inbound-activity-"+g.token,otherDepartment:true});
+      for(const g of groups)notify("inbound",c.activityTitle(g.token),c.activityBody(g),{tag:"inbound-activity-"+g.token});
     }
   },[overview]);
 }
