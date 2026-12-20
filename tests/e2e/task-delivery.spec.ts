@@ -63,7 +63,7 @@ test("a task keeps its starting worktree after the department switches checkout"
     const panel=drawer.getByRole("tabpanel",{name:"Delivery"});
     const card=panel.getByRole("region",{name:"Delivery context"});
     await expect(panel.getByRole("heading",{name:"Delivery context"})).toBeVisible();
-    await expect(panel.getByText("feature/one")).toBeVisible();
+    await expect(card.getByText("feature/one",{exact:true})).toBeVisible();
     await expect(panel.getByText(treeHead.slice(0,12),{exact:true})).toBeVisible();
     await panel.getByText("View full details").click();
     await expect(panel.getByText(treeHead,{exact:true})).toBeVisible();
@@ -75,13 +75,13 @@ test("a task keeps its starting worktree after the department switches checkout"
       await card.screenshot({path:join(evidence,"task-delivery-light.png")});
     }
     await page.setViewportSize({width:420,height:900});
-    await expect(panel.getByText("feature/one")).toBeVisible();
+    await expect(card.getByText("feature/one",{exact:true})).toBeVisible();
     await page.evaluate(()=>localStorage.setItem("department-theme","dark"));
     await page.reload();
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     await drawer.getByRole("button",{name:"Review delivery fixture. Task delivery fixture. Done. 1 step",exact:true}).click();
     await drawer.getByRole("tab",{name:"Delivery"}).click();
-    await expect(panel.getByText("feature/one")).toBeVisible();
+    await expect(card.getByText("feature/one",{exact:true})).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
     if(evidence){
       await card.screenshot({path:join(evidence,"task-delivery-narrow.png")});
