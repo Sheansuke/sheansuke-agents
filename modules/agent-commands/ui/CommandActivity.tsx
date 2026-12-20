@@ -1,3 +1,4 @@
+import styles from "./CommandActivity.module.css";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {invoke,isTauri} from "@tauri-apps/api/core";
 import type {Language} from "../../../web/types";
@@ -22,13 +23,32 @@ async function revokeRule(departmentId:string,id:string):Promise<void>{
   if(isTauri())return invoke("revoke_command_rule",{departmentId,id});
   const response=await fetch(`/api/departments/${encodeURIComponent(departmentId)}/command-rules/${encodeURIComponent(id)}/revoke`,{method:"POST",headers:{"X-Sheansuke-UI":"v1"}});if(!response.ok)throw Error("commands.revokeFailed");
 }
+type Mode="ask"|"remember"|"auto";
+async function commandMode(departmentId:string,mode?:Mode):Promise<Mode>{
+  if(isTauri())return invoke("command_mode",{departmentId,mode});
+  const response=await fetch(`/api/departments/${encodeURIComponent(departmentId)}/command-mode`,mode?{
+    method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(mode)
+  }:undefined);
+  if(!response.ok)throw Error("commands.mode");
+  return response.json();
+}
+
 export function CommandActivity({departmentId,language}:{departmentId:string;language:Language}){
   const [runs,setRuns]=useState<Run[]>([]);const [rules,setRules]=useState<Rule[]|null>(null);const [loaded,setLoaded]=useState(false);const [error,setError]=useState(false);const [search,setSearch]=useState("");const current=useRef(departmentId);current.current=departmentId;
   const refresh=useCallback(async()=>{const id=current.current;try{const [value,permissions]=await Promise.all([read(id),readRules(id)]);if(current.current===id){setRuns(value);setRules(permissions);setLoaded(true)}}catch{if(current.current===id){setError(true);setLoaded(true)}}},[]);
   useEffect(()=>{setRuns([]);setRules(null);setLoaded(false);setError(false);void refresh();const timer=setInterval(()=>{if(backgroundPollAllowed())void refresh()},1500);return()=>clearInterval(timer)},[departmentId,refresh]);
   const c=strings[language];
-  // Keep the chat clear when there is nothing to inspect. A failed read remains visible so the user can diagnose it.
-  if(!loaded||(!runs.length&&!rules?.length&&!error))return null;
+  const [mode,setMode]=useState<Mode>();
+  const [saving,setSaving]=useState(false);
+  const es=language==="es";
+  useEffect(()=>{let active=true;
+    void commandMode(departmentId).then(value=>{if(active)setMode(value)}).catch(()=>{if(active)setError(true)});
+    return()=>{active=false};
+  },[departmentId]);
+  async function change(value:Mode){
+    setSaving(true);setError(false);
+    try{setMode(await commandMode(departmentId,value))}catch{setError(true)}finally{setSaving(false)}
+  }
   const needle=search.trim().toLocaleLowerCase();
   const visibleRules=(rules??[]).map(rule=>rule.flowId==="@department"?{...rule,agentName:language==="es"?"Todos los agentes":"All agents",taskLabel:language==="es"?"Todas las tareas en esta carpeta":"All tasks in this folder"}:rule).filter(rule=>[rule.agentName,rule.taskLabel,rule.command,rule.cwd,rule.shell].some(value=>value.toLocaleLowerCase().includes(needle)));
   const groups=visibleRules.reduce<Array<{id:string;name:string;items:Rule[]}>>((all,rule)=>{
@@ -36,7 +56,19 @@ export function CommandActivity({departmentId,language}:{departmentId:string;lan
     if(!group){group={id:rule.agentId,name:rule.agentName,items:[]};all.push(group)}
     group.items.push(rule);return all;
   },[]);
-  return <details className="file-approval-notices"><summary>{c.title} ({runs.filter(r=>r.status==="running").length} {c.running.toLowerCase()})</summary>
+  return <div className={styles.panel}>
+    <label>{es?"Permisos del departamento":"Department permissions"}
+      <select disabled={!mode||saving} value={mode??""} onChange={e=>void change(e.target.value as Mode)}>
+        {!mode&&<option value="">…</option>}
+        <option value="ask">{es?"Preguntar primero":"Ask first"}</option>
+        <option value="remember">{es?"Recordar permisos":"Remember permissions"}</option>
+        <option value="auto">{es?"Automático":"Automatic"}</option>
+      </select>
+    </label>
+    <small>{es?"En flujos, Preguntar respeta permisos exactos de la tarea. Recordar también usa los del departamento. Los chats directos siempre preguntan.":"In flows, Ask honors exact task permissions. Remember also uses department permissions. Direct chats always ask."}</small>
+    <small>{es?"Automático añade estas consultas Git en carpetas autorizadas":"Automatic also permits these Git queries in authorized folders"} · <code>git --version, git status, git status --short, git diff --stat</code></small>
+    <strong>{es?"Solo en proyectos de confianza. Los comandos usan tus permisos, pueden acceder a la red y no se pueden deshacer.":"Trusted projects only. Commands run with your permissions, can access the network and cannot be undone."}</strong>
+    {loaded&&<details open className="file-approval-notices"><summary>{c.title} ({runs.filter(r=>r.status==="running").length} {c.running.toLowerCase()})</summary>
     {!!rules?.length&&<details><summary>{c.rules} ({rules.length})</summary>
       <div className="command-rules-browser">
         <label className="command-rules-search"><span className="sr-only">{c.search}</span><input type="search" aria-label={c.search} placeholder={c.search} value={search} onChange={event=>setSearch(event.target.value)}/></label>
@@ -56,5 +88,5 @@ export function CommandActivity({departmentId,language}:{departmentId:string;lan
         {run.error&&<small role="alert">{c.failed}</small>}
       </div></details>)}
     {error&&<small role="alert" className="error">{c.failure}</small>}
-  </details>;
+  </details>}</div>;
 }

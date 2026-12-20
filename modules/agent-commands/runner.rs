@@ -102,9 +102,9 @@ pub(super) fn persist_before_start(&self) -> io::Result<()> {
     run.persisted = true;
     Ok(())
 }
-pub(super) async fn execute(self, command: &str, cwd: &Path) -> io::Result<ResultData> {
+pub(super) async fn execute(self, command: &str, cwd: &Path, automatic: Option<Command>) -> io::Result<ResultData> {
     let Self { id, guard: _guard, receiver } = self;
-    let result = run(command, cwd, receiver).await;
+    let result = run_process(command, cwd, receiver, automatic).await;
     {
         let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(item) = runs.iter_mut().find(|r| r.view.id == id) {
@@ -181,19 +181,36 @@ pub(super) fn shell() -> io::Result<std::path::PathBuf> {
 }
 
 /// Runs only after the engine has checked the exact command, directory and shell against the user's decision.
-pub(super) async fn run(command: &str, cwd: &Path, mut cancel: watch::Receiver<bool>) -> io::Result<ResultData> {
+#[cfg(test)]
+async fn run(command: &str, cwd: &Path, cancel: watch::Receiver<bool>) -> io::Result<ResultData> {
+    run_process(command,cwd,cancel,None).await
+}
+
+async fn run_process(command: &str, cwd: &Path, mut cancel: watch::Receiver<bool>, automatic: Option<Command>) -> io::Result<ResultData> {
     if command.is_empty() || command.contains('\0') || !cwd.is_absolute() || !cwd.is_dir() {
         return Err(io::Error::other("commands.invalidRequest"));
     }
     if *cancel.borrow() { return Ok(ResultData { exit_code: None, cancelled: true, timed_out: false, stdout: String::new(), stderr: String::new(), stdout_truncated: false, stderr_truncated: false }); }
-    let mut process = Command::new(shell()?);
+    let direct = automatic.is_some();
+    let mut process = if let Some(git) = automatic { git } else {
+        let mut shell = Command::new(shell()?);
+        #[cfg(windows)]
+        shell.args(["/d", "/s", "/c", command]);
+        #[cfg(unix)]
+        shell.args(["-c", command]);
+        shell
+    };
     #[cfg(windows)]
-    { process.args(["/d", "/s", "/c", command]); process.creation_flags(0x08000000 | windows_sys::Win32::System::Threading::CREATE_SUSPENDED); }
+    { process.creation_flags(0x08000000 | windows_sys::Win32::System::Threading::CREATE_SUSPENDED); }
     #[cfg(unix)]
-    { use std::os::unix::process::CommandExt; process.args(["-c", command]); process.as_std_mut().process_group(0); }
+    { use std::os::unix::process::CommandExt; process.as_std_mut().process_group(0); }
     // Remove unsafe variables instead of rebuilding the environment block: this preserves platform-specific spellings
     // (notably Windows `Path`) and runtime lookup semantics while keeping credentials and arbitrary overrides out.
     scrub_environment(&mut process, std::env::vars_os());
+    if direct {
+        process.env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL",if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env("GIT_TERMINAL_PROMPT","0").env("GIT_NO_LAZY_FETCH","1");
+    }
     process.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = process.spawn()?;
     let group = match ProcessGroup::attach(&child) {
@@ -365,7 +382,7 @@ mod tests {
         let (d, s) = (department.clone(), session.clone());
         #[cfg(windows)] let script = "ping -n 30 127.0.0.1 > nul";
         #[cfg(unix)] let script = "sleep 30";
-        let task = tokio::spawn(async move { register(&d, "agent", "Agent", Some("flow"), &s, script, &std::env::temp_dir()).unwrap().execute(script, &std::env::temp_dir()).await });
+        let task = tokio::spawn(async move { register(&d, "agent", "Agent", Some("flow"), &s, script, &std::env::temp_dir()).unwrap().execute(script, &std::env::temp_dir(), None).await });
         let entry = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(entry) = list(&department).into_iter().next() { break entry; }

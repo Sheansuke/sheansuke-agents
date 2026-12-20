@@ -900,16 +900,24 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     let flow_id = session.flow.as_ref().map(|f| f.flow_id.as_str());
     let rule = |flow| super::command_store::Scope { department_id: &session.department, flow_id: flow, agent_id: &session.agent_id, cwd: &cwd_text, command, os, shell: &shell_text };
     let shared_rule = || super::command_store::department_rule(&rule(super::command_store::DEPARTMENT));
-    let remembered = if let Some(flow) = flow_id {
+    use super::command_store::Mode;
+    let (remembered, allow_share, automatic) = if let Some(flow) = flow_id {
         let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
-        super::command_store::matches_in(&db, &rule(flow)).map_err(|_| "commands.databaseUnavailable")?
-            || (share && super::command_store::matches_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?)
-    } else { false };
+        let mode = super::command_store::mode_in(&db, &session.department).map_err(|_| "commands.databaseUnavailable")?;
+        let allow_share = share && mode != Mode::Ask;
+        let automatic = if allow_share && mode == Mode::Auto {
+            let (text,path,roots) = (command.to_owned(),cwd.clone(),scope.roots.clone());
+            blocking(move || super::git_review::automatic_query(&text,&path,&roots)).await?
+        } else { None };
+        let permitted = automatic.is_some() || super::command_store::matches_in(&db, &rule(flow)).map_err(|_| "commands.databaseUnavailable")?
+            || (allow_share && super::command_store::matches_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?);
+        (permitted, allow_share, automatic)
+    } else { (false, false, None) };
     if !remembered {
-        match request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true, share).await {
+        match request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true, allow_share).await {
             Decision::Reject => return Err("commands.rejected: the command was not run".into()),
             Decision::Department => {
-                if !share || flow_id.is_none() { return Err("commands.invalidScope".into()); }
+                if !allow_share || flow_id.is_none() { return Err("commands.invalidScope".into()); }
                 let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
                 super::command_store::remember_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?;
             }
@@ -930,7 +938,7 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
         super::command_runner::register(&session.department, &session.agent_id, &session.agent_name, flow_id, &session.token, command, &cwd).map_err(|e| e.to_string())?
     };
     if persist { registered.persist_before_start().map_err(|_| "commands.databaseUnavailable")?; }
-    let result = registered.execute(command, &cwd).await.map_err(|_| "commands.executionFailed")?;
+    let result = registered.execute(command, &cwd, automatic).await.map_err(|_| "commands.executionFailed")?;
     serde_json::to_string(&result).map_err(|_| "commands.executionFailed".into())
 }
 
@@ -1174,6 +1182,12 @@ mod tests {
             let (gate, scope) = (gate.clone(), scope.clone());
             tokio::spawn(async move { run_command(&gate, &agent, &scope, &json!({"command":"git --version","cwd":"."})).await })
         };
+        use super::super::command_store::{mode, Mode};
+        assert_eq!(mode("default", None).unwrap(), Mode::Ask);
+        mode("default", Some(Mode::Auto)).unwrap();
+        assert_eq!(mode("d-test", None).unwrap(), Mode::Ask);
+        super::super::chat_storage::create_department_with_id_in(&mut super::super::chat_storage::open().unwrap(), "d-test", "Test").unwrap();
+        mode("d-test", Some(Mode::Remember)).unwrap();
         let first = check(session.clone());
         decide(gate.clone(), Decision::Department).await;
         assert!(first.await.unwrap().is_ok());
@@ -1183,9 +1197,15 @@ mod tests {
         let rules = super::super::command_store::list("d-test").unwrap();
         assert_eq!(rules[0].flow_id, super::super::command_store::DEPARTMENT);
         assert!(super::super::command_store::revoke("d-test",&rules[0].id).unwrap());
-        let last = check(other);
+        let last = check(other.clone());
         decide(gate.clone(),Decision::Reject).await;
         assert!(last.await.unwrap().is_err());
+        mode("d-test", Some(Mode::Auto)).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5),check(other.clone())).await.unwrap().unwrap().is_ok());
+        mode("d-test", Some(Mode::Ask)).unwrap();
+        let pending = check(other);
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(pending.await.unwrap().is_err());
     }
 
     async fn post(port: u16, token: &str, body: Value, origin: Option<&str>) -> (u16, Value) {

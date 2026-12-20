@@ -254,6 +254,27 @@ fn find_git() -> Option<PathBuf> {
 
 struct Run { stdout: Vec<u8>, cut: bool, stderr: String, exit_code: Option<i32>, ok: bool }
 
+/// Only the four queries advertised in Commands. Never resolve a shell or Git in the agent's cwd.
+pub(super) fn automatic_query(command: &str, cwd: &Path, roots: &[Root]) -> Option<tokio::process::Command> {
+    let query = match command {
+        "git --version" => args(&["--version"]),
+        "git status" => args(&["status","--ignore-submodules=all"]),
+        "git status --short" => args(&["status","--short","--ignore-submodules=all"]),
+        "git diff --stat" => args(&["diff","--stat","--no-ext-diff","--no-textconv","--ignore-submodules=all"]),
+        _ => return None,
+    };
+    let (ctx, _) = Ctx::system().ok()?;
+    if command != "git --version" {
+        let found = discover(&ctx,cwd).ok()??;
+        let top = refs::real(&found.toplevel).ok()?;
+        if !roots.iter().any(|r| refs::within(&top,&r.path) && refs::within(cwd,&r.path))
+            || local_config_problem(&ctx,&found).ok()?.is_some() { return None; }
+    }
+    let mut process = tokio::process::Command::new(ctx.git);
+    process.args(base_args()).args(query);
+    Some(process)
+}
+
 fn null_path() -> &'static str { if cfg!(windows) { "NUL" } else { "/dev/null" } }
 
 /// The options in front of every command. Each one closes a way for a repository's own settings to run something or for a

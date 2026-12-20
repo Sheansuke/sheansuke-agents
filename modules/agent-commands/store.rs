@@ -12,6 +12,41 @@ pub(super) fn department_rule<'a>(scope: &Scope<'a>) -> Scope<'a> {
 
 fn db_err(error: rusqlite::Error) -> io::Error { io::Error::other(error) }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Mode {
+    #[default]
+    Ask,
+    Remember,
+    Auto,
+}
+
+pub(super) fn ensure_modes(db: &Connection) -> io::Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS command_modes (
+        department_id TEXT PRIMARY KEY REFERENCES departments(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL CHECK(mode IN ('ask','remember','auto')))").map_err(db_err)
+}
+
+pub(super) fn mode_in(db: &Connection, department: &str) -> io::Result<Mode> {
+    let saved: Option<String> = db.query_row("SELECT mode FROM command_modes WHERE department_id=?1",
+        [department], |row| row.get(0)).optional().map_err(db_err)?;
+    Ok(match saved.as_deref() {
+        Some("remember") => Mode::Remember,
+        Some("auto") => Mode::Auto,
+        _ => Mode::Ask,
+    })
+}
+
+pub(super) fn mode(department: &str, update: Option<Mode>) -> io::Result<Mode> {
+    let db = super::chat_storage::open()?;
+    if let Some(value) = update {
+        let name = match value { Mode::Ask => "ask", Mode::Remember => "remember", Mode::Auto => "auto" };
+        db.execute("INSERT INTO command_modes(department_id,mode) VALUES(?1,?2)
+            ON CONFLICT(department_id) DO UPDATE SET mode=excluded.mode", params![department,name]).map_err(db_err)?;
+    }
+    mode_in(&db, department)
+}
+
 /// Version 19. The version and table are committed together so a failed migration leaves the old database intact.
 pub(super) fn migrate(db: &mut Connection) -> io::Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;

@@ -828,6 +828,13 @@ async fn decide_command_approval_api(UrlPath(id): UrlPath<String>, headers: Head
     Ok(StatusCode::NO_CONTENT)
 }
 async fn command_runs_api(UrlPath(id): UrlPath<String>) -> Api<Json<Vec<command_runner::RunView>>> { command_runner::persisted_list(&id).map(Json).map_err(|_| disk()) }
+async fn command_mode_api(UrlPath(id): UrlPath<String>) -> Api<Json<command_store::Mode>> {
+    command_store::mode(&id,None).map(Json).map_err(|_| disk())
+}
+async fn set_command_mode_api(UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(mode): Json<command_store::Mode>) -> Api<Json<command_store::Mode>> {
+    ui_write(&headers)?;
+    command_store::mode(&id,Some(mode)).map(Json).map_err(|_| disk())
+}
 async fn command_rules_api(UrlPath(id): UrlPath<String>) -> Api<Json<Vec<command_store::Rule>>> { command_store::list(&id).map(Json).map_err(|_| disk()) }
 async fn revoke_command_rule_api(UrlPath((department, id)): UrlPath<(String, String)>, headers: HeaderMap) -> Api<StatusCode> {
     ui_write(&headers)?;
@@ -1050,6 +1057,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/command-approvals/{id}", post(decide_command_approval_api))
         .route("/api/departments/{id}/command-runs", get(command_runs_api))
         .route("/api/departments/{id}/command-runs/{run}/cancel", post(cancel_command_api))
+        .route("/api/departments/{id}/command-mode", get(command_mode_api).put(set_command_mode_api))
         .route("/api/departments/{id}/command-rules", get(command_rules_api))
         .route("/api/departments/{id}/command-rules/{rule}/revoke", post(revoke_command_rule_api))
         .route("/api/departments/{id}/file-activity", get(file_activity_api))

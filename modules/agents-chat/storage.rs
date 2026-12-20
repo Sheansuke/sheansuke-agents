@@ -214,6 +214,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_message_order_index(db)?;
     super::coordinator_policy::ensure(db)?;
     super::flow_store::ensure_git_context(db)?;
+    super::command_store::ensure_modes(db)?;
     Ok(())
 }
 

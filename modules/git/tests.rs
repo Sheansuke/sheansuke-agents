@@ -479,6 +479,22 @@ fn task_location_reads_the_selected_checkout_head_without_changing_it() {
 }
 
 #[test]
+fn automatic_git_queries_reject_scripts_unsafe_configuration_and_parent_repositories() {
+    let t = tmp();
+    let _ctx = need!(&t);
+    let dir = repo(&t, "queries");
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    assert!(automatic_query("git status --short",&dir,&one(&dir)).is_some());
+    assert!(automatic_query("git status",&sub,&one(&sub)).is_none());
+    for cmd in ["git push", "git status & echo hi", "npm test", "git diff"] {
+        assert!(automatic_query(cmd,&dir,&one(&dir)).is_none());
+    }
+    git_in(&t,&dir,&["config","filter.example.clean","example"]);
+    assert!(automatic_query("git diff --stat",&dir,&one(&dir)).is_none());
+}
+
+#[test]
 fn worktree_creation_makes_a_new_branch_from_the_selected_local_base_without_touching_the_source(){
     let t=tmp();
     let c=need!(&t);
