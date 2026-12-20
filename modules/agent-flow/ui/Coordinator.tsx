@@ -36,7 +36,7 @@ const copy={
     plan:"Plan",revision:(n:number)=>`revisión ${n}`,
     status:{draft:"Borrador",approved:"Aprobado",running:"En curso",done:"Terminado",discarded:"Descartado",superseded:"Reemplazado"} satisfies Record<PlanStatus,string>,
     direct:"Plan directo",stage:(n:number)=>`Etapa ${n}`,parallel:"a la vez",skipped:"No participa",expected:"Resultado esperado",makesFiles:"📄 crea archivos",noFiles:"💬 solo texto",uses:"Usa",
-    planDetails:"Detalles del plan",assumptions:"Supuestos",risks:"Riesgos",suggestions:"Sugerencias",suggestionsNote:"Solo se muestran: no cambian tu configuración.",file:"Archivo del plan",showFile:"Mostrar en carpeta",openFailed:"No se pudo abrir.",
+    planDetails:"Detalles del plan",assumptions:"Supuestos",risks:"Riesgos potenciales",riskHint:"Posibles problemas identificados durante la planificación. Es posible que nunca hayan ocurrido.",suggestions:"Sugerencias",suggestionsNote:"Solo se muestran: no cambian tu configuración.",file:"Archivo del plan",showFile:"Mostrar en carpeta",openFailed:"No se pudo abrir.",
     approve:"Aprobar y empezar",edit:"Editar tareas",changes:"Pedir cambios",discard:"Descartar",save:"Guardar cambios",
     approveBlocked:"Hay un flujo sin terminar: espera a que termine para aprobar.",stale:"Las etapas del flujo cambiaron después de hacer este plan (por ejemplo, aplicaste un cambio de configuración). Pide al coordinador que lo rehaga con las etapas actuales.",revise:"Revisar con las etapas actuales",reviseText:"Las etapas del flujo cambiaron después de tu plan. Revisa el plan con las etapas y los agentes activos actuales, y conserva el resto del objetivo.",discardConfirm:"¿Descartar este plan?",discardYes:"Sí, descartar",
     editTask:(name:string)=>`Tarea de ${name}`,editOutput:(name:string)=>`Resultado esperado de ${name}`,editSkip:"No participa en esta petición",editReason:"Motivo",
@@ -65,7 +65,7 @@ const copy={
     plan:"Plan",revision:(n:number)=>`revision ${n}`,
     status:{draft:"Draft",approved:"Approved",running:"Running",done:"Done",discarded:"Discarded",superseded:"Replaced"} satisfies Record<PlanStatus,string>,
     direct:"Direct plan",stage:(n:number)=>`Stage ${n}`,parallel:"at once",skipped:"Not taking part",expected:"Expected output",makesFiles:"📄 creates files",noFiles:"💬 text only",uses:"Uses",
-    planDetails:"Plan details",assumptions:"Assumptions",risks:"Risks",suggestions:"Suggestions",suggestionsNote:"Only shown: they do not change your setup.",file:"Plan file",showFile:"Show in folder",openFailed:"It could not be opened.",
+    planDetails:"Plan details",assumptions:"Assumptions",risks:"Potential risks",riskHint:"Possible issues identified during planning. These may not have occurred.",suggestions:"Suggestions",suggestionsNote:"Only shown: they do not change your setup.",file:"Plan file",showFile:"Show in folder",openFailed:"It could not be opened.",
     approve:"Approve and start",edit:"Edit tasks",changes:"Ask for changes",discard:"Discard",save:"Save changes",
     approveBlocked:"A flow is unfinished: wait for it to end before approving.",stale:"The flow stages changed after this plan was made (for example you applied a configuration change). Ask the coordinator to redo it with the current stages.",revise:"Revise with current stages",reviseText:"The flow stages changed after your plan. Revise the plan with the current stages and active agents, keeping the rest of the goal.",discardConfirm:"Discard this plan?",discardYes:"Yes, discard",
     editTask:(name:string)=>`Task of ${name}`,editOutput:(name:string)=>`Expected output of ${name}`,editSkip:"Does not take part in this request",editReason:"Reason",
@@ -379,7 +379,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
         {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
       </div>}
       {!editing&&criteriaOf(plan).length>0&&<details className="plan-notes" open={plan.status==="draft"}><summary>{c.criteria} <small>({criteriaOf(plan).length})</small></summary>{plan.status==="draft"&&<small>{c.criteriaNote}</small>}<ol>{criteriaOf(plan).map(item=><li key={item.id}>{item.text}</li>)}</ol></details>}
-      {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/>{surface!=="tasks"&&<Notes title={c.risks} items={plan.risks}/>}<Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
+      {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/>{surface!=="tasks"&&<Notes title={c.risks} items={plan.risks} note={c.riskHint}/>}<Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
       {!editing&&plan.status==="draft"&&!settled&&<AdviceNotices state={state} language={language} departmentId={departmentId}/>}
       {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}
       </Fold>

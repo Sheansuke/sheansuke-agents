@@ -136,3 +136,5 @@ aside.workspace:global(.tk-drawer) {
 .risks ul { margin: 0; padding: 0 16px 14px 36px; font-size: .93rem; line-height: 1.55; }
 .risks li + li { margin-top: 8px; }
 .risks li::marker { color: var(--ink); }
+
+.risks > p { margin: 0 14px 8px; color: var(--ink); font-size: .9rem; line-height: 1.5; }

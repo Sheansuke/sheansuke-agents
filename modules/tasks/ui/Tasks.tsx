@@ -48,7 +48,7 @@ const copy={
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"No se pudo hacer.",
     viewResult:"Ver resultado",shared:(names:string[])=>`También trabaja en ${names.join(", ")}: comparten una carpeta asignada, así que podrían pisarse los archivos.`,
     when:{created:"Pedida",finished:"Terminó",updated:"Última actividad"},live:"Se actualiza sola.",mode:{live:"real",simulated:"simulado"},
-    request:"Pedido original",plan:"Plan",risks:"Riesgos",planTasks:"Lo que el plan asignaba",skipped:(reason:string)=>`no participa${reason?`: ${reason}`:""}`,
+    request:"Pedido original",plan:"Plan",risks:"Riesgos potenciales",riskHint:"Posibles problemas identificados durante la planificación. Es posible que nunca hayan ocurrido.",planTasks:"Lo que el plan asignaba",skipped:(reason:string)=>`no participa${reason?`: ${reason}`:""}`,
     steps:"Pasos",stage:(n:number,parallel:boolean)=>`Etapa ${n}${parallel?" (a la vez)":""}`,noSteps:"Esta tarea no llegó a empezar: no hay pasos todavía.",
     stepStatus:{pending:"Sin empezar",running:"Trabajando",waitingApproval:"Espera aprobación",done:"Hecho",failed:"Falló",skipped:"Saltado",stopped:"Detenido"} as Record<TaskStepStatus,string>,
     details:"Detalle",instruction:"Tarea que recibió",expected:"Resultado esperado",result:"Resultado",steering:"Indicaciones tuyas",error:"Error",
@@ -89,7 +89,7 @@ const copy={
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"It could not be done.",
     viewResult:"View result",shared:(names:string[])=>`Also working in ${names.join(", ")}: they share an assigned folder, so their files could overwrite each other.`,
     when:{created:"Asked",finished:"Finished",updated:"Last activity"},live:"It updates by itself.",mode:{live:"live",simulated:"simulated"},
-    request:"Original request",plan:"Plan",risks:"Risks",planTasks:"What the plan assigned",skipped:(reason:string)=>`not taking part${reason?`: ${reason}`:""}`,
+    request:"Original request",plan:"Plan",risks:"Potential risks",riskHint:"Possible issues identified during planning. These may not have occurred.",planTasks:"What the plan assigned",skipped:(reason:string)=>`not taking part${reason?`: ${reason}`:""}`,
     steps:"Steps",stage:(n:number,parallel:boolean)=>`Stage ${n}${parallel?" (at the same time)":""}`,noSteps:"This task never started: there are no steps yet.",
     stepStatus:{pending:"Not started",running:"Working",waitingApproval:"Waiting for approval",done:"Done",failed:"Failed",skipped:"Passed over",stopped:"Stopped"} as Record<TaskStepStatus,string>,
     details:"Details",instruction:"Task it was given",expected:"Expected output",result:"Result",steering:"Your indications",error:"Error",
@@ -335,6 +335,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
           <TaskReview detail={detail} language={language} onOpenTab={next=>{setTab(next);window.requestAnimationFrame(()=>focusTab.current?.(next))}}/>
           {risks.length>0&&<details open className={taskDetailStyles.risks}>
             <summary><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 2 21h20L12 3Z M12 9v5 M12 17h.01"/></svg>{c.risks} <span>{risks.length}</span></summary>
+            <p>{c.riskHint}</p>
             <ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul>
           </details>}
           <section className="tk-section" aria-labelledby="tk-request"><h3 id="tk-request">{c.request}</h3><p className="tk-text tk-quote">{detail.request}</p></section>

@@ -96,8 +96,9 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(plan).toBeVisible();
     await expect(plan).toContainText("Alpha plan to review");
     await expect(plan).toContainText("PlanAna");
-    const risks=detail.locator("details").filter({has:page.locator("summary",{hasText:/^Risks/})});
+    const risks=detail.locator("details").filter({has:page.locator("summary",{hasText:/^Potential risks/})});
     await expect(risks).toHaveCount(1);
+    await expect(risks.getByText(/These may not have occurred/)).toBeVisible();
     await expect(risks.getByRole("listitem")).toBeVisible();
     for(const name of ["Approve and start","Edit tasks","Ask for changes","Discard"])await expect(plan.getByRole("button",{name,exact:true})).toBeVisible();
     // The chat's own card stays the one the chat reveals (the Tasks one is marked).
@@ -142,7 +143,7 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(detail.locator(".tk-step").first()).toContainText("PlanAna",{timeout:10_000});
     await expect.poll(async()=>(await apiJson<{flow:{status:string}|null}>(`/api/departments/${made.alpha}/flow`)).flow?.status).toMatch(/running|done/);
     const toggle=risks.locator("summary");
-    await expect(toggle).toContainText("Risks");
+    await expect(toggle).toContainText("Potential risks");
     await toggle.scrollIntoViewIfNeeded();
     await expect(risks.getByRole("listitem")).toBeVisible();
     await risks.screenshot({path:join(evidence,"tasks-plan-risks.png")});
