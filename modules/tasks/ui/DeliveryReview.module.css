@@ -1,0 +1,10 @@
+.panel { display:grid; gap:12px; padding:16px; border:1px solid var(--hybrid-line); border-radius:var(--ui-radius,12px); background:var(--surface); min-width:0; overflow-wrap:anywhere; }
+.panel h3,.panel p,.panel dl,.panel dd { margin:0; }
+.panel form,.panel label,.confirm { display:grid; gap:8px; }
+.panel input { min-width:0; width:100%; }
+.panel pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.panel summary { cursor:pointer; }
+.fields { display:grid; gap:8px; }
+.fields dt { color:var(--muted); }
+.actions { display:flex; flex-wrap:wrap; gap:8px; }
+.confirm { padding:12px; border:1px solid var(--hybrid-line); border-radius:var(--ui-radius,12px); }

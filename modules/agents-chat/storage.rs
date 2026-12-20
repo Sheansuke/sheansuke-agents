@@ -25,6 +25,7 @@ pub(super) fn initialize() -> io::Result<()> {
     // Same connection settings as every other caller (WAL, busy_timeout, foreign keys), also while migrating.
     let mut db = open_at(&root.join("sheansukeagens.db"))?;
     prepare(&mut db)?;
+    super::delivery_store::recover(&db)?;
     // Folders are a convenience: a missing permission must not stop the app from starting.
     match list_departments_in(&db) {
         Ok(departments) => for department in departments {
@@ -215,6 +216,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     super::coordinator_policy::ensure(db)?;
     super::flow_store::ensure_git_context(db)?;
     super::command_store::ensure_modes(db)?;
+    super::delivery_store::ensure(db)?;
     Ok(())
 }
 

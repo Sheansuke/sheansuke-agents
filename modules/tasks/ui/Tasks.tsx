@@ -15,6 +15,7 @@ import {TaskEvidence} from "./TaskEvidence";
 import {TaskFile} from "./TaskFile";
 import {TaskImpact} from "./TaskImpact";
 import {TaskDelivery} from "./TaskDelivery";
+import {DeliveryReview} from "./DeliveryReview";
 import {TaskAcceptance} from "./TaskAcceptance";
 import {Gutter,TaskTabs} from "./TaskTabs";
 import taskDetailStyles from "./TaskTabs.module.css";
@@ -348,7 +349,8 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
           </div>}
         </div></div></Gutter>,
         impact:<Gutter>{reviewable(detail)?<TaskImpact active={open&&tab==="impact"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} files={detail.files} language={language}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
-        delivery:<Gutter><TaskDelivery context={detail.gitContext} files={detail.files} language={language} onChanges={()=>{setTab("changes");focusTab.current?.("changes")}}/></Gutter>,
+        delivery:<Gutter><TaskDelivery context={detail.gitContext} files={detail.files} language={language} onChanges={()=>{setTab("changes");focusTab.current?.("changes")}}/>
+          <DeliveryReview key={departmentId+":"+task.id} department={departmentId} task={task.id} done={task.status==="done"} language={language} initialTitle={task.title}/></Gutter>,
         acceptance:<Gutter>{task.planId?<TaskAcceptance active={open&&tab==="acceptance"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} taskTitle={task.title} language={language} onRequestCorrection={onRequestCorrection}/>:<p className="tk-note">{c.noPlanAcceptance}</p>}</Gutter>,
         execution:<>
           <section className="tk-section" aria-labelledby="tk-steps"><h3 id="tk-steps">{c.steps}</h3>

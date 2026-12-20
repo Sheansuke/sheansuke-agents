@@ -17,6 +17,7 @@
 //! - Nothing from a diff is logged. Errors carry stable `git.*` codes the UI translates.
 use super::chat_refs::{self as refs, Root};
 use serde::{Deserialize, Serialize};
+#[path = "delivery.rs"] pub(crate) mod delivery;
 use std::{
     ffi::OsString,
     fs,
@@ -310,6 +311,10 @@ fn run(ctx: &Ctx, cwd: &Path, args: &[OsString], timeout: Duration, max_out: usi
     command.args(base_args()).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }
+    execute_command(command, timeout, max_out)
+}
+
+fn execute_command(mut command: Command, timeout: Duration, max_out: usize) -> Result<Run, Problem> {
     let mut child = command.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Problem::new("notInstalled") } else { Problem::with("failed", &e.to_string()) })?;
     let mut out = child.stdout.take().expect("piped stdout");
     let mut err = child.stderr.take().expect("piped stderr");

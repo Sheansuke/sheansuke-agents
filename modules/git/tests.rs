@@ -495,6 +495,41 @@ fn automatic_git_queries_reject_scripts_unsafe_configuration_and_parent_reposito
 }
 
 #[test]
+fn delivery_reviews_commits_and_blocks_unsafe_cleanup_without_network() {
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");
+    write(&source.join("base.txt"),"base\n");
+    write(&source.join(".gitignore"),"ignored.txt\n");
+    commit_all(&t,&source,"base");
+    git_in(&t,&source,&["remote","add","origin","https://github.com/example/project.git"]);
+    let roots=roots_of(&[("department","",&department),("folder:source","source",&source)]);
+    let project=id_of(&c,&roots);
+    let tree=create_worktree_with(&c,&roots,&department,&project,"one","feature/one","main").unwrap();
+    let path=PathBuf::from(&tree.path);
+    let initial=git_in(&t,&path,&["rev-parse","HEAD"]).trim().to_owned();
+    write(&path.join("change.txt"),"change\n");
+    assert!(delivery::review(&roots,&project,Some(&tree.id),"main").unwrap().dirty);
+    commit_all(&t,&path,"change");
+    let review=delivery::review(&roots,&project,Some(&tree.id),"main").unwrap();
+    assert_eq!(review.repository.as_deref(),Some("example/project"));
+    assert_eq!(review.commits.len(),1);
+    assert!(!review.dirty);
+    delivery::verify_lineage(&roots,&project,&tree.id,&initial,&review.head).unwrap();
+    let mut pr=delivery::PullRequest {number:1,url:"https://github.com/example/project/pull/1".into(),
+        state:"OPEN".into(),head:review.head.clone(),base:"main".into()};
+    assert!(delivery::cleanup(&roots,&project,&tree.id,&review,&pr).is_err());
+    pr.state="MERGED".into();
+    write(&path.join("ignored.txt"),"local data");
+    let dirty=delivery::review(&roots,&project,Some(&tree.id),"main").unwrap();
+    assert!(!dirty.dirty && dirty.ignored_or_dirty);
+    assert!(delivery::cleanup(&roots,&project,&tree.id,&dirty,&pr).is_err());
+    assert!(path.join("ignored.txt").exists());
+    assert!(delivery::review(&roots,&project,Some(&tree.id),"missing").is_err());
+}
+
+#[test]
 fn worktree_creation_makes_a_new_branch_from_the_selected_local_base_without_touching_the_source(){
     let t=tmp();
     let c=need!(&t);

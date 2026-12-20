@@ -36,6 +36,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
 #[path = "../modules/orchestration/plan_store.rs"] mod plan_store;
 #[path = "../modules/orchestration/task_store.rs"] mod task_store;
+#[path = "../modules/tasks/delivery_store.rs"] mod delivery_store;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;
 #[path = "../modules/tasks/acceptance.rs"] mod task_acceptance;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
@@ -940,6 +941,11 @@ async fn tasks_board_api(axum::extract::Query(query): axum::extract::Query<Board
 }
 /// Dashboard: the saved run details as rows (read only, see dashboard_activity).
 async fn dashboard_activity_api() -> Api<Json<Value>> { dashboard_activity::activity().map(Json).map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "No pude leer la actividad.")) }
+async fn task_delivery_api(UrlPath((department, task)): UrlPath<(String,String)>, headers:HeaderMap, Json(request):Json<delivery_store::Request>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || delivery_store::run(&department,&task,request))
+        .await.map_err(|_|disk())?.map(Json).map_err(|code|failure(StatusCode::BAD_REQUEST,code))
+}
 async fn task_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("task", json!({"departmentId": id, "taskId": task})).await.map(Json) }
 /// Direct file dependencies of the files a task recorded (read only, see task_impact).
 async fn task_impact_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("taskImpact", json!({"departmentId": id, "taskId": task})).await.map(Json) }
@@ -1050,6 +1056,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/tasks/board", get(tasks_board_api))
         .route("/api/dashboard/activity", get(dashboard_activity_api))
         .route("/api/departments/{id}/tasks", get(tasks_api))
+        .route("/api/departments/{id}/tasks/{task}/delivery", post(task_delivery_api))
         .route("/api/departments/{id}/tasks/{task}", get(task_api))
         .route("/api/departments/{id}/tasks/{task}/impact", get(task_impact_api))
         .route("/api/departments/{id}/tasks/{task}/acceptance", get(task_acceptance_api))
