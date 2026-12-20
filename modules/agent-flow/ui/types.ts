@@ -23,7 +23,7 @@ export type FlowStages=string[][];
 
 /** Planning coordinator (modules/orchestration/plan_store.rs and coordinator.rs; camelCase JSON). */
 export type PlanStatus="draft"|"approved"|"running"|"done"|"discarded"|"superseded";
-export type PlanTask={agentId:string;agentName:string;task:string;expectedOutput:string;uses:string[];skip:boolean;skipReason?:string|null;
+export type PlanTask={isolate?:boolean;stage?:number;agentId:string;agentName:string;task:string;expectedOutput:string;uses:string[];skip:boolean;skipReason?:string|null;
   /** The task creates or changes files (the flow pauses and asks the user if the step ends without writing any). */
   producesFiles?:boolean;
   /** The agent's checklist, in order (numbered from 1 when the flow starts). Only a draft can change it; plans saved before have none. */
@@ -93,6 +93,6 @@ export type CoordinatorState={
   /** The plan on screen was started by itself, not by the user's click. */
   planAuto?:boolean};
 /** An edit of a task of a draft. */
-export type PlanTaskEdit={agentId:string;task?:string;expectedOutput?:string;skip?:boolean;skipReason?:string;
+export type PlanTaskEdit={stage?:number;agentId:string;task?:string;expectedOutput?:string;skip?:boolean;skipReason?:string;
   /** The whole new checklist (replaces the old one; an empty list removes them all). */
   subtasks?:string[]};

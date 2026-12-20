@@ -60,13 +60,20 @@ export const stagesWith=(stages:string[][],agentIds:string[]):string[][]=>[...st
 /** The plan as rows by stage, with each agent's task (undefined when the plan has none for it). */
 export type PlanRow={stage:number;parallel:boolean;agents:{agentId:string;name:string;task:PlanTask|undefined}[]};
 export function planRows(plan:Plan):PlanRow[]{
-  return plan.layout.map((stage,i)=>({stage:i+1,parallel:stage.length>1,agents:stage.map(a=>({agentId:a.agentId,name:a.name,task:plan.tasks.find(t=>t.agentId===a.agentId)}))}));
+  const groups=new Map<number,PlanRow["agents"]>();
+  plan.layout.forEach((stage,i)=>stage.forEach(a=>{
+    const task=plan.tasks.find(t=>t.agentId===a.agentId);
+    const n=task?.stage??i+1;
+    groups.set(n,[...(groups.get(n)??[]),{agentId:a.agentId,name:a.name,task}]);
+  }));
+  return [...groups].sort(([a],[b])=>a-b).map(([,agents],i)=>({stage:i+1,parallel:agents.length>1,agents}));
 }
 
 /** What the user typed in the editor of a draft. */
 /** Same limits as the engine (plan_store.rs): at most 8 subtasks of 200 characters each. */
 export const MAX_SUBTASKS=8,MAX_SUBTASK_CHARS=200;
-export type TaskDraft={task:string;expectedOutput:string;skip:boolean;skipReason:string;subtasks:string[]};
+const taskStage=(plan:Plan,t:PlanTask)=>t.stage??plan.layout.findIndex(group=>group.some(a=>a.agentId===t.agentId))+1;
+export type TaskDraft={stage?:number;task:string;expectedOutput:string;skip:boolean;skipReason:string;subtasks:string[]};
 /** The checklist as the engine keeps it: trimmed, without blank items. */
 export const cleanSubtasks=(list:string[]|undefined)=>(list??[]).map(s=>s.trim()).filter(Boolean);
 /** Moves one item up (-1) or down (+1); out of range changes nothing. */
@@ -75,13 +82,14 @@ export function moveSubtask(list:string[],index:number,by:-1|1):string[]{
   if(index<0||index>=list.length||to<0||to>=list.length)return list;
   const next=[...list];[next[index],next[to]]=[next[to],next[index]];return next;
 }
-export const draftsOf=(plan:Plan):Record<string,TaskDraft>=>Object.fromEntries(plan.tasks.map(t=>[t.agentId,{task:t.task,expectedOutput:t.expectedOutput,skip:t.skip,skipReason:t.skipReason??"",subtasks:[...(t.subtasks??[])]}]));
+export const draftsOf=(plan:Plan):Record<string,TaskDraft>=>Object.fromEntries(plan.tasks.map(t=>[t.agentId,{stage:taskStage(plan,t),task:t.task,expectedOutput:t.expectedOutput,skip:t.skip,skipReason:t.skipReason??"",subtasks:[...(t.subtasks??[])]}]));
 /** Only the tasks that changed, as the engine's edit list. */
 export function planEdits(plan:Plan,drafts:Record<string,TaskDraft>):PlanTaskEdit[]{
   const edits:PlanTaskEdit[]=[];
   for(const t of plan.tasks){
     const d=drafts[t.agentId];if(!d)continue;
     const edit:PlanTaskEdit={agentId:t.agentId};let changed=false;
+    if(d.stage&&d.stage!==taskStage(plan,t)){edit.stage=d.stage;changed=true}
     if(d.task.trim()!==t.task.trim()){edit.task=d.task;changed=true}
     if(d.expectedOutput.trim()!==t.expectedOutput.trim()){edit.expectedOutput=d.expectedOutput;changed=true}
     if(d.skip!==t.skip||(d.skip&&d.skipReason.trim()!==(t.skipReason??"").trim())){edit.skip=d.skip;if(d.skip)edit.skipReason=d.skipReason;changed=true}

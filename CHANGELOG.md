@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Choose department command permissions in Files → Commands. Ask first is the default.
+- Review and edit mixed stages per coordinator plan. Optionally create a local worktree on approval from a selected branch.
+
 - Tasks now shows the Git checkout, branch, and starting commit captured at flow start in a Delivery context tab when available.
 
 - The coordinator can evaluate an existing team against authorized project files and propose minimal configuration changes for review. Department and project selectors now align with the worktree control.

@@ -717,7 +717,7 @@ pub(super) fn active_project_id_in(db:&Connection,department:&str)->io::Result<O
 pub(super) fn set_work_scope(department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
     set_work_scope_in(&open()?,department,project,worktree)
 }
-fn set_work_scope_in(db:&Connection,department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
+pub(super) fn set_work_scope_in(db:&Connection,department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
     let worktree=if project.is_some(){worktree}else{None};
     match project{
         Some(id)=>{db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![active_project_key(department),id]).map_err(io::Error::other)?;},
