@@ -19,20 +19,20 @@ const MAX_ROWS: i64 = 5000;
 /// never got either, which only very old data can be) by the flow's last update. The first form of that date is an
 /// expression of the step's own columns, so a partial expression index can serve the sort; the third belongs to another
 /// table and would force sorting every step. The two cases are therefore two bounded branches (each at most `?1` rows)
-/// whose union is cut to the newest `?1`. Ties on the date keep the later-written step first, in both branches.
+/// whose union is cut to the newest `?1`. Ties on the date keep the later-written step first: each branch carries the step's rowid (column 7, not read by Rust) and the outer ORDER BY repeats the tie-break, so it also holds between the two branches.
 /// Each WHERE repeats its index's condition exactly (`flow_steps_run_recent` / `flow_steps_run_undated`) so the planner can
 /// use it; without the index (a bare test schema, a database not yet prepared) the same query still runs, just slower.
 const FLOW_ROWS: &str = "SELECT * FROM (
-        SELECT COALESCE(s.finished_at, s.started_at) AS at, f.department_id, d.name, s.agent_id, s.agent_name, s.run, a.id IS NULL
+        SELECT COALESCE(s.finished_at, s.started_at) AS at, f.department_id, d.name, s.agent_id, s.agent_name, s.run, a.id IS NULL, s.rowid AS rid
         FROM flow_steps s JOIN flows f ON f.id = s.flow_id LEFT JOIN departments d ON d.id = f.department_id LEFT JOIN agents a ON a.id = s.agent_id
         WHERE s.run IS NOT NULL AND COALESCE(s.finished_at, s.started_at) IS NOT NULL
         ORDER BY COALESCE(s.finished_at, s.started_at) DESC, s.rowid DESC LIMIT ?1)
     UNION ALL SELECT * FROM (
-        SELECT f.updated_at AS at, f.department_id, d.name, s.agent_id, s.agent_name, s.run, a.id IS NULL
+        SELECT f.updated_at AS at, f.department_id, d.name, s.agent_id, s.agent_name, s.run, a.id IS NULL, s.rowid AS rid
         FROM flow_steps s JOIN flows f ON f.id = s.flow_id LEFT JOIN departments d ON d.id = f.department_id LEFT JOIN agents a ON a.id = s.agent_id
         WHERE s.run IS NOT NULL AND s.finished_at IS NULL AND s.started_at IS NULL
         ORDER BY f.updated_at DESC, s.rowid DESC LIMIT ?1)
-    ORDER BY at DESC LIMIT ?1";
+    ORDER BY at DESC, rid DESC LIMIT ?1";
 
 /// Indexes that keep this screen fast on a long history. All partial, so they only hold the rows the screen reads, and all
 /// created with `IF NOT EXISTS` (no schema version: an older build opens the database and ignores them). The two
@@ -223,6 +223,23 @@ mod tests {
         assert_eq!(top.iter().map(|(_, run)| run.clone()).collect::<Vec<_>>(), vec![mark(4), mark(3)]);
         let out = activity_limited(&db, 2).unwrap();
         assert_eq!((out["rows"].as_array().unwrap().len(), out["coverage"]["truncated"].as_bool()), (2, Some(true)), "a longer history is reported as truncated");
+    }
+
+    #[test]
+    fn a_date_tie_between_the_two_branches_keeps_the_step_written_last_first_and_the_limit_cuts_it() {
+        let db = real_db();
+        flow(&db, "f1", "2026-04-01 10:00:00");
+        // Same effective date from two branches: a dated step, then (written later) a step dated by its flow.
+        step(&db, "f1", 1, None, Some("2026-04-01 10:00:00"), Some(&mark(1)));
+        step(&db, "f1", 2, None, None, Some(&mark(2)));
+        assert_eq!(current(&db, 5000).into_iter().map(|(_, run)| run).collect::<Vec<_>>(), vec![mark(2), mark(1)], "the later write wins the tie");
+        assert_eq!(current(&db, 1), vec![("2026-04-01 10:00:00".to_string(), mark(2))], "a limit that cuts the tie keeps the later write");
+        // And the other way round: the undated step written first, the dated one later.
+        flow(&db, "f2", "2026-04-02 10:00:00");
+        step(&db, "f2", 1, None, None, Some(&mark(3)));
+        step(&db, "f2", 2, None, Some("2026-04-02 10:00:00"), Some(&mark(4)));
+        assert_eq!(current(&db, 2).into_iter().map(|(_, run)| run).collect::<Vec<_>>(), vec![mark(4), mark(3)]);
+        assert_eq!(current(&db, 1).into_iter().map(|(_, run)| run).collect::<Vec<_>>(), vec![mark(4)]);
     }
 
     #[test]
