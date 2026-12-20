@@ -454,6 +454,85 @@ fn active_context_resolves_only_registered_worktrees_under_the_department_manage
 }
 
 #[test]
+fn task_location_reads_the_selected_checkout_head_without_changing_it() {
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");
+    let roots=roots_of(&[("department","",&department),("folder:source","source",&source)]);
+    let unborn=task_location_with(&c,&roots,"folder:source",None).unwrap();
+    assert_eq!(unborn.branch.as_deref(),Some("main"));
+    assert!(unborn.base_commit.is_none());
+    write(&source.join("base.txt"),"base\n");commit_all(&t,&source,"base");
+    let main=task_location_with(&c,&roots,"folder:source",None).unwrap();
+    let target=department.join("worktrees").join("project-source").join("one");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    git_in(&t,&source,&["worktree","add","-q","-b","feature/one",target.to_str().unwrap(),"main"]);
+    write(&target.join("change.txt"),"change\n");commit_all(&t,&target,"change");
+    let id=worktree_id(&target,&department).unwrap();
+    let selected=task_location_with(&c,&roots,"folder:source",Some(&id)).unwrap();
+    assert_eq!(selected.branch.as_deref(),Some("feature/one"));
+    assert_ne!(selected.base_commit,main.base_commit);
+    assert_eq!(Path::new(&selected.worktree_path),refs::real(&target).unwrap());
+    assert!(task_location_with(&c,&roots,"folder:wrong",Some(&id)).is_err());
+    assert_eq!(task_location_with(&c,&roots,"folder:source",None).unwrap().base_commit,main.base_commit);
+}
+
+#[test]
+fn automatic_git_queries_reject_scripts_unsafe_configuration_and_parent_repositories() {
+    let t = tmp();
+    let _ctx = need!(&t);
+    let dir = repo(&t, "queries");
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).unwrap();
+    assert!(automatic_query("git status --short",&dir,&one(&dir)).is_some());
+    for cmd in ["git diff --name-only", "git branch --show-current", "git rev-parse --show-toplevel", "git log -5 --oneline"] {
+        assert!(automatic_query(cmd,&dir,&one(&dir)).is_some(),"{cmd}");
+    }
+    assert!(automatic_query("git status",&sub,&one(&sub)).is_none());
+    for cmd in ["git push", "git status & echo hi", "npm test", "git diff", "git log -5 --oneline --all", "git branch -D main", "gh pr create", "git diff --name-only > file"] {
+        assert!(automatic_query(cmd,&dir,&one(&dir)).is_none());
+    }
+    git_in(&t,&dir,&["config","filter.example.clean","example"]);
+    assert!(automatic_query("git diff --stat",&dir,&one(&dir)).is_none());
+}
+
+#[test]
+fn delivery_reviews_commits_and_blocks_unsafe_cleanup_without_network() {
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");
+    write(&source.join("base.txt"),"base\n");
+    write(&source.join(".gitignore"),"ignored.txt\n");
+    commit_all(&t,&source,"base");
+    git_in(&t,&source,&["remote","add","origin","https://github.com/example/project.git"]);
+    let roots=roots_of(&[("department","",&department),("folder:source","source",&source)]);
+    let project=id_of(&c,&roots);
+    let tree=create_worktree_with(&c,&roots,&department,&project,"one","feature/one","main").unwrap();
+    let path=PathBuf::from(&tree.path);
+    let initial=git_in(&t,&path,&["rev-parse","HEAD"]).trim().to_owned();
+    write(&path.join("change.txt"),"change\n");
+    assert!(delivery::review(&roots,&project,Some(&tree.id),"main").unwrap().dirty);
+    commit_all(&t,&path,"change");
+    let review=delivery::review(&roots,&project,Some(&tree.id),"main").unwrap();
+    assert_eq!(review.repository.as_deref(),Some("example/project"));
+    assert_eq!(review.commits.len(),1);
+    assert!(!review.dirty);
+    delivery::verify_lineage(&roots,&project,&tree.id,&initial,&review.head).unwrap();
+    let mut pr=delivery::PullRequest {number:1,url:"https://github.com/example/project/pull/1".into(),
+        state:"OPEN".into(),head:review.head.clone(),base:"main".into()};
+    assert!(delivery::cleanup(&roots,&project,&tree.id,&review,&pr).is_err());
+    pr.state="MERGED".into();
+    write(&path.join("ignored.txt"),"local data");
+    let dirty=delivery::review(&roots,&project,Some(&tree.id),"main").unwrap();
+    assert!(!dirty.dirty && dirty.ignored_or_dirty);
+    assert!(delivery::cleanup(&roots,&project,&tree.id,&dirty,&pr).is_err());
+    assert!(path.join("ignored.txt").exists());
+    assert!(delivery::review(&roots,&project,Some(&tree.id),"missing").is_err());
+}
+
+#[test]
 fn worktree_creation_makes_a_new_branch_from_the_selected_local_base_without_touching_the_source(){
     let t=tmp();
     let c=need!(&t);

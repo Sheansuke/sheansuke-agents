@@ -266,7 +266,17 @@ test.describe.serial("Tasks: acceptance criteria, evidence and human review",()=
     // be paused or running and win the default). This task is finished: open its column explicitly instead of trusting the default.
     const done=drawer.getByRole("tablist",{name:"Board columns"}).getByRole("tab",{name:/^Done/});
     if(await done.count())await done.click();
-    await drawer.locator(".tkb-card",{hasText:TITLE}).locator(".tkb-card-main").click();
+    const card=drawer.locator(".tkb-card",{hasText:TITLE}).locator(".tkb-card-main");
+    const column=drawer.locator('.tkb-column.is-done');
+    const more=column.getByRole("button",{name:"Load more"});
+    // The board includes other departments, whose newer completed tasks may fill the first page.
+    for(let page=0;page<20&&!await card.count()&&await more.count();page++){
+      const count=await column.locator(".tkb-card").count();
+      await more.click();
+      await expect.poll(async()=>await column.locator(".tkb-card").count()>count||!await more.count()).toBe(true);
+    }
+    await expect(card).toBeVisible();
+    await card.click();
     await drawer.getByRole("tab",{name:/Acceptance/}).click();
     return drawer.getByRole("tabpanel",{name:/Acceptance/});
   }

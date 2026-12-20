@@ -13,6 +13,8 @@ import {sameStages} from "./turns";
 import {coordinatorStepText,coordinatorWorkingText} from "./coordinatorStep";
 import {criteriaDraftOf,criteriaEdits,criteriaOf,criteriaProblem,type CriterionDraft} from "./criteria";
 import {CriteriaEditor} from "./CriteriaEditor";
+import worktreeStyles from "./PlanCheckout.module.css";
+import {useWorkContext} from "../../git";
 import {COORDINATOR_PROVIDERS,MAX_SUBTASKS,MAX_SUBTASK_CHARS,moveSubtask,activationOffer,candidateCount,canApprove,stagesWith,coordinatorCandidates,draftProblem,draftsOf,hasDraft,planEdits,planRows,visiblePlan,type Candidate,type TaskDraft} from "./plan";
 
 /** The planning coordinator in the UI: its own space in the scene (empty slot, mark, bubble, menu entry) and the plan card
@@ -45,7 +47,7 @@ const copy={
     subtasks:"Subtareas",subtasksCount:(n:number)=>`Subtareas (${n})`,subtasksHelp:"Una lista corta para este agente. Puedes cambiarla ahora; después de aprobar queda fija y el agente informa cada una a medida que avanza.",
     subtaskItem:(n:number)=>`Subtarea ${n}`,subtaskAdd:"Agregar subtarea",subtaskUp:(n:number)=>`Subir la subtarea ${n}`,subtaskDown:(n:number)=>`Bajar la subtarea ${n}`,subtaskRemove:(n:number)=>`Quitar la subtarea ${n}`,subtaskLimit:(max:number)=>`Máximo ${max} por agente.`,
     noAgents:"El coordinador está activo, pero no hay agentes activos en el flujo: no tendrá con quién planificar.",noneToActivate:"Tampoco hay otros agentes en el departamento: agrega alguno.",activate:"Activar agentes",chip:"0 agentes",chipTitle:"El coordinador está activo pero no hay agentes en el flujo",
-    autoStarted:"Empezó sola: tu modo «sin aprobación» estaba activo.",autoWaits:(why:string)=>`No empezó sola: ${why}. Apruébala tú cuando quieras.`,autoWhy:{"plan.autoCap":"se alcanzó el límite de flujos automáticos por hora","plan.layoutChanged":"cambiaron las etapas del flujo después del plan","flow.locked":"hay un flujo sin terminar","plan.noActiveAgents":"no hay agentes activos"} as Record<string,string>,
+    autoStarted:"Empezó sola: tu modo «sin aprobación» estaba activo.",autoWaits:(why:string)=>`No empezó sola: ${why}. Apruébala tú cuando quieras.`,autoWhy:{"plan.stageReview":"revisa las etapas o el aislamiento propuesto","plan.autoCap":"se alcanzó el límite de flujos automáticos por hora","plan.layoutChanged":"cambiaron las etapas del flujo después del plan","flow.locked":"hay un flujo sin terminar","plan.noActiveAgents":"no hay agentes activos"} as Record<string,string>,
     activateTitle:"Se activarán estos agentes, en este orden (uno detrás de otro):",activateYes:(n:number)=>`Activar ${n}`,
   },
   en:{
@@ -74,7 +76,7 @@ const copy={
     subtasks:"Subtasks",subtasksCount:(n:number)=>`Subtasks (${n})`,subtasksHelp:"A short list for this agent. You can change it now; after you approve it is fixed and the agent reports each one as it goes.",
     subtaskItem:(n:number)=>`Subtask ${n}`,subtaskAdd:"Add subtask",subtaskUp:(n:number)=>`Move subtask ${n} up`,subtaskDown:(n:number)=>`Move subtask ${n} down`,subtaskRemove:(n:number)=>`Remove subtask ${n}`,subtaskLimit:(max:number)=>`At most ${max} per agent.`,
     noAgents:"The coordinator is on, but no agent is active in the flow: it will have nobody to plan with.",noneToActivate:"There are no other agents in the department either: add some.",activate:"Activate agents",chip:"0 agents",chipTitle:"The coordinator is on but there are no agents in the flow",
-    autoStarted:"It started by itself: your \"no approval\" mode was on.",autoWaits:(why:string)=>`It did not start by itself: ${why}. Approve it whenever you want.`,autoWhy:{"plan.autoCap":"the hourly limit of automatic flows was reached","plan.layoutChanged":"the flow stages changed after the plan was made","flow.locked":"a flow is still unfinished","plan.noActiveAgents":"no agent is active"} as Record<string,string>,
+    autoStarted:"It started by itself: your \"no approval\" mode was on.",autoWaits:(why:string)=>`It did not start by itself: ${why}. Approve it whenever you want.`,autoWhy:{"plan.stageReview":"review the stages or proposed isolation","plan.autoCap":"the hourly limit of automatic flows was reached","plan.layoutChanged":"the flow stages changed after the plan was made","flow.locked":"a flow is still unfinished","plan.noActiveAgents":"no agent is active"} as Record<string,string>,
     activateTitle:"These agents will be activated, in this order (one after another):",activateYes:(n:number)=>`Activate ${n}`,
   },
 };
@@ -314,12 +316,19 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const setClosed=(id:string)=>{setClosedHere(id);onClose?.(id)};
   const found=visiblePlan(co,closed);
   const plan=view==="draft"?(found?.status==="draft"?found:null):(found&&found.status!=="draft"?found:null);
+  const {overview,scope,loaded}=useWorkContext(departmentId,plan?.status==="draft");
+  const repo=overview?.repos.find(r=>r.id===scope.projectId);
+  const [choice,setChoice]=useState<"manual"|"create"|"auto">("manual");
+  const [base,setBase]=useState("");
+  const es=language==="es";
+  const canCreate=!!repo&&!scope.worktreeId&&repo.state==="ok"&&!repo.limited&&!!repo.localBranches.length;
   const [editing,setEditing]=useState(false);
   const [drafts,setDrafts]=useState<Record<string,TaskDraft>>({});
   const [criteriaDraft,setCriteriaDraft]=useState<CriterionDraft[]>([]);
   const [confirmDiscard,setConfirmDiscard]=useState(false);
   const [note,setNote]=useState("");
   const planKey=plan?`${plan.id}:${plan.revision}:${plan.status}`:"";
+  useEffect(()=>{setChoice("manual");setBase("")},[planKey,scope.projectId,scope.worktreeId]);
   useEffect(()=>{setEditing(false);setConfirmDiscard(false);setNote("")},[planKey]);
   // A failure of the draft itself (approving it failed) stays on the draft card; the dock reports the rest.
   const coordinatorError=isStaleAutoPlanConflict(co?.error,co)?"":co?.error;
@@ -330,9 +339,10 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const problem=editing?(draftProblem(drafts)??(criteriaProblem(criteriaDraft)?"tooManyCriteria":null)):null;
   const rows=plan?planRows(plan):[];
   const stale=!!plan&&plan.status==="draft"&&state.order.length>0&&!sameStages(state.stages,plan.layout.map(stage=>stage.map(a=>a.agentId)));
-  const approvable=canApprove(plan,state.unfinished)&&!stale;
+  const approvable=canApprove(plan,state.unfinished)&&!stale&&(choice==="manual"||(canCreate&&!!repo?.localBranches.includes(base)));
+  const creates=choice==="create"||(choice==="auto"&&plan?.tasks.some(t=>!t.skip&&t.producesFiles));
   const busy=state.busy;
-  async function approve(){if(plan&&approvable&&!busy&&await state.approvePlan(plan.id))onChanged?.()}
+  async function approve(){if(plan&&approvable&&!busy&&await state.approvePlan(plan.id,choice!=="manual"&&repo?{projectId:repo.id,baseBranch:base,automatic:choice==="auto"}:undefined))onChanged?.()}
   async function discard(){if(plan&&await state.discardPlan(plan.id))onChanged?.()}
   function startEditing(){if(!plan)return;setDrafts(draftsOf(plan));setCriteriaDraft(criteriaDraftOf(plan));setEditing(true);setConfirmDiscard(false)}
   async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts),criteria=criteriaEdits(plan,criteriaDraft);if(edits.length===0&&!criteria){setEditing(false);return}if(await state.editPlan(plan.id,edits,criteria)){setEditing(false);onChanged?.()}}
@@ -348,12 +358,17 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
       <Fold on={settled} title={c.planDetails}>
       {plan.summary&&<p className="plan-summary">{plan.summary}</p>}
       {!editing&&<ol className="plan-stages">{rows.map(row=><li key={row.stage} className={row.parallel?"is-parallel":undefined}>
-        <small className="plan-stage-title">{c.stage(row.stage)}{row.parallel&&<> · ‖ {c.parallel}</>}</small>
+        <small className="plan-stage-title">{c.stage(row.stage)}{row.stage>1&&<> · {language==="es"?"después de":"after"} {c.stage(row.stage-1)}</>}{row.parallel&&<> · ‖ {c.parallel}</>}</small>
         <ul>{row.agents.map(a=><li key={a.agentId} className={a.task?.skip?"is-skipped":undefined}>
           <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task} <small className="plan-expected">{a.task?.producesFiles?c.makesFiles:c.noFiles}</small>{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}{a.task?.subtasks&&a.task.subtasks.length>0&&<details className="plan-subtasks"><summary>{c.subtasksCount(a.task.subtasks.length)}</summary><ol>{a.task.subtasks.map((text,i)=><li key={i}>{text}</li>)}</ol></details>}</>}
         </li>)}</ul>
       </li>)}</ol>}
       {editing&&<div className="plan-editor">{rows.flatMap(row=>row.agents).map(a=>{const d=drafts[a.agentId];if(!d)return null;return <fieldset key={a.agentId} className="plan-editor-agent"><legend>{a.name}</legend>
+          <label>{language==="es"?"Etapa de":"Stage for"} {a.name}
+            <select value={d.stage} onChange={e=>patch(a.agentId,{stage:Number(e.target.value)})}>
+              {plan.tasks.map((_,i)=><option key={i} value={i+1}>{c.stage(i+1)}</option>)}
+            </select>
+          </label>
         <label className="plan-editor-skip"><input type="checkbox" checked={d.skip} onChange={e=>patch(a.agentId,{skip:e.target.checked})}/> {c.editSkip}</label>
         {d.skip?<label>{c.editReason}<input value={d.skipReason} maxLength={300} onChange={e=>patch(a.agentId,{skipReason:e.target.value})}/></label>:<>
           <label>{c.editTask(a.name)}<textarea value={d.task} rows={3} maxLength={3000} onChange={e=>patch(a.agentId,{task:e.target.value})}/></label>
@@ -375,6 +390,26 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
       {note&&<small role="alert" className="error">{note}</small>}
       {!settled&&state.planError&&<small role="alert" className="error">{planErrorText(state.planError,language)}</small>}
       {stale&&!editing&&<p className="plan-error" role="alert">{c.stale}</p>}
+      {plan.status==="draft"&&!editing&&<details className={worktreeStyles.checkout} open={plan.tasks.some(t=>t.isolate)||choice!=="manual"}>
+        <summary>Worktree · {choice==="manual"?"Manual":creates?(es?"Crear al aprobar":"Create on approval"):(es?"Reutilizar":"Reuse")}</summary>
+        {plan.tasks.some(t=>t.isolate)&&<p>{es?"El coordinador propone aislar esta tarea.":"The coordinator suggests isolating this task."}</p>}
+        {canCreate&&repo?<div className="plan-editor">
+          <label>{es?"Aislamiento de esta tarea":"Isolation for this task"}
+            <select disabled={busy} value={choice} onChange={e=>{setChoice(e.target.value as typeof choice);setBase(repo.head.branch??repo.localBranches[0])}}>
+              <option value="manual">{es?"Manual · selección actual":"Manual · current selection"}</option>
+              <option value="create">{es?"A solicitud · crear worktree":"On request · create worktree"}</option>
+              <option value="auto">{es?"Automático · solo si crea archivos":"Automatic · file-producing plans only"}</option>
+            </select>
+          </label>
+          {creates&&<><label>{es?"Rama base":"Base branch"} · {repo.name}
+            <select disabled={busy} value={base} onChange={e=>setBase(e.target.value)}>
+              {repo.localBranches.map(b=><option key={b}>{b}</option>)}
+            </select></label>
+            <small>{es?"Al aprobar se cambia la selección del departamento. Solo se copian commits. Los cambios locales quedan en su lugar.":"Approval switches the department checkout. Only committed files are copied. Local changes stay in place."}</small>
+            <code>sheansuke/task-{plan.id.slice(0,12)}</code>
+          </>}
+        </div>:<small>{!loaded?"…":es?"Se usará la selección actual. Para crear un worktree, selecciona el proyecto Git sin worktree.":"Uses the current selection. To create a worktree, select the Git project without a worktree."}</small>}
+      </details>}
       {plan.status==="draft"&&<div className="plan-actions">
         {!editing&&!confirmDiscard&&<>
           {stale&&<button type="button" className="compact" disabled={busy||!!co?.busy} onClick={()=>void revise()}>{c.revise}</button>}

@@ -60,6 +60,7 @@ export function flowErrorText(error:string,language:Language):string{
   const es=language==="es";
   const code=error.split(":")[0].trim();
   const known:Record<string,[string,string]>={
+    "plan.checkout":["Revisa el proyecto, la rama base y los conflictos en Worktrees. Si ya se creó la rama de esta tarea, selecciona su worktree y usa Manual.","Check the project, base branch and conflicts in Worktrees. If this task branch already exists, select its worktree and use Manual."],
     "flow.noAgents":["No hay agentes activos en este departamento. Actívalos en Configurar › Orden del flujo, o menciona a uno con @nombre.","There are no active agents in this department. Activate them in Configure › Flow order, or mention one with @name."],
     "flow.busy":["Ya hay un flujo sin terminar en este departamento. Usa @nombre para dar indicaciones, o espera a que termine.","This department already has an unfinished flow. Use @name to give indications, or wait for it to end."],
     "advice.stale":["El grupo cambió desde que se mostró el aviso. Revisa el equipo y vuelve a intentarlo.","The group changed since the notice was shown. Check the team and try again."],
@@ -192,7 +193,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async setConfigWrites(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setConfigWrites(id,enabled);await refresh();return true}))??false},
     async setAutoRun(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setAutoRun(id,enabled);await refresh();return true}))??false},
     /** Approves the draft: the normal flow starts with one task per agent. */
-    async approvePlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId);apply(r.flow);await refresh();return true}))??false},
+    async approvePlan(planId:string,checkout?:import("./api").CheckoutRequest):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId,checkout);if(checkout)window.dispatchEvent(new Event("sheansuke-worktrees-changed"));apply(r.flow);await refresh();return true}))??false},
     async editPlan(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits,criteria);await refresh();return true}))??false},
     async discardPlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{await discardPlan(planId);await refresh();return true}))??false},
     /** position: one failed step of a parallel stage; without it, every failed step. */
@@ -227,6 +228,7 @@ export function FlowPanel({state,language,isDeletedAgent,closedId,onClose}:{stat
   const chainOnly=stages===flow.steps.length;
   return <section className={`flow-panel is-${flow.status}`} aria-label={c.flow} aria-live="polite">
     <div className="flow-panel-head panel-head"><strong>{c.title(done,flow.steps.length)}</strong><span className={`flow-badge is-${flow.status}`}>{c.flowStatus[flow.status]} · {flow.mode==="live"?c.live:c.simulated}</span></div>
+    {!!working.length&&stages>1&&<small>{language==="es"?"Etapa":"Stage"} {stageOfStep(working[0])} / {stages} · {working.map(s=>s.agentName).join(" + ")}</small>}
     <ol className="flow-steps">{groups.map(group=>group.map((s,i)=><li key={s.position} className={`flow-step is-${s.status}${group.length>1?" is-parallel":""}${group.length>1&&i>0?" is-parallel-next":""}`} aria-current={s.status==="running"||s.status==="waitingApproval"?"step":undefined}>
       <span className="flow-step-number" aria-hidden="true">{stageOfStep(s)}</span>
       <span className="flow-step-name"><b>{s.agentName}</b> <small className={`provider-${providerKey(s)}`}>{s.runtime==="ollama"?providerLabel(s):(PROVIDERS[s.provider]??s.provider)}</small>{group.length>1&&<small className="flow-step-parallel"> · ‖ {c.parallelTag}</small>}{!chainOnly&&<span className="visually-hidden"> · {c.stageOf(stageOfStep(s),stages)}</span>}{isDeletedAgent?.(s.agentId)&&<small className="deleted-agent-tag"> · {language==="es"?"agente eliminado":"deleted agent"}</small>}

@@ -555,10 +555,11 @@ async fn auto_approve(department: &str, conversation: &str, before: Option<(Stri
         if let Ok(db) = flow_store::db() { plan_store::log_auto_in(&db, "plan.autoRefused", &d, &id, "", &why2); }
         agent_output::push(agent_output::Event::new("plan", "plan.autoRefused", "warning").department(plan.department_id.clone()).detail(why));
     };
+    if plan.tasks.iter().any(|t| t.stage.is_some() || t.isolate) { refuse(&plan, "plan.stageReview".into()); return; }
     if let Some(why) = refused { refuse(&plan, why); return; }
     // Logged BEFORE approving so the hourly cap counts it even when the process dies right after.
     { let (d, id) = (plan.department_id.clone(), plan.id.clone()); let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = flow_store::db() { plan_store::log_auto_in(&db, "plan.autoApproved", &d, &id, "", ""); } }).await; }
-    match approve(plan.id.clone()).await {
+    match approve(plan.id.clone(), None).await {
         Ok(_) => agent_output::push(agent_output::Event::new("plan", "plan.autoApproved", "success").department(plan.department_id.clone()).detail(format!("{} · r{}", plan.id.chars().take(8).collect::<String>(), plan.revision))),
         Err((_, why)) => {
             // It did not start: undo the log line (so the cap does not count it) and keep the reason for the card.
@@ -650,7 +651,9 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
         "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" => advice_action(action, body).await,
         "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configResume" | "configUndoPartial" | "configLeave" | "configDevPropose" => config_action(action, body).await,
         "planMessage" => message(body).await,
-        "planApprove" => approve(text(&body, "planId")?.to_owned()).await,
+        "planApprove" => approve(text(&body, "planId")?.to_owned(),
+            body.get("checkout").map(|value| serde_json::from_value(value.clone()))
+                .transpose().map_err(|_| failure(StatusCode::BAD_REQUEST,"plan.checkout"))?).await,
         "planEdit" => {
             let id = text(&body, "planId")?.to_owned();
             let edits: Vec<plan_store::TaskEdit> = serde_json::from_value(body.get("edits").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
@@ -879,19 +882,58 @@ async fn message(body: Value) -> Api<Value> {
     Ok(json!({"planning": true}))
 }
 
-async fn approve(id: String) -> Api<Value> {
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+struct CheckoutRequest {
+    project_id: String,
+    base_branch: String,
+    automatic: bool,
+}
+
+// Only a UI approval carries this request. Never accept paths or destination names from a model.
+fn prepare_checkout(db: &Connection, plan: &plan_store::Plan, request: CheckoutRequest) -> io::Result<Option<flow_store::GitContext>> {
+    let department = &plan.department_id;
+    let invalid = || io::Error::other("plan.checkout");
+    if chat_steering::department_busy(department) || flow_store::unfinished_in(db, department)?.is_some() {
+        return Err(io::Error::other("flow.busy"));
+    }
+    if chat_storage::active_project_id_in(db, department)?.as_ref() != Some(&request.project_id)
+        || chat_storage::active_worktree_id_in(db, department)?.is_some() {
+        return Err(invalid());
+    }
+    if request.automatic && !plan.tasks.iter().any(|t| !t.skip && t.produces_files) { return Ok(None); }
+    let roots = chat_refs::department_roots(department)?;
+    let repo = git_review::overview(&roots).repos.into_iter().find(|r| r.id == request.project_id).ok_or_else(invalid)?;
+    if repo.state != "ok" || repo.limited || repo.operation.is_some() || repo.counts.conflicts > 0
+        || !repo.local_branches.contains(&request.base_branch) { return Err(invalid()); }
+    let name = format!("task-{:.12}",plan.id);
+    let branch = format!("sheansuke/{name}");
+    let tree = git_review::create_worktree(&roots, &chat_storage::department_folder(department)?,
+        &repo.id, &name, &branch, &request.base_branch).map_err(|problem| io::Error::other(format!("plan.checkout: {}",problem.code)))?;
+    let location = git_review::task_location(&roots, &repo.id, Some(&tree.id)).map_err(|problem| io::Error::other(format!("plan.checkout: {}",problem.code)))?;
+    if location.branch.as_ref() != Some(&branch) || location.base_commit.is_none() { return Err(invalid()); }
+    Ok(Some(flow_store::GitContext { project_id: Some(repo.id), worktree_id: Some(tree.id),
+        status: "selected".into(), location: Some(location) }))
+}
+
+async fn approve(id: String, checkout: Option<CheckoutRequest>) -> Api<Value> {
     let id2 = id.clone();
-    let (plan, start) = blocking(move || plan_store::approve_in(&flow_store::db()?, &id2)).await?;
+    let (plan, mut start) = blocking(move || plan_store::approve_in(&flow_store::db()?, &id2)).await?;
     let (department, conversation, mode, language, request, references) = (plan.department_id.clone(), plan.conversation_id.clone(), plan.mode.clone(), plan.language.clone(), plan.request.clone(), plan.references.clone());
     let id3 = id.clone();
+    let approved = plan.clone();
     let flow = blocking(move || {
         let _context=chat_steering::worktree_context_guard();
         let mut db = flow_store::db()?;
+        if let Some(request) = checkout {
+            start.checkout = prepare_checkout(&db, &approved, request)
+                .inspect_err(|_| plan_store::give_back_in(&db, &id3))?;
+        }
         flow_store::create_in(&mut db, &flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &request, references: &references, plan: Some(&start) })
             .inspect_err(|_| plan_store::give_back_in(&db, &id3))
     }).await?;
-    let (flow_id, plan_id) = (flow.id.clone(), id.clone());
-    let plan = blocking(move || { let db = flow_store::db()?; let plan = plan_store::running_in(&db, &plan_id, &flow_id)?; plan_store::write_file(&db, &plan, None); Ok(plan) }).await?;
+    let plan_id = id.clone();
+    let plan = blocking(move || { let db = flow_store::db()?; let plan = plan_store::load_in(&db, &plan_id)?; plan_store::write_file(&db, &plan, None); Ok(plan) }).await?;
     report(&plan, "plan.approved", "success");
     if flow.mode == "live" {
         // Report a disabled provider now rather than as a failed step later (same as a flow started by a message).

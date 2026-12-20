@@ -21,8 +21,9 @@ test("other keys, unknown tabs and an empty list do nothing",()=>{
   assert.equal(tabAfterKey([],"a","ArrowRight"),null);
 });
 
-test("Acceptance sits between Impact and Execution",()=>{
-  assert.deepEqual([...TASK_TABS],["summary","changes","impact","acceptance","execution"]);
-  assert.equal(tabAfterKey(TASK_TABS,"impact","ArrowRight"),"acceptance");
+test("Delivery and Acceptance sit between Impact and Execution",()=>{
+  assert.deepEqual([...TASK_TABS],["summary","changes","impact","delivery","acceptance","execution"]);
+  assert.equal(tabAfterKey(TASK_TABS,"impact","ArrowRight"),"delivery");
+  assert.equal(tabAfterKey(TASK_TABS.filter(tab=>tab!=="delivery"),"impact","ArrowRight"),"acceptance");
   assert.equal(tabAfterKey(TASK_TABS,"execution","ArrowLeft"),"acceptance");
 });

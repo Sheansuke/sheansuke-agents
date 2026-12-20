@@ -14,6 +14,8 @@ import {TaskReview,reviewable} from "./TaskReview";
 import {TaskEvidence} from "./TaskEvidence";
 import {TaskFile} from "./TaskFile";
 import {TaskImpact} from "./TaskImpact";
+import {TaskDelivery} from "./TaskDelivery";
+import {DeliveryReview} from "./DeliveryReview";
 import {TaskAcceptance} from "./TaskAcceptance";
 import {Gutter,TaskTabs} from "./TaskTabs";
 import taskDetailStyles from "./TaskTabs.module.css";
@@ -58,7 +60,7 @@ const copy={
     undoNote:"Deshacer revierte archivos, no la tarea: sigue como «Hecha». Si otra tarea editó después el mismo archivo, Deshacer te lo pregunta.",
     plansFile:"Archivo del plan",showFile:"Mostrar el archivo del plan",showChat:"Ver en el chat",chatMissing:"Ese mensaje no está en el chat que se ve ahora (abre el chat general del departamento).",
     gone:"Esta tarea ya no existe.",
-    tabs:{label:"Detalle de la tarea",summary:"Resumen",changes:"Cambios",impact:"Impacto",acceptance:"Aceptación",execution:"Ejecución"},
+    tabs:{label:"Detalle de la tarea",summary:"Resumen",changes:"Cambios",impact:"Impacto",delivery:"Entrega",acceptance:"Aceptación",execution:"Ejecución"},
     noPlanAcceptance:"Esta tarea no viene de un plan, así que no tiene criterios de aceptación.",
     notYetReviewable:"Esto se puede consultar cuando la tarea termine, se pause o se detenga.",noChangesYet:"Esta tarea todavía no tiene cambios de archivos.",
     subtasks:{title:"Subtareas",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} de ${s.total} hechas${s.failed?` · ${s.failed} ${s.failed===1?"falló":"fallaron"}`:""}${s.notReported?` · ${s.notReported} sin informar`:""}`,
@@ -99,7 +101,7 @@ const copy={
     undoNote:"Undo reverts files, not the task: it stays “Done”. If another task edited the same file afterwards, Undo asks you first.",
     plansFile:"Plan file",showFile:"Show the plan file",showChat:"Show in chat",chatMissing:"That message is not in the chat on screen (open the department's general chat).",
     gone:"This task no longer exists.",
-    tabs:{label:"Task detail",summary:"Summary",changes:"Changes",impact:"Impact",acceptance:"Acceptance",execution:"Execution"},
+    tabs:{label:"Task detail",summary:"Summary",changes:"Changes",impact:"Impact",delivery:"Delivery",acceptance:"Acceptance",execution:"Execution"},
     noPlanAcceptance:"This task does not come from a plan, so it has no acceptance criteria.",
     notYetReviewable:"This can be checked once the task finishes, pauses or is stopped.",noChangesYet:"This task has no file changes yet.",
     subtasks:{title:"Subtasks",summary:(s:{total:number;done:number;failed:number;notReported:number})=>`${s.done} of ${s.total} done${s.failed?` · ${s.failed} failed`:""}${s.notReported?` · ${s.notReported} not reported`:""}`,
@@ -324,6 +326,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
         {id:"summary",label:c.tabs.summary},
         {id:"changes",label:c.tabs.changes,badge:detail.files.length?String(detail.files.length):undefined},
         {id:"impact",label:c.tabs.impact},
+        ...((detail.gitContext?.projectId||detail.gitContext?.worktreeId)?[{id:"delivery" as const,label:c.tabs.delivery}]:[]),
         {id:"acceptance",label:c.tabs.acceptance,badge:detail.plan?.criteria?.length?String(detail.plan.criteria.length):undefined},
         {id:"execution",label:c.tabs.execution,badge:detail.steps.length?String(detail.steps.length):undefined},
       ]}
@@ -346,6 +349,8 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
           </div>}
         </div></div></Gutter>,
         impact:<Gutter>{reviewable(detail)?<TaskImpact active={open&&tab==="impact"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} files={detail.files} language={language}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
+        delivery:<Gutter><TaskDelivery context={detail.gitContext} files={detail.files} language={language} onChanges={()=>{setTab("changes");focusTab.current?.("changes")}}/>
+          <DeliveryReview key={departmentId+":"+task.id} department={departmentId} task={task.id} done={task.status==="done"} language={language} initialTitle={task.title}/></Gutter>,
         acceptance:<Gutter>{task.planId?<TaskAcceptance active={open&&tab==="acceptance"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} taskTitle={task.title} language={language} onRequestCorrection={onRequestCorrection}/>:<p className="tk-note">{c.noPlanAcceptance}</p>}</Gutter>,
         execution:<>
           <section className="tk-section" aria-labelledby="tk-steps"><h3 id="tk-steps">{c.steps}</h3>

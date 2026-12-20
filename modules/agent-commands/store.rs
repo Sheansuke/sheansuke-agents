@@ -12,6 +12,74 @@ pub(super) fn department_rule<'a>(scope: &Scope<'a>) -> Scope<'a> {
 
 fn db_err(error: rusqlite::Error) -> io::Error { io::Error::other(error) }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Mode {
+    #[default]
+    Ask,
+    Remember,
+    Auto,
+}
+
+pub(super) fn ensure_modes(db: &Connection) -> io::Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS command_modes (
+        department_id TEXT PRIMARY KEY REFERENCES departments(id) ON DELETE CASCADE,
+        mode TEXT NOT NULL CHECK(mode IN ('ask','remember','auto')));
+        CREATE TABLE IF NOT EXISTS command_audit (
+        id TEXT PRIMARY KEY, department_id TEXT NOT NULL, flow_id TEXT,
+        source TEXT NOT NULL, decision TEXT, status TEXT NOT NULL,
+        wait_ms INTEGER, execution_ms INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS command_audit_flow ON command_audit(department_id,flow_id);
+        UPDATE command_audit SET status='interrupted' WHERE status IN ('waiting','running');").map_err(db_err)
+}
+
+/// One record per request. Only an actual user response is a human decision.
+pub(super) fn audit_start(db:&Connection, department:&str, flow:Option<&str>, source:&str)->io::Result<String> {
+    let id=uuid::Uuid::new_v4().to_string();
+    db.execute("INSERT INTO command_audit(id,department_id,flow_id,source,status) VALUES(?1,?2,?3,?4,?5)",
+        params![id,department,flow,source,if source=="human" {"waiting"} else {"authorized"}]).map_err(db_err)?;
+    Ok(id)
+}
+pub(super) fn audit_decision(db:&Connection,id:&str,decision:&str,wait_ms:i64)->io::Result<()> {
+    db.execute("UPDATE command_audit SET decision=?2,wait_ms=?3,status=?4 WHERE id=?1 AND status='waiting'",
+        params![id,decision,wait_ms,if decision=="approved" {"authorized"} else {"closed"}]).map_err(db_err)?;
+    Ok(())
+}
+pub(super) fn audit_execution(db:&Connection,id:&str,status:&str,ms:Option<i64>)->io::Result<()> {
+    db.execute("UPDATE command_audit SET status=?2,execution_ms=?3 WHERE id=?1",params![id,status,ms]).map_err(db_err)?;
+    Ok(())
+}
+pub(super) fn audit_metrics(db:&Connection,department:&str,flow:&str)->io::Result<serde_json::Value> {
+    let values:(i64,i64,i64,i64,i64,i64,i64)=db.query_row("SELECT
+        coalesce(sum(decision='approved'),0),coalesce(sum(decision='rejected'),0),
+        coalesce(sum(source='automatic' AND status IN ('running','done','failed','timedOut','cancelled','interrupted')),0),coalesce(sum(status IN ('failed','timedOut','interrupted')),0),
+        coalesce(sum(execution_ms),0),coalesce(sum(wait_ms),0),coalesce(sum(decision='expired'),0)
+        FROM command_audit WHERE department_id=?1 AND flow_id=?2",params![department,flow],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(db_err)?;
+    Ok(serde_json::json!({"approvals":values.0,"rejections":values.1,"automaticQueries":values.2,
+        "commandErrors":values.3,"executionMs":values.4,"waitMs":values.5,"expired":values.6}))
+}
+
+pub(super) fn mode_in(db: &Connection, department: &str) -> io::Result<Mode> {
+    let saved: Option<String> = db.query_row("SELECT mode FROM command_modes WHERE department_id=?1",
+        [department], |row| row.get(0)).optional().map_err(db_err)?;
+    Ok(match saved.as_deref() {
+        Some("remember") => Mode::Remember,
+        Some("auto") => Mode::Auto,
+        _ => Mode::Ask,
+    })
+}
+
+pub(super) fn mode(department: &str, update: Option<Mode>) -> io::Result<Mode> {
+    let db = super::chat_storage::open()?;
+    if let Some(value) = update {
+        let name = match value { Mode::Ask => "ask", Mode::Remember => "remember", Mode::Auto => "auto" };
+        db.execute("INSERT INTO command_modes(department_id,mode) VALUES(?1,?2)
+            ON CONFLICT(department_id) DO UPDATE SET mode=excluded.mode", params![department,name]).map_err(db_err)?;
+    }
+    mode_in(&db, department)
+}
+
 /// Version 19. The version and table are committed together so a failed migration leaves the old database intact.
 pub(super) fn migrate(db: &mut Connection) -> io::Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
@@ -131,6 +199,34 @@ pub(super) fn revoke(department: &str, id: &str) -> io::Result<bool> { revoke_in
 mod tests {
     use super::*;
     fn scope<'a>(command: &'a str) -> Scope<'a> { Scope { department_id:"d", flow_id:"f", agent_id:"a", cwd:"C:/work", command, os:"windows", shell:"cmd" } }
+    #[test]
+    fn audit_separates_human_decisions_from_queries_and_execution() {
+        let db=Connection::open_in_memory().unwrap();
+        ensure_modes(&db).unwrap();
+        let auto=audit_start(&db,"d",Some("f"),"automatic").unwrap();
+        audit_execution(&db,&auto,"running",None).unwrap();
+        audit_execution(&db,&auto,"done",Some(12)).unwrap();
+        let rejected=audit_start(&db,"d",Some("f"),"human").unwrap();
+        audit_decision(&db,&rejected,"rejected",20).unwrap();
+        let approved=audit_start(&db,"d",Some("f"),"human").unwrap();
+        audit_decision(&db,&approved,"approved",30).unwrap();
+        audit_execution(&db,&approved,"failed",Some(40)).unwrap();
+        audit_start(&db,"other",Some("f"),"human").unwrap();
+        assert_eq!(audit_metrics(&db,"d","f").unwrap(),serde_json::json!({"approvals":1,"rejections":1,"automaticQueries":1,"commandErrors":1,"executionMs":52,"waitMs":50,"expired":0}));
+    }
+    #[test]
+    fn project_rule_matches_only_the_authorized_execution_context() {
+        let mut db=Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        let grant=Scope {flow_id:"@project:folder:1\nC:/work",agent_id:DEPARTMENT,..scope("npm test")};
+        remember_in(&db,&grant).unwrap();
+        assert!(matches_in(&db,&grant).unwrap());
+        for changed in [Scope {flow_id:"@project:folder:2\nC:/work",..grant},
+            Scope {department_id:"other",..grant},Scope {command:"npm test --watch",..grant},
+            Scope {cwd:"C:/work/sub",..grant},Scope {shell:"other",..grant}] {
+            assert!(!matches_in(&db,&changed).unwrap());
+        }
+    }
     #[test]
     fn department_command_is_exact_and_revocable() {
         let mut db = Connection::open_in_memory().unwrap();

@@ -6,7 +6,7 @@ export type FileReason="agentRequest"|"outside"|"link"|"sensitive"|"gitData"|"pr
 export type FilePreview={kind:"text"|"edit"|"delete"|"move"|"folder"|"list"|"mcp"|"request"|"command";before?:string;after?:string;truncated:boolean;exists:boolean;isDir:boolean;size?:number};
 export type FileApproval={id:string;departmentId:string;agentId:string;agentName:string;op:FileOp;path:string;to?:string;reasons:FileReason[];preview:FilePreview;createdAt:number;expiresAt:number;
   /** The ordered flow whose step waits for this approval (phase D.1). */
-  flowId?:string;command?:{command:string;cwd:string;shell:string;os:string;canRemember:boolean;canShare?:boolean}};
+  flowId?:string;command?:{command:string;cwd:string;shell:string;os:string;canRemember:boolean;canShare?:boolean;project?:string|null}};
 export type FileOutcome="done"|"failed"|"rejected"|"expired";
 export type FileApprovalKind="notNeeded"|"approved"|"rejected"|"expired"|"user";
 export type FileActivityEntry={id:string;time:number;departmentId:string;agentId:string;agentName:string;op:FileOp;path:string;to?:string;outcome:FileOutcome;approval:FileApprovalKind;reasons:FileReason[];bytes?:number;trashId?:string;error?:string;restorable:boolean;

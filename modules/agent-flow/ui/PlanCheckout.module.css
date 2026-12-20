@@ -1,0 +1,23 @@
+.checkout {
+  overflow-wrap: anywhere;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--ui-radius);
+}
+.checkout summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.checkout label {
+  display: grid;
+  gap: 4px;
+  margin-block: 8px;
+}
+.checkout select {
+  width: 100%;
+  min-width: 0;
+}
+.checkout code {
+  display: block;
+  margin-top: 6px;
+}

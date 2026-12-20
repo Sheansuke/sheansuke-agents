@@ -42,6 +42,8 @@ pub(super) type Layout = Vec<Vec<LayoutAgent>>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Task {
+    #[serde(default)] pub isolate: bool,
+    #[serde(default, skip_serializing_if="Option::is_none")] pub stage: Option<usize>,
     pub agent_id: String,
     pub agent_name: String,
     pub task: String,
@@ -236,6 +238,8 @@ fn same_layout(a: &Layout, b: &Layout) -> bool {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct RawTask {
+    pub isolate: bool,
+    pub stage: Option<usize>,
     pub agent: String,
     pub task: String,
     #[serde(alias = "expectedOutput")] pub expected_output: String,
@@ -307,7 +311,8 @@ pub(super) fn validate(p: &Proposal, layout: &Layout) -> Result<Vec<Task>, Strin
         let subtasks = if raw.skip { Vec::new() } else { clean_subtasks(&agents[at].name, &raw.subtasks)? };
         let uses = clean_notes("uses", &raw.uses)?;
         if uses.len() > MAX_USES { return Err(format!("\"uses\" of \"{}\" has more than {MAX_USES} items", agents[at].name)); }
-        tasks[at] = Some(Task { agent_id: agents[at].agent_id.clone(), agent_name: agents[at].name.clone(), task, expected_output: output, uses, skip: raw.skip, skip_reason: raw.skip.then_some(reason), produces_files: raw.produces_files.unwrap_or(false) && !raw.skip, subtasks });
+        if raw.stage.is_some_and(|n| n == 0 || n > agents.len()) { return Err("stage must be between 1 and the team size".into()); }
+        tasks[at] = Some(Task { isolate: raw.isolate && !raw.skip, stage: raw.stage, agent_id: agents[at].agent_id.clone(), agent_name: agents[at].name.clone(), task, expected_output: output, uses, skip: raw.skip, skip_reason: raw.skip.then_some(reason), produces_files: raw.produces_files.unwrap_or(false) && !raw.skip, subtasks });
     }
     let missing: Vec<&str> = agents.iter().zip(&tasks).filter(|(_, t)| t.is_none()).map(|(a, _)| a.name.as_str()).collect();
     if !missing.is_empty() { return Err(format!("missing tasks for: {}; every active agent needs a task or a skip with a reason", missing.join(", "))); }
@@ -381,7 +386,7 @@ pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> {
 /// A change the user makes to a task of a draft ("Edit tasks").
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct TaskEdit { pub agent_id: String, #[serde(default)] pub task: Option<String>, #[serde(default)] pub expected_output: Option<String>, #[serde(default)] pub skip: Option<bool>, #[serde(default)] pub skip_reason: Option<String>,
+pub(super) struct TaskEdit { pub stage: Option<usize>, pub agent_id: String, #[serde(default)] pub task: Option<String>, #[serde(default)] pub expected_output: Option<String>, #[serde(default)] pub skip: Option<bool>, #[serde(default)] pub skip_reason: Option<String>,
     /// The whole new checklist of the task, in order (replaces the old one; an empty list removes them all).
     #[serde(default)] pub subtasks: Option<Vec<String>> }
 
@@ -393,6 +398,7 @@ pub(super) fn edit_in(db: &mut Connection, id: &str, edits: &[TaskEdit]) -> io::
     if plan.status != "draft" { return Err(code("notDraft")); }
     for e in edits {
         let task = plan.tasks.iter_mut().find(|t| t.agent_id == e.agent_id).ok_or_else(|| code("agentNotInPlan"))?;
+        if let Some(stage) = e.stage { task.stage = Some(stage); }
         if let Some(text) = &e.task { task.task = clean(text); }
         if let Some(text) = &e.expected_output { task.expected_output = clean(text); }
         if let Some(list) = &e.subtasks { task.subtasks = list.clone(); }
@@ -400,7 +406,7 @@ pub(super) fn edit_in(db: &mut Connection, id: &str, edits: &[TaskEdit]) -> io::
         if task.skip { task.skip_reason = Some(clean(e.skip_reason.as_deref().or(task.skip_reason.as_deref()).unwrap_or(""))); }
     }
     // Validate through the same path as a proposal.
-    let proposal = Proposal { request: plan.request.clone(), goal: plan.goal.clone(), summary: plan.summary.clone(), tasks: plan.tasks.iter().map(|t| RawTask { agent: t.agent_id.clone(), task: t.task.clone(), expected_output: t.expected_output.clone(), uses: t.uses.clone(), skip: t.skip, skip_reason: t.skip_reason.clone().unwrap_or_default(), produces_files: Some(t.produces_files), subtasks: t.subtasks.clone() }).collect(), ..Default::default() };
+    let proposal = Proposal { request: plan.request.clone(), goal: plan.goal.clone(), summary: plan.summary.clone(), tasks: plan.tasks.iter().map(|t| RawTask { isolate: t.isolate, stage: t.stage, agent: t.agent_id.clone(), task: t.task.clone(), expected_output: t.expected_output.clone(), uses: t.uses.clone(), skip: t.skip, skip_reason: t.skip_reason.clone().unwrap_or_default(), produces_files: Some(t.produces_files), subtasks: t.subtasks.clone() }).collect(), ..Default::default() };
     let tasks = validate(&proposal, &plan.layout).map_err(invalid)?;
     tx.execute("UPDATE plans SET tasks=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![id, json_text(&tasks)]).map_err(db_err)?;
     let plan = load_in(&tx, id)?;
@@ -427,11 +433,12 @@ pub(super) fn approve_in(db: &Connection, id: &str) -> io::Result<(Plan, super::
     // The criteria the user approved travel in every step's task (frozen, numbered 1…): the agents can report against them (report_criterion).
     let tasks = plan.tasks.iter().filter(|t| !t.skip).map(|t| {
         let mut task = json!({"task": t.task, "expectedOutput": t.expected_output, "uses": t.uses, "producesFiles": t.produces_files, "subtasks": t.subtasks.iter().enumerate().map(|(i, text)| json!({"id": i + 1, "text": text})).collect::<Vec<_>>()});
+        if let Some(stage) = t.stage { task["stage"] = json!(stage); }
         if !plan.criteria.is_empty() { task["acceptance"] = super::task_acceptance::frozen(&plan.criteria); }
         (t.agent_id.clone(), task)
     }).collect();
     let message = if plan.es() { format!("Plan aprobado: {}", plan.goal) } else { format!("Plan approved: {}", plan.goal) };
-    Ok((plan.clone(), super::flow_store::PlanStart { plan_id: plan.id, tasks, message }))
+    Ok((plan.clone(), super::flow_store::PlanStart { checkout: None, plan_id: plan.id, tasks, message }))
 }
 pub(super) fn give_back_in(db: &Connection, id: &str) { let _ = db.execute("UPDATE plans SET status='draft', updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='approved'", [id]); }
 /// Approval, part two: the flow exists, the plan runs it.
@@ -478,7 +485,14 @@ pub(super) fn render_markdown(plan: &Plan, flow: Option<&super::flow_store::Flow
     out.push_str(&format!("## {}\n\n{}\n\n", l("Petición original", "Original request"), plan.request.trim().lines().map(|x| format!("> {x}")).collect::<Vec<_>>().join("\n")));
     if !plan.summary.trim().is_empty() { out.push_str(&format!("## {}\n\n{}\n\n", l("Resumen", "Summary"), plan.summary.trim())); }
     out.push_str(&format!("## {}\n\n", l("Etapas y tareas", "Stages and tasks")));
+    let mut groups = std::collections::BTreeMap::new();
     for (i, stage) in plan.layout.iter().enumerate() {
+        for agent in stage {
+            let n = plan.tasks.iter().find(|t| t.agent_id == agent.agent_id).and_then(|t| t.stage).unwrap_or(i+1);
+            groups.entry(n).or_insert_with(Vec::new).push(agent);
+        }
+    }
+    for (i, stage) in groups.into_values().enumerate() {
         out.push_str(&format!("### {} {}{}\n\n", l("Etapa", "Stage"), i + 1, if stage.len() > 1 { l(" (a la vez)", " (at the same time)") } else { "" }));
         for agent in stage {
             let Some(task) = plan.tasks.iter().find(|t| t.agent_id == agent.agent_id) else { continue };
@@ -675,17 +689,44 @@ mod tests {
         assert_eq!(current_in(&db, "d1").unwrap().map(|x| x.id), Some(second.id.clone()));
         assert_eq!(departments_with_draft_in(&db).unwrap(), vec!["d1".to_string()]);
         // The user edits a task and skips an agent; an edit that leaves nobody working is refused.
-        let edited = edit_in(&mut db, &second.id, &[TaskEdit { agent_id: "a".into(), task: Some("  Investiga a fondo ".into()), expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap();
+        let edited = edit_in(&mut db, &second.id, &[TaskEdit { stage: None, agent_id: "a".into(), task: Some("  Investiga a fondo ".into()), expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap();
         assert_eq!(edited.tasks[0].task, "Investiga a fondo");
-        let skip = |agent: &str| TaskEdit { agent_id: agent.into(), task: None, expected_output: None, skip: Some(true), skip_reason: Some("ya está".into()), subtasks: None };
+        let skip = |agent: &str| TaskEdit { stage: None, agent_id: agent.into(), task: None, expected_output: None, skip: Some(true), skip_reason: Some("ya está".into()), subtasks: None };
         assert!(edit_in(&mut db, &second.id, &[skip("a")]).is_ok());
         assert!(edit_in(&mut db, &second.id, &[skip("b")]).unwrap_err().to_string().contains("at least one agent has to work"));
         assert_eq!(load_in(&db, &second.id).unwrap().tasks[1].skip, false, "a refused edit changes nothing");
-        assert_eq!(edit_in(&mut db, &second.id, &[TaskEdit { agent_id: "z".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap_err().to_string(), "plan.agentNotInPlan");
+        assert_eq!(edit_in(&mut db, &second.id, &[TaskEdit { stage: None, agent_id: "z".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap_err().to_string(), "plan.agentNotInPlan");
         assert_eq!(discard_in(&db, &second.id).unwrap().status, "discarded");
         assert_eq!(discard_in(&db, &second.id).unwrap_err().to_string(), "plan.notDraft");
         assert_eq!(edit_in(&mut db, &second.id, &[]).unwrap_err().to_string(), "plan.notDraft");
         assert!(current_in(&db, "d1").unwrap().is_none(), "a discarded plan is not shown");
+    }
+
+    #[test]
+    fn recovery_returns_an_unstarted_approval_to_review() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"]])).unwrap();
+        let plan = propose_in(&mut db, &draft(&proposal(vec![task("ana","Write")]))).unwrap();
+        approve_in(&db,&plan.id).unwrap();
+        flow_store::recover_in(&db).unwrap();
+        assert_eq!(load_in(&db,&plan.id).unwrap().status,"draft");
+    }
+
+    #[test]
+    fn mixed_plan_is_editable_and_does_not_reorder_the_department() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"], &["b"], &["c"]])).unwrap();
+        let mut p = proposal(vec![task("ana","Combine"),task("beto","Write"),task("caro_ruiz","Draw")]);
+        p.tasks[0].stage = Some(0);
+        assert!(propose_in(&mut db, &draft(&p)).is_err());
+        p.tasks[0].stage = Some(2);
+        p.tasks[1].stage = Some(1);
+        let plan = propose_in(&mut db, &draft(&p)).unwrap();
+        edit_in(&mut db,&plan.id,&[serde_json::from_value(json!({"agentId":"c","stage":1})).unwrap()]).unwrap();
+        let (_,start) = approve_in(&db,&plan.id).unwrap();
+        let flow = flow_store::create_in(&mut db, &flow_store::NewFlow { department:"d1",conversation:"g1",mode:"simulated",language:"es",request:&plan.request,references:&[],plan:Some(&start) }).unwrap();
+        assert_eq!(flow.steps.iter().map(|s| (s.agent_id.as_str(),s.stage)).collect::<Vec<_>>(),vec![("b",1),("c",1),("a",2)]);
+        assert!(same_layout(&layout_in(&db,"d1").unwrap(),&plan.layout));
     }
 
     #[test]
@@ -752,7 +793,7 @@ mod tests {
         let plan = propose_in(&mut db, &draft(&p)).unwrap();
         assert_eq!((plan.tasks[0].subtasks.clone(), plan.tasks[1].subtasks.len()), (vec!["uno".to_owned(), "dos".to_owned()], 0));
         // The user edits the whole list (add, remove, reorder, edit); None leaves it alone; an empty list removes them all.
-        let edit = |subtasks: Option<Vec<String>>| TaskEdit { agent_id: "a".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks };
+        let edit = |subtasks: Option<Vec<String>>| TaskEdit { stage: None, agent_id: "a".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks };
         let edited = edit_in(&mut db, &plan.id, &[edit(Some(vec!["dos".into(), "tres".into(), "uno!".into()]))]).unwrap();
         assert_eq!(edited.tasks[0].subtasks, vec!["dos", "tres", "uno!"]);
         assert_eq!(edit_in(&mut db, &plan.id, &[edit(None)]).unwrap().tasks[0].subtasks.len(), 3);

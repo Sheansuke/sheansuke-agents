@@ -1,6 +1,6 @@
 /** Pure logic of the task detail tabs (no React). Tests: node --experimental-strip-types --test modules/tasks/ui/taskTabs.test.ts */
-export type TaskTab="summary"|"changes"|"impact"|"acceptance"|"execution";
-export const TASK_TABS:readonly TaskTab[]=["summary","changes","impact","acceptance","execution"];
+export type TaskTab="summary"|"changes"|"impact"|"delivery"|"acceptance"|"execution";
+export const TASK_TABS:readonly TaskTab[]=["summary","changes","impact","delivery","acceptance","execution"];
 
 /** The tab a navigation key moves to, or null when the key is not one of the tablist's. Arrows wrap; Home and End jump to the ends. */
 export function tabAfterKey<T extends string>(tabs:readonly T[],current:T,key:string):T|null{

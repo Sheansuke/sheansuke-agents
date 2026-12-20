@@ -394,11 +394,15 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
         Some(f) => db.query_row("SELECT id FROM messages WHERE flow_id=?1 AND role='user' ORDER BY rowid LIMIT 1", [f], |r| r.get(0)).optional().map_err(db_err)?,
         None => None,
     };
+    let git_context = match &item.flow_id {
+        Some(f) => flow_store::git_context_in(db, f)?,
+        None => None,
+    };
     Ok(json!({"task": item, "request": request, "references": flow.as_ref().map(|f| f.references.clone()).or_else(|| plan.as_ref().map(|p| p.references.clone())).unwrap_or_default(),
         "conversationId": flow.as_ref().map(|f| f.conversation_id.clone()).or_else(|| plan.as_ref().map(|p| p.conversation_id.clone())), "startMessageId": message,
         "plan": plan.as_ref().map(|p| json!({"id": p.id, "goal": p.goal, "summary": p.summary, "revision": p.revision, "status": p.status, "file": p.file, "direct": p.direct, "layout": p.layout,
             "tasks": p.tasks, "assumptions": p.assumptions, "risks": p.risks, "suggestions": p.suggestions, "criteria": p.criteria})),
-        "steps": steps, "language": flow.as_ref().map(|f| f.language.clone()).or_else(|| plan.as_ref().map(|p| p.language.clone()))}))
+        "steps": steps, "gitContext": git_context, "language": flow.as_ref().map(|f| f.language.clone()).or_else(|| plan.as_ref().map(|p| p.language.clone()))}))
 }
 
 #[cfg(test)]

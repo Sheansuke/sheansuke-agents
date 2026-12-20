@@ -36,6 +36,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
 #[path = "../modules/orchestration/plan_store.rs"] mod plan_store;
 #[path = "../modules/orchestration/task_store.rs"] mod task_store;
+#[path = "../modules/tasks/delivery_store.rs"] mod delivery_store;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;
 #[path = "../modules/tasks/acceptance.rs"] mod task_acceptance;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
@@ -742,6 +743,8 @@ fn set_git_work_scope(department:&str,project:Option<&str>,worktree:Option<&str>
     if let Some(id)=project.as_deref() {
         if git_review::project_paths(&roots,id)?.is_none(){return Err(git_review::Problem::new("projectContextInvalid"))}
     }
+    // Serialize scope changes with flow starts so the stored snapshot matches the scope the agents use.
+    let _context=chat_steering::worktree_context_guard();
     let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
     if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
     chat_storage::set_work_scope(department,project.as_deref(),worktree).map_err(|_|git_review::Problem::new("failed"))?;
@@ -769,6 +772,7 @@ struct GitWorktreeRemoval { worktree_id:String }
 /// Removes a managed worktree. Refused while it is the active one or a flow/reply is running (agents may be writing in it).
 fn remove_git_worktree(department:&str,worktree:&str)->Result<(),git_review::Problem>{
     if worktree.chars().count()>chat_refs::MAX_REF_CHARS{return Err(git_review::Problem::new("worktreeNotFound"))}
+    let _context=chat_steering::worktree_context_guard();
     let roots=git_roots(department)?;
     let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
     if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
@@ -786,6 +790,7 @@ async fn git_remove_worktree_api(UrlPath(id):UrlPath<String>,headers:HeaderMap,J
 }
 /// Removing an assigned folder changes what a running flow can reach, so it waits for the flow and any reply to finish.
 fn remove_folder_checked(department:&str,folder:&str)->io::Result<()>{
+    let _context=chat_steering::worktree_context_guard();
     let db=chat_storage::open_db()?;
     if flow_store::unfinished_in(&db,department)?.is_some()||chat_steering::department_busy(department){return Err(io::Error::other("folder.flowRunning"))}
     chat_storage::remove_department_folder(department,folder)
@@ -819,11 +824,18 @@ struct FileDecision { approve: bool }
 struct CommandDecision { decision: String }
 async fn decide_command_approval_api(UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(body): Json<CommandDecision>) -> Api<StatusCode> {
     ui_write(&headers)?;
-    let decision = match body.decision.as_str() { "approve" => file_gate::Decision::Approve, "remember" => file_gate::Decision::Remember, "department" => file_gate::Decision::Department, "reject" => file_gate::Decision::Reject, _ => return Err(failure(StatusCode::BAD_REQUEST, "files.invalidDecision")) };
+    let decision = match body.decision.as_str() { "approve" => file_gate::Decision::Approve, "remember" => file_gate::Decision::Remember, "project" => file_gate::Decision::Project, "department" => file_gate::Decision::Department, "reject" => file_gate::Decision::Reject, _ => return Err(failure(StatusCode::BAD_REQUEST, "files.invalidDecision")) };
     file_gate::decide_command(&id, decision).map_err(|code| failure(StatusCode::BAD_REQUEST, code))?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn command_runs_api(UrlPath(id): UrlPath<String>) -> Api<Json<Vec<command_runner::RunView>>> { command_runner::persisted_list(&id).map(Json).map_err(|_| disk()) }
+async fn command_mode_api(UrlPath(id): UrlPath<String>) -> Api<Json<command_store::Mode>> {
+    command_store::mode(&id,None).map(Json).map_err(|_| disk())
+}
+async fn set_command_mode_api(UrlPath(id): UrlPath<String>, headers: HeaderMap, Json(mode): Json<command_store::Mode>) -> Api<Json<command_store::Mode>> {
+    ui_write(&headers)?;
+    command_store::mode(&id,Some(mode)).map(Json).map_err(|_| disk())
+}
 async fn command_rules_api(UrlPath(id): UrlPath<String>) -> Api<Json<Vec<command_store::Rule>>> { command_store::list(&id).map(Json).map_err(|_| disk()) }
 async fn revoke_command_rule_api(UrlPath((department, id)): UrlPath<(String, String)>, headers: HeaderMap) -> Api<StatusCode> {
     ui_write(&headers)?;
@@ -929,6 +941,11 @@ async fn tasks_board_api(axum::extract::Query(query): axum::extract::Query<Board
 }
 /// Dashboard: the saved run details as rows (read only, see dashboard_activity).
 async fn dashboard_activity_api() -> Api<Json<Value>> { dashboard_activity::activity().map(Json).map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "No pude leer la actividad.")) }
+async fn task_delivery_api(UrlPath((department, task)): UrlPath<(String,String)>, headers:HeaderMap, Json(request):Json<delivery_store::Request>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || delivery_store::run(&department,&task,request))
+        .await.map_err(|_|disk())?.map(Json).map_err(|code|failure(StatusCode::BAD_REQUEST,code))
+}
 async fn task_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("task", json!({"departmentId": id, "taskId": task})).await.map(Json) }
 /// Direct file dependencies of the files a task recorded (read only, see task_impact).
 async fn task_impact_api(UrlPath((id, task)): UrlPath<(String, String)>) -> Api<Json<Value>> { flow_action("taskImpact", json!({"departmentId": id, "taskId": task})).await.map(Json) }
@@ -1039,6 +1056,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/tasks/board", get(tasks_board_api))
         .route("/api/dashboard/activity", get(dashboard_activity_api))
         .route("/api/departments/{id}/tasks", get(tasks_api))
+        .route("/api/departments/{id}/tasks/{task}/delivery", post(task_delivery_api))
         .route("/api/departments/{id}/tasks/{task}", get(task_api))
         .route("/api/departments/{id}/tasks/{task}/impact", get(task_impact_api))
         .route("/api/departments/{id}/tasks/{task}/acceptance", get(task_acceptance_api))
@@ -1046,6 +1064,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/command-approvals/{id}", post(decide_command_approval_api))
         .route("/api/departments/{id}/command-runs", get(command_runs_api))
         .route("/api/departments/{id}/command-runs/{run}/cancel", post(cancel_command_api))
+        .route("/api/departments/{id}/command-mode", get(command_mode_api).put(set_command_mode_api))
         .route("/api/departments/{id}/command-rules", get(command_rules_api))
         .route("/api/departments/{id}/command-rules/{rule}/revoke", post(revoke_command_rule_api))
         .route("/api/departments/{id}/file-activity", get(file_activity_api))

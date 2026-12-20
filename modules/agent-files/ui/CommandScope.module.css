@@ -1,0 +1,14 @@
+.scope {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #baaa84;
+  border-radius: var(--ui-radius);
+  background: #fffaf0;
+  color: #263246;
+  overflow-wrap: anywhere;
+}
+.scope label { display: grid; gap: 6px; font-weight: 700; }
+.scope select { width: 100%; min-width: 0; color: #263246; background: white; border: 1px solid #687787; padding: 8px; }
+.scope select:focus-visible { outline: 3px solid #006b75; outline-offset: 2px; }
+.scope p { margin: 0; }

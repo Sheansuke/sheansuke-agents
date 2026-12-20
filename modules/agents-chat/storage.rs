@@ -25,6 +25,7 @@ pub(super) fn initialize() -> io::Result<()> {
     // Same connection settings as every other caller (WAL, busy_timeout, foreign keys), also while migrating.
     let mut db = open_at(&root.join("sheansukeagens.db"))?;
     prepare(&mut db)?;
+    super::delivery_store::recover(&db)?;
     // Folders are a convenience: a missing permission must not stop the app from starting.
     match list_departments_in(&db) {
         Ok(departments) => for department in departments {
@@ -213,6 +214,9 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     super::config_batch::ensure_config_batches(db)?;
     ensure_message_order_index(db)?;
     super::coordinator_policy::ensure(db)?;
+    super::flow_store::ensure_git_context(db)?;
+    super::command_store::ensure_modes(db)?;
+    super::delivery_store::ensure(db)?;
     Ok(())
 }
 
@@ -706,16 +710,16 @@ pub(super) fn set_app_value(key:&str, value:&str) -> io::Result<()> {
 }
 fn active_worktree_key(department:&str)->String{format!("active_worktree:{department}")}
 pub(super) fn active_worktree_id(department:&str)->io::Result<Option<String>>{active_worktree_id_in(&open()?,department)}
-fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_worktree_key(department))}
+pub(super) fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_worktree_key(department))}
 fn active_project_key(department:&str)->String{format!("active_project:{department}")}
 /// The department's active project (a source key from the Git overview): agents work only inside it. `None` = all sources.
 pub(super) fn active_project_id(department:&str)->io::Result<Option<String>>{active_project_id_in(&open()?,department)}
-fn active_project_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_project_key(department))}
+pub(super) fn active_project_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_project_key(department))}
 /// Stores project and worktree together so the two never disagree. A worktree without a project is never stored.
 pub(super) fn set_work_scope(department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
     set_work_scope_in(&open()?,department,project,worktree)
 }
-fn set_work_scope_in(db:&Connection,department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
+pub(super) fn set_work_scope_in(db:&Connection,department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
     let worktree=if project.is_some(){worktree}else{None};
     match project{
         Some(id)=>{db.execute("INSERT INTO app_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![active_project_key(department),id]).map_err(io::Error::other)?;},

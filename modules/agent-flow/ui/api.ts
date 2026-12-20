@@ -34,7 +34,8 @@ export const planMessage=(body:{departmentId:string;conversationId:string;text:s
 export const setCoordinator=(departmentId:string,agentId:string|null)=>action<{ok:boolean}>("setCoordinator",{departmentId,agentId});
 export const setCoordinatorEnabled=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setCoordinatorEnabled",{departmentId,enabled});
 export const setAutoRun=(departmentId:string,enabled:boolean)=>action<{ok:boolean}>("setAutoRun",{departmentId,enabled});
-export const approvePlan=(planId:string)=>action<{plan:Plan;flow:Flow}>("planApprove",{planId});
+export type CheckoutRequest={projectId:string;baseBranch:string;automatic:boolean};
+export const approvePlan=(planId:string,checkout?:CheckoutRequest)=>action<{plan:Plan;flow:Flow}>("planApprove",{planId,checkout});
 /** `criteria`: the whole new list of acceptance criteria (omit it to leave them as they are). */
 export const editPlan=(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[])=>action<{plan:Plan}>("planEdit",criteria?{planId,edits,criteria}:{planId,edits});
 export const discardPlan=(planId:string)=>action<{plan:Plan}>("planDiscard",{planId});

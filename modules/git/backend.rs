@@ -16,7 +16,8 @@
 //! - Credentials and key files are listed (the user should know they changed) but their diff is never read or sent.
 //! - Nothing from a diff is logged. Errors carry stable `git.*` codes the UI translates.
 use super::chat_refs::{self as refs, Root};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+#[path = "delivery.rs"] pub(crate) mod delivery;
 use std::{
     ffi::OsString,
     fs,
@@ -254,6 +255,31 @@ fn find_git() -> Option<PathBuf> {
 
 struct Run { stdout: Vec<u8>, cut: bool, stderr: String, exit_code: Option<i32>, ok: bool }
 
+/// Fixed read-only queries advertised in Commands. Never invoke a shell or Git in the agent's cwd.
+pub(super) fn automatic_query(command: &str, cwd: &Path, roots: &[Root]) -> Option<tokio::process::Command> {
+    let query = match command {
+        "git --version" => args(&["--version"]),
+        "git status" => args(&["status","--ignore-submodules=all"]),
+        "git status --short" => args(&["status","--short","--ignore-submodules=all"]),
+        "git diff --stat" => args(&["diff","--stat","--no-ext-diff","--no-textconv","--ignore-submodules=all"]),
+        "git diff --name-only" => args(&["diff","--name-only","--no-ext-diff","--no-textconv","--ignore-submodules=all","--"]),
+        "git branch --show-current" => args(&["branch","--show-current"]),
+        "git rev-parse --show-toplevel" => args(&["rev-parse","--show-toplevel"]),
+        "git log -5 --oneline" => args(&["log","-5","--oneline","--no-show-signature","--no-ext-diff","--no-textconv","--"]),
+        _ => return None,
+    };
+    let (ctx, _) = Ctx::system().ok()?;
+    if command != "git --version" {
+        let found = discover(&ctx,cwd).ok()??;
+        let top = refs::real(&found.toplevel).ok()?;
+        if !roots.iter().any(|r| refs::within(&top,&r.path) && refs::within(cwd,&r.path))
+            || local_config_problem(&ctx,&found).ok()?.is_some() { return None; }
+    }
+    let mut process = tokio::process::Command::new(ctx.git);
+    process.args(base_args()).args(query);
+    Some(process)
+}
+
 fn null_path() -> &'static str { if cfg!(windows) { "NUL" } else { "/dev/null" } }
 
 /// The options in front of every command. Each one closes a way for a repository's own settings to run something or for a
@@ -289,6 +315,10 @@ fn run(ctx: &Ctx, cwd: &Path, args: &[OsString], timeout: Duration, max_out: usi
     command.args(base_args()).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }
+    execute_command(command, timeout, max_out)
+}
+
+fn execute_command(mut command: Command, timeout: Duration, max_out: usize) -> Result<Run, Problem> {
     let mut child = command.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Problem::new("notInstalled") } else { Problem::with("failed", &e.to_string()) })?;
     let mut out = child.stdout.take().expect("piped stdout");
     let mut err = child.stderr.take().expect("piped stderr");
@@ -972,6 +1002,57 @@ fn find_group(ctx: &Ctx, roots: &[Root], id: &str) -> Result<Result<Group, (Sour
     if let Some(group) = found.groups.into_iter().find(|g| g.id == id).or_else(|| found.worktrees.into_iter().find(|g| g.id == id)) { return Ok(Ok(group)); }
     if let Some(pair) = found.broken.into_iter().find(|(s, _)| s.key == id) { return Ok(Err(pair)); }
     Err(Problem::new("repoNotFound"))
+}
+
+/// The selected checkout at task start. This is a snapshot of HEAD, not proof of file ownership.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TaskLocation {
+    pub repo_name: String,
+    pub repo_root: String,
+    pub worktree_name: Option<String>,
+    pub worktree_path: String,
+    pub branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub detached: bool,
+}
+
+/// Resolve only IDs already validated against the department's assigned roots.
+pub(super) fn task_location(roots: &[Root], project: &str, worktree: Option<&str>) -> Result<TaskLocation, Problem> {
+    let (ctx, _) = Ctx::system().map_err(|(_, p)| p)?;
+    task_location_with(&ctx, roots, project, worktree)
+}
+
+/// Reject nested repositories and stale checkout selections.
+pub(super) fn command_project(roots:&[Root], project:&str, tree:Option<&str>, cwd:&Path) -> Option<TaskLocation> {
+    let (ctx,_) = Ctx::system().ok()?;
+    let location = task_location_with(&ctx,roots,project,tree).ok()?;
+    let actual = discover(&ctx,cwd).ok()??;
+    (show(&actual.toplevel)==location.worktree_path).then_some(location)
+}
+
+fn task_location_with(ctx: &Ctx, roots: &[Root], project: &str, worktree: Option<&str>) -> Result<TaskLocation, Problem> {
+    let found = discover_all(ctx, roots);
+    let repo = found.groups.iter().find(|g| g.id == project).ok_or_else(|| Problem::new("repoNotFound"))?;
+    let group = match worktree {
+        Some(id) => found.worktrees.iter().find(|g| g.id == id && g.parent_id.as_deref() == Some(project)
+            && g.worktree.as_ref().is_some_and(|w| !w.locked && !w.prunable))
+            .ok_or_else(|| Problem::new("worktreeContextInvalid"))?,
+        None => repo,
+    };
+    if let Some(problem) = local_config_problem(ctx, &group.found)? { return Err(problem); }
+    let branch = run(ctx, &group.found.toplevel, &args(&["symbolic-ref", "--quiet", "--short", "HEAD"]), QUICK_TIMEOUT, 4096)?;
+    let commit = run(ctx, &group.found.toplevel, &args(&["rev-parse", "--verify", "--quiet", "HEAD"]), QUICK_TIMEOUT, 4096)?;
+    let value = |r: Run| if r.ok && !r.cut { Some(String::from_utf8_lossy(&r.stdout).trim().to_owned()).filter(|s| !s.is_empty()) } else { None };
+    let branch = value(branch);
+    let base_commit = value(commit);
+    if branch.is_none() && base_commit.is_none() { return Err(Problem::new("failed")); }
+    Ok(TaskLocation {
+        repo_name: name_of(&repo.found.toplevel), repo_root: show(&repo.found.toplevel),
+        worktree_name: worktree.map(|_| name_of(&group.found.toplevel)),
+        worktree_path: show(&group.found.toplevel),
+        detached: branch.is_none(), branch, base_commit,
+    })
 }
 
 fn detail_with(ctx: &Ctx, roots: &[Root], id: &str) -> Result<Detail, Problem> {

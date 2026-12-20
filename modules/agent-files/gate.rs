@@ -109,10 +109,10 @@ pub(super) struct ApprovalView {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CommandApproval { pub command: String, pub cwd: String, pub shell: String, pub os: String, pub can_remember: bool, pub can_share: bool }
+pub(super) struct CommandApproval { pub command: String, pub cwd: String, pub shell: String, pub os: String, pub can_remember: bool, pub project: Option<String>, pub can_share: bool }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Decision { Reject, Approve, Remember, Department }
+pub(super) enum Decision { Reject, Approve, Remember, Project, Department }
 struct Pending { view: ApprovalView, token: String, reply: oneshot::Sender<Decision> }
 
 /// Output panel entry for an approval (the general activity log of the bottom panel).
@@ -184,7 +184,7 @@ impl Drop for SessionGuard {
         }
         let mut pending = self.gate.pending.lock().unwrap_or_else(|e| e.into_inner());
         let ids: Vec<String> = pending.iter().filter(|(_, p)| p.token == self.session.token).map(|(id, _)| id.clone()).collect();
-        for id in ids { if let Some(p) = pending.remove(&id) { let _ = p.reply.send(Decision::Reject); } }
+        for id in ids { if let Some(p) = pending.remove(&id) { drop(p); } }
     }
 }
 
@@ -337,7 +337,7 @@ pub(super) fn decide_command(id: &str, decision: Decision) -> Result<(), String>
 fn decide_in(gate: &Gate, id: &str, decision: Decision, command_endpoint: bool) -> Result<(), String> {
     let mut pending = gate.pending.lock().unwrap_or_else(|e| e.into_inner());
     let view = &pending.get(id).ok_or("files.approvalNotFound")?.view;
-    if (decision == Decision::Department && !view.command.as_ref().is_some_and(|c| c.can_share)) || command_endpoint != view.command.is_some() || (decision == Decision::Remember && !view.command.as_ref().is_some_and(|c| c.can_remember)) {
+    if (decision == Decision::Project && !view.command.as_ref().is_some_and(|c| c.project.is_some())) || (decision == Decision::Department && !view.command.as_ref().is_some_and(|c| c.can_share)) || command_endpoint != view.command.is_some() || (decision == Decision::Remember && !view.command.as_ref().is_some_and(|c| c.can_remember)) {
         return Err("files.invalidDecision".into());
     }
     let item = pending.remove(id).ok_or("files.approvalNotFound")?;
@@ -501,7 +501,7 @@ pub(super) fn tool_list() -> Vec<Value> {
         tool("create_folder", "Creates a folder (and missing parents).", schema(json!({"path": path}), &["path"]), false, false),
         tool("move", "Moves or renames a file or folder. The destination must not exist.", schema(json!({"from": path, "to": {"type": "string", "description": PATH_HELP}}), &["from", "to"]), false, false),
         tool("delete", "Deletes a file or folder by moving it to the app's trash, where the user can restore it. Nothing is deleted permanently. Department root folders cannot be deleted.", schema(json!({"path": path}), &["path"]), false, true),
-        tool("run_command", "Propose a non-interactive shell command in a folder. The user must approve it unless an exact, scoped task rule exists. Commands can access files and network outside file tools and are not undoable. Do not work around a refusal.", schema(json!({"command":{"type":"string","description":"Complete command to execute in the shown shell."},"cwd":{"type":"string","description":PATH_HELP}}), &["command","cwd"]), false, true),
+        tool("run_command", "Propose a non-interactive shell command in a folder. The user must approve it unless the department policy or an exact scoped permission allows it. Commands can access files and network outside file tools and are not undoable. Do not work around a refusal.", schema(json!({"command":{"type":"string","description":"Complete command to execute in the shown shell."},"cwd":{"type":"string","description":PATH_HELP}}), &["command","cwd"]), false, true),
     ]
 }
 
@@ -557,6 +557,8 @@ fn planning_tool_list() -> Vec<Value> {
         "task": {"type": "string", "description": "What this agent has to do, specific and self-contained (its own part, not the whole request). Empty only when skip is true."},
         "expected_output": {"type": "string", "description": "What this agent should hand over (files, format, level of detail)."},
         "uses": {"type": "array", "items": {"type": "string"}, "description": "Files (#path), earlier results or notes the agent should use."},
+        "isolate": {"type":"boolean","description":"When the user requests a new Git worktree for this plan, suggest it on a participating task. The user must choose creation in plan review. Never create, push or publish it yourself."},
+        "stage": {"type":"integer","minimum":1,"description":"Optional for this plan only. For mixed workflows assign each participant a stage starting at 1. Same stage runs in parallel. Later stages wait for all earlier results. For A and B together then C, use 1,1,2 and tell C to combine both outputs. Omit to keep the department layout."},
         "produces_files": {"type": "boolean", "description": "true ONLY when this agent's task clearly requires creating or changing files (a deliverable such as a page, a document or code saved in the department folder). REQUIRED for every task that is not skipped: false for answers in text, analysis, reviews or plans. When true and the agent ends its step without writing any file, the flow pauses and asks the user."},
         "subtasks": {"type": "array", "items": {"type": "string"}, "description": "Optional short checklist for this agent: 2 to 6 concrete steps of its own task, in order (at most 8, each under 200 characters). The user can add, remove, edit and reorder them before approving, and the agent reports each one as done or failed. Leave it out for a trivial task."},
         "skip": {"type": "boolean", "description": "true when this agent has nothing to do in this request."},
@@ -843,10 +845,10 @@ pub(super) async fn request_approval(gate: &Arc<Gate>, session: &Arc<Session>, a
 
 /// A separate command approval never uses the truncated generic preview. The engine must validate and canonicalize
 /// the directory and determine the shell before calling this; no command is run here.
-async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: String, cwd: String, shell: String, os: String, allow_remember: bool, share: bool) -> Decision {
+async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: String, cwd: String, shell: String, os: String, allow_remember: bool, share: bool, project: Option<String>) -> Option<Decision> {
     if session.planning.is_some() || command.is_empty() || command.len() > 12_000 || cwd.is_empty() || shell.is_empty()
         || command.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
-        return Decision::Reject;
+        return Some(Decision::Reject);
     }
     let id = uuid::Uuid::new_v4().to_string();
     let now = access::now_ms();
@@ -855,28 +857,27 @@ async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: Stri
         op: Op::Ask, path: "Command".into(), to: None, reasons: vec![],
         preview: Preview { kind: "command", before: None, after: None, truncated: false, exists: true, is_dir: true, size: None },
         created_at: now, expires_at: now + APPROVAL_TIMEOUT.as_millis() as u64, flow_id: session.flow.as_ref().map(|f| f.flow_id.clone()),
-        command: Some(CommandApproval { can_share: share && allow_remember && session.flow.is_some(), command, cwd, shell, os, can_remember: allow_remember && session.flow.is_some() }),
+        command: Some(CommandApproval { project: project.and_then(|s|s.split_once('\n').map(|(_,path)|path.to_owned())), can_share: share && allow_remember && session.flow.is_some(), command, cwd, shell, os, can_remember: allow_remember && session.flow.is_some() }),
     };
     let (reply, answer) = oneshot::channel();
     wait_for_user(gate, id.clone(), Pending { view, token: session.token.clone(), reply });
     let decision = tokio::time::timeout(APPROVAL_TIMEOUT, answer).await;
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    decision.ok().and_then(Result::ok).unwrap_or(Decision::Reject)
+    match decision { Ok(Ok(value)) => Some(value), Ok(Err(_)) | Err(_) => None }
 }
 
-// Exact opt-in only. Even these commands can run project-controlled scripts.
-fn shareable_command(command: &str) -> bool {
-    matches!(command, "git --version" | "git status" | "git status --short" | "git diff --stat" |
-        "npm test" | "npm run test" | "npm run lint" | "npm run build" | "npm run render" |
-        "npm run typecheck" | "cargo test" | "cargo check" | "cargo build")
-}
-
-#[test]
-fn department_command_excludes_compound_and_arbitrary_shell() {
-    assert!(shareable_command("npm run render"));
-    for s in ["npm run render & dir", "git status\nother", "rmdir test", "npm install", "sh"] {
-        assert!(!shareable_command(s));
-    }
+// Project permissions share the existing exact-rule store. Generated flow IDs are UUIDs.
+async fn project_scope(flow:&str, scope:&Scope, cwd:&std::path::Path) -> Result<Option<String>,String> {
+    let (flow,roots,cwd)=(flow.to_owned(),scope.roots.clone(),cwd.to_owned());
+    blocking(move || {
+        let db=super::chat_storage::open().ok()?;
+        let context=super::flow_store::git_context_in(&db,&flow).ok()??;
+        let project=context.project_id?;
+        let saved=context.location?;
+        let live=super::git_review::command_project(&roots,&project,context.worktree_id.as_deref(),&cwd)?;
+        if saved.repo_root!=live.repo_root || saved.worktree_path!=live.worktree_path {return None}
+        Some(format!("@project:{}\n{}",project,live.repo_root))
+    }).await
 }
 
 /// Supervises one proposed command. The UI decision and the command executed use the same complete values.
@@ -890,8 +891,9 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     let folder = text_arg(args, "cwd")?.to_owned();
     let target = access::resolve(scope, &folder).map_err(|e| e.message())?;
     if !target.exists || !target.is_dir { return Err("commands.invalidDirectory".into()); }
-    let share = matches!(target.place, access::Place::Root(_)) && !target.sensitive && !target.protected &&
-        !target.git_data && !target.via_link && shareable_command(command);
+    let safe_folder = matches!(target.place, access::Place::Root(_)) && !target.sensitive && !target.protected &&
+        !target.git_data && !target.via_link;
+    let share = safe_folder;
     let cwd = target.path;
     let cwd_text = cwd.to_str().ok_or("commands.invalidDirectory")?.to_owned();
     let shell = super::command_runner::shell().map_err(|_| "commands.shellUnavailable")?;
@@ -900,16 +902,48 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     let flow_id = session.flow.as_ref().map(|f| f.flow_id.as_str());
     let rule = |flow| super::command_store::Scope { department_id: &session.department, flow_id: flow, agent_id: &session.agent_id, cwd: &cwd_text, command, os, shell: &shell_text };
     let shared_rule = || super::command_store::department_rule(&rule(super::command_store::DEPARTMENT));
-    let remembered = if let Some(flow) = flow_id {
+    use super::command_store::Mode;
+    let mut project=None;
+    let project_rule = |key| super::command_store::Scope {flow_id:key, ..shared_rule()};
+    let (remembered, allow_share, automatic) = if let Some(flow) = flow_id {
         let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
-        super::command_store::matches_in(&db, &rule(flow)).map_err(|_| "commands.databaseUnavailable")?
-            || (share && super::command_store::matches_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?)
-    } else { false };
+        let mode = super::command_store::mode_in(&db, &session.department).map_err(|_| "commands.databaseUnavailable")?;
+        let allow_share = share && mode != Mode::Ask;
+        let automatic = if safe_folder && mode == Mode::Auto {
+            let (text,path,roots) = (command.to_owned(),cwd.clone(),scope.roots.clone());
+            blocking(move || super::git_review::automatic_query(&text,&path,&roots)).await?
+        } else { None };
+        if allow_share && automatic.is_none() { project=project_scope(flow,scope,&cwd).await?; }
+        let permitted = automatic.is_some()
+            || project.as_deref().map(|key|super::command_store::matches_in(&db,&project_rule(key))).transpose().map_err(|_|"commands.databaseUnavailable")?.unwrap_or(false) || super::command_store::matches_in(&db, &rule(flow)).map_err(|_| "commands.databaseUnavailable")?
+            || (allow_share && super::command_store::matches_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?);
+        (permitted, allow_share, automatic)
+    } else { (false, false, None) };
+    let audit_db = if persist { Some(super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?) } else { None };
+    let source = if automatic.is_some() { "automatic" } else if remembered { "remembered" } else { "human" };
+    let audit = audit_db.as_ref().map(|db| super::command_store::audit_start(db,&session.department,flow_id,source)).transpose().map_err(|_| "commands.databaseUnavailable")?;
     if !remembered {
-        match request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true, share).await {
+        let started = std::time::Instant::now();
+        let decision = request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true, allow_share, project.clone()).await;
+        if let (Some(db),Some(id))=(&audit_db,&audit) {
+            let choice=match decision { None=>"expired", Some(Decision::Reject)=>"rejected", _=>"approved" };
+            super::command_store::audit_decision(db,id,choice,started.elapsed().as_millis().min(i64::MAX as u128) as i64).map_err(|_| "commands.databaseUnavailable")?;
+        }
+        match decision.unwrap_or(Decision::Reject) {
             Decision::Reject => return Err("commands.rejected: the command was not run".into()),
+            Decision::Project => {
+                let key=project.as_deref().ok_or("commands.invalidScope")?;
+                if project_scope(flow_id.ok_or("commands.invalidScope")?,scope,&cwd).await? != project {
+                    return Err("commands.directoryChanged".into());
+                }
+                let db=audit_db.as_ref().ok_or("commands.databaseUnavailable")?;
+                if super::command_store::mode_in(db,&session.department).map_err(|_|"commands.databaseUnavailable")? == Mode::Ask {
+                    return Err("commands.policyChanged".into());
+                }
+                super::command_store::remember_in(db,&project_rule(key)).map_err(|_|"commands.databaseUnavailable")?;
+            }
             Decision::Department => {
-                if !share || flow_id.is_none() { return Err("commands.invalidScope".into()); }
+                if !allow_share || flow_id.is_none() { return Err("commands.invalidScope".into()); }
                 let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
                 super::command_store::remember_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?;
             }
@@ -924,13 +958,24 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     // A changed symlink or removed/replaced directory invalidates the decision rather than silently changing cwd.
     let again = access::resolve(scope, &folder).map_err(|e| e.message())?;
     if !again.exists || !again.is_dir || again.path != cwd || super::command_runner::shell().ok().as_ref() != Some(&shell) { return Err("commands.directoryChanged".into()); }
+    // A mode change while the Git checks were in progress revokes automatic authorization.
+    if automatic.is_some() && super::command_store::mode_in(audit_db.as_ref().ok_or("commands.databaseUnavailable")?, &session.department).map_err(|_| "commands.databaseUnavailable")? != Mode::Auto {
+        return Err("commands.policyChanged: request the command again".into());
+    }
     let registered = {
         let sessions = gate.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if !sessions.contains_key(&session.token) { return Err("commands.sessionEnded".into()); }
         super::command_runner::register(&session.department, &session.agent_id, &session.agent_name, flow_id, &session.token, command, &cwd).map_err(|e| e.to_string())?
     };
     if persist { registered.persist_before_start().map_err(|_| "commands.databaseUnavailable")?; }
-    let result = registered.execute(command, &cwd).await.map_err(|_| "commands.executionFailed")?;
+    if let (Some(db),Some(id))=(&audit_db,&audit) { super::command_store::audit_execution(db,id,"running",None).map_err(|_| "commands.databaseUnavailable")?; }
+    let started=std::time::Instant::now();
+    let result = registered.execute(command, &cwd, automatic).await;
+    if let (Some(db),Some(id))=(&audit_db,&audit) {
+        let status=match &result { Ok(r) if r.cancelled => "cancelled", Ok(r) if r.timed_out => "timedOut", Ok(r) if r.exit_code==Some(0) => "done", _ => "failed" };
+        super::command_store::audit_execution(db,id,status,Some(started.elapsed().as_millis().min(i64::MAX as u128) as i64)).map_err(|_| "commands.historyWriteFailed")?;
+    }
+    let result=result.map_err(|_| "commands.executionFailed")?;
     serde_json::to_string(&result).map_err(|_| "commands.executionFailed".into())
 }
 
@@ -945,8 +990,8 @@ pub(super) async fn simulated_request(agent: &super::chat_storage::DepartmentAge
 pub(super) async fn simulated_command(agent: &super::chat_storage::DepartmentAgent, flow: FlowLink) -> Option<bool> {
     let guard = open_for_flow(agent, Default::default(), flow, &uuid::Uuid::new_v4().to_string()).await.ok().flatten()?;
     let sample_folder = if cfg!(windows) { "C:\\demo\\project" } else { "/demo/project" };
-    let decision = request_command(&guard.gate, &guard.session, "npm run test".into(), sample_folder.into(), "simulated shell".into(), "simulation".into(), false, false).await;
-    Some(decision != Decision::Reject)
+    let decision = request_command(&guard.gate, &guard.session, "npm run test".into(), sample_folder.into(), "simulated shell".into(), "simulation".into(), false, false, None).await;
+    Some(decision.is_some_and(|d|d != Decision::Reject))
 }
 
 /// Text placed before the conversation when the agent has file tools.
@@ -965,7 +1010,7 @@ pub(super) fn files_note_direct(roots: &str) -> String {
 }
 
 pub(super) fn files_note(roots: &str) -> String {
-    format!("You have file tools from the Sheansuke Agents app (MCP server \"{SERVER_NAME}\": list_roots, list, read, find, write, edit, create_folder, move, delete, run_command). Use file tools when the user's request needs files: read before you change, prefer edit for small changes, and keep your work inside these folders:\n{roots}Paths: \"\" or \".\" is the primary folder listed first above; \"<alias>/…\" addresses another listed folder. Use the paths shown by list_roots or a full path. For file tools, anything outside these folders, sensitive files (.env, keys, credentials) and the app's own data need the user's approval; deletions go to the app's trash. Use run_command for necessary non-interactive shell commands: the app asks the user to approve them unless there is a matching task or department rule. Commands can modify files outside the file controls and Undo. If an operation is rejected, do not retry it or look for a workaround: continue without it or ask the user. In your reply, say which files you created, changed, moved or deleted.")
+    format!("You have file tools from the Sheansuke Agents app (MCP server \"{SERVER_NAME}\": list_roots, list, read, find, write, edit, create_folder, move, delete, run_command). Use file tools when the user's request needs files: read before you change, prefer edit for small changes, and keep your work inside these folders:\n{roots}Paths: \"\" or \".\" is the primary folder listed first above; \"<alias>/…\" addresses another listed folder. Use the paths shown by list_roots or a full path. For file tools, anything outside these folders, sensitive files (.env, keys, credentials) and the app's own data need the user's approval; deletions go to the app's trash. Prefer create_folder and edit over shell commands. Set cwd instead of chaining cd. Use run_command for necessary non-interactive shell commands: the app asks the user to approve them unless there is a matching task, project or department rule or automatic policy. Commands can modify files outside the file controls and Undo. If an operation is rejected, do not retry it or look for a workaround: continue without it or ask the user. In your reply, say which files you created, changed, moved or deleted.")
 }
 
 /// Text placed before the conversation of a planning turn: what the coordinator's file tools are (read only).
@@ -1070,7 +1115,7 @@ mod tests {
         let command = format!("echo {}", "x".repeat(7000));
         let expected = command.clone();
         let (g, s) = (gate.clone(), session.clone());
-        let waiting = tokio::spawn(async move { request_command(&g, &s, command, "C:/folder".into(), "cmd".into(), "windows".into(), true, false).await });
+        let waiting = tokio::spawn(async move { request_command(&g, &s, command, "C:/folder".into(), "cmd".into(), "windows".into(), true, false, None).await });
         let view = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 if let Some(view) = gate.pending.lock().unwrap().values().next().map(|p| p.view.clone()) { break view; }
@@ -1084,7 +1129,7 @@ mod tests {
         assert_eq!(decide_in(&gate, &view.id, Decision::Approve, false), Err("files.invalidDecision".into()));
         assert_eq!(decide_in(&gate, &view.id, Decision::Remember, true), Err("files.invalidDecision".into()));
         assert!(decide_in(&gate, &view.id, Decision::Approve, true).is_ok());
-        assert_eq!(waiting.await.unwrap(), Decision::Approve);
+        assert_eq!(waiting.await.unwrap(), Some(Decision::Approve));
     }
 
     #[tokio::test]
@@ -1174,6 +1219,12 @@ mod tests {
             let (gate, scope) = (gate.clone(), scope.clone());
             tokio::spawn(async move { run_command(&gate, &agent, &scope, &json!({"command":"git --version","cwd":"."})).await })
         };
+        use super::super::command_store::{mode, Mode};
+        assert_eq!(mode("default", None).unwrap(), Mode::Ask);
+        mode("default", Some(Mode::Auto)).unwrap();
+        assert_eq!(mode("d-test", None).unwrap(), Mode::Ask);
+        super::super::chat_storage::create_department_with_id_in(&mut super::super::chat_storage::open().unwrap(), "d-test", "Test").unwrap();
+        mode("d-test", Some(Mode::Remember)).unwrap();
         let first = check(session.clone());
         decide(gate.clone(), Decision::Department).await;
         assert!(first.await.unwrap().is_ok());
@@ -1183,9 +1234,60 @@ mod tests {
         let rules = super::super::command_store::list("d-test").unwrap();
         assert_eq!(rules[0].flow_id, super::super::command_store::DEPARTMENT);
         assert!(super::super::command_store::revoke("d-test",&rules[0].id).unwrap());
-        let last = check(other);
+        let last = check(other.clone());
         decide(gate.clone(),Decision::Reject).await;
         assert!(last.await.unwrap().is_err());
+        mode("d-test", Some(Mode::Auto)).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5),check(other.clone())).await.unwrap().unwrap().is_ok());
+        // Exercise a newly allowed query through the real supervised runner in a temporary repository.
+        assert!(std::process::Command::new("git").args(["init","--quiet"]).current_dir(&dept).status().unwrap().success());
+        let query = |agent:Arc<Session>| {
+            let (gate,scope)=(gate.clone(),scope.clone());
+            tokio::spawn(async move {run_command(&gate,&agent,&scope,&json!({"command":"git rev-parse --show-toplevel","cwd":"."})).await})
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(5),query(other.clone())).await.unwrap().unwrap().is_ok());
+        assert!(gate.pending.lock().unwrap().is_empty());
+        mode("d-test", Some(Mode::Ask)).unwrap();
+        let revoked=query(other.clone());
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(revoked.await.unwrap().is_err(),"revocation requires a new decision");
+        let metrics=super::super::command_store::audit_metrics(&super::super::chat_storage::open().unwrap(),"d-test","flow-two").unwrap();
+        assert_eq!(metrics["automaticQueries"],2);
+        assert_eq!(metrics["rejections"],2);
+        let pending = check(other.clone());
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(pending.await.unwrap().is_err());
+
+        // Synthetic flow IDs in this isolated profile have no parent flow rows.
+        let db=super::super::chat_storage::open().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        let project=&scope.roots[0].origin;
+        let location=super::super::git_review::task_location(&scope.roots,project,None).unwrap();
+        let snapshot=json!({"projectId":project,"status":"selected","location":location}).to_string();
+        for id in ["flow-test","flow-two"] {
+            db.execute("INSERT INTO flow_git_context VALUES(?1,?2)",[id,&snapshot]).unwrap();
+        }
+        drop(db);
+        mode("d-test",Some(Mode::Remember)).unwrap();
+        let custom = |agent:Arc<Session>, command:&str| {
+            let (gate,scope,command)=(gate.clone(),scope.clone(),command.to_owned());
+            tokio::spawn(async move {run_command(&gate,&agent,&scope,&json!({"command":command,"cwd":"."})).await})
+        };
+        let grant=custom(session.clone(),"echo custom project");
+        decide(gate.clone(),Decision::Project).await;
+        assert!(grant.await.unwrap().is_ok());
+        super::super::chat_storage::initialize().unwrap();
+        let reused=tokio::time::timeout(Duration::from_secs(8),custom(other.clone(),"echo custom project")).await.unwrap().unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&reused).unwrap()["exitCode"],0);
+        let rules=super::super::command_store::list("d-test").unwrap();
+        assert!(rules[0].flow_id.starts_with("@project:"));
+        assert!(super::super::command_store::revoke("d-test",&rules[0].id).unwrap());
+        let changed=custom(other.clone(),"echo custom project changed");
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(changed.await.unwrap().is_err());
+        let revoked=custom(other,"echo custom project");
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(revoked.await.unwrap().is_err());
     }
 
     async fn post(port: u16, token: &str, body: Value, origin: Option<&str>) -> (u16, Value) {

@@ -49,6 +49,16 @@ test("candidates are grouped; those with a turn lose it and a move with a taken 
   assert.equal(candidateCount(coordinatorCandidates([],"d")),0);
 });
 
+test("stage edits regroup a draft without mutating the default layout",()=>{
+  const p=plan();
+  const drafts=draftsOf(p);
+  drafts.b.stage=1;
+  assert.deepEqual(planEdits(p,drafts),[{agentId:"b",stage:1}]);
+  p.tasks[1].stage=1;
+  assert.deepEqual(planRows(p).map(row=>row.agents.map(a=>a.agentId)),[["a","b"],["c"]]);
+  assert.equal(p.layout[0].length,1);
+});
+
 test("the plan is shown by stage with each agent's task",()=>{
   const rows=planRows(plan({tasks:[task("a","Investiga"),task("b","Escribe",{skip:true,skipReason:"ya está"})]}));
   assert.deepEqual(rows.map(r=>[r.stage,r.parallel,r.agents.map(a=>a.name)]),[[1,false,["ana"]],[2,true,["beto","caro"]]]);
