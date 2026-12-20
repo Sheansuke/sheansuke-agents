@@ -176,7 +176,7 @@ function ConfigFields({c,language,idPrefix,config,limits,onConfig,onLimits}:{c:t
       <label htmlFor={`${idPrefix}-ba`}>{c.burstAgents}</label>
       <input id={`${idPrefix}-ba`} type="number" min={1} max={500} value={limits.burstAgents} onChange={e=>onLimits({...limits,burstAgents:num(e.target.value,limits.burstAgents)})}/>
     </>}
-    <small>{c.limitsHint}</small>
+    <details className="ib-examples"><summary title={c.limitsHint}>{language==="es"?"Los límites de seguridad siguen activos · Ver detalles":"Safety limits still apply · View details"}</summary><small>{c.limitsHint}</small></details>
   </fieldset>;
 }
 
@@ -255,7 +255,9 @@ export function InboundSettings({language,departments}:{language:Language;depart
       <div className="settings-row"><label htmlFor="ib-switch">{c.switchLabel}<small className="mcp-row-hint" id="ib-status">{!data.enabled?c.off:data.running?c.on(data.url):c.starting}</small></label>
         <input id="ib-switch" data-tour="inbound-toggle" className="theme-switch" type="checkbox" role="switch" checked={data.enabled} disabled={busy} aria-describedby="ib-status" onChange={e=>void run(()=>setInboundEnabled(e.target.checked),apply)}/></div>
       {data.error&&<p className="error" role="alert">{inboundErrorText(data.error,language)}</p>}
-      <ul className="ib-rules">{c.rules.map(r=><li key={r}>{r}</li>)}</ul>
+      <details className="ib-examples"><summary title={c.rules.join("\n")}>{language==="es"?"Solo acceso local · Reglas de conexión":"Local access only · Connection rules"}</summary>
+        <ul className="ib-rules">{c.rules.map(r=><li key={r}>{r}</li>)}</ul>
+      </details>
       <form className="ib-port" onSubmit={e=>{e.preventDefault();if(port)void run(()=>setInboundPort(port),apply)}}>
         <label htmlFor="ib-port">{c.port}</label>
         <input id="ib-port" inputMode="numeric" value={portText} maxLength={5} aria-describedby="ib-port-hint" onChange={e=>setPortText(e.target.value)}/>
@@ -271,8 +273,6 @@ export function InboundSettings({language,departments}:{language:Language;depart
       <span className="inline-actions"><button type="button" className="alt compact" disabled={busy||!data.enabled} onClick={()=>void run(()=>testInbound(),r=>setProbe(r.listening?c.testOk(r.ms):c.testDown))}>{c.test}</button>{probe&&<small role="status">{probe}</small>}</span>
       {error&&<p className="error" role="alert">{error}</p>}
       {secret&&<SecretCard secret={secret} c={c} language={language} onClose={()=>setSecret(null)}/>}
-      <h4>{c.tokens}</h4>
-      {data.tokens.length===0?<p className="mcp-empty">{c.noTokens}</p>:<ul className="ib-tokens">{data.tokens.map(keyed)}</ul>}
       <form className="mcp-form ib-create" onSubmit={e=>{e.preventDefault();void run(()=>createInboundToken(scope,department,name,config==="none"?undefined:{config,...limits}),r=>{setSecret(r);setName("");void inboundOverview().then(apply).catch(()=>{})})}}>
         <strong>{c.create}</strong>
         <label htmlFor="ib-name">{c.name}</label>
@@ -288,6 +288,8 @@ export function InboundSettings({language,departments}:{language:Language;depart
         <ConfigFields c={c} language={language} idPrefix="ib-new" config={config} limits={limits} onConfig={setConfig} onLimits={setLimits}/>
         <span className="inline-actions"><button type="submit" disabled={busy||!name.trim()||(scope==="department"&&!department)}>{c.createButton}</button></span>
       </form>
+      <h4>{c.tokens}</h4>
+      {data.tokens.length===0?<p className="mcp-empty">{c.noTokens}</p>:<ul className="ib-tokens">{data.tokens.map(keyed)}</ul>}
       <details className="ib-activity"><summary>{c.activity}</summary>
         {data.log.length===0?<p className="mcp-empty">{c.noActivity}</p>:<table><tbody>{data.log.map((r,i)=><tr key={i}><td>{timeLabel(r.at,language)}</td><td>{r.tokenName}</td><td><code>{r.tool}</code></td><td>{c.outcome[r.outcome]??r.outcome}{r.detail?` · ${r.detail}`:""}</td></tr>)}</tbody></table>}
       </details>

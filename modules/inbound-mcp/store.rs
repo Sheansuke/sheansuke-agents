@@ -833,6 +833,11 @@ pub(super) fn own_proposal_in(db: &Connection, who: &Principal, id: &str) -> io:
     if p.token_id != who.token_id { return Err(code("notFound")); }
     Ok(p)
 }
+/// Read-only tray poll. Leave expiration writes and caller details to the Inbox.
+pub(super) fn pending_proposal_count_in(db: &Connection) -> rusqlite::Result<usize> {
+    db.query_row(&format!("SELECT COUNT(*) FROM inbound_proposals WHERE status='pending' AND created_at >= datetime('now','-{EXPIRE_DAYS} days')"), [], |row| row.get(0))
+}
+
 /// Pending proposals per department with the callers' names, for the badge and the notification.
 pub(super) fn pending_proposals_in(db: &Connection) -> io::Result<Vec<(String, i64, Vec<String>)>> {
     expire_proposals_in(db)?;

@@ -58,9 +58,8 @@ export function countInstructions(text:string){return Array.from(normalizeInstru
  * Editor for an agent's instructions with an explicit save. Used in the scene's agent panel (variant "scene", retro look)
  * and in Settings > Agents. onSave resolves when saved and rejects with the engine's message (an "instructions.*" code).
  */
-export function AgentInstructionsEditor(props:{agent:DepartmentAgent;language:Language;disabled?:boolean;onSave:(id:string,instructions:string)=>Promise<void>;onClose?:()=>void;variant?:"scene"|"settings"}){
-  // A department's coordinator has a policy instead of an instructions box (docs/design/coordinator-policy.md).
-  if(props.agent.isCoordinator&&props.agent.departmentId)return <CoordinatorPolicyEditor departmentId={props.agent.departmentId} subject={props.agent.name} language={props.language} disabled={props.disabled} onClose={props.onClose} variant={props.variant}/>;
+export function AgentInstructionsEditor(props:{policy?:boolean;agent:DepartmentAgent;language:Language;disabled?:boolean;onSave:(id:string,instructions:string)=>Promise<void>;onClose?:()=>void;variant?:"scene"|"settings"}){
+  if(props.policy&&props.agent.isCoordinator&&props.agent.departmentId)return <CoordinatorPolicyEditor departmentId={props.agent.departmentId} subject={props.agent.name} language={props.language} disabled={props.disabled} onClose={props.onClose} variant={props.variant}/>;
   return <PlainInstructionsEditor {...props}/>;
 }
 function PlainInstructionsEditor({agent,language,disabled=false,onSave,onClose,variant="settings"}:{agent:DepartmentAgent;language:Language;disabled?:boolean;
@@ -134,7 +133,7 @@ function PlainInstructionsEditor({agent,language,disabled=false,onSave,onClose,v
     </div>
     {external!==null&&dirty&&<div className="agent-instructions-confirm" role="alert">
       <span>{c.changedElsewhere}</span>
-      <span className="inline-actions"><button type="button" className="compact danger" onClick={()=>{setDraft(external);setExternal(null);setError("");setStatus("")}}>{c.loadNew}</button><button type="button" className="alt compact" onClick={()=>setExternal(null)}>{c.keepMine}</button></span>
+      <span className="inline-actions"><button type="button" className="compact danger" onClick={()=>{setDraft(external);setExternal(null);setError("");setStatus("");area.current?.focus()}}>{c.loadNew}</button><button type="button" className="alt compact" onClick={()=>setExternal(null)}>{c.keepMine}</button></span>
     </div>}
     {error&&<small id={`${id}-error`} className="error" role="alert">{error}</small>}
     {loaded&&!incoming&&<small className="agent-instructions-saved" role="status">✓ {c.imported(loaded)}</small>}

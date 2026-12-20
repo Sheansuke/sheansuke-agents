@@ -100,8 +100,7 @@ let lastAttempt:NotifyAttempt|null=null;
 export const lastNotifyAttempt=()=>lastAttempt;
 const record=(event:NotificationEvent,outcome:NotifyOutcome,detail?:string)=>{lastAttempt={at:Date.now(),event,outcome,detail}};
 
-/** Shows a notification when enabled for that event, permitted, and the app is not in focus (or the event is from
- * another department). force skips the focus and
+/** Shows a notification when enabled for that event, permitted, with same-department replies suppressed in focus. force skips the focus and
  * event checks (the settings' "Send a test" button). Clicking it brings the app's tab or window forward. */
 export function notify(event:NotificationEvent,title:string,body:string,options:{tag?:string;force?:boolean;
   /** The event belongs to a department the user is not looking at: notified even while the app is in focus, since
@@ -111,7 +110,7 @@ export function notify(event:NotificationEvent,title:string,body:string,options:
   if(!options.force){
     if(!prefs.enabled){record(event,"off");return false}
     if(!prefs.events[event]){record(event,"event-off");return false}
-    if(appInFocus()&&!options.otherDepartment){record(event,"in-focus");return false}
+    if(event==="reply"&&appInFocus()&&!options.otherDepartment){record(event,"in-focus");return false}
     // Desktop app with the window hidden to the tray or minimized: the engine notifies approvals and flow ends itself
     // (src-tauri/src/background.rs), so the page stays quiet and nothing shows twice.
     if(isTauri()&&document.visibilityState==="hidden"){record(event,"engine");return false}
@@ -126,7 +125,8 @@ export function notify(event:NotificationEvent,title:string,body:string,options:
     // sound (the plugin passes `sound` on). Browser: the notification is made silent and a generated tone plays instead.
     const kind=options.force?null:soundToPlay(prefs,event);
     const sound=kind&&isTauri()?{sound:NATIVE_SOUNDS[desktopOs(navigator.userAgent)][kind]}:{};
-    const n=new window.Notification(title||"Sheansuke Agents",{body:body.slice(0,240),tag,renotify:true,...(kind&&!isTauri()?{silent:true}:{}),...sound} as unknown as NotificationOptions) as Notification|undefined;
+    // Tauri resolves the installed app icon. Only browsers accept the inline PNG.
+    const n=new window.Notification(title||"Sheansuke Agents",{...(!isTauri()?{icon:faviconUrl}:{}),body:body.slice(0,240),tag,renotify:true,...(kind&&!isTauri()?{silent:true}:{}),...sound} as unknown as NotificationOptions) as Notification|undefined;
     if(kind&&!isTauri())playTone(kind);
     if(n){
       n.onshow=()=>{console.debug("[notify] shown",tag);record(event,"shown")};
@@ -149,7 +149,7 @@ export async function sendTestNotification(title:string,body:string):Promise<"sh
     let done=false;const finish=(result:"shown"|"unconfirmed"|"error")=>{if(!done){done=true;resolve(result)}};
     try{
       const withSound=notificationPrefs().sound;
-      const n=new window.Notification(title,{body,tag:`test-${Date.now()}`,...(withSound&&isTauri()?{sound:NATIVE_SOUNDS[desktopOs(navigator.userAgent)].done}:{}),...(withSound&&!isTauri()?{silent:true}:{})} as NotificationOptions);
+      const n=new window.Notification(title,{...(!isTauri()?{icon:faviconUrl}:{}),body,tag:`test-${Date.now()}`,...(withSound&&isTauri()?{sound:NATIVE_SOUNDS[desktopOs(navigator.userAgent)].done}:{}),...(withSound&&!isTauri()?{silent:true}:{})} as NotificationOptions);
       if(withSound&&!isTauri())playTone("done");
       n.onshow=()=>{record("reply","shown","test");finish("shown")};
       n.onerror=()=>{record("reply","error","test");finish("error")};

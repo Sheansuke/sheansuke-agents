@@ -141,7 +141,7 @@ export function CoordinatorPolicyEditor({departmentId,subject,language,disabled=
     onKeyDown={e=>{if(e.key==="Escape"&&onClose){e.preventDefault();e.stopPropagation();if(confirming)setConfirming(false);else requestClose()}}}>
     <div className={"agent-instructions-header"+(onClose?" panel-head":"")}>
       <strong id={`${id}-title`}>{scope==="global"?c.scopeGlobal:c.of+" "+subject}</strong>
-      {onClose&&<button type="button" className="agent-instructions-close" aria-label={c.close} onClick={requestClose}>×</button>}
+      {onClose&&<button type="button" autoFocus className="agent-instructions-close" aria-label={c.close} onClick={requestClose}>×</button>}
     </div>
 
     {!state&&!error&&<small role="status">{c.loading}</small>}

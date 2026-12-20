@@ -37,7 +37,7 @@ test("what an outside tool creates or what the user applies shows up without ref
   await page.addInitScript(()=>{
     localStorage.setItem("department-notifications",JSON.stringify({enabled:true,events:{reply:true,flowDone:true,flowFailed:true,approval:true},excerpt:true,tab:false}));
     const sent:string[]=[];(window as any).__sent=sent;
-    class FakeNotification{static permission="granted";static requestPermission=async()=>"granted";onshow:any;onerror:any;onclick:any;constructor(title:string,options?:{body?:string}){sent.push(title+" | "+(options?.body??""))}close(){}}
+    class FakeNotification{static permission="granted";static requestPermission=async()=>"granted";onshow:any;onerror:any;onclick:any;constructor(title:string,options?:NotificationOptions){(window as any).__icon=options?.icon;sent.push(title+" | "+(options?.body??""))}close(){}}
     (window as any).Notification=FakeNotification;
   });
   await page.goto("/?token="+uiToken);
@@ -55,13 +55,23 @@ test("what an outside tool creates or what the user applies shows up without ref
   const id=JSON.parse(proposal.text).proposalId as string;
   // A change waiting for the user's Apply raises a desktop notification, even though the app is in focus (the Tasks drawer is closed).
   await expect.poll(()=>page.evaluate(()=>((window as any).__sent as string[]).filter(m=>/Changes waiting for your approval/.test(m)).length),{timeout:15_000}).toBe(1);
+  expect(await page.evaluate(()=>(window as any).__icon)).toMatch(/^data:image\/png/);
   expect(await page.evaluate(()=>(window as any).__sent[(window as any).__sent.length-1])).toContain("live-refresh");
   await page.getByRole("button",{name:"Open the department's tasks"}).click();
   const tasks=page.getByRole("complementary",{name:"Tasks"});
+  await expect(tasks.getByRole("heading",{name:"Proposed changes"})).toHaveCount(0);
+  await tasks.getByRole("button",{name:/^Proposed changes/}).click();
   await expect(tasks.getByRole("heading",{name:"Proposed changes"})).toBeVisible();
   await expect(tasks).toContainText("Responde siempre corto.");
   await page.waitForTimeout(400);
   await tasks.screenshot({path:"evidencias/mcp-notification-task-status.png"});
+  const viewport=page.viewportSize()!;
+  await page.setViewportSize({width:420,height:800});
+  await page.locator("html").evaluate(el=>el.setAttribute("data-theme","dark"));
+  await expect(tasks.getByRole("button",{name:/^Proposed changes/})).toHaveAttribute("aria-pressed","true");
+  expect(await tasks.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({animations:"disabled",path:"evidencias/mcp-proposals-dark-420.png"});
+  await page.setViewportSize(viewport);
   await apiJson("/api/inbound/applyProposal",{method:"POST",data:{proposalId:id}});
   const agents=await apiJson<{id:string;instructions:string}[]>("/api/agents");
   expect(agents.find(a=>a.id===agentId)?.instructions).toBe("Responde siempre corto.");

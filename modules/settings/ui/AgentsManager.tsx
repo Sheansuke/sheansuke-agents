@@ -1,3 +1,4 @@
+import styles from "./AgentsManager.module.css";
 import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {PROVIDERS,providerKey,providerLabel,type Language,type Provider,type Runtime,type DepartmentAgent,type DepartmentInfo} from "../../../web/types";
 import {OllamaChoice,newAgentDraft,canCreateLocal,rememberOllamaModel} from "../../ollama";
@@ -55,7 +56,7 @@ type Copy=typeof copy.en;
 
 function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,onMove,onDuplicate,onRestore,onRename,onSaveInstructions,onDeleted}:{agent:DepartmentAgent;everyone:DepartmentAgent[];departments:DepartmentInfo[];destinations:{id:string;label:string}[];c:Copy;t:UIStrings;language:Language;busy:boolean;onMove:(id:string|null)=>void;onDuplicate:(id:string|null)=>void;onRestore:()=>void;onRename:(name:string)=>Promise<boolean>;onSaveInstructions:(id:string,instructions:string)=>Promise<void>;onDeleted?:(id:string)=>void}){
   const [deleting,setDeleting]=useState(false);
-  const [instructionsOpen,setInstructionsOpen]=useState(false);
+  const [instructionsOpen,setInstructionsOpen]=useState<false|"instructions"|"policy">(false);
   const [skillsOpen,setSkillsOpen]=useState(false);
   const [guardrailsOpen,setGuardrailsOpen]=useState(false);
   const [folderOpen,setFolderOpen]=useState(false);
@@ -72,7 +73,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   const departmentTargets=others.filter(item=>item.id!==LOBBY);
   const run=(action:()=>void,restoreFocus=true)=>{menu.close(restoreFocus);action()};
   async function saveName(e:React.FormEvent){e.preventDefault();const clean=cleanAgentName(draft);if(clean===agent.name){setEditing(false);return}if(!validAgentName(clean)||!await onRename(clean)){setInvalid(true);return}setEditing(false)}
-  return <li className={"agent-card"+(agent.enabled?"":" is-hidden")+(instructionsOpen||skillsOpen||guardrailsOpen||folderOpen?" is-editing-instructions":"")}>
+  return <li className={styles.card+" agent-card"+(agent.enabled?"":" is-hidden")+(instructionsOpen||skillsOpen||guardrailsOpen||folderOpen?" is-editing-instructions":"")}>
     <span className={`agent-avatar provider-${providerKey(agent)}`} aria-hidden="true">{agent.name.slice(0,1).toUpperCase()}</span>
     {editing?<form className="agent-card-rename" onSubmit={e=>void saveName(e)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setEditing(false);menu.trigger.current?.focus()}}}>
       <input ref={input} value={draft} maxLength={24} aria-label={`${c.agentNameFor} ${agent.name}`} aria-invalid={invalid} aria-describedby={`rename-hint-${agent.id}`} onChange={e=>{setDraft(e.target.value);setInvalid(false)}}/>
@@ -81,23 +82,24 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
     </form>:<span className="agent-card-identity"><strong>{agent.name}</strong><small>{providerLabel(agent)}{!agent.enabled&&<span className="agent-card-badge">{c.hidden}</span>}{agent.instructions&&<span className="agent-card-badge is-instructions">📝 {c.hasInstructions}</span>}</small></span>}
     {!editing&&<div className="agent-card-menu">
       <button ref={menu.trigger} type="button" className="icon-button" aria-label={`${c.actionsFor} ${agent.name}`} aria-haspopup="menu" aria-expanded={menu.open} disabled={busy} onClick={()=>menu.setOpen(!menu.open)}>⋯</button>
-      {menu.open&&<div ref={menu.panel} className={"popover-menu"+(up?" opens-up":"")} role="menu" aria-label={`${c.actionsFor} ${agent.name}`} onKeyDown={e=>{menu.onPanelKeyDown(e);moveMenuFocus(e)}}>
+      {menu.open&&<div ref={menu.panel} className={styles.menu+" popover-menu"+(up?" opens-up":"")} role="menu" aria-label={`${c.actionsFor} ${agent.name}`} onKeyDown={e=>{menu.onPanelKeyDown(e);moveMenuFocus(e)}}>
         {!agent.enabled&&agent.departmentId!==null&&<button type="button" role="menuitem" onClick={()=>run(onRestore)}>{c.showAgain}</button>}
         <button type="button" role="menuitem" onClick={()=>run(()=>{setDraft(agent.name);setInvalid(false);setEditing(true)},false)}>{c.renameAgent}</button>
-        <button type="button" role="menuitem" onClick={()=>run(()=>{setSkillsOpen(false);setGuardrailsOpen(false);setInstructionsOpen(true)},false)}>{agent.isCoordinator&&agent.departmentId?c.editPolicy:c.editInstructions}</button>
+        <button type="button" role="menuitem" onClick={()=>run(()=>{setSkillsOpen(false);setGuardrailsOpen(false);setInstructionsOpen("instructions")},false)}>{c.editInstructions}</button>
+        {agent.isCoordinator&&agent.departmentId&&<button type="button" role="menuitem" onClick={()=>run(()=>{setSkillsOpen(false);setGuardrailsOpen(false);setInstructionsOpen("policy")},false)}>{c.editPolicy}</button>}
         <button type="button" role="menuitem" onClick={()=>run(()=>{setInstructionsOpen(false);setGuardrailsOpen(false);setSkillsOpen(true)},false)}>{c.editSkills}</button>
         <button type="button" role="menuitem" onClick={()=>run(()=>{setInstructionsOpen(false);setSkillsOpen(false);setGuardrailsOpen(true)},false)}>{c.editGuardrails}</button>
         <button type="button" role="menuitem" aria-expanded={folderOpen} onClick={()=>run(()=>setFolderOpen(open=>!open),false)}>{c.folderAndId}</button>
         {agent.departmentId!==null&&<button type="button" role="menuitem" onClick={()=>run(()=>onMove(null))}>{c.sendToLobby}</button>}
-        {departmentTargets.length>0&&<><span className="popover-menu-label" role="presentation">{c.moveTo}</span>
-          {departmentTargets.map(item=><button key={"m"+item.id} type="button" role="menuitem" aria-label={`${c.moveTo} ${item.label}`} onClick={()=>run(()=>onMove(item.id))}>{item.label}</button>)}</>}
-        <span className="popover-menu-label" role="presentation">{c.duplicateIn}</span>
-        {others.map(item=><button key={"d"+item.id} type="button" role="menuitem" aria-label={`${c.duplicateIn} ${item.label}`} onClick={()=>run(()=>onDuplicate(item.id===LOBBY?null:item.id))}>{item.label}</button>)}
+        {departmentTargets.length>0&&<><span className={styles.group} role="presentation">{c.moveTo}</span>
+          {departmentTargets.map(item=><button className={styles.target} key={"m"+item.id} type="button" role="menuitem" aria-label={`${c.moveTo} ${item.label}`} onClick={()=>run(()=>onMove(item.id))}>{item.label}</button>)}</>}
+        <span className={styles.group} role="presentation">{c.duplicateIn}</span>
+        {others.map(item=><button className={styles.target} key={"d"+item.id} type="button" role="menuitem" aria-label={`${c.duplicateIn} ${item.label}`} onClick={()=>run(()=>onDuplicate(item.id===LOBBY?null:item.id))}>{item.label}</button>)}
         {onDeleted&&<><span className="popover-menu-separator" role="separator"/><button type="button" role="menuitem" className="menu-danger" onClick={()=>run(()=>setDeleting(true),false)}>{c.deleteAgent}</button></>}
       </div>}
     </div>}
     {deleting&&onDeleted&&<DeleteAgentDialog agent={agent} language={language} onClose={()=>{setDeleting(false);menu.trigger.current?.focus()}} onDeleted={id=>{setDeleting(false);onDeleted(id)}}/>}
-    {instructionsOpen&&<AgentInstructionsEditor agent={agent} language={language} onSave={onSaveInstructions} onClose={()=>{setInstructionsOpen(false);menu.trigger.current?.focus()}}/>}
+    {instructionsOpen&&<AgentInstructionsEditor policy={instructionsOpen==="policy"} agent={agent} language={language} onSave={onSaveInstructions} onClose={()=>{setInstructionsOpen(false);menu.trigger.current?.focus()}}/>}
     {folderOpen&&<div className="agent-card-folder"><AgentFolder agent={agent} language={language}/><button type="button" className="agent-instructions-close" aria-label="×" onClick={()=>{setFolderOpen(false);menu.trigger.current?.focus()}}>×</button></div>}
     {guardrailsOpen&&<GuardrailsEditor owner={{kind:"agent",id:agent.id}} name={agent.name} language={language} disabled={busy} onClose={()=>{setGuardrailsOpen(false);menu.trigger.current?.focus()}}/>}
     {skillsOpen&&<AgentSkillsEditor agent={agent} agents={everyone} departments={departments} language={language} disabled={busy} onClose={()=>{setSkillsOpen(false);menu.trigger.current?.focus()}}/>}

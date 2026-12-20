@@ -89,6 +89,7 @@ test("the List/Board choice is remembered, with Board as the default",()=>{
   assert.equal(loadView(storage),"board");
   saveView(storage,"board");assert.equal(loadView(storage),"board");
   saveView(storage,"list");assert.equal(loadView(storage),"list");
+  saveView(storage,"proposals");assert.equal(loadView(storage),"proposals");
   store.set("tasks-view","kanban");assert.equal(loadView(storage),"board");
   assert.equal(loadView({getItem:()=>{throw Error("blocked")}}),"board");
   assert.doesNotThrow(()=>saveView({setItem:()=>{throw Error("quota")}},"board"));

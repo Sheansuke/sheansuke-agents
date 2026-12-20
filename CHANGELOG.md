@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Separate agent instructions from coordinator policy, clarify agent menu groups and put MCP token creation first. Review proposed changes in their own Tasks view. Desktop alerts now include pending MCP changes while minimized and enabled foreground alerts. Web notifications include the app icon.
+
 - Review task commits and recorded command results, publish a branch and draft PR with approval, and safely remove merged task worktrees. Track delivery attempts and elapsed time.
 
 - Choose department command permissions in Files → Commands. Ask first is the default.
