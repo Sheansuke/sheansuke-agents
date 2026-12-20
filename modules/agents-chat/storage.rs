@@ -239,6 +239,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     super::flow_store::ensure_git_context(db)?;
     super::command_store::ensure_modes(db)?;
     super::delivery_store::ensure(db)?;
+    super::dashboard_activity::ensure_indexes(db)?;
     Ok(())
 }
 

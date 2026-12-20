@@ -3,6 +3,7 @@
 The folders group the UI and engine code for related capabilities. The app is one modular monolith: the Windows and local-web entry points use the same Rust engine and the same persisted run format.
 
 - `tasks/delivery_store.rs` journals explicit delivery actions per flow and reports recorded attempts and elapsed time. `git/delivery.rs` reviews managed checkouts and supervises Git and GitHub CLI operations. Publishing requires an HTTPS GitHub origin, a matching remote base and a clean committed checkout. Cleanup requires a merged PR at the same HEAD and an unused, clean checkout. A restart marks in-flight actions interrupted for review and retry.
+- `dashboard`: read-only activity (run details the engine already keeps) with the indexes behind it; `dashboard/README.md` covers performance rules and what outcome metrics still need.
 - `agents-chat`: chat UI, command parsing, and the Rust direct-chat use case.
 - `monitor`: run and approval UI, Rust run operations, and snapshot loading.
 - `orchestration`: the execution pipeline and the official-client adapters used by both the pipeline and direct chat.
