@@ -121,20 +121,42 @@ pub(super) fn reveal_in_explorer(path:&Path, is_file:bool) -> io::Result<()> {
 /// Arguments that make Explorer open the parent folder with the file selected (the path is quoted: it may hold spaces or commas).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn explorer_select_args(path:&Path) -> String { format!("/select,\"{}\"", path.display()) }
-/// Windows: a child started with CreateProcess (std's `Command`) may not take the foreground, so Explorer opened behind the app.
-/// ShellExecute, after allowing any process to set the foreground (we just received the user's click), brings the window in front.
+/// Only associate a user-triggered dialog with our foreground window. In local
+/// web mode the browser owns it. Never accept a window handle from HTTP or IPC.
+#[cfg(windows)]
+pub(super) fn foreground_owner() -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+    let mut title = [0u16; 512];
+    let mut pid = 0;
+    // SAFETY: HWND is an opaque OS handle. The output buffers live through each call.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if !hwnd.is_null() {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == std::process::id() { return hwnd; }
+            let len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            if len > 0 && String::from_utf16_lossy(&title[..len as usize]).contains("Sheansuke Agents") {
+                return hwnd;
+            }
+        }
+    }
+    std::ptr::null_mut()
+}
+
 #[cfg(windows)]
 fn shell_open(target:&str, args:Option<&str>) -> io::Result<()> {
     use std::{os::windows::ffi::OsStrExt, ptr::null};
-    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL}};
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::{AllowSetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL}};
     let wide = |text:&std::ffi::OsStr| text.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let verb = wide("open".as_ref());
     let file = wide(target.as_ref());
     let params = args.map(|a| wide(a.as_ref()));
     // SAFETY: every pointer is a NUL-terminated UTF-16 buffer that outlives the call; the null ones are optional arguments.
     let code = unsafe {
-        AllowSetForegroundWindow(ASFW_ANY);
-        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ref().map_or(null(), |p| p.as_ptr()), null(), SW_SHOWNORMAL) as usize
+        let mut shell_pid = 0;
+        GetWindowThreadProcessId(GetShellWindow(), &mut shell_pid);
+        if shell_pid != 0 { AllowSetForegroundWindow(shell_pid); }
+        ShellExecuteW(foreground_owner(), verb.as_ptr(), file.as_ptr(), params.as_ref().map_or(null(), |p| p.as_ptr()), null(), SW_SHOWNORMAL) as usize
     };
     // Values above 32 mean success.
     if code > 32 { Ok(()) } else { Err(io::Error::other(format!("ShellExecute failed ({code})"))) }

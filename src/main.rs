@@ -563,6 +563,27 @@ async fn remove_department_folder_api(UrlPath((id,folder)):UrlPath<(String,Strin
     ui_write(&headers)?;
     tokio::task::spawn_blocking(move||remove_folder_checked(&id,&folder)).await.map_err(|_|disk())?.map(|_|Json(json!({"removed":true}))).map_err(folder_failure)
 }
+#[cfg(windows)]
+struct PickerOwner(std::num::NonZeroIsize);
+
+#[cfg(windows)]
+impl raw_window_handle::HasWindowHandle for PickerOwner {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowHandle};
+        let handle = RawWindowHandle::Win32(Win32WindowHandle::new(self.0));
+        // SAFETY: this is the foreground HWND obtained immediately before set_parent.
+        // rfd copies the opaque integer for IFileDialog::Show and never dereferences it.
+        Ok(unsafe { WindowHandle::borrow_raw(handle) })
+    }
+}
+
+#[cfg(windows)]
+impl raw_window_handle::HasDisplayHandle for PickerOwner {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Ok(raw_window_handle::DisplayHandle::windows())
+    }
+}
+
 #[derive(Deserialize)]
 struct FolderPicker { #[serde(default)] title:String }
 /// Only one native folder picker at a time.
@@ -577,7 +598,10 @@ async fn pick_folder_api(headers:HeaderMap, Json(body):Json<FolderPicker>) -> Ap
         if PICKING_FOLDER.swap(true, Ordering::SeqCst) { return Err(failure(StatusCode::CONFLICT, "folder.pickerBusy")); }
         let title: String = body.title.chars().filter(|c| !c.is_control()).take(120).collect();
         let picked = tokio::task::spawn_blocking(move || {
-            let dialog = rfd::FileDialog::new();
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(hwnd) = std::num::NonZeroIsize::new(chat_storage::foreground_owner() as isize) {
+                dialog = dialog.set_parent(&PickerOwner(hwnd));
+            }
             let dialog = if title.is_empty() { dialog } else { dialog.set_title(title) };
             dialog.pick_folder()
         }).await;
