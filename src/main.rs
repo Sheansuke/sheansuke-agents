@@ -742,6 +742,8 @@ fn set_git_work_scope(department:&str,project:Option<&str>,worktree:Option<&str>
     if let Some(id)=project.as_deref() {
         if git_review::project_paths(&roots,id)?.is_none(){return Err(git_review::Problem::new("projectContextInvalid"))}
     }
+    // Serialize scope changes with flow starts so the stored snapshot matches the scope the agents use.
+    let _context=chat_steering::worktree_context_guard();
     let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
     if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
     chat_storage::set_work_scope(department,project.as_deref(),worktree).map_err(|_|git_review::Problem::new("failed"))?;
@@ -769,6 +771,7 @@ struct GitWorktreeRemoval { worktree_id:String }
 /// Removes a managed worktree. Refused while it is the active one or a flow/reply is running (agents may be writing in it).
 fn remove_git_worktree(department:&str,worktree:&str)->Result<(),git_review::Problem>{
     if worktree.chars().count()>chat_refs::MAX_REF_CHARS{return Err(git_review::Problem::new("worktreeNotFound"))}
+    let _context=chat_steering::worktree_context_guard();
     let roots=git_roots(department)?;
     let db=chat_storage::open_db().map_err(|_|git_review::Problem::new("failed"))?;
     if flow_store::unfinished_in(&db,department).map_err(|_|git_review::Problem::new("failed"))?.is_some()||chat_steering::department_busy(department){return Err(git_review::Problem::new("worktreeContextBusy"))}
@@ -786,6 +789,7 @@ async fn git_remove_worktree_api(UrlPath(id):UrlPath<String>,headers:HeaderMap,J
 }
 /// Removing an assigned folder changes what a running flow can reach, so it waits for the flow and any reply to finish.
 fn remove_folder_checked(department:&str,folder:&str)->io::Result<()>{
+    let _context=chat_steering::worktree_context_guard();
     let db=chat_storage::open_db()?;
     if flow_store::unfinished_in(&db,department)?.is_some()||chat_steering::department_busy(department){return Err(io::Error::other("folder.flowRunning"))}
     chat_storage::remove_department_folder(department,folder)

@@ -62,6 +62,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 - Browse department files, assigned project folders, outputs, resources, and skills.
 - Drag the centered vertical handle on the Files panel edge to resize it to fit your workspace.
 - Review Git status and diffs in the app. Worktrees are user-managed project contexts; they are not created automatically for every task or agent.
+- Tasks shows the Git checkout, branch, and starting commit captured when a flow began in its Delivery context tab. Older flows may have no snapshot.
 - File approvals, trash, recovery, and Undo help review changes made through the app's file tools. Undo does not cover shell commands, MCP tools, or provider-native file tools.
 
 ### Activity and local tools
@@ -134,6 +135,7 @@ Windows y macOS se han probado; Linux no. No se han verificado todas las combina
 - Explora archivos del departamento, carpetas de proyectos asignadas, outputs, recursos y skills.
 - Ajusta horizontalmente el tamaño del panel Archivos al espacio de trabajo.
 - Revisa el estado de Git y las diferencias desde la app. Los worktrees son contextos de proyecto administrados por el usuario; no se crean automáticamente para cada tarea o agente.
+- La pestaña Contexto de entrega de Tasks muestra el checkout, la rama y el commit inicial capturados al iniciar el flujo. Los flujos anteriores pueden carecer de ese registro.
 - Las aprobaciones, la papelera, la recuperación y Undo ayudan a revisar cambios hechos con las herramientas de archivos de la app. Undo no cubre comandos de shell, herramientas MCP ni herramientas de archivos propias del proveedor.
 
 ### Actividad y herramientas locales

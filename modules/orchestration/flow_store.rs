@@ -227,11 +227,45 @@ pub(super) struct NewFlow<'a> { pub department: &'a str, pub conversation: &'a s
 #[derive(Debug)]
 pub(super) struct PlanStart { pub plan_id: String, pub tasks: Vec<(String, serde_json::Value)>, pub message: String }
 
+/// Immutable context at the start of a flow. Older flows have no snapshot.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GitContext {
+    pub project_id: Option<String>,
+    pub worktree_id: Option<String>,
+    pub status: String,
+    pub location: Option<super::git_review::TaskLocation>,
+}
+
+pub(super) fn ensure_git_context(db: &Connection) -> io::Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS flow_git_context (
+        flow_id TEXT PRIMARY KEY REFERENCES flows(id) ON DELETE CASCADE,
+        snapshot TEXT NOT NULL
+    );").map_err(db_err)
+}
+
+fn capture_git_context(db: &Connection, department: &str) -> io::Result<GitContext> {
+    let project_id = super::chat_storage::active_project_id_in(db, department)?;
+    let worktree_id = super::chat_storage::active_worktree_id_in(db, department)?;
+    let location = project_id.as_deref().and_then(|project| {
+        let roots = super::chat_refs::department_roots(department).ok()?;
+        super::git_review::task_location(&roots, project, worktree_id.as_deref()).ok()
+    });
+    let status = if location.is_some() { "selected" } else if project_id.is_some() || worktree_id.is_some() { "unavailable" } else { "unselected" };
+    Ok(GitContext { project_id, worktree_id, status: status.into(), location })
+}
+
+pub(super) fn git_context_in(db: &Connection, flow: &str) -> io::Result<Option<GitContext>> {
+    let snapshot: Option<String> = db.query_row("SELECT snapshot FROM flow_git_context WHERE flow_id=?1", [flow], |r| r.get(0)).optional().map_err(db_err)?;
+    snapshot.map(|s| serde_json::from_str(&s).map_err(io::Error::other)).transpose()
+}
+
 /// Creates a flow with one pending step per active agent, in order and with its stage, and saves the user's request in the shared chat,
 /// all in one transaction. Refused when the department already has an unfinished flow ("flow.busy"), has no active
 /// agent ("flow.noAgents"), or the chat is not the department's shared chat ("flow.invalidConversation").
 pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> {
     if new.request.trim().is_empty() || new.request.len() > MAX_REQUEST_BYTES || !matches!(new.mode, "simulated" | "live") || !matches!(new.language, "es" | "en") { return Err(code("invalidRequest")); }
+    let git_context = capture_git_context(db, new.department)?;
     let tx = db.transaction().map_err(db_err)?;
     let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", params![new.conversation, new.department], |r| r.get(0)).map_err(db_err)?;
     if !general { return Err(code("invalidConversation")); }
@@ -255,6 +289,8 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
     let refs = serde_json::to_string(new.references).map_err(io::Error::other)?;
     tx.execute("INSERT INTO flows(id, department_id, conversation_id, mode, language, request, refs, status, plan_id) VALUES(?1,?2,?3,?4,?5,?6,?7,'running',?8)",
         params![id, new.department, new.conversation, new.mode, new.language, new.request.trim(), refs, new.plan.map(|p| p.plan_id.as_str())]).map_err(db_err)?;
+    tx.execute("INSERT INTO flow_git_context(flow_id,snapshot) VALUES(?1,?2)",
+        params![id, serde_json::to_string(&git_context).map_err(io::Error::other)?]).map_err(db_err)?;
     for s in &steps {
         let task = new.plan.and_then(|p| p.tasks.iter().find(|(agent, _)| *agent == s.agent_id)).map(|(_, task)| task.to_string());
         tx.execute("INSERT INTO flow_steps(flow_id, position, stage, agent_id, agent_name, provider, status, task) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7)", params![id, s.position, s.stage.unwrap_or(s.position.unwrap_or(1)), s.agent_id, s.name, s.provider, task]).map_err(db_err)?;
@@ -557,6 +593,20 @@ mod tests {
     }
     fn ids(xs: &[&str]) -> Vec<String> { xs.iter().map(|s| s.to_string()).collect() }
     fn new<'a>(department: &'a str, conversation: &'a str, request: &'a str) -> NewFlow<'a> { NewFlow { department, conversation, mode: "simulated", language: "es", request, references: &[], plan: None } }
+
+    #[test]
+    fn git_context_is_saved_with_the_flow_and_never_recomputed_for_history() {
+        let mut db=database();
+        set_order_in(&mut db,"d1",&ids(&["a"])).unwrap();
+        let flow=create_in(&mut db,&new("d1","g1","hola")).unwrap();
+        let context=git_context_in(&db,&flow.id).unwrap().unwrap();
+        assert_eq!(context.status,"unselected");
+        assert!(context.location.is_none());
+        db.execute("INSERT INTO app_state(key,value) VALUES('active_project:d1','folder:later')",[]).unwrap();
+        assert_eq!(git_context_in(&db,&flow.id).unwrap().unwrap().status,"unselected");
+        db.execute("DELETE FROM flow_git_context WHERE flow_id=?1",[&flow.id]).unwrap();
+        assert!(git_context_in(&db,&flow.id).unwrap().is_none(),"older flows have no inferred snapshot");
+    }
 
     #[test]
     fn a_local_agents_steps_and_order_entry_say_so_for_the_labels() {

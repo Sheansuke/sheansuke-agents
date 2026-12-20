@@ -75,7 +75,11 @@ export type TaskPlan={id:string;goal:string;summary:string;revision:number;statu
   tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null;subtasks?:string[]}[];assumptions:string[];risks:string[];suggestions:string[];
   /** Acceptance criteria approved with the plan (none for plans made before the feature). */
   criteria?:{id:string;text:string;version:number}[]};
-export type TaskDetail={task:TaskItem;request:string;references:string[];conversationId:string|null;startMessageId:string|null;plan:TaskPlan|null;steps:TaskStep[];files:FileChange[];language:"es"|"en"|null};
+/** Checkout selected when the flow started. Historical tasks may have no snapshot. */
+export type TaskGitContext={projectId:string|null;worktreeId:string|null;status:"selected"|"unavailable"|"unselected";location:{
+  repoName:string;repoRoot:string;worktreeName:string|null;worktreePath:string;branch:string|null;baseCommit:string|null;detached:boolean;
+}|null};
+export type TaskDetail={task:TaskItem;request:string;references:string[];conversationId:string|null;startMessageId:string|null;plan:TaskPlan|null;steps:TaskStep[];files:FileChange[];language:"es"|"en"|null;gitContext?:TaskGitContext|null};
 
 /** The board (Kanban view): the same tasks of EVERY department, grouped by their derived status (engine: task_store::board_in).
  *  A column is never stored and a card is never moved by hand: it moves when the task's own status changes. */

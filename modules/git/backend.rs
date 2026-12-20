@@ -16,7 +16,7 @@
 //! - Credentials and key files are listed (the user should know they changed) but their diff is never read or sent.
 //! - Nothing from a diff is logged. Errors carry stable `git.*` codes the UI translates.
 use super::chat_refs::{self as refs, Root};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     fs,
@@ -972,6 +972,49 @@ fn find_group(ctx: &Ctx, roots: &[Root], id: &str) -> Result<Result<Group, (Sour
     if let Some(group) = found.groups.into_iter().find(|g| g.id == id).or_else(|| found.worktrees.into_iter().find(|g| g.id == id)) { return Ok(Ok(group)); }
     if let Some(pair) = found.broken.into_iter().find(|(s, _)| s.key == id) { return Ok(Err(pair)); }
     Err(Problem::new("repoNotFound"))
+}
+
+/// The selected checkout at task start. This is a snapshot of HEAD, not proof of file ownership.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TaskLocation {
+    pub repo_name: String,
+    pub repo_root: String,
+    pub worktree_name: Option<String>,
+    pub worktree_path: String,
+    pub branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub detached: bool,
+}
+
+/// Resolve only IDs already validated against the department's assigned roots.
+pub(super) fn task_location(roots: &[Root], project: &str, worktree: Option<&str>) -> Result<TaskLocation, Problem> {
+    let (ctx, _) = Ctx::system().map_err(|(_, p)| p)?;
+    task_location_with(&ctx, roots, project, worktree)
+}
+
+fn task_location_with(ctx: &Ctx, roots: &[Root], project: &str, worktree: Option<&str>) -> Result<TaskLocation, Problem> {
+    let found = discover_all(ctx, roots);
+    let repo = found.groups.iter().find(|g| g.id == project).ok_or_else(|| Problem::new("repoNotFound"))?;
+    let group = match worktree {
+        Some(id) => found.worktrees.iter().find(|g| g.id == id && g.parent_id.as_deref() == Some(project)
+            && g.worktree.as_ref().is_some_and(|w| !w.locked && !w.prunable))
+            .ok_or_else(|| Problem::new("worktreeContextInvalid"))?,
+        None => repo,
+    };
+    if let Some(problem) = local_config_problem(ctx, &group.found)? { return Err(problem); }
+    let branch = run(ctx, &group.found.toplevel, &args(&["symbolic-ref", "--quiet", "--short", "HEAD"]), QUICK_TIMEOUT, 4096)?;
+    let commit = run(ctx, &group.found.toplevel, &args(&["rev-parse", "--verify", "--quiet", "HEAD"]), QUICK_TIMEOUT, 4096)?;
+    let value = |r: Run| if r.ok && !r.cut { Some(String::from_utf8_lossy(&r.stdout).trim().to_owned()).filter(|s| !s.is_empty()) } else { None };
+    let branch = value(branch);
+    let base_commit = value(commit);
+    if branch.is_none() && base_commit.is_none() { return Err(Problem::new("failed")); }
+    Ok(TaskLocation {
+        repo_name: name_of(&repo.found.toplevel), repo_root: show(&repo.found.toplevel),
+        worktree_name: worktree.map(|_| name_of(&group.found.toplevel)),
+        worktree_path: show(&group.found.toplevel),
+        detached: branch.is_none(), branch, base_commit,
+    })
 }
 
 fn detail_with(ctx: &Ctx, roots: &[Root], id: &str) -> Result<Detail, Problem> {

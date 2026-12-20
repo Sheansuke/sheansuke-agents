@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Tasks now shows the Git checkout, branch, and starting commit captured at flow start in a Delivery context tab when available.
+
 - The coordinator can evaluate an existing team against authorized project files and propose minimal configuration changes for review. Department and project selectors now align with the worktree control.
 
 - The Dashboard now shows current work across departments: paused tasks, plans awaiting approval, pending MCP Inbox items and running tasks. Open the existing task detail or Inbox from the list. The view refreshes while open and makes no changes itself.

@@ -213,6 +213,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     super::config_batch::ensure_config_batches(db)?;
     ensure_message_order_index(db)?;
     super::coordinator_policy::ensure(db)?;
+    super::flow_store::ensure_git_context(db)?;
     Ok(())
 }
 
@@ -706,11 +707,11 @@ pub(super) fn set_app_value(key:&str, value:&str) -> io::Result<()> {
 }
 fn active_worktree_key(department:&str)->String{format!("active_worktree:{department}")}
 pub(super) fn active_worktree_id(department:&str)->io::Result<Option<String>>{active_worktree_id_in(&open()?,department)}
-fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_worktree_key(department))}
+pub(super) fn active_worktree_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_worktree_key(department))}
 fn active_project_key(department:&str)->String{format!("active_project:{department}")}
 /// The department's active project (a source key from the Git overview): agents work only inside it. `None` = all sources.
 pub(super) fn active_project_id(department:&str)->io::Result<Option<String>>{active_project_id_in(&open()?,department)}
-fn active_project_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_project_key(department))}
+pub(super) fn active_project_id_in(db:&Connection,department:&str)->io::Result<Option<String>>{app_value_in(db,&active_project_key(department))}
 /// Stores project and worktree together so the two never disagree. A worktree without a project is never stored.
 pub(super) fn set_work_scope(department:&str,project:Option<&str>,worktree:Option<&str>)->io::Result<()>{
     set_work_scope_in(&open()?,department,project,worktree)

@@ -454,6 +454,31 @@ fn active_context_resolves_only_registered_worktrees_under_the_department_manage
 }
 
 #[test]
+fn task_location_reads_the_selected_checkout_head_without_changing_it() {
+    let t=tmp();
+    let c=need!(&t);
+    let department=t.p("department");fs::create_dir_all(&department).unwrap();
+    let source=repo(&t,"source/project");
+    let roots=roots_of(&[("department","",&department),("folder:source","source",&source)]);
+    let unborn=task_location_with(&c,&roots,"folder:source",None).unwrap();
+    assert_eq!(unborn.branch.as_deref(),Some("main"));
+    assert!(unborn.base_commit.is_none());
+    write(&source.join("base.txt"),"base\n");commit_all(&t,&source,"base");
+    let main=task_location_with(&c,&roots,"folder:source",None).unwrap();
+    let target=department.join("worktrees").join("project-source").join("one");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    git_in(&t,&source,&["worktree","add","-q","-b","feature/one",target.to_str().unwrap(),"main"]);
+    write(&target.join("change.txt"),"change\n");commit_all(&t,&target,"change");
+    let id=worktree_id(&target,&department).unwrap();
+    let selected=task_location_with(&c,&roots,"folder:source",Some(&id)).unwrap();
+    assert_eq!(selected.branch.as_deref(),Some("feature/one"));
+    assert_ne!(selected.base_commit,main.base_commit);
+    assert_eq!(Path::new(&selected.worktree_path),refs::real(&target).unwrap());
+    assert!(task_location_with(&c,&roots,"folder:wrong",Some(&id)).is_err());
+    assert_eq!(task_location_with(&c,&roots,"folder:source",None).unwrap().base_commit,main.base_commit);
+}
+
+#[test]
 fn worktree_creation_makes_a_new_branch_from_the_selected_local_base_without_touching_the_source(){
     let t=tmp();
     let c=need!(&t);
