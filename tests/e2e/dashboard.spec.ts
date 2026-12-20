@@ -234,13 +234,13 @@ const outcomes={since:null,department:null,limit:5000,truncated:false,
   acceptance:{elapsedSeconds:{n:3,min:900,median:12000,p90:20000,max:20000},reviewLagSeconds:{n:2,min:60,median:3600,p90:3600,max:3600},agentMs:null,
     excluded:{withoutCriteria:2,awaiting:2,inconsistentDates:0},acceptedBeforeFlowEnd:1,agentTimeMissing:1},
   firstReview:{accepted:3,first:1,afterRejection:1,afterRevalidation:1,experimental:true},
-  interventions:{since:"2026-12-01T00:00:00Z",closedTasks:6,counted:4,partialHistory:2,stillOpen:1,total:6,perTask:{mean:1.5,median:1,max:3,withNone:1},
+  interventions:{since:"2026-12-01T00:00:00Z",closedTasks:6,counted:4,partialHistory:2,lostEvents:1,stillOpen:1,total:6,perTask:{mean:1.5,median:1,max:3,withNone:1},
     byKind:kinds({commandApproval:2,deliveryAction:1,commandRejection:1,steering:2}),excluded:{commandAutomatic:4,commandExpired:0,deliveryQuery:2,automaticNote:1},commandWait:{tasks:1,ms:95000}},
   providers:[{provider:"claude",tasks:5,accepted:3,steps:9},{provider:"codex",tasks:2,accepted:1,steps:3}],multiProvider:2,
   departments:[{id:"d1",name:"Dev",tasks:5},{id:"d2",name:"Ops",tasks:2}]};
 const outcomeTask=(id:string,over:Record<string,unknown>={})=>({id,flowId:"f-"+id,departmentId:"d1",departmentName:"Dev",title:"Task "+id,status:"done",createdAt:recent(30),finishedAt:recent(29),acceptedAt:recent(26),
   criteria:2,reopened:false,elapsedSeconds:12000,reviewLagSeconds:3600,agentMs:null,steps:{ran:2,timed:1},providers:[{provider:"claude",steps:1},{provider:"codex",steps:1}],
-  interventions:{total:2,byKind:kinds({commandApproval:1,steering:1}),complete:true},firstReview:"first",...over});
+  interventions:{total:2,byKind:kinds({commandApproval:1,steering:1}),complete:true,coverage:"complete"},firstReview:"first",...over});
 
 async function mockOutcomes(page:Page,options:{summary?:unknown;status?:number}={}){
   const requests:string[]=[];
@@ -250,7 +250,7 @@ async function mockOutcomes(page:Page,options:{summary?:unknown;status?:number}=
     if(options.status)return route.fulfill({status:options.status,body:"boom"});
     if(url.pathname.endsWith("/tasks")){
       const filter=url.searchParams.get("filter");const offset=Number(url.searchParams.get("offset"));
-      const items=filter==="accepted"?[outcomeTask("a1"),outcomeTask("a2",{reopened:false,interventions:{total:0,byKind:kinds(),complete:true}})]:filter==="partial"?[outcomeTask("old",{acceptedAt:null,interventions:{total:1,byKind:kinds({commandApproval:1}),complete:false}})]:[outcomeTask("w1",{acceptedAt:null,reopened:true,elapsedSeconds:null})];
+      const items=filter==="accepted"?[outcomeTask("a1"),outcomeTask("a2",{reopened:false,interventions:{total:0,byKind:kinds(),complete:true,coverage:"complete"}})]:filter==="partial"?[outcomeTask("old",{acceptedAt:null,interventions:{total:1,byKind:kinds({commandApproval:1}),complete:false,coverage:"lostEvents"}})]:[outcomeTask("w1",{acceptedAt:null,reopened:true,elapsedSeconds:null})];
       return route.fulfill({contentType:"application/json",body:JSON.stringify({items:offset?[]:items,total:items.length,offset,limit:10,hasMore:false,truncated:false,filter})});
     }
     return route.fulfill({contentType:"application/json",body:JSON.stringify(options.summary??outcomes)});
@@ -277,7 +277,8 @@ test("work outcomes show the period's denominators, say what is partial, and nev
   await expect(interventions.locator("dl > div").filter({hasText:"Corrections"})).toContainText("2");
   const coverage=section.getByRole("region",{name:"Data coverage"});
   await expect(coverage).toContainText("2 tasks have no acceptance criteria");
-  await expect(coverage).toContainText("2 closed tasks started before interventions were recorded");
+  await expect(coverage).toContainText("1 closed task started before interventions were recorded");
+  await expect(coverage).toContainText("In 1 closed task the record of one of your decisions could not be saved");
   await expect(coverage).toContainText("In 1 accepted task a step did not keep its duration");
   await expect(coverage).toContainText("file access approvals");
   expect(requests[0]).toContain("days=30");
@@ -304,7 +305,7 @@ test("work outcomes list the tasks behind a figure on demand, page by page, and 
   await expect(rows.last()).toContainText("None");
   await expect(section.getByText("Showing 2 of 2")).toBeVisible();
   await section.getByRole("group",{name:"Tasks behind the figure"}).getByRole("button",{name:"Incomplete history"}).click();
-  await expect(section.getByText("incomplete history, at least 1")).toBeVisible();
+  await expect(section.getByText("a decision could not be recorded, at least 1")).toBeVisible();
   await section.getByRole("group",{name:"Tasks behind the figure"}).getByRole("button",{name:"Awaiting acceptance",exact:true}).click();
   await expect(section.getByText("Reopened: an earlier verdict is no longer valid")).toBeVisible();
   const department=await page.evaluate(async()=>((await (await fetch("/api/departments/active")).json()) as {departmentId:string}).departmentId);
@@ -338,7 +339,7 @@ test("with nothing accepted and no complete history, work outcomes show no inven
   await mock(page);
   const bare={...outcomes,tasks:{...outcomes.tasks,accepted:0,withCriteria:0,withoutCriteria:3,awaiting:0,started:3},
     acceptance:{...outcomes.acceptance,elapsedSeconds:null,reviewLagSeconds:null,excluded:{withoutCriteria:3,awaiting:0,inconsistentDates:0},agentTimeMissing:0},
-    interventions:{...outcomes.interventions,counted:0,perTask:null,total:0,byKind:kinds(),partialHistory:3}};
+    interventions:{...outcomes.interventions,counted:0,perTask:null,total:0,byKind:kinds(),partialHistory:3,lostEvents:0}};
   await mockOutcomes(page,{summary:bare});await open(page);
   const section=page.getByRole("region",{name:"Work outcomes"});
   await expect(section).toContainText("No task was accepted in this period yet");
@@ -362,4 +363,35 @@ test("work outcomes are usable by keyboard in a narrow dark Spanish dashboard",a
   await expect(section.getByRole("button",{name:"Aceptadas",exact:true})).toHaveAttribute("aria-pressed","true");
   expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
   await section.screenshot({path:testInfo.outputPath("work-outcomes-es-dark-narrow.png")});
+});
+
+test("partial and missing coverage stay understandable in a dark 420 px dashboard",async({page})=>{
+  const evidence=process.env.SHEANSUKE_EVIDENCE_DIR??"evidencias";
+  await page.setViewportSize({width:420,height:850});
+  await page.addInitScript(()=>{localStorage.setItem("department-theme","dark")});
+  await mock(page);
+  const bare={...outcomes,tasks:{...outcomes.tasks,accepted:0,withCriteria:0,withoutCriteria:3,awaiting:0,started:3},
+    acceptance:{...outcomes.acceptance,elapsedSeconds:null,reviewLagSeconds:null,excluded:{withoutCriteria:3,awaiting:0,inconsistentDates:0},agentTimeMissing:0},
+    interventions:{...outcomes.interventions,counted:0,perTask:null,total:0,byKind:kinds(),partialHistory:1,lostEvents:1}};
+  let summary:unknown=outcomes;
+  await page.route("**/api/dashboard/outcomes**",route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname.endsWith("/tasks"))return route.fulfill({contentType:"application/json",body:JSON.stringify({items:[outcomeTask("lost",{acceptedAt:null,elapsedSeconds:null,interventions:{total:1,byKind:kinds({commandApproval:1}),complete:false,coverage:"lostEvents"}})],total:1,offset:0,limit:10,hasMore:false,truncated:false,filter:"partial"})});
+    return route.fulfill({contentType:"application/json",body:JSON.stringify(summary)});
+  });
+  await open(page);
+  const section=page.getByRole("region",{name:"Work outcomes"});
+  const coverage=section.getByRole("region",{name:"Data coverage"});
+  await expect(coverage).toContainText("the record of one of your decisions could not be saved");
+  await coverage.getByRole("button",{name:"Incomplete history"}).first().click();
+  await expect(section.getByText("a decision could not be recorded, at least 1")).toBeVisible();
+  expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await coverage.scrollIntoViewIfNeeded();
+  await section.screenshot({path:`${evidence}/work-outcomes-partial-dark-420.png`});
+  summary=bare;
+  await section.getByRole("button",{name:"Refresh outcomes"}).click();
+  await expect(section).toContainText("A zero here would be invented");
+  await expect(section).toContainText("No task was accepted in this period yet");
+  expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await section.screenshot({path:`${evidence}/work-outcomes-no-data-dark-420.png`});
 });

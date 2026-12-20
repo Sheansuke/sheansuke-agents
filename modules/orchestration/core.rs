@@ -218,7 +218,7 @@ async fn drive(flow_id: &str, ctl: &Arc<Control>) -> io::Result<()> {
                                 let db = flow_store::db()?;
                                 flow_store::step_failed_in(&db, flow_id, position, "flow.noFilesRetry")?;
                                 flow_store::add_steering_in(&db, flow_id, position, no_files_nudge(&flow.language))?;
-                                super::task_interventions::record_in(&db, flow_id, "steering", "automatic", Some(position), None);
+                                super::task_interventions::record_in(&db, flow_id, "steering", "automatic", Some(position), None, None);
                                 flow_store::resume_in(&db, flow_id, Some(position), false)?;
                                 report_step(&flow, &step, "flow.noFilesRetry", "warning", step_label(&flow, &step));
                                 continue;
@@ -649,7 +649,7 @@ pub(super) async fn flow_steering(agent: &chat_storage::DepartmentAgent, text: &
         let db = flow_store::db()?;
         let Some((flow, position, status)) = flow_store::busy_step_in(&db, &id)? else { return Ok(None) };
         flow_store::add_steering_in(&db, &flow, position, &text)?;
-        super::task_interventions::record_in(&db, &flow, "steering", "human", Some(position), None);
+        super::task_interventions::record_in(&db, &flow, "steering", "human", Some(position), None, None);
         Ok(Some((flow, position, status)))
     }).await.map_err(|_| disk())?.map_err(flow_failure)?;
     let Some((flow, position, status)) = found else { return Ok(None) };
@@ -901,6 +901,8 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             match action {
                 "stop" => {
                     if !current.unfinished() { return Err(failure(StatusCode::CONFLICT, "flow.notRunning")); }
+                    // Journalled first: stopping ends the attempt in progress, which must be the one the decision names.
+                    { let id2 = id.clone(); let _ = blocking_store(move || flow_store::decide_stop_in(&flow_store::db()?, &id2)).await; }
                     match control(&id) {
                         // The driver stops every working step and records it.
                         Some(ctl) => {
@@ -914,7 +916,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                     // "Continue anyway" on a step that ended without the files its task asked for.
                     let position = body.get("position").and_then(Value::as_i64);
                     let id2 = id.clone();
-                    blocking_store(move || flow_store::accept_in(&flow_store::db()?, &id2, position)).await?;
+                    blocking_store(move || flow_store::decide_in(&flow_store::db()?, &id2, "accept", position)).await?;
                     spawn_driver(id.clone());
                 }
                 _ => {
@@ -922,13 +924,10 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                     let skip = action == "skip";
                     let position = body.get("position").and_then(Value::as_i64);
                     let id2 = id.clone();
-                    blocking_store(move || flow_store::resume_in(&flow_store::db()?, &id2, position, skip)).await?;
+                    blocking_store(move || flow_store::decide_in(&flow_store::db()?, &id2, if skip { "skip" } else { "retry" }, position)).await?;
                     spawn_driver(id.clone());
                 }
             }
-            // The user's own decision on the task, journalled for the dashboard's count of human interventions (best effort).
-            let (kind, step, recorded) = (match action { "stop" => "stop", "accept" => "continue", "skip" => "skip", _ => "retry" }, body.get("position").and_then(Value::as_i64), id.clone());
-            let _ = blocking_store(move || { super::task_interventions::record_in(&flow_store::db()?, &recorded, kind, "human", step, None); Ok(()) }).await;
             Ok(json!({"flow": view(blocking_store(move || flow_store::load(&id)).await?)}))
         }
         "openReference" => {

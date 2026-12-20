@@ -559,7 +559,7 @@ async fn auto_approve(department: &str, conversation: &str, before: Option<(Stri
     if let Some(why) = refused { refuse(&plan, why); return; }
     // Logged BEFORE approving so the hourly cap counts it even when the process dies right after.
     { let (d, id) = (plan.department_id.clone(), plan.id.clone()); let _ = tokio::task::spawn_blocking(move || { if let Ok(db) = flow_store::db() { plan_store::log_auto_in(&db, "plan.autoApproved", &d, &id, "", ""); } }).await; }
-    match approve(plan.id.clone(), None).await {
+    match approve(plan.id.clone(), None, false).await {
         Ok(_) => agent_output::push(agent_output::Event::new("plan", "plan.autoApproved", "success").department(plan.department_id.clone()).detail(format!("{} · r{}", plan.id.chars().take(8).collect::<String>(), plan.revision))),
         Err((_, why)) => {
             // It did not start: undo the log line (so the cap does not count it) and keep the reason for the card.
@@ -651,16 +651,9 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
         "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" => advice_action(action, body).await,
         "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configResume" | "configUndoPartial" | "configLeave" | "configDevPropose" => config_action(action, body).await,
         "planMessage" => message(body).await,
-        "planApprove" => {
-            let plan = text(&body, "planId")?.to_owned();
-            let approved = approve(plan.clone(), body.get("checkout").map(|value| serde_json::from_value(value.clone()))
-                .transpose().map_err(|_| failure(StatusCode::BAD_REQUEST,"plan.checkout"))?).await?;
-            // The user's own approval (the automatic one goes through `auto_approve`), journalled once per plan for the dashboard.
-            if let Some(flow) = approved["flow"]["id"].as_str().map(str::to_owned) {
-                let _ = blocking(move || { super::task_interventions::record_in(&flow_store::db()?, &flow, "planApproval", "human", None, Some(&format!("plan:{plan}"))); Ok(()) }).await;
-            }
-            Ok(approved)
-        }
+        "planApprove" => approve(text(&body, "planId")?.to_owned(),
+            body.get("checkout").map(|value| serde_json::from_value(value.clone()))
+                .transpose().map_err(|_| failure(StatusCode::BAD_REQUEST,"plan.checkout"))?, true).await,
         "planEdit" => {
             let id = text(&body, "planId")?.to_owned();
             let edits: Vec<plan_store::TaskEdit> = serde_json::from_value(body.get("edits").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
@@ -923,7 +916,9 @@ fn prepare_checkout(db: &Connection, plan: &plan_store::Plan, request: CheckoutR
         status: "selected".into(), location: Some(location) }))
 }
 
-async fn approve(id: String, checkout: Option<CheckoutRequest>) -> Api<Value> {
+/// `human`: the user pressed Approve (the automatic mode passes false). A human approval is journalled once per plan, right after the flow
+/// exists and BEFORE the driver starts, so nothing of the task can run before it is recorded.
+async fn approve(id: String, checkout: Option<CheckoutRequest>, human: bool) -> Api<Value> {
     let id2 = id.clone();
     let (plan, mut start) = blocking(move || plan_store::approve_in(&flow_store::db()?, &id2)).await?;
     let (department, conversation, mode, language, request, references) = (plan.department_id.clone(), plan.conversation_id.clone(), plan.mode.clone(), plan.language.clone(), plan.request.clone(), plan.references.clone());
@@ -939,6 +934,7 @@ async fn approve(id: String, checkout: Option<CheckoutRequest>) -> Api<Value> {
         flow_store::create_in(&mut db, &flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &request, references: &references, plan: Some(&start) })
             .inspect_err(|_| plan_store::give_back_in(&db, &id3))
     }).await?;
+    if human { let (flow_id, plan_ref) = (flow.id.clone(), id.clone()); let _ = blocking(move || { super::task_interventions::record_in(&flow_store::db()?, &flow_id, "planApproval", "human", None, None, Some(&format!("plan:{plan_ref}"))); Ok(()) }).await; }
     let plan_id = id.clone();
     let plan = blocking(move || { let db = flow_store::db()?; let plan = plan_store::load_in(&db, &plan_id)?; plan_store::write_file(&db, &plan, None); Ok(plan) }).await?;
     report(&plan, "plan.approved", "success");

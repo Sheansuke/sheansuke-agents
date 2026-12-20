@@ -116,6 +116,8 @@ struct Task {
     kinds: HashMap<String, i64>,
     rejections: i64, invalidated: i64, changed_by_user: i64,
     complete_history: bool,
+    /// A decision of the user may be missing from this task (a write of the journal failed): never read as zero.
+    lost_events: bool,
 }
 impl Task {
     fn closed(&self) -> bool { matches!(self.status.as_str(), "done" | "stopped") }
@@ -126,6 +128,8 @@ impl Task {
     /// None for a task accepted before its flow ended (the verdict came first) or one without an end.
     fn review_lag(&self) -> Option<i64> { Some(parse_utc(self.accepted_at.as_deref()?)? - parse_utc(self.finished_at.as_deref()?)?).filter(|s| *s >= 0) }
     fn agent_complete(&self) -> bool { self.steps_ran > 0 && self.steps_timed == self.steps_ran }
+    /// Why the intervention history is (in)complete: "complete", "beforeJournal" (the task began before the journal) or "lostEvents".
+    fn coverage(&self) -> &'static str { if self.lost_events { "lostEvents" } else if self.complete_history { "complete" } else { "beforeJournal" } }
     fn first_review(&self) -> Option<&'static str> {
         if !self.accepted() { return None; }
         Some(if self.rejections > 0 { "afterRejection" } else if self.invalidated > 0 || self.changed_by_user > 0 { "afterRevalidation" } else { "first" })
@@ -168,7 +172,7 @@ fn load(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Obser
             Ok(Task { flow: r.get(0)?, plan: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, status: r.get(4)?, created_at: r.get(5)?, finished_at: r.get(6)?,
                 title: one_line(goal.as_deref().filter(|g| !g.trim().is_empty()).unwrap_or(&request), 120),
                 criteria: r.get(9)?, met_now: r.get(10)?, stale_reviews: r.get(11)?, accepted_at: None, reopened: false,
-                steps_ran: 0, steps_timed: 0, agent_ms: 0, providers: Vec::new(), kinds: HashMap::new(), rejections: 0, invalidated: 0, changed_by_user: 0, complete_history: false })
+                steps_ran: 0, steps_timed: 0, agent_ms: 0, providers: Vec::new(), kinds: HashMap::new(), rejections: 0, invalidated: 0, changed_by_user: 0, complete_history: false, lost_events: false })
         }).map_err(db_err)?;
         for row in rows { tasks.push(row.map_err(db_err)?); }
     }
@@ -234,7 +238,12 @@ fn load(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Obser
         } else if list.iter().any(|c| c["review"]["stale"] == true) { t.reopened = true; }
     }
     let since_marker = super::task_interventions::since_in(db);
-    for t in tasks.iter_mut() { t.complete_history = since_marker.as_deref().is_some_and(|s| t.created_at.as_str() >= s); }
+    // Complete only when the journal existed when the task began AND no write of it is known to have failed since.
+    let gaps = super::task_interventions::gaps_in(db);
+    for t in tasks.iter_mut() {
+        t.lost_events = gaps.contains(&t.flow);
+        t.complete_history = !t.lost_events && since_marker.as_deref().is_some_and(|s| t.created_at.as_str() >= s);
+    }
     Ok(Cohort { tasks, truncated, since_marker })
 }
 
@@ -325,7 +334,7 @@ pub(super) fn outcomes_in(db: &Connection, q: &Query, observe: &mut dyn FnMut(&s
             "acceptedBeforeFlowEnd": accepted.iter().filter(|t| t.finished_at.is_some() && t.review_lag().is_none()).count(),
             "agentTimeMissing": accepted.len() - agent.len()},
         "firstReview": {"accepted": accepted.len(), "first": first.0, "afterRejection": first.1, "afterRevalidation": first.2, "experimental": true},
-        "interventions": {"since": c.since_marker.as_deref().map(iso), "closedTasks": closed.len(), "counted": counted.len(), "partialHistory": closed.len() - counted.len(),
+        "interventions": {"since": c.since_marker.as_deref().map(iso), "closedTasks": closed.len(), "counted": counted.len(), "partialHistory": closed.len() - counted.len(), "lostEvents": closed.iter().filter(|t| t.lost_events).count(),
             "stillOpen": tasks.len() - closed.len(), "total": total, "perTask": perf, "byKind": counted_kinds(&by_kind), "excluded": kinds_json(&excluded, &["commandAutomatic", "commandExpired", "deliveryQuery", "automaticNote"]),
             "commandWait": {"tasks": wait_tasks, "ms": wait_total}},
         "providers": providers, "multiProvider": multi, "departments": departments_in(db, q.since.as_deref())?,
@@ -359,7 +368,7 @@ pub(super) fn tasks_in(db: &Connection, q: &Query, filter: &str, offset: usize, 
         "elapsedSeconds": t.elapsed(), "reviewLagSeconds": t.review_lag(), "agentMs": if t.agent_complete() { json!(t.agent_ms) } else { Value::Null },
         "steps": {"ran": t.steps_ran, "timed": t.steps_timed},
         "providers": t.providers.iter().map(|(p, n)| json!({"provider": p, "steps": n})).collect::<Vec<_>>(),
-        "interventions": {"total": t.total(), "byKind": counted_kinds(&t.kinds), "complete": t.complete_history},
+        "interventions": {"total": t.total(), "byKind": counted_kinds(&t.kinds), "complete": t.complete_history, "coverage": t.coverage()},
         "firstReview": t.first_review(),
     })).collect();
     Ok(json!({"items": items, "total": total, "offset": offset, "limit": limit, "hasMore": offset + items.len() < total, "truncated": c.truncated, "filter": filter}))
@@ -557,7 +566,7 @@ mod tests {
         audit(&db, "a4", "t", "human", Some("expired"), Some(60000));
         audit(&db, "a5", "t", "human", None, None);
         db.execute("INSERT INTO task_delivery_events(id,flow_id,action,phase,status) VALUES('d1','t','refresh','review','done'),('d2','t','publish','done','done'),('d3','t','cleanup','done','failed')", []).unwrap();
-        let r = |kind: &str, origin: &str| { super::super::task_interventions::record_in(&db, "t", kind, origin, None, None); };
+        let r = |kind: &str, origin: &str| { super::super::task_interventions::record_in(&db, "t", kind, origin, None, None, None); };
         r("steering", "human"); r("steering", "human"); r("retry", "human"); r("steering", "automatic");
         let s = summary(&db);
         let i = &s["interventions"];
@@ -598,10 +607,31 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_journal_write_makes_the_task_partial_unknown_and_out_of_the_averages_never_zero() {
+        let db = db();
+        task(&db, "ok", "2026-03-01 10:00:00", "done", &[]);
+        task(&db, "lost", "2026-03-02 10:00:00", "done", &[]);
+        audit(&db, "a1", "ok", "human", Some("approved"), Some(1));
+        db.execute_batch("CREATE TRIGGER no_journal BEFORE INSERT ON task_interventions BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        let attempt = super::super::task_interventions::record_in(&db, "lost", "steering", "human", Some(1), None, None);
+        assert_eq!(attempt, super::super::task_interventions::Recorded::Failed);
+        db.execute_batch("DROP TRIGGER no_journal;").unwrap();
+        let s = summary(&db);
+        let i = &s["interventions"];
+        assert_eq!((n(&i["closedTasks"]), n(&i["counted"]), n(&i["partialHistory"]), n(&i["lostEvents"])), (2, 1, 1, 1), "created after the journal began, yet not complete");
+        assert_eq!((n(&i["total"]), i["perTask"]["mean"].as_f64()), (1, Some(1.0)), "the average is over the complete task only: a 0 for the lost one would hide a decision");
+        let list = tasks_in(&db, &all(), "partial", 0, 10, &mut nothing).unwrap();
+        assert_eq!((n(&list["total"]), list["items"][0]["flowId"].as_str(), list["items"][0]["interventions"]["coverage"].as_str(), list["items"][0]["interventions"]["complete"].as_bool()), (1, Some("lost"), Some("lostEvents"), Some(false)));
+        // With nothing else complete, there is no average at all.
+        db.execute("DELETE FROM flows WHERE id='ok'", []).unwrap();
+        assert!(summary(&db)["interventions"]["perTask"].is_null());
+    }
+
+    #[test]
     fn repeated_or_restarted_records_are_not_counted_twice() {
         let mut db = db();
         task(&db, "t", "2026-03-01 10:00:00", "done", &[]);
-        let r = |db: &Connection| super::super::task_interventions::record_in(db, "t", "planApproval", "human", None, Some("plan:t"));
+        let r = |db: &Connection| super::super::task_interventions::record_in(db, "t", "planApproval", "human", None, None, Some("plan:t")) == super::super::task_interventions::Recorded::Added;
         assert!(r(&db));
         assert!(!r(&db), "the same approval reported again");
         audit(&db, "a1", "t", "human", Some("approved"), Some(1));
@@ -762,7 +792,7 @@ mod tests {
                     }
                 }
                 for k in 0..2 { tx.execute("INSERT INTO command_audit(id,department_id,flow_id,source,decision,status,wait_ms) VALUES(?1,'default',?2,'human','approved','done',500)", rusqlite::params![format!("a{i}-{k}"), id]).unwrap(); }
-                if i % 5 == 0 { super::super::task_interventions::record_in(&tx, &id, "steering", "human", Some(1), None); }
+                if i % 5 == 0 { super::super::task_interventions::record_in(&tx, &id, "steering", "human", Some(1), None, None); }
             }
             tx.commit().unwrap();
         }
@@ -778,6 +808,9 @@ mod tests {
         let t = std::time::Instant::now();
         let page = tasks_in(&db, &Query::default(), "accepted", 0, 10, &mut nothing).unwrap();
         println!("BENCH flows={flows} task list page = {} ms ({} items of {})", t.elapsed().as_millis(), page["items"].as_array().unwrap().len(), page["total"]);
+        let t = std::time::Instant::now();
+        for k in 0..500 { super::super::task_interventions::record_in(&db, "f1", "steering", "human", Some(1), None, Some(&format!("bench:{k}"))); }
+        println!("BENCH record_in (autocommit, WAL, includes the pending-gap check) = {:.3} ms per event over 500", t.elapsed().as_secs_f64() * 1000.0 / 500.0);
         println!("BENCH sqlite={} database size = {} KiB; task_interventions rows = {}", rusqlite::version(), size(&db) / 1024, db.query_row("SELECT COUNT(*) FROM task_interventions", [], |r| r.get::<_, i64>(0)).unwrap());
         drop(db);
         for suffix in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{suffix}", path.display())); }
