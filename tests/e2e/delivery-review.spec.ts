@@ -59,7 +59,7 @@ test("reviewing a task shows commits and requires confirmation before publicatio
     await page.goto("/?token="+token);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
-    await drawer.getByRole("button",{name:/Review delivery fixture/}).click();
+    await drawer.getByRole("button",{name:"Review delivery fixture. Delivery fixture. Done. 1 step",exact:true}).click();
     await drawer.getByRole("tab",{name:"Delivery"}).click();
     const panel=drawer.getByRole("tabpanel",{name:"Delivery"});
     const card=panel.getByRole("region",{name:"Delivery context"});
@@ -90,7 +90,7 @@ test("reviewing a task shows commits and requires confirmation before publicatio
     await page.evaluate(()=>localStorage.setItem("department-theme","dark"));
     await page.reload();
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
-    await drawer.getByRole("button",{name:/Review delivery fixture/}).click();
+    await drawer.getByRole("button",{name:"Review delivery fixture. Delivery fixture. Done. 1 step",exact:true}).click();
     await drawer.getByRole("tab",{name:"Delivery"}).click();
     await expect(review.getByRole("heading",{name:"Review and publication"})).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
