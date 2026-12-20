@@ -397,6 +397,44 @@ pub(super) fn accept_in(db: &Connection, flow: &str, position: Option<i64>) -> i
     touch(db, flow)?;
     load_in(db, flow)
 }
+/// The user's indication to a step, journalled BEFORE `wake` runs: `wake` is what makes a working step restart with it (the next attempt),
+/// so the event is always stored while the step still has the attempt it was given on.
+pub(super) fn steer_in(db: &Connection, flow: &str, position: i64, text: &str, wake: impl FnOnce()) -> io::Result<()> {
+    add_steering_in(db, flow, position, text)?;
+    super::task_interventions::record_in(db, flow, "steering", "human", Some(position), None, None);
+    wake();
+    Ok(())
+}
+/// What a human decision on a paused flow was taken on: the steps it applies to with the attempt each had, read BEFORE the action.
+/// One decision is ONE journal event, however many parallel steps it covers: `step` and `attempt` are set only when exactly one step is
+/// concerned, and the dedupe key lists every `position.attempt`, so a repeated request for the same decision is a duplicate and the same
+/// decision on a later attempt is a new event.
+fn decision_identity(targets: &[(i64, i64)]) -> (Option<i64>, Option<i64>, String) {
+    let key = targets.iter().map(|(p, a)| format!("{p}.{a}")).collect::<Vec<_>>().join(",");
+    match targets { [(p, a)] => (Some(*p), Some(*a), key), _ => (None, None, key) }
+}
+/// The user's choice on a paused flow (`action`: "retry", "skip" or "accept" = continue anyway). The identity of what is decided is captured
+/// first, the action is applied, and the decision is journalled BEFORE this returns, so the caller wakes the driver only afterwards and the
+/// next attempt (which raises `attempts`) can never be mistaken for the one decided on. Errors of the action itself are returned untouched
+/// and record nothing; a failure to journal never fails the action (it marks the task's history incomplete, see task_interventions.rs).
+pub(super) fn decide_in(db: &Connection, flow: &str, action: &str, position: Option<i64>) -> io::Result<Flow> {
+    let before = load_in(db, flow)?;
+    let targets: Vec<(i64, i64)> = before.steps.iter().filter(|s| s.status == "failed" && position.is_none_or(|p| p == s.position)).map(|s| (s.position, s.attempts)).collect();
+    let after = match action { "accept" => accept_in(db, flow, position)?, "skip" => resume_in(db, flow, position, true)?, _ => resume_in(db, flow, position, false)? };
+    let (step, attempt, ids) = decision_identity(&targets);
+    let kind = match action { "accept" => "continue", "skip" => "skip", _ => "retry" };
+    let key = if targets.is_empty() { None } else { Some(format!("{kind}:{ids}")) };
+    super::task_interventions::record_in(db, flow, kind, "human", step, attempt, key.as_deref());
+    Ok(after)
+}
+/// The user's decision to stop, journalled before the stop takes effect (the working steps and their attempts are read first).
+pub(super) fn decide_stop_in(db: &Connection, flow: &str) -> io::Result<()> {
+    let current = load_in(db, flow).inspect_err(|_| super::task_interventions::note_lost(flow))?;
+    let targets: Vec<(i64, i64)> = current.steps.iter().filter(|s| matches!(s.status.as_str(), "running" | "failed")).map(|s| (s.position, s.attempts)).collect();
+    let (step, attempt, _) = decision_identity(&targets);
+    super::task_interventions::record_in(db, flow, "stop", "human", step, attempt, Some("stop"));
+    Ok(())
+}
 /// The user stopped the flow: the working (or failed) step is marked stopped, the remaining ones skipped.
 pub(super) fn stop_in(db: &Connection, flow: &str) -> io::Result<()> {
     db.execute("UPDATE flow_steps SET status='stopped', finished_at=CURRENT_TIMESTAMP WHERE flow_id=?1 AND status='running'", [flow]).map_err(db_err)?;
@@ -583,7 +621,7 @@ pub(super) fn auto_resume_in(db: &Connection, plan: &ResumePlan) -> io::Result<u
     for position in &plan.resume {
         let Some(step) = load_in(db, &plan.flow_id)?.step(*position).cloned() else { continue };
         if step.status != "failed" || step.error.as_deref() != Some("flow.interrupted") { continue; }
-        if step.attempts > 0 { let _ = add_steering_in(db, &plan.flow_id, *position, resume_note(&plan.language)); }
+        if step.attempts > 0 && add_steering_in(db, &plan.flow_id, *position, resume_note(&plan.language)).is_ok() { super::task_interventions::record_in(db, &plan.flow_id, "steering", "automatic", Some(*position), None, None); }
         if resume_in(db, &plan.flow_id, Some(*position), false).is_ok() { resumed += 1; }
     }
     Ok(resumed)
@@ -615,6 +653,95 @@ mod tests {
     }
     fn ids(xs: &[&str]) -> Vec<String> { xs.iter().map(|s| s.to_string()).collect() }
     fn new<'a>(department: &'a str, conversation: &'a str, request: &'a str) -> NewFlow<'a> { NewFlow { department, conversation, mode: "simulated", language: "es", request, references: &[], plan: None } }
+
+    fn journal(db: &Connection, flow: &str) -> Vec<(String, Option<i64>, Option<i64>)> {
+        let mut q = db.prepare("SELECT kind, step, attempt FROM task_interventions WHERE flow_id=?1 AND origin='human' ORDER BY rowid").unwrap();
+        q.query_map([flow], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|x| x.unwrap()).collect()
+    }
+    /// A flow of two steps in the same stage, both failed on their first attempt.
+    fn paused_flow(db: &mut Connection) -> Flow {
+        set_order_in(db, "d1", &ids(&["a", "b"])).unwrap();
+        let flow = create_in(db, &new("d1", "g1", "hola")).unwrap();
+        db.execute("UPDATE flow_steps SET stage=1 WHERE flow_id=?1", [&flow.id]).unwrap();
+        for p in [1, 2] { step_started_in(db, &flow.id, p, &serde_json::json!({})).unwrap(); step_failed_in(db, &flow.id, p, "boom").unwrap(); }
+        load_in(db, &flow.id).unwrap()
+    }
+
+    #[test]
+    fn a_retry_is_journalled_with_the_attempt_it_decided_on_before_the_next_attempt_can_start() {
+        let mut db = database();
+        let flow = paused_flow(&mut db);
+        decide_in(&db, &flow.id, "retry", Some(1)).unwrap();
+        // The interval the driver opens: the next attempt starts right after the decision (the old order journalled AFTER this point).
+        step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        assert_eq!(load_in(&db, &flow.id).unwrap().steps[0].attempts, 2);
+        assert_eq!(journal(&db, &flow.id), vec![("retry".to_string(), Some(1), Some(1))], "the decision names attempt 1, not the attempt it caused");
+        // What reading the attempt late would have said, to show the difference the capture makes.
+        assert_eq!(super::super::task_interventions::record_in(&db, &flow.id, "retry", "human", Some(1), None, None), super::super::task_interventions::Recorded::Added);
+        assert_eq!(journal(&db, &flow.id).last().unwrap().2, Some(2));
+        // The same decision again is refused by the action itself and adds nothing; on a later failed attempt it is a new decision.
+        let before = journal(&db, &flow.id).len();
+        assert_eq!(decide_in(&db, &flow.id, "retry", Some(1)).unwrap_err().to_string(), "flow.notPaused");
+        assert_eq!(journal(&db, &flow.id).len(), before);
+        step_failed_in(&db, &flow.id, 1, "boom again").unwrap();
+        decide_in(&db, &flow.id, "retry", Some(1)).unwrap();
+        assert_eq!(journal(&db, &flow.id).last().unwrap(), &("retry".to_string(), Some(1), Some(2)));
+    }
+
+    #[test]
+    fn one_decision_over_parallel_failed_steps_is_one_event_and_a_repeat_of_it_is_a_duplicate() {
+        let mut db = database();
+        let flow = paused_flow(&mut db);
+        decide_in(&db, &flow.id, "skip", None).unwrap();
+        assert_eq!(journal(&db, &flow.id), vec![("skip".to_string(), None, None)], "one human decision, not one per step");
+        let key: String = db.query_row("SELECT dedupe_key FROM task_interventions WHERE flow_id=?1", [&flow.id], |r| r.get(0)).unwrap();
+        assert_eq!(key, "skip:1.1,2.1");
+        // The same request repeated for the same attempts (a retried call) is a duplicate, not a second decision.
+        assert_eq!(super::super::task_interventions::record_in(&db, &flow.id, "skip", "human", None, None, Some(&key)), super::super::task_interventions::Recorded::Duplicate);
+        assert_eq!(journal(&db, &flow.id).len(), 1);
+    }
+
+    #[test]
+    fn a_failing_journal_never_stops_the_users_decision_and_leaves_the_task_marked_incomplete() {
+        let mut db = database();
+        let flow = paused_flow(&mut db);
+        db.execute_batch("CREATE TRIGGER no_journal BEFORE INSERT ON task_interventions BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        let after = decide_in(&db, &flow.id, "retry", Some(2)).unwrap();
+        assert_eq!(after.steps[1].status, "pending", "the retry happened");
+        assert!(journal(&db, &flow.id).is_empty());
+        assert!(super::super::task_interventions::gaps_in(&db).unwrap().contains(&flow.id));
+    }
+
+    #[test]
+    fn an_indication_is_journalled_before_the_step_is_woken_to_restart_with_it() {
+        let mut db = database();
+        let flow = paused_flow(&mut db);
+        let mut seen_at_wake = None;
+        steer_in(&db, &flow.id, 1, "usa tablas", || {
+            // The moment the driver would restart the step: the event must already be stored, with the attempt it was given on.
+            seen_at_wake = Some(journal(&db, &flow.id));
+            step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        }).unwrap();
+        assert_eq!(seen_at_wake.unwrap(), vec![("steering".to_string(), Some(1), Some(1))]);
+        assert_eq!(journal(&db, &flow.id), vec![("steering".to_string(), Some(1), Some(1))], "and it still names attempt 1 once attempt 2 runs");
+        assert_eq!(load_in(&db, &flow.id).unwrap().steps[0].steering, "usa tablas");
+        // A refused indication (too long) records nothing and never wakes.
+        let mut woke = false;
+        assert!(steer_in(&db, &flow.id, 1, &"x".repeat(MAX_STEERING_CHARS + 1), || woke = true).is_err());
+        assert!(!woke && journal(&db, &flow.id).len() == 1);
+    }
+
+    #[test]
+    fn stopping_is_journalled_before_it_takes_effect_with_the_working_step() {
+        let mut db = database();
+        set_order_in(&mut db, "d1", &ids(&["a"])).unwrap();
+        let flow = create_in(&mut db, &new("d1", "g1", "hola")).unwrap();
+        step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        decide_stop_in(&db, &flow.id).unwrap();
+        stop_in(&db, &flow.id).unwrap();
+        decide_stop_in(&db, &flow.id).unwrap();
+        assert_eq!(journal(&db, &flow.id), vec![("stop".to_string(), Some(1), Some(1))], "the second request for the same stop is a duplicate");
+    }
 
     #[test]
     fn git_context_is_saved_with_the_flow_and_never_recomputed_for_history() {

@@ -39,6 +39,7 @@ use uuid::Uuid;
 #[path = "../modules/tasks/delivery_store.rs"] mod delivery_store;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;
 #[path = "../modules/tasks/acceptance.rs"] mod task_acceptance;
+#[path = "../modules/tasks/interventions.rs"] mod task_interventions;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
 #[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
 #[path = "../modules/orchestration/coordinator_policy.rs"] mod coordinator_policy;
@@ -90,6 +91,7 @@ use uuid::Uuid;
 #[path = "../modules/agent-output/activity.rs"] mod agent_activity;
 #[path = "../modules/ollama/backend.rs"] mod ollama;
 #[path = "../modules/dashboard/activity.rs"] mod dashboard_activity;
+#[path = "../modules/dashboard/outcomes.rs"] mod dashboard_outcomes;
 // Used by the desktop shell only (src-tauri); the web server never hides anything.
 #[allow(dead_code)]
 #[path = "../modules/background/state.rs"] pub mod background;
@@ -965,6 +967,17 @@ async fn tasks_board_api(axum::extract::Query(query): axum::extract::Query<Board
 }
 /// Dashboard: the saved run details as rows (read only, see dashboard_activity).
 async fn dashboard_activity_api() -> Api<Json<Value>> { dashboard_activity::activity().map(Json).map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "No pude leer la actividad.")) }
+/// Dashboard "Work outcomes": time to acceptance and human interventions of the tasks started in a period (read only, see dashboard_outcomes).
+#[derive(Deserialize)]
+struct OutcomesQuery { #[serde(default)] days: Option<i64>, #[serde(default)] department: Option<String>, #[serde(default)] filter: Option<String>, #[serde(default)] offset: Option<usize>, #[serde(default)] limit: Option<usize> }
+async fn dashboard_outcomes_api(axum::extract::Query(q): axum::extract::Query<OutcomesQuery>) -> Api<Json<Value>> {
+    tokio::task::spawn_blocking(move || dashboard_outcomes::outcomes(q.days, q.department)).await
+        .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "dashboard.failed"))?.map(Json).map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "dashboard.failed"))
+}
+async fn dashboard_outcome_tasks_api(axum::extract::Query(q): axum::extract::Query<OutcomesQuery>) -> Api<Json<Value>> {
+    tokio::task::spawn_blocking(move || dashboard_outcomes::tasks(q.days, q.department, q.filter.as_deref().unwrap_or("all"), q.offset.unwrap_or(0), q.limit.unwrap_or(20))).await
+        .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "dashboard.failed"))?.map(Json).map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "dashboard.failed"))
+}
 async fn task_delivery_api(UrlPath((department, task)): UrlPath<(String,String)>, headers:HeaderMap, Json(request):Json<delivery_store::Request>) -> Api<Json<Value>> {
     ui_write(&headers)?;
     tokio::task::spawn_blocking(move || delivery_store::run(&department,&task,request))
@@ -1079,6 +1092,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/flows/summary", get(flow_summary_api))
         .route("/api/tasks/board", get(tasks_board_api))
         .route("/api/dashboard/activity", get(dashboard_activity_api))
+        .route("/api/dashboard/outcomes", get(dashboard_outcomes_api))
+        .route("/api/dashboard/outcomes/tasks", get(dashboard_outcome_tasks_api))
         .route("/api/departments/{id}/tasks", get(tasks_api))
         .route("/api/departments/{id}/tasks/{task}/delivery", post(task_delivery_api))
         .route("/api/departments/{id}/tasks/{task}", get(task_api))
