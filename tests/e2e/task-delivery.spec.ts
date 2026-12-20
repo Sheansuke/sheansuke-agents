@@ -58,7 +58,21 @@ test("a task keeps its starting worktree after the department switches checkout"
     await page.goto("/?token="+token);
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
-    await drawer.getByRole("button",{name:"Review delivery fixture. Task delivery fixture. Done. 1 step",exact:true}).click();
+    async function openTask(){
+      await expect(drawer.locator('.tkb')).toBeVisible();
+      const tabs=drawer.getByRole("tablist",{name:"Board columns"});
+      if(await tabs.isVisible())await tabs.getByRole("tab",{name:/^Done/}).click();
+      const column=drawer.locator('.tkb-column.is-done');
+      const task=column.getByRole("button",{name:"Review delivery fixture. Task delivery fixture. Done. 1 step",exact:true});
+      const more=column.getByRole("button",{name:"Load more"});
+      for(let i=0;i<20&&!await task.count()&&await more.count();i++){
+        const count=await column.locator('.tkb-card').count();
+        await more.click();
+        await expect.poll(async()=>await column.locator('.tkb-card').count()>count||!await more.count()).toBe(true);
+      }
+      await task.click();
+    }
+    await openTask();
     await drawer.getByRole("tab",{name:"Delivery"}).click();
     const panel=drawer.getByRole("tabpanel",{name:"Delivery"});
     const card=panel.getByRole("region",{name:"Delivery context"});
@@ -79,7 +93,7 @@ test("a task keeps its starting worktree after the department switches checkout"
     await page.evaluate(()=>localStorage.setItem("department-theme","dark"));
     await page.reload();
     await page.getByRole("button",{name:"Open the department's tasks"}).click();
-    await drawer.getByRole("button",{name:"Review delivery fixture. Task delivery fixture. Done. 1 step",exact:true}).click();
+    await openTask();
     await drawer.getByRole("tab",{name:"Delivery"}).click();
     await expect(card.getByText("feature/one",{exact:true})).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
