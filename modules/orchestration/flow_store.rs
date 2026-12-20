@@ -397,6 +397,14 @@ pub(super) fn accept_in(db: &Connection, flow: &str, position: Option<i64>) -> i
     touch(db, flow)?;
     load_in(db, flow)
 }
+/// The user's indication to a step, journalled BEFORE `wake` runs: `wake` is what makes a working step restart with it (the next attempt),
+/// so the event is always stored while the step still has the attempt it was given on.
+pub(super) fn steer_in(db: &Connection, flow: &str, position: i64, text: &str, wake: impl FnOnce()) -> io::Result<()> {
+    add_steering_in(db, flow, position, text)?;
+    super::task_interventions::record_in(db, flow, "steering", "human", Some(position), None, None);
+    wake();
+    Ok(())
+}
 /// What a human decision on a paused flow was taken on: the steps it applies to with the attempt each had, read BEFORE the action.
 /// One decision is ONE journal event, however many parallel steps it covers: `step` and `attempt` are set only when exactly one step is
 /// concerned, and the dedupe key lists every `position.attempt`, so a repeated request for the same decision is a duplicate and the same
@@ -421,7 +429,7 @@ pub(super) fn decide_in(db: &Connection, flow: &str, action: &str, position: Opt
 }
 /// The user's decision to stop, journalled before the stop takes effect (the working steps and their attempts are read first).
 pub(super) fn decide_stop_in(db: &Connection, flow: &str) -> io::Result<()> {
-    let current = load_in(db, flow)?;
+    let current = load_in(db, flow).inspect_err(|_| super::task_interventions::note_lost(flow))?;
     let targets: Vec<(i64, i64)> = current.steps.iter().filter(|s| matches!(s.status.as_str(), "running" | "failed")).map(|s| (s.position, s.attempts)).collect();
     let (step, attempt, _) = decision_identity(&targets);
     super::task_interventions::record_in(db, flow, "stop", "human", step, attempt, Some("stop"));
@@ -701,7 +709,26 @@ mod tests {
         let after = decide_in(&db, &flow.id, "retry", Some(2)).unwrap();
         assert_eq!(after.steps[1].status, "pending", "the retry happened");
         assert!(journal(&db, &flow.id).is_empty());
-        assert!(super::super::task_interventions::gaps_in(&db).contains(&flow.id));
+        assert!(super::super::task_interventions::gaps_in(&db).unwrap().contains(&flow.id));
+    }
+
+    #[test]
+    fn an_indication_is_journalled_before_the_step_is_woken_to_restart_with_it() {
+        let mut db = database();
+        let flow = paused_flow(&mut db);
+        let mut seen_at_wake = None;
+        steer_in(&db, &flow.id, 1, "usa tablas", || {
+            // The moment the driver would restart the step: the event must already be stored, with the attempt it was given on.
+            seen_at_wake = Some(journal(&db, &flow.id));
+            step_started_in(&db, &flow.id, 1, &serde_json::json!({})).unwrap();
+        }).unwrap();
+        assert_eq!(seen_at_wake.unwrap(), vec![("steering".to_string(), Some(1), Some(1))]);
+        assert_eq!(journal(&db, &flow.id), vec![("steering".to_string(), Some(1), Some(1))], "and it still names attempt 1 once attempt 2 runs");
+        assert_eq!(load_in(&db, &flow.id).unwrap().steps[0].steering, "usa tablas");
+        // A refused indication (too long) records nothing and never wakes.
+        let mut woke = false;
+        assert!(steer_in(&db, &flow.id, 1, &"x".repeat(MAX_STEERING_CHARS + 1), || woke = true).is_err());
+        assert!(!woke && journal(&db, &flow.id).len() == 1);
     }
 
     #[test]

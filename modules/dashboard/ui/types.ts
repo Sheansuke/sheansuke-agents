@@ -30,7 +30,7 @@ export type Outcomes={
   acceptance:{elapsedSeconds:Stats|null;reviewLagSeconds:Stats|null;agentMs:Stats|null;
     excluded:{withoutCriteria:number;awaiting:number;inconsistentDates:number};acceptedBeforeFlowEnd:number;agentTimeMissing:number};
   firstReview:{accepted:number;first:number;afterRejection:number;afterRevalidation:number;experimental:boolean};
-  interventions:{since:string|null;closedTasks:number;counted:number;partialHistory:number;lostEvents:number;stillOpen:number;total:number;
+  interventions:{since:string|null;closedTasks:number;counted:number;partialHistory:number;lostEvents:number;unverified:number;stillOpen:number;total:number;
     perTask:{mean:number;median:number;max:number;withNone:number}|null;byKind:KindCounts;
     excluded:{commandAutomatic:number;commandExpired:number;deliveryQuery:number;automaticNote:number};commandWait:{tasks:number;ms:number}};
   providers:{provider:string;tasks:number;accepted:number;steps:number}[];multiProvider:number;
@@ -39,6 +39,6 @@ export type OutcomeFilter="accepted"|"awaiting"|"withoutCriteria"|"interventions
 export type OutcomeTask={id:string;flowId:string;departmentId:string;departmentName:string|null;title:string;status:string;
   createdAt:string;finishedAt:string|null;acceptedAt:string|null;criteria:number;reopened:boolean;
   elapsedSeconds:number|null;reviewLagSeconds:number|null;agentMs:number|null;steps:{ran:number;timed:number};
-  providers:{provider:string;steps:number}[];interventions:{total:number;byKind:KindCounts;complete:boolean;coverage:"complete"|"beforeJournal"|"lostEvents"};
+  providers:{provider:string;steps:number}[];interventions:{total:number;byKind:KindCounts;complete:boolean;coverage:"complete"|"beforeJournal"|"lostEvents"|"unknown"};
   firstReview:"first"|"afterRejection"|"afterRevalidation"|null};
 export type OutcomeTasks={items:OutcomeTask[];total:number;offset:number;limit:number;hasMore:boolean;truncated:boolean;filter:string};

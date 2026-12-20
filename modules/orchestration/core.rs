@@ -648,14 +648,13 @@ pub(super) async fn flow_steering(agent: &chat_storage::DepartmentAgent, text: &
     let found = tokio::task::spawn_blocking(move || -> io::Result<Option<(String, i64, String)>> {
         let db = flow_store::db()?;
         let Some((flow, position, status)) = flow_store::busy_step_in(&db, &id)? else { return Ok(None) };
-        flow_store::add_steering_in(&db, &flow, position, &text)?;
-        super::task_interventions::record_in(&db, &flow, "steering", "human", Some(position), None, None);
+        // Journalled before the running step is told to restart (a new attempt), see flow_store::steer_in.
+        flow_store::steer_in(&db, &flow, position, &text, || { if status == "running" { if let Some(ctl) = control(&flow) { ctl.steer(position); } } })?;
         Ok(Some((flow, position, status)))
     }).await.map_err(|_| disk())?.map_err(flow_failure)?;
     let Some((flow, position, status)) = found else { return Ok(None) };
     let es = matches!(language, Language::Es);
     if status == "running" {
-        if let Some(ctl) = control(&flow) { ctl.steer(position); }
         Ok(Some(if es { format!("↪ Indicación añadida a mi paso {position} del flujo. Retomo el paso con ella; lo que ya hice en archivos se conserva.") } else { format!("↪ Indication added to my step {position} of the flow. I am resuming the step with it; what I already did in files is kept.") }))
     } else {
         Ok(Some(if es { format!("↪ Indicación guardada para mi paso {position} del flujo; la tendré en cuenta cuando me toque.") } else { format!("↪ Indication saved for my step {position} of the flow; I will follow it when it is my turn.") }))
@@ -902,7 +901,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                 "stop" => {
                     if !current.unfinished() { return Err(failure(StatusCode::CONFLICT, "flow.notRunning")); }
                     // Journalled first: stopping ends the attempt in progress, which must be the one the decision names.
-                    { let id2 = id.clone(); let _ = blocking_store(move || flow_store::decide_stop_in(&flow_store::db()?, &id2)).await; }
+                    { let id2 = id.clone(); let _ = blocking_store(move || { match flow_store::db() { Ok(db) => flow_store::decide_stop_in(&db, &id2), Err(_) => { super::task_interventions::note_lost(&id2); Ok(()) } } }).await; }
                     match control(&id) {
                         // The driver stops every working step and records it.
                         Some(ctl) => {

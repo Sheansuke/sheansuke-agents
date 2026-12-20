@@ -16,10 +16,11 @@
 //!   before it has an incomplete history and the dashboard says so.
 //! * Plain table and index guarded by `IF NOT EXISTS`, no schema version: an older build opens the database and ignores it.
 use rusqlite::{params, Connection, OptionalExtension};
-use std::{collections::HashSet, io, sync::{Mutex, OnceLock}};
+use std::{collections::HashSet, io, sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock}};
 
 pub(super) const SINCE_KEY: &str = "task_interventions_since";
-/// Flows whose lost event could not even be marked in the database (see `Recorded::Failed`). Kept for this run of the app only.
+/// Flows whose lost event could not even be marked in the database that the process keeps in memory. Past it the process remembers only that
+/// "some gap is unknown" (`overflow`), which makes every task unverifiable until the app restarts: the conservative end of the guarantee.
 const MEMORY_LIMIT: usize = 1000;
 
 fn db_err(e: rusqlite::Error) -> io::Error { io::Error::other(e) }
@@ -58,46 +59,53 @@ pub(super) enum Recorded {
     Added,
     /// The same fact (same `dedupe` key) was already stored: nothing is missing.
     Duplicate,
-    /// The write failed. A human decision may be missing, so the task is marked as having an incomplete history (`task_intervention_gaps`).
+    /// The write failed. A human decision may be missing, so the task is marked as having an incomplete history.
     Failed,
 }
 
-fn memory() -> &'static Mutex<HashSet<String>> {
-    static GAPS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    GAPS.get_or_init(Default::default)
+/// Losses that could not be written to the database. One per process; tests use their own.
+#[derive(Default)]
+pub(super) struct Pending { flows: Mutex<HashSet<String>>, overflow: AtomicBool }
+impl Pending {
+    fn note(&self, flow: &str) {
+        let mut set = self.flows.lock().unwrap_or_else(|e| e.into_inner());
+        if set.contains(flow) { return; }
+        if set.len() >= MEMORY_LIMIT { self.overflow.store(true, Ordering::SeqCst); } else { set.insert(flow.to_owned()); }
+    }
+    fn snapshot(&self) -> HashSet<String> { self.flows.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 }
+fn global() -> &'static Pending { static P: OnceLock<Pending> = OnceLock::new(); P.get_or_init(Default::default) }
+
+const MARK: &str = "INSERT INTO task_intervention_gaps(flow_id, lost, first_at) VALUES(?1, 1, strftime('%Y-%m-%d %H:%M:%S','now')) ON CONFLICT(flow_id) DO UPDATE SET lost = lost + 1";
 
 /// Remembers that a human decision of this flow may be missing. Two layers, both conservative:
 /// 1. a row in `task_intervention_gaps` (survives a restart);
-/// 2. if that write fails too, the flow id in memory, which the dashboard reads in this run and which is written to the database at the
-///    next successful write. The remaining limit: if BOTH writes fail and the app exits before any later write succeeds, the gap is
-///    lost and the task would read as complete. The user's action never waits on it.
-fn note_gap(db: &Connection, flow: &str) {
-    let saved = db.execute("INSERT INTO task_intervention_gaps(flow_id, lost, first_at) VALUES(?1, 1, strftime('%Y-%m-%d %H:%M:%S','now')) ON CONFLICT(flow_id) DO UPDATE SET lost = lost + 1", [flow]).is_ok();
-    if !saved {
-        let mut set = memory().lock().unwrap_or_else(|e| e.into_inner());
-        if set.len() < MEMORY_LIMIT { set.insert(flow.to_owned()); }
+/// 2. if that write fails too (or the database cannot even be opened), the flow id in memory, which the dashboard reads in this run and
+///    which is written to the database at the next successful write. Past `MEMORY_LIMIT` flows only an "unknown gap" flag is kept.
+/// The remaining limit: if BOTH writes fail and the app exits before any later write succeeds, the loss is not known after the restart.
+/// The user's action never waits on any of this.
+fn note_gap(db: &Connection, pending: &Pending, flow: &str) {
+    if db.execute(MARK, [flow]).is_err() { pending.note(flow); }
+}
+/// A decision of this flow that could not be journalled because the database could not be opened at all.
+pub(super) fn note_lost(flow: &str) { global().note(flow); }
+
+fn flush(db: &Connection, pending: &Pending) {
+    for flow in pending.snapshot() {
+        if db.execute(MARK, [&flow]).is_ok() { pending.flows.lock().unwrap_or_else(|e| e.into_inner()).remove(&flow); }
     }
 }
 
-/// Writes the gaps kept in memory to the database; the ones that still fail stay in memory.
-pub(super) fn flush_memory(db: &Connection) {
-    let pending: Vec<String> = memory().lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-    for flow in pending {
-        if db.execute("INSERT INTO task_intervention_gaps(flow_id, lost, first_at) VALUES(?1, 1, strftime('%Y-%m-%d %H:%M:%S','now')) ON CONFLICT(flow_id) DO UPDATE SET lost = lost + 1", [&flow]).is_ok() {
-            memory().lock().unwrap_or_else(|e| e.into_inner()).remove(&flow);
-        }
-    }
-}
-
-/// Flows (among those asked) whose history is known to be missing a decision: marked in the database or, if that could not be written, in memory.
-pub(super) fn gaps_in(db: &Connection) -> HashSet<String> {
-    flush_memory(db);
-    let mut out: HashSet<String> = memory().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Ok(mut q) = db.prepare("SELECT flow_id FROM task_intervention_gaps") {
-        if let Ok(rows) = q.query_map([], |r| r.get::<_, String>(0)) { out.extend(rows.flatten()); }
-    }
-    out
+/// Flows known to be missing a decision, or None when that cannot be known: the marks could not be read, or too many were lost for the
+/// process to remember. None must be read as "every history is unverified", never as "no gaps".
+pub(super) fn gaps_in(db: &Connection) -> Option<HashSet<String>> { gaps_with(db, global()) }
+fn gaps_with(db: &Connection, pending: &Pending) -> Option<HashSet<String>> {
+    flush(db, pending);
+    if pending.overflow.load(Ordering::SeqCst) { return None; }
+    let mut out = pending.snapshot();
+    let mut q = db.prepare("SELECT flow_id FROM task_intervention_gaps").ok()?;
+    for row in q.query_map([], |r| r.get::<_, String>(0)).ok()? { out.insert(row.ok()?); }
+    Some(out)
 }
 
 /// Records one event of a flow. `step` is the step's position when the event is about one. `attempt` is the attempt the decision was
@@ -105,14 +113,27 @@ pub(super) fn gaps_in(db: &Connection) -> HashSet<String> {
 /// A failure never reaches the user's action: it only marks the task as incomplete (human events only; an engine note that is lost
 /// changes no count). Call it before waking the driver, so the next attempt cannot be confused with the decision.
 pub(super) fn record_in(db: &Connection, flow: &str, kind: &str, origin: &str, step: Option<i64>, attempt: Option<i64>, dedupe: Option<&str>) -> Recorded {
-    flush_memory(db);
+    record_with(global(), db, flow, kind, origin, step, attempt, dedupe)
+}
+fn record_with(pending: &Pending, db: &Connection, flow: &str, kind: &str, origin: &str, step: Option<i64>, attempt: Option<i64>, dedupe: Option<&str>) -> Recorded {
+    flush(db, pending);
     let result = db.execute("INSERT INTO task_interventions(id, flow_id, kind, origin, step, attempt, dedupe_key, created_at)
         VALUES(?1,?2,?3,?4,?5,COALESCE(?6,(SELECT attempts FROM flow_steps WHERE flow_id=?2 AND position=?5)),?7,strftime('%Y-%m-%d %H:%M:%S','now')) ON CONFLICT DO NOTHING",
         params![uuid::Uuid::new_v4().to_string(), flow, kind, origin, step, attempt, dedupe]);
     match result {
         Ok(0) => Recorded::Duplicate,
         Ok(_) => Recorded::Added,
-        Err(_) => { if origin == "human" { note_gap(db, flow); } Recorded::Failed }
+        Err(_) => { if origin == "human" { note_gap(db, pending, flow); } Recorded::Failed }
+    }
+}
+/// Like `record_in`, for a caller that has not opened the database yet: if it cannot be opened the decision is still not silently lost.
+pub(super) fn record(open: impl FnOnce() -> io::Result<Connection>, flow: &str, kind: &str, origin: &str, step: Option<i64>, attempt: Option<i64>, dedupe: Option<&str>) -> Recorded {
+    record_opening(global(), open, flow, kind, origin, step, attempt, dedupe)
+}
+fn record_opening(pending: &Pending, open: impl FnOnce() -> io::Result<Connection>, flow: &str, kind: &str, origin: &str, step: Option<i64>, attempt: Option<i64>, dedupe: Option<&str>) -> Recorded {
+    match open() {
+        Ok(db) => record_with(pending, &db, flow, kind, origin, step, attempt, dedupe),
+        Err(_) => { if origin == "human" { pending.note(flow); } Recorded::Failed }
     }
 }
 
@@ -167,7 +188,8 @@ mod tests {
         assert_eq!(record_in(&db, "f", "steering", "human", Some(1), None, None), Recorded::Failed);
         assert_eq!(record_in(&db, "f", "stop", "human", None, None, Some("stop")), Recorded::Failed, "a keyed event that fails is a failure too, not a duplicate");
         assert_eq!((rows(&db), gap_rows(&db, "f"), gap_rows(&db, "g")), (0, 2, 0), "the loss is counted on that task only");
-        assert!(gaps_in(&db).contains("f") && !gaps_in(&db).contains("g"));
+        let gaps = gaps_in(&db).unwrap();
+        assert!(gaps.contains("f") && !gaps.contains("g"));
         assert_eq!(record_in(&db, "g", "steering", "automatic", Some(1), None, None), Recorded::Failed);
         assert_eq!(gap_rows(&db, "g"), 0, "an engine note that is lost changes no count, so it does not mark the task");
     }
@@ -175,16 +197,50 @@ mod tests {
     #[test]
     fn when_even_the_mark_cannot_be_written_the_gap_is_kept_in_memory_and_saved_later() {
         let db = db();
+        let pending = Pending::default();
         db.execute("INSERT INTO flows VALUES('mem')", []).unwrap();
         db.execute_batch("CREATE TRIGGER no_journal BEFORE INSERT ON task_interventions BEGIN SELECT RAISE(ABORT, 'disk full'); END;
             CREATE TRIGGER no_gaps BEFORE INSERT ON task_intervention_gaps BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
-        assert_eq!(record_in(&db, "mem", "retry", "human", Some(1), None, None), Recorded::Failed);
+        assert_eq!(record_with(&pending, &db, "mem", "retry", "human", Some(1), None, None), Recorded::Failed);
         assert_eq!(gap_rows(&db, "mem"), 0, "nothing could be written");
-        assert!(gaps_in(&db).contains("mem"), "the dashboard still sees the loss in this run: unknown, not complete");
+        assert!(gaps_with(&db, &pending).unwrap().contains("mem"), "the dashboard still sees the loss in this run: unknown, not complete");
         db.execute_batch("DROP TRIGGER no_gaps; DROP TRIGGER no_journal;").unwrap();
-        assert_eq!(record_in(&db, "mem", "steering", "human", Some(1), None, None), Recorded::Added);
+        assert_eq!(record_with(&pending, &db, "mem", "steering", "human", Some(1), None, None), Recorded::Added);
         assert_eq!(gap_rows(&db, "mem"), 1, "the next successful write saves the pending mark");
-        assert!(memory().lock().unwrap().is_empty() || !memory().lock().unwrap().contains("mem"));
+        assert!(pending.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_opened_still_marks_the_decision_as_lost() {
+        let pending = Pending::default();
+        let failed = record_opening(&pending, || Err(io::Error::other("cannot open")), "f", "planApproval", "human", None, None, Some("plan:p"));
+        assert_eq!(failed, Recorded::Failed);
+        assert!(pending.snapshot().contains("f"), "the loss is not discarded with the error");
+        let quiet = record_opening(&pending, || Err(io::Error::other("cannot open")), "g", "steering", "automatic", None, None, None);
+        assert_eq!((quiet, pending.snapshot().contains("g")), (Recorded::Failed, false), "an engine note changes no count");
+        let db = db();
+        assert!(gaps_with(&db, &pending).unwrap().contains("f"), "and the dashboard sees it");
+    }
+
+    #[test]
+    fn too_many_unwritten_losses_make_every_history_unknown_instead_of_dropping_marks() {
+        let pending = Pending::default();
+        for k in 0..MEMORY_LIMIT { pending.note(&format!("f{k}")); }
+        assert!(!pending.overflow.load(Ordering::SeqCst));
+        pending.note("f0");
+        assert!(!pending.overflow.load(Ordering::SeqCst), "a flow already remembered is not a new one");
+        pending.note("one-more");
+        assert!(pending.overflow.load(Ordering::SeqCst));
+        assert!(gaps_with(&db(), &pending).is_none(), "unknown, never 'no gaps'");
+    }
+
+    #[test]
+    fn unreadable_marks_are_unknown_not_empty() {
+        let db = db();
+        let pending = Pending::default();
+        assert_eq!(gaps_with(&db, &pending), Some(HashSet::new()));
+        db.execute_batch("DROP TABLE task_intervention_gaps;").unwrap();
+        assert!(gaps_with(&db, &pending).is_none(), "a failed read is not the answer \"none\"");
     }
 
     #[test]
@@ -195,6 +251,5 @@ mod tests {
         db.execute("INSERT INTO task_intervention_gaps(flow_id) VALUES('f')", []).unwrap();
         db.execute("DELETE FROM flows WHERE id='f'", []).unwrap();
         assert_eq!((rows(&db), gap_rows(&db, "f")), (0, 0));
-        memory().lock().unwrap().remove("missing");
     }
 }

@@ -36,14 +36,15 @@ export type Reading={
   /** Closed tasks whose intervention history is complete enough to count. */
   hasInterventions:boolean;
   /** Anything that makes the numbers a partial picture; each is shown to the user. */
-  caveats:("truncated"|"partialHistory"|"lostEvents"|"agentTime"|"inconsistent"|"unverifiable")[];
+  caveats:("truncated"|"partialHistory"|"lostEvents"|"unverified"|"agentTime"|"inconsistent"|"unverifiable")[];
 };
 export function read(o:Outcomes):Reading{
   const caveats:Reading["caveats"]=[];
   if(o.truncated)caveats.push("truncated");
   if(o.tasks.withoutCriteria>0)caveats.push("unverifiable");
-  if(o.interventions.partialHistory-o.interventions.lostEvents>0)caveats.push("partialHistory");
+  if(o.interventions.partialHistory-o.interventions.lostEvents-o.interventions.unverified>0)caveats.push("partialHistory");
   if(o.interventions.lostEvents>0)caveats.push("lostEvents");
+  if(o.interventions.unverified>0)caveats.push("unverified");
   if(o.acceptance.agentTimeMissing>0)caveats.push("agentTime");
   if(o.acceptance.excluded.inconsistentDates>0)caveats.push("inconsistent");
   return {empty:o.tasks.started===0,hasTimes:o.acceptance.elapsedSeconds!==null,waiting:o.tasks.awaiting,unverifiable:o.tasks.withoutCriteria,hasInterventions:o.interventions.perTask!==null,caveats};

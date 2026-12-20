@@ -37,6 +37,7 @@ const copy={
       truncated:(n:number)=>`Hay más de ${n} tareas en el periodo: se leyeron las ${n} más recientes.`,
       unverifiable:(n:number)=>`${n===1?"1 tarea no tiene":`${n} tareas no tienen`} criterios de aceptación: no se pueden contar como aceptadas ni como pendientes de verdad.`,
       partialHistory:(n:number,since:string|null)=>`${n===1?"1 tarea cerrada":`${n} tareas cerradas`} empezó antes del registro de intervenciones${since?` (${since})`:""}: su historial está incompleto y no entra en los promedios.`,
+      unverified:(n:number)=>`No se pudo comprobar si falta alguna decisión tuya en ${n===1?"1 tarea cerrada":`${n} tareas cerradas`}: no se muestran promedios hasta poder leer ese registro. Actualiza para reintentar.`,
       lostEvents:(n:number)=>`${n===1?"En 1 tarea cerrada":`En ${n} tareas cerradas`} no se pudo guardar el registro de alguna decisión tuya: su historial se considera incompleto y no entra en los promedios.`,
       agentTime:(n:number)=>`${n===1?"En 1 tarea aceptada":`En ${n} tareas aceptadas`} algún paso no guardó su duración: no se muestra tiempo de agentes para ellas.`,
       inconsistent:(n:number)=>`${n===1?"1 aceptación tiene":`${n} aceptaciones tienen`} una fecha anterior al inicio de la tarea y se excluyó del tiempo.`,
@@ -55,7 +56,7 @@ const copy={
     tasksTitle:"Tareas detrás de la cifra",tasksNone:"No hay tareas en esta lista.",load:"Cargando tareas…",loadError:"No se pudo cargar la lista.",more:"Ver más",close:"Cerrar lista",
     filterNames:{accepted:"Aceptadas",awaiting:"Esperando aceptación",interventions:"Con intervenciones",withoutCriteria:"Sin criterios",partial:"Historial incompleto"} as Record<OutcomeFilter,string>,
     shown:(n:number,total:number)=>`Mostrando ${n} de ${total}`,open:"Abrir tarea",
-    row:{elapsed:"Hasta aceptar",lag:"Espera de revisión",agent:"Tiempo de agentes",interventions:"Intervenciones",reopened:"Reabierta: un veredicto anterior dejó de ser válido",incomplete:"historial incompleto, al menos",lost:"alguna decisión no se pudo registrar, al menos",none:"Ninguna",steps:(ran:number,timed:number)=>`${timed} de ${ran} pasos con duración`},
+    row:{elapsed:"Hasta aceptar",lag:"Espera de revisión",agent:"Tiempo de agentes",interventions:"Intervenciones",reopened:"Reabierta: un veredicto anterior dejó de ser válido",incomplete:"historial incompleto, al menos",lost:"alguna decisión no se pudo registrar, al menos",unknown:"no se pudo comprobar, al menos",none:"Ninguna",steps:(ran:number,timed:number)=>`${timed} de ${ran} pasos con duración`},
     states:{running:"En ejecución",done:"Terminada",stopped:"Detenida",failed:"Con error",interrupted:"Interrumpida"} as Record<string,string>,
     count:{approvals:(n:number)=>n===1?"1 aprobación":`${n} aprobaciones`,rejections:(n:number)=>n===1?"1 rechazo":`${n} rechazos`,corrections:(n:number)=>n===1?"1 corrección":`${n} correcciones`},
   },
@@ -86,6 +87,7 @@ const copy={
       truncated:(n:number)=>`The period holds more than ${n} tasks: the ${n} most recent were read.`,
       unverifiable:(n:number)=>`${n===1?"1 task has":`${n} tasks have`} no acceptance criteria: they cannot be counted as accepted or truly pending.`,
       partialHistory:(n:number,since:string|null)=>`${n===1?"1 closed task":`${n} closed tasks`} started before interventions were recorded${since?` (${since})`:""}: ${n===1?"its":"their"} history is incomplete and ${n===1?"it is":"they are"} left out of the averages.`,
+      unverified:(n:number)=>`Whether a decision of yours is missing could not be checked for ${n===1?"1 closed task":`${n} closed tasks`}: no averages are shown until that record can be read. Refresh to try again.`,
       lostEvents:(n:number)=>`${n===1?"In 1 closed task":`In ${n} closed tasks`} the record of one of your decisions could not be saved: ${n===1?"its":"their"} history is treated as incomplete and left out of the averages.`,
       agentTime:(n:number)=>`${n===1?"In 1 accepted task":`In ${n} accepted tasks`} a step did not keep its duration: no agent time is shown for ${n===1?"it":"them"}.`,
       inconsistent:(n:number)=>`${n===1?"1 acceptance is":`${n} acceptances are`} dated before the task started and left out of the time.`,
@@ -104,7 +106,7 @@ const copy={
     tasksTitle:"Tasks behind the figure",tasksNone:"There are no tasks in this list.",load:"Loading tasks…",loadError:"The list could not be loaded.",more:"Show more",close:"Close list",
     filterNames:{accepted:"Accepted",awaiting:"Awaiting acceptance",interventions:"With interventions",withoutCriteria:"Without criteria",partial:"Incomplete history"} as Record<OutcomeFilter,string>,
     shown:(n:number,total:number)=>`Showing ${n} of ${total}`,open:"Open task",
-    row:{elapsed:"Until accepted",lag:"Review wait",agent:"Agent time",interventions:"Interventions",reopened:"Reopened: an earlier verdict is no longer valid",incomplete:"incomplete history, at least",lost:"a decision could not be recorded, at least",none:"None",steps:(ran:number,timed:number)=>`${timed} of ${ran} steps with a duration`},
+    row:{elapsed:"Until accepted",lag:"Review wait",agent:"Agent time",interventions:"Interventions",reopened:"Reopened: an earlier verdict is no longer valid",incomplete:"incomplete history, at least",lost:"a decision could not be recorded, at least",unknown:"could not be checked, at least",none:"None",steps:(ran:number,timed:number)=>`${timed} of ${ran} steps with a duration`},
     states:{running:"Running",done:"Finished",stopped:"Stopped",failed:"Failed",interrupted:"Interrupted"} as Record<string,string>,
     count:{approvals:(n:number)=>n===1?"1 approval":`${n} approvals`,rejections:(n:number)=>n===1?"1 rejection":`${n} rejections`,corrections:(n:number)=>n===1?"1 correction":`${n} corrections`},
   },
@@ -217,9 +219,9 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
         <h4 id="dash-outcomes-cover" className={styles.sub}>{c.coverage}</h4>
         <p className={styles.note}>{c.coverageNote}</p>
         {r.caveats.length===0?<p className={styles.note}>{c.coverageOk}</p>:<ul className={styles.caveats}>
-          {r.caveats.map(k=><li key={k}>{k==="truncated"?c.caveat.truncated(data.limit):k==="unverifiable"?c.caveat.unverifiable(data.tasks.withoutCriteria):k==="partialHistory"?c.caveat.partialHistory(data.interventions.partialHistory-data.interventions.lostEvents,data.interventions.since?when(data.interventions.since,language):null):k==="lostEvents"?c.caveat.lostEvents(data.interventions.lostEvents):k==="agentTime"?c.caveat.agentTime(data.acceptance.agentTimeMissing):c.caveat.inconsistent(data.acceptance.excluded.inconsistentDates)}
+          {r.caveats.map(k=><li key={k}>{k==="truncated"?c.caveat.truncated(data.limit):k==="unverifiable"?c.caveat.unverifiable(data.tasks.withoutCriteria):k==="partialHistory"?c.caveat.partialHistory(data.interventions.partialHistory-data.interventions.lostEvents-data.interventions.unverified,data.interventions.since?when(data.interventions.since,language):null):k==="lostEvents"?c.caveat.lostEvents(data.interventions.lostEvents):k==="unverified"?c.caveat.unverified(data.interventions.unverified):k==="agentTime"?c.caveat.agentTime(data.acceptance.agentTimeMissing):c.caveat.inconsistent(data.acceptance.excluded.inconsistentDates)}
             {k==="unverifiable"&&<> <button type="button" className="link-button" onClick={()=>show("withoutCriteria")}>{c.filterNames.withoutCriteria}</button></>}
-            {(k==="partialHistory"||k==="lostEvents")&&<> <button type="button" className="link-button" onClick={()=>show("partial")}>{c.filterNames.partial}</button></>}</li>)}
+            {(k==="partialHistory"||k==="lostEvents"||k==="unverified")&&<> <button type="button" className="link-button" onClick={()=>show("partial")}>{c.filterNames.partial}</button></>}</li>)}
         </ul>}
         <p className={styles.note}>{c.notCovered}</p>
       </section>
@@ -271,7 +273,7 @@ function TaskRow({task,language,onOpen}:{task:OutcomeTask;language:Language;onOp
         {task.acceptedAt&&<div><dt>{c.row.elapsed}</dt><dd>{spanText(task.elapsedSeconds)}</dd></div>}
         {task.reviewLagSeconds!==null&&<div><dt>{c.row.lag}</dt><dd>{spanText(task.reviewLagSeconds)}</dd></div>}
         {task.acceptedAt&&<div><dt>{c.row.agent}</dt><dd>{task.agentMs===null?"—":spanText(task.agentMs/1000)}{task.agentMs===null&&<small>{c.row.steps(task.steps.ran,task.steps.timed)}</small>}</dd></div>}
-        <div><dt>{c.row.interventions}</dt><dd>{task.interventions.complete?(parts.length?parts.join(", "):c.row.none):`${task.interventions.coverage==="lostEvents"?c.row.lost:c.row.incomplete} ${task.interventions.total}`}</dd></div>
+        <div><dt>{c.row.interventions}</dt><dd>{task.interventions.complete?(parts.length?parts.join(", "):c.row.none):`${task.interventions.coverage==="lostEvents"?c.row.lost:task.interventions.coverage==="unknown"?c.row.unknown:c.row.incomplete} ${task.interventions.total}`}</dd></div>
       </dl>
       {task.reopened&&<small className={styles.flag}>{c.row.reopened}</small>}
       {providers&&<small>{providers}</small>}

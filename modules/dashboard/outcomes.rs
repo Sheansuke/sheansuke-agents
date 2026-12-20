@@ -118,6 +118,8 @@ struct Task {
     complete_history: bool,
     /// A decision of the user may be missing from this task (a write of the journal failed): never read as zero.
     lost_events: bool,
+    /// The marks of lost decisions could not be read: nothing can be said about this task's history.
+    unverified: bool,
 }
 impl Task {
     fn closed(&self) -> bool { matches!(self.status.as_str(), "done" | "stopped") }
@@ -129,7 +131,7 @@ impl Task {
     fn review_lag(&self) -> Option<i64> { Some(parse_utc(self.accepted_at.as_deref()?)? - parse_utc(self.finished_at.as_deref()?)?).filter(|s| *s >= 0) }
     fn agent_complete(&self) -> bool { self.steps_ran > 0 && self.steps_timed == self.steps_ran }
     /// Why the intervention history is (in)complete: "complete", "beforeJournal" (the task began before the journal) or "lostEvents".
-    fn coverage(&self) -> &'static str { if self.lost_events { "lostEvents" } else if self.complete_history { "complete" } else { "beforeJournal" } }
+    fn coverage(&self) -> &'static str { if self.unverified { "unknown" } else if self.lost_events { "lostEvents" } else if self.complete_history { "complete" } else { "beforeJournal" } }
     fn first_review(&self) -> Option<&'static str> {
         if !self.accepted() { return None; }
         Some(if self.rejections > 0 { "afterRejection" } else if self.invalidated > 0 || self.changed_by_user > 0 { "afterRevalidation" } else { "first" })
@@ -172,7 +174,7 @@ fn load(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Obser
             Ok(Task { flow: r.get(0)?, plan: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, status: r.get(4)?, created_at: r.get(5)?, finished_at: r.get(6)?,
                 title: one_line(goal.as_deref().filter(|g| !g.trim().is_empty()).unwrap_or(&request), 120),
                 criteria: r.get(9)?, met_now: r.get(10)?, stale_reviews: r.get(11)?, accepted_at: None, reopened: false,
-                steps_ran: 0, steps_timed: 0, agent_ms: 0, providers: Vec::new(), kinds: HashMap::new(), rejections: 0, invalidated: 0, changed_by_user: 0, complete_history: false, lost_events: false })
+                steps_ran: 0, steps_timed: 0, agent_ms: 0, providers: Vec::new(), kinds: HashMap::new(), rejections: 0, invalidated: 0, changed_by_user: 0, complete_history: false, lost_events: false, unverified: false })
         }).map_err(db_err)?;
         for row in rows { tasks.push(row.map_err(db_err)?); }
     }
@@ -239,10 +241,12 @@ fn load(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Obser
     }
     let since_marker = super::task_interventions::since_in(db);
     // Complete only when the journal existed when the task began AND no write of it is known to have failed since.
+    // If the marks cannot be read the answer is "unknown", never "none": every history is then unverified and out of the averages.
     let gaps = super::task_interventions::gaps_in(db);
     for t in tasks.iter_mut() {
-        t.lost_events = gaps.contains(&t.flow);
-        t.complete_history = !t.lost_events && since_marker.as_deref().is_some_and(|s| t.created_at.as_str() >= s);
+        t.unverified = gaps.is_none();
+        t.lost_events = gaps.as_ref().is_some_and(|g| g.contains(&t.flow));
+        t.complete_history = !t.lost_events && !t.unverified && since_marker.as_deref().is_some_and(|s| t.created_at.as_str() >= s);
     }
     Ok(Cohort { tasks, truncated, since_marker })
 }
@@ -334,7 +338,7 @@ pub(super) fn outcomes_in(db: &Connection, q: &Query, observe: &mut dyn FnMut(&s
             "acceptedBeforeFlowEnd": accepted.iter().filter(|t| t.finished_at.is_some() && t.review_lag().is_none()).count(),
             "agentTimeMissing": accepted.len() - agent.len()},
         "firstReview": {"accepted": accepted.len(), "first": first.0, "afterRejection": first.1, "afterRevalidation": first.2, "experimental": true},
-        "interventions": {"since": c.since_marker.as_deref().map(iso), "closedTasks": closed.len(), "counted": counted.len(), "partialHistory": closed.len() - counted.len(), "lostEvents": closed.iter().filter(|t| t.lost_events).count(),
+        "interventions": {"since": c.since_marker.as_deref().map(iso), "closedTasks": closed.len(), "counted": counted.len(), "partialHistory": closed.len() - counted.len(), "lostEvents": closed.iter().filter(|t| t.lost_events).count(), "unverified": closed.iter().filter(|t| t.unverified).count(),
             "stillOpen": tasks.len() - closed.len(), "total": total, "perTask": perf, "byKind": counted_kinds(&by_kind), "excluded": kinds_json(&excluded, &["commandAutomatic", "commandExpired", "deliveryQuery", "automaticNote"]),
             "commandWait": {"tasks": wait_tasks, "ms": wait_total}},
         "providers": providers, "multiProvider": multi, "departments": departments_in(db, q.since.as_deref())?,
@@ -625,6 +629,21 @@ mod tests {
         // With nothing else complete, there is no average at all.
         db.execute("DELETE FROM flows WHERE id='ok'", []).unwrap();
         assert!(summary(&db)["interventions"]["perTask"].is_null());
+    }
+
+    #[test]
+    fn unreadable_loss_marks_make_every_history_unverified_never_complete() {
+        let db = db();
+        task(&db, "a", "2026-03-01 10:00:00", "done", &[]);
+        audit(&db, "a1", "a", "human", Some("approved"), Some(1));
+        assert_eq!(n(&summary(&db)["interventions"]["counted"]), 1);
+        db.execute_batch("DROP TABLE task_intervention_gaps;").unwrap();
+        let s = summary(&db);
+        let i = &s["interventions"];
+        assert_eq!((n(&i["counted"]), n(&i["partialHistory"]), n(&i["unverified"]), n(&i["lostEvents"])), (0, 1, 1, 0), "a failed read of the marks is not 'no gaps'");
+        assert!(i["perTask"].is_null(), "no average from histories nobody can vouch for");
+        let item = tasks_in(&db, &all(), "partial", 0, 10, &mut nothing).unwrap()["items"][0].clone();
+        assert_eq!((item["interventions"]["coverage"].as_str(), item["interventions"]["complete"].as_bool()), (Some("unknown"), Some(false)));
     }
 
     #[test]

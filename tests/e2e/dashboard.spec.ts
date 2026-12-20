@@ -234,7 +234,7 @@ const outcomes={since:null,department:null,limit:5000,truncated:false,
   acceptance:{elapsedSeconds:{n:3,min:900,median:12000,p90:20000,max:20000},reviewLagSeconds:{n:2,min:60,median:3600,p90:3600,max:3600},agentMs:null,
     excluded:{withoutCriteria:2,awaiting:2,inconsistentDates:0},acceptedBeforeFlowEnd:1,agentTimeMissing:1},
   firstReview:{accepted:3,first:1,afterRejection:1,afterRevalidation:1,experimental:true},
-  interventions:{since:"2026-12-01T00:00:00Z",closedTasks:6,counted:4,partialHistory:2,lostEvents:1,stillOpen:1,total:6,perTask:{mean:1.5,median:1,max:3,withNone:1},
+  interventions:{since:"2026-12-01T00:00:00Z",closedTasks:6,counted:4,partialHistory:2,lostEvents:1,unverified:0,stillOpen:1,total:6,perTask:{mean:1.5,median:1,max:3,withNone:1},
     byKind:kinds({commandApproval:2,deliveryAction:1,commandRejection:1,steering:2}),excluded:{commandAutomatic:4,commandExpired:0,deliveryQuery:2,automaticNote:1},commandWait:{tasks:1,ms:95000}},
   providers:[{provider:"claude",tasks:5,accepted:3,steps:9},{provider:"codex",tasks:2,accepted:1,steps:3}],multiProvider:2,
   departments:[{id:"d1",name:"Dev",tasks:5},{id:"d2",name:"Ops",tasks:2}]};
@@ -339,7 +339,7 @@ test("with nothing accepted and no complete history, work outcomes show no inven
   await mock(page);
   const bare={...outcomes,tasks:{...outcomes.tasks,accepted:0,withCriteria:0,withoutCriteria:3,awaiting:0,started:3},
     acceptance:{...outcomes.acceptance,elapsedSeconds:null,reviewLagSeconds:null,excluded:{withoutCriteria:3,awaiting:0,inconsistentDates:0},agentTimeMissing:0},
-    interventions:{...outcomes.interventions,counted:0,perTask:null,total:0,byKind:kinds(),partialHistory:3,lostEvents:0}};
+    interventions:{...outcomes.interventions,counted:0,perTask:null,total:0,byKind:kinds(),partialHistory:3,lostEvents:0,unverified:0}};
   await mockOutcomes(page,{summary:bare});await open(page);
   const section=page.getByRole("region",{name:"Work outcomes"});
   await expect(section).toContainText("No task was accepted in this period yet");
@@ -372,7 +372,7 @@ test("partial and missing coverage stay understandable in a dark 420 px dashboar
   await mock(page);
   const bare={...outcomes,tasks:{...outcomes.tasks,accepted:0,withCriteria:0,withoutCriteria:3,awaiting:0,started:3},
     acceptance:{...outcomes.acceptance,elapsedSeconds:null,reviewLagSeconds:null,excluded:{withoutCriteria:3,awaiting:0,inconsistentDates:0},agentTimeMissing:0},
-    interventions:{...outcomes.interventions,counted:0,perTask:null,total:0,byKind:kinds(),partialHistory:1,lostEvents:1}};
+    interventions:{...outcomes.interventions,counted:0,perTask:null,total:0,byKind:kinds(),partialHistory:2,lostEvents:1,unverified:1}};
   let summary:unknown=outcomes;
   await page.route("**/api/dashboard/outcomes**",route=>{
     const url=new URL(route.request().url());
@@ -393,5 +393,6 @@ test("partial and missing coverage stay understandable in a dark 420 px dashboar
   await expect(section).toContainText("A zero here would be invented");
   await expect(section).toContainText("No task was accepted in this period yet");
   expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await expect(coverage).toContainText("Whether a decision of yours is missing could not be checked for 1 closed task");
   await section.screenshot({path:`${evidence}/work-outcomes-no-data-dark-420.png`});
 });

@@ -934,7 +934,7 @@ async fn approve(id: String, checkout: Option<CheckoutRequest>, human: bool) -> 
         flow_store::create_in(&mut db, &flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &request, references: &references, plan: Some(&start) })
             .inspect_err(|_| plan_store::give_back_in(&db, &id3))
     }).await?;
-    if human { let (flow_id, plan_ref) = (flow.id.clone(), id.clone()); let _ = blocking(move || { super::task_interventions::record_in(&flow_store::db()?, &flow_id, "planApproval", "human", None, None, Some(&format!("plan:{plan_ref}"))); Ok(()) }).await; }
+    if human { let (flow_id, plan_ref) = (flow.id.clone(), id.clone()); let _ = blocking(move || { super::task_interventions::record(flow_store::db, &flow_id, "planApproval", "human", None, None, Some(&format!("plan:{plan_ref}"))); Ok(()) }).await; }
     let plan_id = id.clone();
     let plan = blocking(move || { let db = flow_store::db()?; let plan = plan_store::load_in(&db, &plan_id)?; plan_store::write_file(&db, &plan, None); Ok(plan) }).await?;
     report(&plan, "plan.approved", "success");
