@@ -845,10 +845,10 @@ pub(super) async fn request_approval(gate: &Arc<Gate>, session: &Arc<Session>, a
 
 /// A separate command approval never uses the truncated generic preview. The engine must validate and canonicalize
 /// the directory and determine the shell before calling this; no command is run here.
-async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: String, cwd: String, shell: String, os: String, allow_remember: bool, share: bool) -> Decision {
+async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: String, cwd: String, shell: String, os: String, allow_remember: bool, share: bool) -> Option<Decision> {
     if session.planning.is_some() || command.is_empty() || command.len() > 12_000 || cwd.is_empty() || shell.is_empty()
         || command.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
-        return Decision::Reject;
+        return Some(Decision::Reject);
     }
     let id = uuid::Uuid::new_v4().to_string();
     let now = access::now_ms();
@@ -863,7 +863,7 @@ async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: Stri
     wait_for_user(gate, id.clone(), Pending { view, token: session.token.clone(), reply });
     let decision = tokio::time::timeout(APPROVAL_TIMEOUT, answer).await;
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    decision.ok().and_then(Result::ok).unwrap_or(Decision::Reject)
+    match decision { Ok(Ok(value)) => Some(value), Ok(Err(_)) => Some(Decision::Reject), Err(_) => None }
 }
 
 // Exact opt-in only. Even these commands can run project-controlled scripts.
@@ -892,8 +892,9 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     let folder = text_arg(args, "cwd")?.to_owned();
     let target = access::resolve(scope, &folder).map_err(|e| e.message())?;
     if !target.exists || !target.is_dir { return Err("commands.invalidDirectory".into()); }
-    let share = matches!(target.place, access::Place::Root(_)) && !target.sensitive && !target.protected &&
-        !target.git_data && !target.via_link && shareable_command(command);
+    let safe_folder = matches!(target.place, access::Place::Root(_)) && !target.sensitive && !target.protected &&
+        !target.git_data && !target.via_link;
+    let share = safe_folder && shareable_command(command);
     let cwd = target.path;
     let cwd_text = cwd.to_str().ok_or("commands.invalidDirectory")?.to_owned();
     let shell = super::command_runner::shell().map_err(|_| "commands.shellUnavailable")?;
@@ -907,7 +908,7 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
         let db = super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?;
         let mode = super::command_store::mode_in(&db, &session.department).map_err(|_| "commands.databaseUnavailable")?;
         let allow_share = share && mode != Mode::Ask;
-        let automatic = if allow_share && mode == Mode::Auto {
+        let automatic = if safe_folder && mode == Mode::Auto {
             let (text,path,roots) = (command.to_owned(),cwd.clone(),scope.roots.clone());
             blocking(move || super::git_review::automatic_query(&text,&path,&roots)).await?
         } else { None };
@@ -915,8 +916,17 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
             || (allow_share && super::command_store::matches_in(&db, &shared_rule()).map_err(|_| "commands.databaseUnavailable")?);
         (permitted, allow_share, automatic)
     } else { (false, false, None) };
+    let audit_db = if persist { Some(super::chat_storage::open().map_err(|_| "commands.databaseUnavailable")?) } else { None };
+    let source = if automatic.is_some() { "automatic" } else if remembered { "remembered" } else { "human" };
+    let audit = audit_db.as_ref().map(|db| super::command_store::audit_start(db,&session.department,flow_id,source)).transpose().map_err(|_| "commands.databaseUnavailable")?;
     if !remembered {
-        match request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true, allow_share).await {
+        let started = std::time::Instant::now();
+        let decision = request_command(gate, session, command.to_owned(), cwd_text.clone(), shell_text.clone(), os.to_owned(), true, allow_share).await;
+        if let (Some(db),Some(id))=(&audit_db,&audit) {
+            let choice=match decision { None=>"expired", Some(Decision::Reject)=>"rejected", _=>"approved" };
+            super::command_store::audit_decision(db,id,choice,started.elapsed().as_millis().min(i64::MAX as u128) as i64).map_err(|_| "commands.databaseUnavailable")?;
+        }
+        match decision.unwrap_or(Decision::Reject) {
             Decision::Reject => return Err("commands.rejected: the command was not run".into()),
             Decision::Department => {
                 if !allow_share || flow_id.is_none() { return Err("commands.invalidScope".into()); }
@@ -934,13 +944,24 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     // A changed symlink or removed/replaced directory invalidates the decision rather than silently changing cwd.
     let again = access::resolve(scope, &folder).map_err(|e| e.message())?;
     if !again.exists || !again.is_dir || again.path != cwd || super::command_runner::shell().ok().as_ref() != Some(&shell) { return Err("commands.directoryChanged".into()); }
+    // A mode change while the Git checks were in progress revokes automatic authorization.
+    if automatic.is_some() && super::command_store::mode_in(audit_db.as_ref().ok_or("commands.databaseUnavailable")?, &session.department).map_err(|_| "commands.databaseUnavailable")? != Mode::Auto {
+        return Err("commands.policyChanged: request the command again".into());
+    }
     let registered = {
         let sessions = gate.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if !sessions.contains_key(&session.token) { return Err("commands.sessionEnded".into()); }
         super::command_runner::register(&session.department, &session.agent_id, &session.agent_name, flow_id, &session.token, command, &cwd).map_err(|e| e.to_string())?
     };
     if persist { registered.persist_before_start().map_err(|_| "commands.databaseUnavailable")?; }
-    let result = registered.execute(command, &cwd, automatic).await.map_err(|_| "commands.executionFailed")?;
+    if let (Some(db),Some(id))=(&audit_db,&audit) { super::command_store::audit_execution(db,id,"running",None).map_err(|_| "commands.databaseUnavailable")?; }
+    let started=std::time::Instant::now();
+    let result = registered.execute(command, &cwd, automatic).await;
+    if let (Some(db),Some(id))=(&audit_db,&audit) {
+        let status=match &result { Ok(r) if r.cancelled => "cancelled", Ok(r) if r.timed_out => "timedOut", Ok(r) if r.exit_code==Some(0) => "done", _ => "failed" };
+        super::command_store::audit_execution(db,id,status,Some(started.elapsed().as_millis().min(i64::MAX as u128) as i64)).map_err(|_| "commands.historyWriteFailed")?;
+    }
+    let result=result.map_err(|_| "commands.executionFailed")?;
     serde_json::to_string(&result).map_err(|_| "commands.executionFailed".into())
 }
 
@@ -956,7 +977,7 @@ pub(super) async fn simulated_command(agent: &super::chat_storage::DepartmentAge
     let guard = open_for_flow(agent, Default::default(), flow, &uuid::Uuid::new_v4().to_string()).await.ok().flatten()?;
     let sample_folder = if cfg!(windows) { "C:\\demo\\project" } else { "/demo/project" };
     let decision = request_command(&guard.gate, &guard.session, "npm run test".into(), sample_folder.into(), "simulated shell".into(), "simulation".into(), false, false).await;
-    Some(decision != Decision::Reject)
+    Some(decision.is_some_and(|d|d != Decision::Reject))
 }
 
 /// Text placed before the conversation when the agent has file tools.
@@ -1094,7 +1115,7 @@ mod tests {
         assert_eq!(decide_in(&gate, &view.id, Decision::Approve, false), Err("files.invalidDecision".into()));
         assert_eq!(decide_in(&gate, &view.id, Decision::Remember, true), Err("files.invalidDecision".into()));
         assert!(decide_in(&gate, &view.id, Decision::Approve, true).is_ok());
-        assert_eq!(waiting.await.unwrap(), Decision::Approve);
+        assert_eq!(waiting.await.unwrap(), Some(Decision::Approve));
     }
 
     #[tokio::test]
@@ -1204,7 +1225,21 @@ mod tests {
         assert!(last.await.unwrap().is_err());
         mode("d-test", Some(Mode::Auto)).unwrap();
         assert!(tokio::time::timeout(Duration::from_secs(5),check(other.clone())).await.unwrap().unwrap().is_ok());
+        // Exercise a newly allowed query through the real supervised runner in a temporary repository.
+        assert!(std::process::Command::new("git").args(["init","--quiet"]).current_dir(&dept).status().unwrap().success());
+        let query = |agent:Arc<Session>| {
+            let (gate,scope)=(gate.clone(),scope.clone());
+            tokio::spawn(async move {run_command(&gate,&agent,&scope,&json!({"command":"git rev-parse --show-toplevel","cwd":"."})).await})
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(5),query(other.clone())).await.unwrap().unwrap().is_ok());
+        assert!(gate.pending.lock().unwrap().is_empty());
         mode("d-test", Some(Mode::Ask)).unwrap();
+        let revoked=query(other.clone());
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(revoked.await.unwrap().is_err(),"revocation requires a new decision");
+        let metrics=super::super::command_store::audit_metrics(&super::super::chat_storage::open().unwrap(),"d-test","flow-two").unwrap();
+        assert_eq!(metrics["automaticQueries"],2);
+        assert_eq!(metrics["rejections"],2);
         let pending = check(other);
         decide(gate.clone(),Decision::Reject).await;
         assert!(pending.await.unwrap().is_err());

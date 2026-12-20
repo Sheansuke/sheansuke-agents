@@ -71,6 +71,9 @@ test("review mixed stages and isolate the approved task without copying local ch
     await tab.focus();await page.keyboard.press("Enter");
     const mode=explorer.getByLabel("Department permissions");
     await expect(mode).toHaveValue("ask");
+    await expect(explorer.getByText("Automatic permits only fixed Git queries.", {exact:false})).toBeVisible();
+    await explorer.getByText("Automatic mode scope").press("Enter");
+    await expect(explorer.getByText(/git branch --show-current/)).toBeVisible();
     await mode.selectOption("auto");
     await expect.poll(()=>call(`/api/departments/${dept}/command-mode`)).toBe("auto");
     await expect(mode).toHaveValue("auto");

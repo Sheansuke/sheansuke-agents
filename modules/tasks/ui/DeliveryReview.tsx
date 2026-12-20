@@ -6,7 +6,7 @@ import styles from "./DeliveryReview.module.css";
 type Review={branch:string;head:string;base:string;baseOid:string;commits:string[];changes:string;dirty:boolean;ignoredOrDirty:boolean;repository:string|null};
 type PullRequest={number:number;url:string;state:string;head:string;base:string};
 type Event={action:string;phase:string;status:string;at:string};
-type View={commands?:{command:string;status:string;exitCode:number|null}[];review:Review|null;pr:PullRequest|null;removed:boolean;managed:boolean;history:{events:Event[];interventions:number;deliverySeconds:number|null;taskSeconds:number|null}};
+type View={commands?:{command:string;status:string;exitCode:number|null}[];review:Review|null;pr:PullRequest|null;removed:boolean;managed:boolean;history:{events:Event[];interventions:number;deliverySeconds:number|null;taskSeconds:number|null;deliveryApprovals:number;deliveryQueries:number;deliveryErrors:number;deliveryRetries:number;deliveryExecutionMs:number|null;stepRetries:number;commands:{approvals:number;rejections:number;automaticQueries:number;commandErrors:number;executionMs:number;waitMs:number;expired:number}}};
 type Request={action:"view"|"refresh"|"publish"|"cleanup";base:string;review?:Review;title?:string;body?:string};
 async function request(department:string,task:string,body:Request):Promise<View>{
   if(isTauri())return invoke("task_delivery",{department,task,request:body});
@@ -107,7 +107,14 @@ export function DeliveryReview({department,task,done,language,initialTitle}:{dep
     {view?.removed&&<p>{es?"Worktree eliminado. Rama conservada.":"Worktree removed. Branch retained."}</p>}
     {view?.pr&&<p><a href={view.pr.url} target="_blank" rel="noreferrer">PR #{view.pr.number} · {view.pr.state}</a></p>}
     {view&&<details><summary>{es?"Historial y métricas":"History and metrics"}</summary>
-      <p>{es?"Intervenciones registradas":"Recorded interventions"} · {view.history.interventions}</p>
+      <p>{es?"Decisiones humanas de comandos y entrega":"Human decisions for commands and delivery"} · {view.history.interventions}</p>
+      <p>{es?"Aprobaciones de comandos / rechazos":"Command approvals / rejections"} · {view.history.commands.approvals} / {view.history.commands.rejections}</p>
+      <p>{es?"Consultas automáticas de comandos / consultas del PR":"Automatic command queries / PR checks"} · {view.history.commands.automaticQueries} / {view.history.deliveryQueries}</p>
+      <p>{es?"Reintentos de pasos / entrega":"Step / delivery retries"} · {view.history.stepRetries} / {view.history.deliveryRetries}</p>
+      <p>{es?"Errores de comandos / entrega":"Command / delivery errors"} · {view.history.commands.commandErrors} / {view.history.deliveryErrors}</p>
+      <p>{es?"Ejecución de comandos / espera de aprobación (ms)":"Command execution / approval wait (ms)"} · {view.history.commands.executionMs} / {view.history.commands.waitMs}</p>
+      <p>{es?"Ejecución de entrega (ms)":"Delivery execution (ms)"} · {view.history.deliveryExecutionMs??"—"}</p>
+      <small>{es?"Las consultas y los reintentos no cuentan como decisiones humanas. Las métricas de comandos anteriores al registro pueden estar incompletas.":"Checks and retries do not count as human decisions. Earlier command metrics may be incomplete."}</small>
       <p>{es?"Duración de tarea (s)":"Task duration (s)"} · {view.history.taskSeconds??"—"}</p>
       <p>{es?"Tiempo hasta publicación confirmada (s)":"Time to confirmed publication (s)"} · {view.history.deliverySeconds??"—"}</p>
       <ol>{view.history.events.map((e,i)=><li key={i}>{e.at} · {e.action} · {e.phase} · {e.status}</li>)}</ol>

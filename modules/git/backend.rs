@@ -255,13 +255,17 @@ fn find_git() -> Option<PathBuf> {
 
 struct Run { stdout: Vec<u8>, cut: bool, stderr: String, exit_code: Option<i32>, ok: bool }
 
-/// Only the four queries advertised in Commands. Never resolve a shell or Git in the agent's cwd.
+/// Fixed read-only queries advertised in Commands. Never invoke a shell or Git in the agent's cwd.
 pub(super) fn automatic_query(command: &str, cwd: &Path, roots: &[Root]) -> Option<tokio::process::Command> {
     let query = match command {
         "git --version" => args(&["--version"]),
         "git status" => args(&["status","--ignore-submodules=all"]),
         "git status --short" => args(&["status","--short","--ignore-submodules=all"]),
         "git diff --stat" => args(&["diff","--stat","--no-ext-diff","--no-textconv","--ignore-submodules=all"]),
+        "git diff --name-only" => args(&["diff","--name-only","--no-ext-diff","--no-textconv","--ignore-submodules=all","--"]),
+        "git branch --show-current" => args(&["branch","--show-current"]),
+        "git rev-parse --show-toplevel" => args(&["rev-parse","--show-toplevel"]),
+        "git log -5 --oneline" => args(&["log","-5","--oneline","--no-show-signature","--no-ext-diff","--no-textconv","--"]),
         _ => return None,
     };
     let (ctx, _) = Ctx::system().ok()?;

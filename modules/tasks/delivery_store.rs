@@ -49,18 +49,18 @@ fn db_error(_:rusqlite::Error)->String {err("delivery.disk")}
 fn problem(p:git_review::Problem)->String {format!("delivery.{}",p.code)}
 
 struct Task {
-    flow:String, project:String, tree:Option<String>, status:String, created:String, updated:String,
+    flow:String, department:String, project:String, tree:Option<String>, status:String, created:String, updated:String,
     branch:Option<String>, initial:Option<String>, path:Option<String>,
 }
 fn task(db:&Connection,department:&str,id:&str)->Result<Task,String> {
     let row:Option<(String,String,String,String,String)>=db.query_row(
         "SELECT id,status,created_at,updated_at,department_id FROM flows WHERE department_id=?1 AND (id=?2 OR plan_id=?2)",
         params![department,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(db_error)?;
-    let (flow,status,created,updated,_)=row.ok_or_else(||err("delivery.taskMissing"))?;
+    let (flow,status,created,updated,department)=row.ok_or_else(||err("delivery.taskMissing"))?;
     let context=flow_store::git_context_in(db,&flow).map_err(|_|err("delivery.disk"))?.ok_or_else(||err("delivery.noContext"))?;
     let project=context.project_id.ok_or_else(||err("delivery.noContext"))?;
     let location=context.location;
-    Ok(Task {flow,project,tree:context.worktree_id,status,created,updated,
+    Ok(Task {flow,department,project,tree:context.worktree_id,status,created,updated,
         branch:location.as_ref().and_then(|l|l.branch.clone()),
         initial:location.as_ref().and_then(|l|l.base_commit.clone()),
         path:location.map(|l|l.worktree_path)})
@@ -75,12 +75,12 @@ fn checkout_in_use(db:&Connection,tree:&str)->Result<bool,String> {
 
 fn event(db:&Connection,flow:&str,action:&str,review:&Review)->Result<String,String> {
     let id=uuid::Uuid::new_v4().to_string();
-    db.execute("INSERT INTO task_delivery_events(id,flow_id,action,phase,status,payload) VALUES(?1,?2,?3,'review','running',?4)",
+    db.execute("INSERT INTO task_delivery_events(id,flow_id,action,phase,status,payload,created_at,updated_at) VALUES(?1,?2,?3,'review','running',?4,strftime('%Y-%m-%d %H:%M:%f','now'),strftime('%Y-%m-%d %H:%M:%f','now'))",
         params![id,flow,action,serde_json::to_string(&json!({"review":review})).map_err(|_|err("delivery.disk"))?]).map_err(db_error)?;
     Ok(id)
 }
 fn phase(db:&Connection,id:&str,phase:&str,status:&str,review:&Review,pr:Option<&PullRequest>)->Result<(),String> {
-    db.execute("UPDATE task_delivery_events SET phase=?2,status=?3,payload=?4,updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+    db.execute("UPDATE task_delivery_events SET phase=?2,status=?3,payload=?4,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?1",
         params![id,phase,status,serde_json::to_string(&json!({"review":review,"pr":pr})).map_err(|_|err("delivery.disk"))?]).map_err(db_error)?;
     Ok(())
 }
@@ -92,11 +92,20 @@ fn history(db:&Connection,t:&Task)->Result<Value,String> {
         Ok(json!({"action":r.get::<_,String>(0)?,"phase":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?,
             "payload":payload.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"at":r.get::<_,String>(4)?}))
     }).map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-    let (count,seconds):(i64,Option<f64>)=db.query_row(
-        "SELECT count(*), (SELECT (julianday(min(updated_at))-julianday(?2))*86400 FROM task_delivery_events WHERE flow_id=?1 AND action='publish' AND status='done')
-         FROM task_delivery_events WHERE flow_id=?1",params![t.flow,t.created],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
+    let (approvals,queries,errors,retries,seconds,execution_ms):(i64,i64,i64,i64,Option<f64>,Option<i64>)=db.query_row(
+        "SELECT coalesce(sum(action IN ('publish','cleanup')),0),coalesce(sum(action='refresh'),0),
+         coalesce(sum(status IN ('failed','interrupted')),0),
+         coalesce(sum(EXISTS(SELECT 1 FROM task_delivery_events prev WHERE prev.flow_id=e.flow_id AND prev.action=e.action AND prev.rowid<e.rowid AND prev.status IN ('failed','interrupted') AND NOT EXISTS(SELECT 1 FROM task_delivery_events newer WHERE newer.flow_id=e.flow_id AND newer.action=e.action AND newer.rowid>prev.rowid AND newer.rowid<e.rowid))),0),
+         (SELECT (julianday(min(updated_at))-julianday(?2))*86400 FROM task_delivery_events WHERE flow_id=?1 AND action='publish' AND status='done'),
+         sum(CASE WHEN status IN ('done','failed') THEN cast(max(0,round((julianday(updated_at)-julianday(created_at))*86400000)) AS INTEGER) END)
+         FROM task_delivery_events e WHERE flow_id=?1",params![t.flow,t.created],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(db_error)?;
+    let commands=super::command_store::audit_metrics(db,&t.department,&t.flow).map_err(|_|err("delivery.disk"))?;
+    let command_retries:i64=db.query_row("SELECT coalesce(sum(max(attempts-1,0)),0) FROM flow_steps WHERE flow_id=?1",[&t.flow],|r|r.get(0)).map_err(db_error)?;
     let elapsed:Option<f64>=db.query_row("SELECT (julianday(?2)-julianday(?1))*86400",params![t.created,t.updated],|r|r.get(0)).map_err(db_error)?;
-    Ok(json!({"events":rows,"interventions":count,"deliverySeconds":seconds.map(|v|v.max(0.0).round() as i64),
+    let human=approvals+commands["approvals"].as_i64().unwrap_or(0)+commands["rejections"].as_i64().unwrap_or(0);
+    Ok(json!({"events":rows,"interventions":human,"deliveryApprovals":approvals,"deliveryQueries":queries,
+        "deliveryErrors":errors,"deliveryRetries":retries,"deliveryExecutionMs":execution_ms,
+        "stepRetries":command_retries,"commands":commands,"deliverySeconds":seconds.map(|v|v.max(0.0).round() as i64),
         "taskSeconds":if t.status=="done" {elapsed.map(|v|v.max(0.0).round() as i64)}else{None}}))
 }
 
@@ -287,9 +296,10 @@ mod tests {
     fn journal_recovers_interrupted_phases_and_measures_only_recorded_actions() {
         let db=Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE flows(id TEXT PRIMARY KEY);
-            INSERT INTO flows VALUES('flow');").unwrap();
+            CREATE TABLE flow_steps(flow_id TEXT,attempts INTEGER); INSERT INTO flows VALUES('flow');").unwrap();
+        super::super::command_store::ensure_modes(&db).unwrap();
         ensure(&db).unwrap();
-        let t=Task {flow:"flow".into(),project:"repo".into(),tree:Some("tree".into()),status:"done".into(),
+        let t=Task {flow:"flow".into(),department:"dept".into(),project:"repo".into(),tree:Some("tree".into()),status:"done".into(),
             created:"2026-01-01 00:00:00".into(),updated:"2026-01-01 00:01:00".into(),branch:None,initial:None,path:None};
         let r=review();
         let id=event(&db,"flow","publish",&r).unwrap();
@@ -301,9 +311,15 @@ mod tests {
         assert_eq!(h["interventions"],1);
         assert!(h["deliverySeconds"].is_null());
         assert_eq!(h["taskSeconds"],60);
+        let check=event(&db,"flow","refresh",&r).unwrap();
+        phase(&db,&check,"review","done",&r,None).unwrap();
+        let checked=history(&db,&t).unwrap();
+        assert_eq!(checked["interventions"],1,"a PR lookup is technical activity");
+        assert_eq!(checked["deliveryQueries"],1);
         let retry=event(&db,"flow","publish",&r).unwrap();
         phase(&db,&retry,"createPr","done",&r,None).unwrap();
         assert_eq!(history(&db,&t).unwrap()["interventions"],2);
+        assert_eq!(history(&db,&t).unwrap()["deliveryRetries"],1);
         assert!(!history(&db,&t).unwrap()["deliverySeconds"].is_null());
     }
 }

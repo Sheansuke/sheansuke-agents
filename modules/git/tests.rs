@@ -486,8 +486,11 @@ fn automatic_git_queries_reject_scripts_unsafe_configuration_and_parent_reposito
     let sub = dir.join("sub");
     fs::create_dir(&sub).unwrap();
     assert!(automatic_query("git status --short",&dir,&one(&dir)).is_some());
+    for cmd in ["git diff --name-only", "git branch --show-current", "git rev-parse --show-toplevel", "git log -5 --oneline"] {
+        assert!(automatic_query(cmd,&dir,&one(&dir)).is_some(),"{cmd}");
+    }
     assert!(automatic_query("git status",&sub,&one(&sub)).is_none());
-    for cmd in ["git push", "git status & echo hi", "npm test", "git diff"] {
+    for cmd in ["git push", "git status & echo hi", "npm test", "git diff", "git log -5 --oneline --all", "git branch -D main", "gh pr create", "git diff --name-only > file"] {
         assert!(automatic_query(cmd,&dir,&one(&dir)).is_none());
     }
     git_in(&t,&dir,&["config","filter.example.clean","example"]);

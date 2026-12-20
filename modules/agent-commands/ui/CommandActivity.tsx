@@ -66,7 +66,15 @@ export function CommandActivity({departmentId,language}:{departmentId:string;lan
       </select>
     </label>
     <small>{es?"En flujos, Preguntar respeta permisos exactos de la tarea. Recordar también usa los del departamento. Los chats directos siempre preguntan.":"In flows, Ask honors exact task permissions. Remember also uses department permissions. Direct chats always ask."}</small>
-    <small>{es?"Automático añade estas consultas Git en carpetas autorizadas":"Automatic also permits these Git queries in authorized folders"} · <code>git --version, git status, git status --short, git diff --stat</code></small>
+    <small>{es?"Automático autoriza solo consultas Git fijas. Los cambios y acciones externas siguen sujetos a aprobación.":"Automatic permits only fixed Git queries. Changes and external actions still require authorization."}</small>
+    <details className={styles.policy} open={mode==="auto"||undefined}>
+      <summary>{es?"Alcance del modo automático":"Automatic mode scope"}</summary>
+      <div className={styles.policyBody}>
+        <small>{es?"En flujos, solo estas consultas Git fijas se ejecutan sin preguntar en carpetas autorizadas. Se registran y se pueden cancelar.":"In flows, only these fixed Git queries run without prompting in authorized folders. They are recorded and can be cancelled."}</small>
+        <ul>{["git --version","git status","git status --short","git diff --stat","git diff --name-only","git branch --show-current","git rev-parse --show-toplevel","git log -5 --oneline"].map(command=><li key={command}><code>{command}</code></li>)}</ul>
+        <small>{es?"Cambios, instalaciones, scripts, acceso externo y publicación requieren aprobación o un permiso específico previo. Desactiva Automático para revocar las consultas futuras.":"Changes, installs, scripts, external access and publishing require approval or a specific prior permission. Turn off Automatic to revoke future queries."}</small>
+      </div>
+    </details>
     <strong>{es?"Solo en proyectos de confianza. Los comandos usan tus permisos, pueden acceder a la red y no se pueden deshacer.":"Trusted projects only. Commands run with your permissions, can access the network and cannot be undone."}</strong>
     {loaded&&<details open className="file-approval-notices"><summary>{c.title} ({runs.filter(r=>r.status==="running").length} {c.running.toLowerCase()})</summary>
     {!!rules?.length&&<details><summary>{c.rules} ({rules.length})</summary>

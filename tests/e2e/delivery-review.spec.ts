@@ -69,6 +69,9 @@ test("reviewing a task shows commits and requires confirmation before publicatio
     const review=panel.getByRole("region",{name:"Delivery review"});
     await expect(review.getByRole("heading",{name:"Review and publication"})).toBeVisible();
     await expect(review.getByText("feature/one")).toBeVisible();
+    await review.getByText("History and metrics").press("Enter");
+    await expect(review.getByText(/Human decisions for commands and delivery/)).toBeVisible();
+    await expect(review.getByText(/Automatic command queries \/ PR checks/)).toBeVisible();
     if(process.env.SHEANSUKE_EVIDENCE_DIR){
       await mkdir(process.env.SHEANSUKE_EVIDENCE_DIR,{recursive:true});
       await review.screenshot({path:join(process.env.SHEANSUKE_EVIDENCE_DIR,"delivery-review-light.png")});
