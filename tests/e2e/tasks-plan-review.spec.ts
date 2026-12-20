@@ -134,6 +134,18 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(plan).toHaveCount(0);
     await expect(detail.locator(".tk-step").first()).toContainText("PlanAna",{timeout:10_000});
     await expect.poll(async()=>(await apiJson<{flow:{status:string}|null}>(`/api/departments/${made.alpha}/flow`)).flow?.status).toMatch(/running|done/);
+    const risks=detail.locator(".tk-section > .plan-notes");
+    const toggle=risks.locator("summary");
+    await expect(toggle).toContainText("Risks");
+    await toggle.scrollIntoViewIfNeeded();
+    const title=detail.locator("#tk-plan");
+    const left=await title.evaluate(el=>el.getBoundingClientRect().left+parseFloat(getComputedStyle(el).paddingLeft));
+    expect((await toggle.boundingBox())!.x).toBeCloseTo(left,0);
+    await toggle.press("Enter");
+    await expect(risks.getByRole("listitem")).toBeVisible();
+    await detail.getByRole("region",{name:"Plan",exact:true}).screenshot({path:join(evidence,"tasks-plan-risks.png")});
+    await toggle.press("Enter");
+    await expect(risks.getByRole("list")).toBeHidden();
     await drawer.getByRole("button",{name:"Back to the board"}).click();
     await expect(card(page,"approve","Alpha plan to review")).toHaveCount(0);
     await expect(page.locator(".tkb-column.is-running, .tkb-column.is-done").locator(".tkb-card",{hasText:"Alpha plan to review"})).toBeVisible({timeout:15_000});
