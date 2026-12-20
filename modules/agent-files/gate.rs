@@ -866,21 +866,6 @@ async fn request_command(gate: &Arc<Gate>, session: &Arc<Session>, command: Stri
     match decision { Ok(Ok(value)) => Some(value), Ok(Err(_)) | Err(_) => None }
 }
 
-// Exact opt-in only. Even these commands can run project-controlled scripts.
-fn shareable_command(command: &str) -> bool {
-    matches!(command, "git --version" | "git status" | "git status --short" | "git diff --stat" |
-        "npm test" | "npm run test" | "npm run lint" | "npm run build" | "npm run render" |
-        "npm run typecheck" | "cargo test" | "cargo check" | "cargo build")
-}
-
-#[test]
-fn department_command_excludes_compound_and_arbitrary_shell() {
-    assert!(shareable_command("npm run render"));
-    for s in ["npm run render & dir", "git status\nother", "rmdir test", "npm install", "sh"] {
-        assert!(!shareable_command(s));
-    }
-}
-
 // Project permissions share the existing exact-rule store. Generated flow IDs are UUIDs.
 async fn project_scope(flow:&str, scope:&Scope, cwd:&std::path::Path) -> Result<Option<String>,String> {
     let (flow,roots,cwd)=(flow.to_owned(),scope.roots.clone(),cwd.to_owned());
@@ -908,7 +893,7 @@ async fn run_command_inner(gate: &Arc<Gate>, session: &Arc<Session>, scope: &Sco
     if !target.exists || !target.is_dir { return Err("commands.invalidDirectory".into()); }
     let safe_folder = matches!(target.place, access::Place::Root(_)) && !target.sensitive && !target.protected &&
         !target.git_data && !target.via_link;
-    let share = safe_folder && shareable_command(command);
+    let share = safe_folder;
     let cwd = target.path;
     let cwd_text = cwd.to_str().ok_or("commands.invalidDirectory")?.to_owned();
     let shell = super::command_runner::shell().map_err(|_| "commands.shellUnavailable")?;
@@ -1284,16 +1269,23 @@ mod tests {
         }
         drop(db);
         mode("d-test",Some(Mode::Remember)).unwrap();
-        let grant=check(session.clone());
+        let custom = |agent:Arc<Session>, command:&str| {
+            let (gate,scope,command)=(gate.clone(),scope.clone(),command.to_owned());
+            tokio::spawn(async move {run_command(&gate,&agent,&scope,&json!({"command":command,"cwd":"."})).await})
+        };
+        let grant=custom(session.clone(),"echo custom project");
         decide(gate.clone(),Decision::Project).await;
         assert!(grant.await.unwrap().is_ok());
         super::super::chat_storage::initialize().unwrap();
-        let reused=tokio::time::timeout(Duration::from_secs(8),check(other.clone())).await.unwrap().unwrap().unwrap();
+        let reused=tokio::time::timeout(Duration::from_secs(8),custom(other.clone(),"echo custom project")).await.unwrap().unwrap().unwrap();
         assert_eq!(serde_json::from_str::<Value>(&reused).unwrap()["exitCode"],0);
         let rules=super::super::command_store::list("d-test").unwrap();
         assert!(rules[0].flow_id.starts_with("@project:"));
         assert!(super::super::command_store::revoke("d-test",&rules[0].id).unwrap());
-        let revoked=check(other);
+        let changed=custom(other.clone(),"echo custom project changed");
+        decide(gate.clone(),Decision::Reject).await;
+        assert!(changed.await.unwrap().is_err());
+        let revoked=custom(other,"echo custom project");
         decide(gate.clone(),Decision::Reject).await;
         assert!(revoked.await.unwrap().is_err());
     }
