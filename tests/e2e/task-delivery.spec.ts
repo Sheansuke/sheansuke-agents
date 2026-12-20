@@ -28,7 +28,7 @@ test("a task keeps its starting worktree after the department switches checkout"
     await writeFile(join(source,"readme.txt"),"Initial\n");
     git(source,["add","."]);git(source,["commit","-q","-m","Initial"]);
     const mainHead=git(source,["rev-parse","HEAD"]);
-    dept=(await call<{id:string}>("/api/departments","POST",{name:"Delivery fixture"})).id;
+    dept=(await call<{id:string}>("/api/departments","POST",{name:"Task delivery fixture"})).id;
     await call("/api/departments/active","PUT",{departmentId:dept});
     folder=(await call<{folder:{id:string}}>(`/api/departments/${dept}/folders`,"POST",{path:source,confirmBroad:false})).folder.id;
     const overview=await call<{repos:{id:string}[]}>(`/api/departments/${dept}/git`);
