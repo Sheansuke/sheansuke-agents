@@ -1,0 +1,31 @@
+/* The native select handles input. Its visible value can wrap across lines. */
+span.checkout {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border, #cfdadd);
+  border-radius: 6px;
+  background: var(--muted-surface);
+  color: var(--text);
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.branch { display: inline-block; max-width: 100%; }
+.checkout::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.checkout select { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
+.checkout:has(select:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.checkout:has(select:disabled) { color: var(--muted); }
+.checkout select:disabled { cursor: not-allowed; }

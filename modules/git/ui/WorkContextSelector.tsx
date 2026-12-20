@@ -1,3 +1,4 @@
+import styles from "./WorkContextSelector.module.css";
 import React,{useState} from "react";
 import type {Language} from "../../../web/types";
 import {projectsOf,scopeKind,worktreesOf} from "./logic";
@@ -42,6 +43,7 @@ export function WorkContextSelector({departmentId,language,locked=false}:{depart
   // real-checkout warning for Git projects.
   const summary=stale?c.stale:kind==="all"?c.scopeAll:null;
   const mainLabel=project?.git?(project.branch&&!project.detached?c.main(project.branch):c.mainNoBranch):"";
+  const checkout=worktree?[worktree.name,worktree.branch].filter(Boolean).join(" · "):scope.worktreeId?c.stale:mainLabel;
   return <div className={`department-scope${kind==="all"?" is-all":""}`}>
     <label className="department-worktree-picker">
       <span>{c.project}</span>
@@ -53,11 +55,14 @@ export function WorkContextSelector({departmentId,language,locked=false}:{depart
     </label>
     {project?.git&&<label className="department-worktree-picker">
       <span>{c.worktree}</span>
-      <select aria-label={c.worktree} value={scope.worktreeId??""} disabled={disabled} title={locked?c.locked:undefined} onChange={event=>void change(scope.projectId,event.target.value||null)}>
-        <option value="">{mainLabel}</option>
-        {!!scope.worktreeId&&!worktree&&<option value={scope.worktreeId}>{c.stale}</option>}
-        {worktrees.map(w=><option key={w.id} value={w.id} disabled={w.locked||w.prunable}>{w.name}{w.branch?` · ${w.branch}`:""}</option>)}
-      </select>
+      <span className={styles.checkout} title={locked?checkout+" · "+c.locked:checkout}>
+        <span aria-hidden="true">{worktree?.branch?<>{worktree.name} <span className={styles.branch}>· {worktree.branch}</span></>:checkout}</span>
+        <select aria-label={c.worktree} value={scope.worktreeId??""} disabled={disabled} title={locked?c.locked:undefined} onChange={event=>void change(scope.projectId,event.target.value||null)}>
+          <option value="">{mainLabel}</option>
+          {!!scope.worktreeId&&!worktree&&<option value={scope.worktreeId}>{c.stale}</option>}
+          {worktrees.map(w=><option key={w.id} value={w.id} disabled={w.locked||w.prunable}>{w.name}{w.branch?` · ${w.branch}`:""}</option>)}
+        </select>
+      </span>
     </label>}
     {saving&&<small role="status">…</small>}
     {summary&&<small className={"department-scope-chip is-"+(stale?"stale":kind)} role="status" title={locked?c.locked:undefined}>{summary}</small>}
