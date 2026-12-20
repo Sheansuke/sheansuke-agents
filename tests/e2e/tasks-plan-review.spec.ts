@@ -99,6 +99,22 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(page.locator(".plan-card.is-draft:not(.is-tasks)")).toHaveCount(1);
     await page.screenshot({path:join(evidence,"tasks-plan-review-light.png")});
 
+    await expect(plan.locator(".plan-head")).toHaveCSS("position","static");
+    const viewport=page.viewportSize()!;
+    await page.setViewportSize({width:1100,height:620});
+    await plan.getByText("Risks").click();
+    const scroller=drawer.locator(".tk-body");
+    await scroller.evaluate(el=>el.scrollTop=el.scrollHeight);
+    await expect.poll(()=>scroller.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(()=>plan.locator(".plan-head").evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      const header=el.closest(".tk-detail")!.querySelector('[role="tablist"]')!.parentElement!;
+      const bounds=header.getBoundingClientRect();
+      const y=Math.min(bounds.bottom-4,Math.max(bounds.top+4,box.top+8));
+      return header.contains(document.elementFromPoint(box.left+12,y));
+    })).toBe(true);
+    await page.screenshot({path:join(evidence,"tasks-summary-scrolled.png")});
+    await page.setViewportSize(viewport);
     // Edit the tasks from here: the same editor and the same engine call as the chat.
     await plan.getByRole("button",{name:"Edit tasks",exact:true}).click();
     await plan.getByLabel("Task of PlanAna").fill("Edited from the Tasks detail");

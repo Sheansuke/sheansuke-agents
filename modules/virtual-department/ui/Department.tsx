@@ -1,5 +1,5 @@
 import styles from "./Department.module.css";
-import React,{useEffect,useRef,useState} from "react";
+import React,{useEffect,useLayoutEffect,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import {catalogKey} from "../../../web/types";
 import {OllamaWarning} from "../../ollama";
@@ -107,6 +107,43 @@ export function Department({coordinatorBadge,coordinatorSlot,addAgentSlot,header
   const defaultModels=Object.fromEntries(agents.map(agent=>[agent.id,agent.defaultModel]));
   const defaultEfforts=Object.fromEntries(agents.map(agent=>[agent.id,agent.defaultEffort]));
   const [scene,setScene]=useState<HTMLDivElement|null>(null);
+  // Measure against the actual desk row. A notice on a lower row may
+  // already have enough space even when the mode controls wrap.
+  useLayoutEffect(()=>{
+    if(!scene)return;
+    const wall=scene.querySelector<HTMLElement>(".department-wall");
+    if(!wall)return;
+    let observed:HTMLElement[]=[];
+    const measure=()=>{
+      const wallBox=wall.getBoundingClientRect();
+      if(!wallBox.height)return;
+      let boundary=wallBox.top;
+      let top=wallBox.bottom;
+      for(const el of observed){
+        const box=el.getBoundingClientRect();
+        if(el.matches(".flow-mode-scene,.scene-config-toggle"))boundary=Math.max(boundary,box.bottom);
+        else top=Math.min(top,box.top);
+      }
+      const extra=(boundary+12-top)*wall.offsetHeight/wallBox.height;
+      scene.style.setProperty("--notice-wall",Math.max(0,Math.ceil(wall.offsetHeight+extra))+"px");
+    };
+    const sizes=new ResizeObserver(measure);
+    const refresh=()=>{
+      const notices=Array.from(scene.querySelectorAll<HTMLElement>(".workstation > :is(.thought,.scene-bubble-stack)"));
+      const next=notices.length?[...notices,...scene.querySelectorAll<HTMLElement>(".flow-mode-scene,.scene-config-toggle")]:[];
+      if(next.length===observed.length&&next.every((el,i)=>el===observed[i]))return;
+      observed=next;
+      sizes.disconnect();
+      if(!next.length){scene.style.removeProperty("--notice-wall");return}
+      for(const el of next)sizes.observe(el);
+      sizes.observe(scene);
+      measure();
+    };
+    refresh();
+    const changes=new MutationObserver(refresh);
+    changes.observe(scene,{childList:true,subtree:true});
+    return ()=>{changes.disconnect();sizes.disconnect();scene.style.removeProperty("--notice-wall")};
+  },[scene]);
   const {floorHeight,setFloorHeight,floorRef,handleProps}=useSceneHeight(sceneHeightKey??SCENE_HEIGHT_KEY,language==="es");
   // Agent whose instructions are open over the scene (the agent menu closes while they are open).
   const [policy,setPolicy]=useState(false);

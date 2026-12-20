@@ -125,6 +125,18 @@ test("review mixed stages and isolate the approved task without copying local ch
     expect(flow.steps.map((s:{stage:number})=>s.stage)).toEqual([1,1,2]);
     const detail=()=>call<{task:{status:string};gitContext:{location:{branch:string;baseCommit:string;worktreePath:string}}}>(`/api/departments/${dept}/tasks/${flow.id}`);
     await expect.poll(async()=>(await detail()).task.status,{timeout:20000}).toBe("done");
+    await page.setViewportSize({width:1920,height:1000});
+    const bubble=page.locator(".flow-delivery-bubble").first();
+    await expect(bubble).toBeVisible();
+    await bubble.locator(".scene-bubble-summary").evaluate(el=>el.textContent="Long delivery with files ".repeat(40));
+    await expect.poll(async()=>{
+      const sign=(await page.locator(".flow-mode-scene").boundingBox())!;
+      return (await bubble.boundingBox())!.y-sign.y-sign.height;
+    }).toBeGreaterThan(0);
+    if(evidence)await page.screenshot({path:join(evidence,"office-long-delivery-top.png")});
+    await bubble.getByRole("button",{name:/^Close: Final delivery by/}).focus();
+    await expect(bubble.getByRole("button",{name:/^Close: Final delivery by/})).toBeInViewport();
+    if(evidence)await page.screenshot({path:join(evidence,"office-long-delivery.png")});
     const location=(await detail()).gitContext.location;
     expect(location.branch).toBe("sheansuke/task-"+planId.slice(0,12));
     expect(location.baseCommit).toBe(mainHead);

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Keep task headings clear while scrolling, resize the chat panel with its messages, and fit office notices below the controls. Associate Windows folder requests with the active app window when available.
+
 - Manage coordinator switches and command access together for the active department in Settings → Permissions. Coordinator controls remain available in chat and the office.
 
 - Separate agent instructions from coordinator policy, clarify agent menu groups and put MCP token creation first. Review proposed changes in their own Tasks view. Desktop alerts now include pending MCP changes while minimized and enabled foreground alerts. Web notifications include the app icon.

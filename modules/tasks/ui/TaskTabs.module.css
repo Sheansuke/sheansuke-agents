@@ -5,6 +5,8 @@
 .header .title { margin: 0; font-size: clamp(1.35rem,2.4vw,2rem); line-height: 1.25; overflow-wrap: anywhere; }
 .meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-2, 8px); color: var(--muted); font-size: var(--ui-secondary, .93rem); }
 .header :global(.tk-actions), .header :global(.tk-note), .header :global(.tk-warn) { padding: 0; margin: 0; }
+/* Only the task header sticks. The embedded plan scrolls with the summary. */
+.panel[data-tab="summary"] :global(.plan-card.is-tasks .plan-head.panel-head) { position: static; margin: 0; padding: 0 0 4px; }
 .panel[data-tab="summary"] { max-width: 820px; }
 @media (max-height: 600px), (max-width: 840px) { .sticky { position: static; } }
 .list {
@@ -36,7 +38,7 @@
 .list .tab.on, .list .tab.on:not(:disabled):hover { color: var(--hybrid-active, var(--text)); border-bottom-color: var(--hybrid-active, var(--accent)); background: transparent; }
 .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: 6px; }
 .badge { padding: 0 var(--ui-space-2, 8px); border: 1px solid var(--hybrid-line); border-radius: 999px; font-size: var(--ui-caption, .8rem); font-weight: 600; color: var(--muted); }
-.panel { display: grid; gap: var(--ui-space-3, 12px); min-width: 0; align-content: start; }
+.panel { isolation: isolate; display: grid; gap: var(--ui-space-3, 12px); min-width: 0; align-content: start; }
 .panel[hidden] { display: none; }
 .gutter { padding: 0 var(--gutter, 16px); min-width: 0; }
 .panel:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
