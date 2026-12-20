@@ -14,3 +14,5 @@ export type {CoordinatorState,Plan,PlanCriterion} from "./ui/types";
 export {StatusDock,dockText} from "./ui/StatusDock";
 export {dockSummary,dockItems} from "./ui/dock";
 export type {DockItem,DockSummary} from "./ui/dock";
+
+export {CoordinatorToggle,AutoRunToggle,ConfigWritesToggle} from "./ui/CoordinatorToggle";

@@ -1,3 +1,5 @@
+import {Permissions} from "./Permissions";
+import type {FlowState} from "../../agent-flow";
 import accountStyles from "./CodexPersonalConfig.module.css";
 import {codexLogin} from "../../../web/transport";
 import {claudeLogin} from "../../../web/transport";
@@ -54,8 +56,8 @@ export function useSettings(){
   useEffect(()=>{document.documentElement.style.fontFamily=fontStacks[fontChoice];localStorage.setItem("department-font",fontChoice)},[fontChoice]);
   return {language,setLanguage,theme,themePref,setThemePref,showNerdMetrics,setShowNerdMetrics,uiScale,setUiScale,fontChoice,setFontChoice};
 }
-export type SettingsSection="general"|"personalization"|"notifications"|"agents"|"coordinator"|"providers"|"mcps";
-export function Settings({t,language,onChange,theme,themePref,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,onReplayTour,ollama,...agentProps}:{ollama:ReturnType<typeof useOllamaStatus>;t:UIStrings;language:Language;onChange:(language:Language)=>void;theme:Theme;themePref:ThemePref;onThemeChange:(theme:ThemePref)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>;onReplayTour:()=>void}&AgentsManagerProps) {
+export type SettingsSection="general"|"personalization"|"permissions"|"notifications"|"agents"|"coordinator"|"providers"|"mcps";
+export function Settings({permissionFlow,permissionDepartment,permissionBusy,t,language,onChange,theme,themePref,onThemeChange,showNerdMetrics,onNerdMetricsChange,uiScale,onUiScaleChange,fontChoice,onFontChoiceChange,section,onSectionChange,agentsLoading,providers,onSaveProvider,catalog,onRefreshModels,catalogLoading,catalogError,onReplayTour,ollama,...agentProps}:{permissionFlow:FlowState;permissionDepartment:string;permissionBusy:boolean;ollama:ReturnType<typeof useOllamaStatus>;t:UIStrings;language:Language;onChange:(language:Language)=>void;theme:Theme;themePref:ThemePref;onThemeChange:(theme:ThemePref)=>void;showNerdMetrics:boolean;onNerdMetricsChange:(show:boolean)=>void;uiScale:number;onUiScaleChange:(scale:number)=>void;fontChoice:FontChoice;onFontChoiceChange:(font:FontChoice)=>void;section:SettingsSection;onSectionChange:(section:SettingsSection)=>void;agentsLoading:boolean;providers:ProviderSettings[];onSaveProvider:(settings:ProviderSettings)=>Promise<void>;catalog:Record<Provider,ModelChoice[]>;onRefreshModels:(provider:Provider)=>void;catalogLoading:Partial<Record<Provider,boolean>>;catalogError:Partial<Record<Provider,string>>;onReplayTour:()=>void}&AgentsManagerProps) {
   const [agyStatus,setAgyStatus]=useState<"checking"|"ok"|"none"|"running">("checking");
   const [claudeStatus,setClaudeStatus]=useState<ClaudeLogin|null>(null);
   const [claudeBusy,setClaudeBusy]=useState(false);
@@ -89,13 +91,14 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
       <button type="button" aria-current={section==="providers"?"page":undefined} onClick={()=>setSection("providers")}><NavIcon d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-5 1v4"/>{language==="es"?"Proveedores":"Providers"}</button>
       <button type="button" aria-current={section==="agents"?"page":undefined} onClick={()=>setSection("agents")}><NavIcon d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m6-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm7-3h5m-2.5-2.5v5"/>{language==="es"?"Agentes":"Agents"}</button>
       <button type="button" aria-current={section==="coordinator"?"page":undefined} onClick={()=>setSection("coordinator")}><NavIcon d="M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z"/>{language==="es"?"Coordinador":"Coordinator"}</button>
+      <button type="button" aria-current={section==="permissions"?"page":undefined} onClick={()=>setSection("permissions")}><NavIcon d="M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5z M8 12l3 3 5-6"/>{language==="es"?"Permisos":"Permissions"}</button>
       <button type="button" aria-current={section==="mcps"?"page":undefined} onClick={()=>setSection("mcps")}><McpIcon className="settings-nav-icon"/>MCPs</button>
       <button type="button" aria-current={section==="personalization"?"page":undefined} onClick={()=>setSection("personalization")}><NavIcon d="M4 4h16v16H4zM8 8h8m-8 4h5m-5 4h8"/>{language==="es"?"Personalización":"Personalization"}</button>
       <button type="button" aria-current={section==="notifications"?"page":undefined} onClick={()=>setSection("notifications")}><NavIcon d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12h4"/>{language==="es"?"Notificaciones":"Notifications"}</button>
       <div className="settings-nav-footer"><ReportBugButton language={language} compact/></div>
     </nav>
     <div ref={content} className="settings-content">
-      <header className="settings-content-header"><span>{t.settings}</span><span aria-hidden="true">/</span><strong>{section==="general"?"General":section==="providers"?(language==="es"?"Proveedores":"Providers"):section==="mcps"?"MCPs":section==="personalization"?(language==="es"?"Personalización":"Personalization"):section==="notifications"?(language==="es"?"Notificaciones":"Notifications"):section==="coordinator"?(language==="es"?"Coordinador":"Coordinator"):(language==="es"?"Agentes":"Agents")}</strong></header>
+      <header className="settings-content-header"><span>{t.settings}</span><span aria-hidden="true">/</span><strong>{section==="general"?"General":section==="providers"?(language==="es"?"Proveedores":"Providers"):section==="permissions"?(language==="es"?"Permisos":"Permissions"):section==="mcps"?"MCPs":section==="personalization"?(language==="es"?"Personalización":"Personalization"):section==="notifications"?(language==="es"?"Notificaciones":"Notifications"):section==="coordinator"?(language==="es"?"Coordinador":"Coordinator"):(language==="es"?"Agentes":"Agents")}</strong></header>
       {section==="general"?<div className="settings-section">
         <h2>General</h2>
         <div className="settings-row"><label htmlFor="language-setting">{t.language}</label><select id="language-setting" value={language} onChange={e=>onChange(e.target.value as Language)}><option value="en">English</option><option value="es">Español</option></select></div>
@@ -106,6 +109,7 @@ export function Settings({t,language,onChange,theme,themePref,onThemeChange,show
         <AboutLegal language={language}/>
         <CheckUpdatesButton language={language}/>
       </div>:section==="personalization"?<div className="settings-section"><h2>{language==="es"?"Personalización":"Personalization"}</h2><div className="settings-row"><label htmlFor="metrics-setting">{t.nerdMetrics}</label><input id="metrics-setting" className="theme-switch" type="checkbox" role="switch" checked={showNerdMetrics} onChange={e=>onNerdMetricsChange(e.target.checked)}/></div></div>
+      :section==="permissions"?<Permissions key={agentProps.activeDepartmentId} departmentId={agentProps.activeDepartmentId} name={permissionDepartment} flow={permissionFlow} language={language} busy={permissionBusy||agentsLoading}/>
       :section==="notifications"?<div className="settings-section"><h2>{language==="es"?"Notificaciones":"Notifications"}</h2><NotificationSettings language={language}/></div>
       :section==="providers"?<div className="settings-section"><h2 data-tour="providers-heading">{language==="es"?"Proveedores":"Providers"}</h2>
         <div data-tour="provider-list" className="provider-list">{providers.map(p=><div key={p.id} className="provider-card">

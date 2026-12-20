@@ -2,11 +2,13 @@
 
 ## [Unreleased]
 
+- Manage coordinator switches and command access together for the active department in Settings → Permissions. Coordinator controls remain available in chat and the office.
+
 - Separate agent instructions from coordinator policy, clarify agent menu groups and put MCP token creation first. Review proposed changes in their own Tasks view. Desktop alerts now include pending MCP changes while minimized and enabled foreground alerts. Web notifications include the app icon.
 
 - Review task commits and recorded command results, publish a branch and draft PR with approval, and safely remove merged task worktrees. Track delivery attempts and elapsed time.
 
-- Choose department command permissions in Files → Commands. Ask first is the default.
+- Choose department command permissions in Settings → Permissions → Commands. Ask first is the default.
 - Review and edit mixed stages per coordinator plan. Optionally create a local worktree on approval from a selected branch.
 
 - Tasks now shows the Git checkout, branch, and starting commit captured at flow start in a Delivery context tab when available.

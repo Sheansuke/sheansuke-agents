@@ -1375,7 +1375,7 @@ p.flow-order-locked{margin:0;padding:6px 8px;border:2px solid #c98a2b;background
 :root[data-theme="dark"] .settings-flow-order .flow-order-row { background: var(--surface); }
 :is(.settings-nav button, .space-item, .chat-conversation-switch button):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 @media(max-width:600px) {
-  .settings-nav { overflow-x: auto; overscroll-behavior-inline: contain; }
+  .settings-nav { overflow-x: auto; overscroll-behavior-inline: contain; margin-inline-end: 56px; padding-inline-end: 10px; min-width: 0; }
   .settings-nav button, .settings-nav > strong { flex: 0 0 auto; }
   .settings-row { gap: 14px; }
   .mcp-card { padding: 14px; }

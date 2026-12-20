@@ -1,0 +1,10 @@
+.permissions, .card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-4); overflow-wrap: anywhere; }
+.card { padding: var(--ui-space-4); background: var(--ui-card); border-radius: var(--ui-radius); box-shadow: var(--ui-elevation); }
+.card h3, .permissions > p { margin: 0; }
+.card > div:has(> [role="switch"]) { padding-top: var(--ui-space-3); border-top: 1px solid var(--hybrid-line); }
+.card p { margin: 4px 0 0; color: var(--muted); line-height: 1.5; }
+.card button[role="switch"] { display: inline-flex; align-items: center; justify-self: start; gap: 8px; padding: 8px 12px; color: var(--text); background: var(--surface); border: 1px solid var(--hybrid-line); white-space: normal; text-align: start; }
+.card button[aria-checked="true"] { color: var(--hybrid-active); border-color: currentColor; }
+.card button[role="switch"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+.permissions .card button[role="switch"]:not([aria-disabled="true"]):hover { background: var(--hover-surface); color: var(--text); border-color: var(--hybrid-active); }

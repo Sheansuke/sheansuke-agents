@@ -23,27 +23,31 @@ test("command policy explains automatic scope and remains department specific",a
     });
     await page.goto("/?token="+token);
     await page.getByRole("button",{name:"Open file explorer"}).click();
-    const explorer=page.locator("#file-explorer");
-    const tab=explorer.getByRole("tab",{name:"Commands"});
+    await expect(page.locator("#file-explorer")).toBeVisible();
+    await expect(page.locator("#file-explorer").getByRole("tab",{name:"Commands"})).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button",{name:"Settings",exact:true}).click();
+    const settings=page.getByRole("dialog",{name:"Settings"});
+    const tab=settings.getByRole("navigation",{name:"Settings"}).getByRole("button",{name:"Permissions"});
     await tab.press("Enter");
-    const mode=explorer.getByLabel("Department permissions");
+    const mode=settings.getByLabel("Department permissions");
     await expect(mode).toHaveValue("ask");
-    await expect(explorer.getByText("Automatic permits only fixed Git queries.",{exact:false})).toBeVisible();
-    await explorer.getByText("Automatic mode scope").press("Enter");
-    await expect(explorer.getByText(/git branch --show-current/)).toBeVisible();
+    await expect(settings.getByText("Automatic permits only fixed Git queries.",{exact:false})).toBeVisible();
+    await settings.getByText("Automatic mode scope").press("Enter");
+    await expect(settings.getByText(/git branch --show-current/)).toBeVisible();
     await mode.selectOption("auto");
     await expect.poll(()=>call(`/api/departments/${ids[0]}/command-mode`)).toBe("auto");
     expect(await call(`/api/departments/${ids[1]}/command-mode`)).toBe("ask");
     const evidence=process.env.SHEANSUKE_EVIDENCE_DIR;
-    if(evidence){await mkdir(evidence,{recursive:true});await explorer.screenshot({path:join(evidence,"command-policy-light.png")});}
+    if(evidence){await mkdir(evidence,{recursive:true});await settings.screenshot({path:join(evidence,"command-policy-light.png")});}
     await page.setViewportSize({width:420,height:900});
     await page.evaluate(()=>localStorage.setItem("department-theme","dark"));
     await page.reload();
-    await page.getByRole("button",{name:"Open file explorer"}).click();
+    await page.getByRole("button",{name:"Settings",exact:true}).click();
     await tab.press("Enter");
     await expect(mode).toHaveValue("auto");
     await expect(page.locator("html")).toHaveAttribute("data-theme","dark");
-    if(evidence)await explorer.screenshot({path:join(evidence,"command-policy-dark-narrow.png")});
+    if(evidence)await settings.screenshot({path:join(evidence,"command-policy-dark-narrow.png")});
     await mode.selectOption("ask");
     await expect.poll(()=>call(`/api/departments/${ids[0]}/command-mode`)).toBe("ask");
   }finally{

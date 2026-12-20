@@ -115,9 +115,9 @@ test("project permission preview and revocation with simulated responses",async(
     await page.setViewportSize({width:theme==="light"?1280:420,height:900});
     await page.evaluate(t=>localStorage.setItem("department-theme",t),theme);
     await page.reload();
-    await page.getByRole("button",{name:"Open file explorer"}).click();
-    const panel=page.locator("#file-explorer");
-    await panel.getByRole("tab",{name:"Commands"}).press("Enter");
+    await page.getByRole("button",{name:"Settings",exact:true}).click();
+    const panel=page.getByRole("dialog",{name:"Settings"});
+    await panel.getByRole("navigation",{name:"Settings"}).getByRole("button",{name:"Permissions"}).press("Enter");
     await panel.getByText("Remembered permissions (1)").press("Enter");
     await panel.locator("summary").filter({hasText:"npm test"}).press("Enter");
     await expect(panel.getByText(/Granted ·/)).toBeVisible();
@@ -128,5 +128,5 @@ test("project permission preview and revocation with simulated responses",async(
   await page.getByRole("button",{name:"Revoke permission"}).press("Enter");
   await expect(page.getByText("Permission revoked")).toBeVisible();
   await expect(page.getByText("There are no remembered permissions.")).toBeVisible();
-  await page.locator("#file-explorer").screenshot({path:join(evidence,"project-revoked.png")});
+  await page.getByRole("dialog",{name:"Settings"}).screenshot({path:join(evidence,"project-revoked.png")});
 });
