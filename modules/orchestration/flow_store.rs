@@ -583,7 +583,7 @@ pub(super) fn auto_resume_in(db: &Connection, plan: &ResumePlan) -> io::Result<u
     for position in &plan.resume {
         let Some(step) = load_in(db, &plan.flow_id)?.step(*position).cloned() else { continue };
         if step.status != "failed" || step.error.as_deref() != Some("flow.interrupted") { continue; }
-        if step.attempts > 0 { let _ = add_steering_in(db, &plan.flow_id, *position, resume_note(&plan.language)); }
+        if step.attempts > 0 && add_steering_in(db, &plan.flow_id, *position, resume_note(&plan.language)).is_ok() { super::task_interventions::record_in(db, &plan.flow_id, "steering", "automatic", Some(*position), None); }
         if resume_in(db, &plan.flow_id, Some(*position), false).is_ok() { resumed += 1; }
     }
     Ok(resumed)

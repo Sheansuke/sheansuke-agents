@@ -651,9 +651,16 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
         "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" => advice_action(action, body).await,
         "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configResume" | "configUndoPartial" | "configLeave" | "configDevPropose" => config_action(action, body).await,
         "planMessage" => message(body).await,
-        "planApprove" => approve(text(&body, "planId")?.to_owned(),
-            body.get("checkout").map(|value| serde_json::from_value(value.clone()))
-                .transpose().map_err(|_| failure(StatusCode::BAD_REQUEST,"plan.checkout"))?).await,
+        "planApprove" => {
+            let plan = text(&body, "planId")?.to_owned();
+            let approved = approve(plan.clone(), body.get("checkout").map(|value| serde_json::from_value(value.clone()))
+                .transpose().map_err(|_| failure(StatusCode::BAD_REQUEST,"plan.checkout"))?).await?;
+            // The user's own approval (the automatic one goes through `auto_approve`), journalled once per plan for the dashboard.
+            if let Some(flow) = approved["flow"]["id"].as_str().map(str::to_owned) {
+                let _ = blocking(move || { super::task_interventions::record_in(&flow_store::db()?, &flow, "planApproval", "human", None, Some(&format!("plan:{plan}"))); Ok(()) }).await;
+            }
+            Ok(approved)
+        }
         "planEdit" => {
             let id = text(&body, "planId")?.to_owned();
             let edits: Vec<plan_store::TaskEdit> = serde_json::from_value(body.get("edits").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;

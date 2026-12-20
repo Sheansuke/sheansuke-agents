@@ -15,7 +15,7 @@
 - Keep "missing" apart from zero: a step or reply without `run` is counted in `coverage`, never as `0 ms` or `0 tokens`; `usage` fields stay `null` when the provider did not report them.
 - FTS5 stays for text search (`messages_fts`); numeric metrics use these queries and indexes.
 
-## Outcome metrics (phase 2): what can be computed today, and what cannot
+## Outcome metrics (phase 2): audit of the sources (before `outcomes.rs`)
 
 Available today, per flow step (not per flow): which agent and platform ran it (`flow_steps.agent_id`, `provider`; `run.provider/runtime/reportedModel`), its duration (`run.elapsedMs`, `started_at`, `finished_at`), how many attempts it took (`attempts`), whether the latest attempt succeeded (`run.ok`), steering text added by the user (`steering`), and per task: `flows.created_at`, `finished_at`, `status`, the acceptance criteria (`acceptance_criteria`, versioned), evidence (`acceptance_evidence`: flow, step, attempt, version) and the human verdict (`acceptance_reviews.reviewed_at`, with replaced verdicts in `acceptance_review_history`), and delivery actions (`task_delivery_events`: action, phase, status, timestamps).
 
@@ -27,3 +27,18 @@ Not recoverable, so phase 2 needs new instrumentation first:
 - **Comparable tasks.** Nothing classifies tasks (kind, size), so provider comparisons would mix unlike work. No rankings until a comparable-task key exists and each comparison shows its sample size and its missing-data count.
 
 Attribution rules to keep when this is built: a result belongs to the step (and attempt) that produced it. A task with several providers is reported per step; never credit a whole delivery or acceptance verdict to the last agent that touched it, and never drop tasks with missing details from a denominator without showing how many were dropped.
+
+## Work outcomes (phase 2, implemented in `outcomes.rs`)
+
+Read only, no model calls, nothing estimated. The cohort is the tasks (flows) STARTED in a period (`flows.created_at`), optionally in one department, newest first, at most 5000 (`truncated`). Every figure of one answer is about that cohort and carries its denominator. Exact definitions live in the header of `outcomes.rs`; the summary:
+
+- **Time to acceptance**: `flows.created_at` to the latest `reviewed_at` among the task's criteria, only when ALL criteria (at least one) are `met` by a verdict that is still valid. Validity is the Acceptance tab's own check (`task_acceptance::view_in`), so a reworded criterion, a retried step or an undone file reopens the task (`reopened`). Cheap SQL counts pick the candidates; the exact check runs only for them, and file/command evidence is read only for tasks whose criteria have linked facts. A task counts once. Tasks without criteria or not fully accepted are excluded from the times and counted. Wall-clock time is never shown as work time: `agentMs` adds the latest attempt of each step and appears only when every step that ran has a duration.
+- **Human interventions**: decisions the user took, counted once by record id: plan approval, command approval/rejection (`command_audit`, `source='human'`), delivery actions publish/cleanup (`task_delivery_events`), "not met" verdicts, and, from the new `task_interventions` journal, indications to a working agent and choices on a paused step (retry, skip, continue, stop). Left out and shown apart: automatic and remembered commands, expired requests, delivery refreshes, the engine's own notes to an agent. Only closed tasks (done/stopped) created after `app_state.task_interventions_since` are averaged; older closed ones are `partialHistory` and listed as lower bounds. Unknown is `null`, never 0.
+- **First review** (experimental, counts only, no rate): among accepted tasks, `first` (no rejection, no verdict ever replaced or invalidated), `afterRejection` (a human "not met"), `afterRevalidation` (a verdict reset by the user, or ended because the criterion/evidence changed). A technical invalidation says nothing about the agent.
+- **Attribution**: providers are listed by participation (tasks and steps that ran); acceptance belongs to the task.
+
+New record: `task_interventions` (`tasks/interventions.rs`): id, flow, kind, origin (`human`/`automatic`), step, attempt, time, optional `dedupe_key`. No text. Plain table, `IF NOT EXISTS`, no schema version. Written best effort from `flow_action` (stop/retry/skip/accept), `planApprove`, `flow_steering` and, as `automatic`, the engine's own nudges.
+
+Not covered yet: file-access approvals (department file log, `approval: User`), follow-ups from outside MCP clients, earlier attempts of a step, waiting time other than command approvals, comparable-task keys (so no provider comparisons or rankings).
+
+Queries: the cohort is a CTE ordered by `flows_by_department` when a department is given, else a scan of `flows` (one row per task); decisions are read with `command_audit_flow`, `delivery_by_flow` and `acceptance_criteria_by_plan`. No index was added: see the measurements of the phase 2 delivery. Benchmark with `cargo test -- --ignored outcomes_benchmark --nocapture` (synthetic data, bundled SQLite); keep results in `benchmarks/`.
