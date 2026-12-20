@@ -1,8 +1,9 @@
 .tabs { display: grid; gap: var(--ui-space-3, 12px); min-width: 0; }
 .sticky { position: sticky; top: 0; z-index: 2; background: var(--surface); padding-top: var(--ui-space-2, 8px); min-width: 0; }
+.sticky:has([data-long-title]) { position: static; }
 .header { display: grid; gap: var(--ui-space-2, 8px); padding: 0 var(--gutter, 16px) var(--ui-space-2, 8px); }
 .titleRow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-2, 8px); }
-.header .title { margin: 0; font-size: clamp(1.35rem,2.4vw,2rem); line-height: 1.25; overflow-wrap: anywhere; }
+.header .title { margin: 0; min-width: 0; max-width: 100%; white-space: normal; font-size: clamp(1.35rem,2.4vw,2rem); line-height: 1.25; overflow-wrap: anywhere; }
 .meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-2, 8px); color: var(--muted); font-size: var(--ui-secondary, .93rem); }
 .header :global(.tk-actions), .header :global(.tk-note), .header :global(.tk-warn) { padding: 0; margin: 0; }
 /* Only the task header sticks. The embedded plan scrolls with the summary. */
@@ -53,7 +54,7 @@ aside.workspace:global(.tk-drawer) {
 .workspace :global(.tk-detail) { min-height: 100%; grid-template-rows: 1fr auto; }
 .workspace :global(.tk-body) { padding-bottom: 0; }
 .workspace :global(.tk-header) { padding: 10px var(--gutter); }
-.workspace .header .title { font-size: clamp(1.4rem, 2.5vw, 2.5rem); letter-spacing: -.025em; }
+.workspace .header .title { font-size: clamp(1.3rem, 2vw, 2rem); letter-spacing: -.025em; }
 .workspace .titleRow { gap: 14px; }
 .workspace .titleRow > span { font-size: .92rem; padding: 5px 10px; }
 .workspace .tabs { align-content: start; gap: 20px; }

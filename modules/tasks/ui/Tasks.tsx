@@ -315,7 +315,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
   const risks=detail.plan?.risks??[];
   return <div className="tk-detail">
     <TaskTabs label={c.tabs.label} active={tab} onChange={setTab} focusRef={focusTab}
-      header={<div className={taskDetailStyles.header}>
+      header={<div className={taskDetailStyles.header} data-long-title={task.title.length>180||undefined}>
         <div className={taskDetailStyles.titleRow}><h3 ref={head} tabIndex={-1} className={taskDetailStyles.title}>{task.title}</h3><StatusChip task={task} c={c}/></div>
         <div className={taskDetailStyles.meta}><span>{reasonText(task,c,language)}</span><span>· {c.when.created}: {relativeTime(parseEngineTime(task.createdAt),now,language)}{task.finishedAt?` · ${c.when.finished}: ${relativeTime(parseEngineTime(task.finishedAt),now,language)}`:` · ${c.when.updated}: ${relativeTime(parseEngineTime(task.updatedAt),now,language)}`} · {c.mode[task.mode]}{isLive(task)?` · ${c.live}`:""}</span></div>
         {error&&<p className="tk-note tk-error" role="alert">{c.refreshFailed}</p>}

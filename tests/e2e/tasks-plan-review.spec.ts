@@ -8,6 +8,7 @@ const origin="http://127.0.0.1:"+(process.env.SHEANSUKE_TEST_PORT??"4380");
 const uiToken="playwright-fixture-token-not-a-secret";
 const evidence=join(fileURLToPath(new URL("../..",import.meta.url)),"evidencias");
 let api:APIRequestContext;
+const longTitle="Beta plan to review the complete project and confirm all acceptance criteria in a separate worktree before delivery";
 const made={alpha:"",beta:"",alphaChat:"",betaChat:""};
 
 async function apiJson<T>(path:string,init?:Parameters<APIRequestContext["fetch"]>[1]):Promise<T>{
@@ -29,7 +30,9 @@ async function isolateProviders(page:Page){
       return route.fulfill({response,json:body});
     }
     if(/^\/api\/departments\/[^/]+\/tasks\/[^/]+$/.test(url.pathname)){
-      const response=await route.fetch();const body=await response.json() as {plan?:{risks?:string[]}|null};
+      const response=await route.fetch();const body=await response.json() as {task:{title:string};plan?:{risks?:string[]}|null};
+      // Simulated plans cap their generated goal at 80 characters. Exercise a full detail response.
+      if(body.task.title.startsWith("Beta plan to review"))body.task.title=longTitle;
       if(body.plan)body.plan.risks=["The simulated agents may overwrite each other's files"];
       return route.fulfill({response,json:body});
     }
@@ -168,6 +171,9 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await page.screenshot({path:join(evidence,"tasks-plan-review-dark.png")});
 
     await page.setViewportSize({width:520,height:900});
+    const heading=drawer.getByRole("heading",{name:longTitle,exact:true});
+    await expect(heading).toBeVisible();
+    expect(await heading.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1)).toBe(true);
     for(const name of ["Approve and start","Edit tasks","Ask for changes","Discard"])await expect(plan.getByRole("button",{name,exact:true})).toBeVisible();
     const overflow=await drawer.evaluate(el=>el.scrollWidth-el.clientWidth);
     expect(overflow,"no horizontal scroll in the drawer").toBeLessThanOrEqual(1);
