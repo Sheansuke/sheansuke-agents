@@ -333,12 +333,15 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
       panels={{
         summary:<>
           <TaskReview detail={detail} language={language} onOpenTab={next=>{setTab(next);window.requestAnimationFrame(()=>focusTab.current?.(next))}}/>
+          {risks.length>0&&<details open className={taskDetailStyles.risks}>
+            <summary><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 2 21h20L12 3Z M12 9v5 M12 17h.01"/></svg>{c.risks} <span>{risks.length}</span></summary>
+            <ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul>
+          </details>}
           <section className="tk-section" aria-labelledby="tk-request"><h3 id="tk-request">{c.request}</h3><p className="tk-text tk-quote">{detail.request}</p></section>
           {card?<section className="tk-section tk-plan-actions" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>{card}</section>
           :detail.plan&&!detail.plan.direct&&<section className="tk-section" aria-labelledby="tk-plan"><h3 id="tk-plan">{c.plan}</h3>
             <p className="tk-text"><b>{detail.plan.goal}</b></p>{detail.plan.summary&&<p className="tk-text">{detail.plan.summary}</p>}
             {detail.steps.length===0&&<><h4>{c.planTasks}</h4><ul className="tk-planned">{detail.plan.tasks.map(t=><li key={t.agentId}><b>{t.agentName}</b>: {t.skip?c.skipped(t.skipReason??""):t.task}</li>)}</ul></>}
-            {risks.length>0&&<details className="plan-notes"><summary>{c.risks} <small>({risks.length})</small></summary><ul>{risks.map((risk,i)=><li key={i}>{risk}</li>)}</ul></details>}
           </section>}
         </>,
         changes:<Gutter><div className={taskDetailStyles.changes}><div className={taskDetailStyles.split}>

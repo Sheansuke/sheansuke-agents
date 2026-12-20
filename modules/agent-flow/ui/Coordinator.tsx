@@ -379,7 +379,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
         {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
       </div>}
       {!editing&&criteriaOf(plan).length>0&&<details className="plan-notes" open={plan.status==="draft"}><summary>{c.criteria} <small>({criteriaOf(plan).length})</small></summary>{plan.status==="draft"&&<small>{c.criteriaNote}</small>}<ol>{criteriaOf(plan).map(item=><li key={item.id}>{item.text}</li>)}</ol></details>}
-      {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/><Notes title={c.risks} items={plan.risks}/><Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
+      {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/>{surface!=="tasks"&&<Notes title={c.risks} items={plan.risks}/>}<Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
       {!editing&&plan.status==="draft"&&!settled&&<AdviceNotices state={state} language={language} departmentId={departmentId}/>}
       {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}
       </Fold>

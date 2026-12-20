@@ -96,7 +96,9 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(plan).toBeVisible();
     await expect(plan).toContainText("Alpha plan to review");
     await expect(plan).toContainText("PlanAna");
-    await expect(plan.getByText("Risks")).toBeVisible();
+    const risks=detail.locator("details").filter({has:page.locator("summary",{hasText:/^Risks/})});
+    await expect(risks).toHaveCount(1);
+    await expect(risks.getByRole("listitem")).toBeVisible();
     for(const name of ["Approve and start","Edit tasks","Ask for changes","Discard"])await expect(plan.getByRole("button",{name,exact:true})).toBeVisible();
     // The chat's own card stays the one the chat reveals (the Tasks one is marked).
     await expect(page.locator(".plan-card.is-draft:not(.is-tasks)")).toHaveCount(1);
@@ -105,7 +107,9 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(plan.locator(".plan-head")).toHaveCSS("position","static");
     const viewport=page.viewportSize()!;
     await page.setViewportSize({width:1100,height:620});
-    await plan.getByText("Risks").click();
+    await risks.locator("summary").press("Enter");
+    await expect(risks.getByRole("list")).toBeHidden();
+    await risks.locator("summary").press("Enter");
     const scroller=drawer.locator(".tk-body");
     await scroller.evaluate(el=>el.scrollTop=el.scrollHeight);
     await expect.poll(()=>scroller.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
@@ -137,16 +141,11 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     await expect(plan).toHaveCount(0);
     await expect(detail.locator(".tk-step").first()).toContainText("PlanAna",{timeout:10_000});
     await expect.poll(async()=>(await apiJson<{flow:{status:string}|null}>(`/api/departments/${made.alpha}/flow`)).flow?.status).toMatch(/running|done/);
-    const risks=detail.locator(".tk-section > .plan-notes");
     const toggle=risks.locator("summary");
     await expect(toggle).toContainText("Risks");
     await toggle.scrollIntoViewIfNeeded();
-    const title=detail.locator("#tk-plan");
-    const left=await title.evaluate(el=>el.getBoundingClientRect().left+parseFloat(getComputedStyle(el).paddingLeft));
-    expect((await toggle.boundingBox())!.x).toBeCloseTo(left,0);
-    await toggle.press("Enter");
     await expect(risks.getByRole("listitem")).toBeVisible();
-    await detail.getByRole("region",{name:"Plan",exact:true}).screenshot({path:join(evidence,"tasks-plan-risks.png")});
+    await risks.screenshot({path:join(evidence,"tasks-plan-risks.png")});
     await toggle.press("Enter");
     await expect(risks.getByRole("list")).toBeHidden();
     await drawer.getByRole("button",{name:"Back to the board"}).click();
@@ -178,6 +177,7 @@ test.describe.serial("Tasks: review a drafted plan",()=>{
     const overflow=await drawer.evaluate(el=>el.scrollWidth-el.clientWidth);
     expect(overflow,"no horizontal scroll in the drawer").toBeLessThanOrEqual(1);
     await expect.poll(async()=>{const bounds=await plan.boundingBox();return bounds?bounds.x+bounds.width:Infinity},{message:"the entire plan card stays visible after resizing"}).toBeLessThanOrEqual(520);
+    await drawer.locator(".tk-body").evaluate(el=>el.scrollTop=0);
     await page.screenshot({path:join(evidence,"tasks-plan-review-narrow-dark.png")});
 
     await plan.getByRole("button",{name:"Discard",exact:true}).click();
