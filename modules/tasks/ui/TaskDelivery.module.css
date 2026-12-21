@@ -1,12 +1,11 @@
 .card {
   display: grid;
   gap: var(--ui-space-3, 12px);
-  max-width: 900px;
+  min-width:0; box-shadow:var(--ui-elevation);
   min-width: 0;
   padding: var(--ui-space-4, 16px);
-  border: 1px solid var(--hybrid-line);
   border-radius: var(--ui-radius, 12px);
-  background: var(--surface);
+  background: var(--ui-card);
 }
 .card h3, .card p, .card dl, .card dd { margin: 0; }
 .card header { display: grid; gap: var(--ui-space-1, 4px); }
@@ -14,10 +13,15 @@
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: var(--ui-space-3, 12px); }
 .fields > div, .path { display: grid; gap: var(--ui-space-1, 4px); min-width: 0; }
 .card code { overflow-wrap: anywhere; font-size: var(--ui-secondary, .93rem); }
-.path { padding-top: var(--ui-space-2, 8px); border-top: 1px solid var(--hybrid-line); }
+.path { padding-top: var(--ui-space-2, 8px);  }
 .path summary { cursor: pointer; color: var(--muted); width: fit-content; }
 .path summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .fullPaths { display: grid; gap: var(--ui-space-2, 8px); padding-top: var(--ui-space-2, 8px); }
 .fullPaths > div { display: grid; gap: var(--ui-space-1, 4px); min-width: 0; }
 .footer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-3, 12px); }
 .card .note { font-size: var(--ui-caption, .8rem); }
+
+.card .fields > div, .card .path { background:var(--surface); padding:12px; border-radius:10px; box-shadow:var(--ui-elevation); }
+.card .fields dd { font-weight:700; }
+.card header h3 { font-size:var(--ui-heading); }
+.card .path summary { color:var(--hybrid-active); font-weight:650; padding-block:6px; }

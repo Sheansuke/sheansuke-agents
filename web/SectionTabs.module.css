@@ -1,0 +1,31 @@
+.strip[role] > button:is([aria-selected],[aria-pressed]) {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  min-height:44px;
+  padding:8px 14px;
+  margin:0;
+  border:0;
+  border-bottom:2px solid transparent;
+  border-radius:0;
+  background:transparent;
+  color:var(--muted);
+  font-size:var(--ui-secondary);
+  font-weight:650;
+  box-shadow:none;
+  cursor:pointer;
+}
+.strip > button svg { width:15px; height:15px; flex:none; }
+.strip[role] > button:not(:disabled):hover { background:var(--muted-surface); color:var(--text); }
+.strip[role] > button:is([aria-selected=true],[aria-pressed=true]):not(:disabled),
+.strip[role] > button:is([aria-selected=true],[aria-pressed=true]):not(:disabled):hover {
+  background:transparent;
+  color:var(--hybrid-active);
+  border-bottom-color:currentColor;
+  box-shadow:none;
+}
+.strip[role] > button:focus-visible { outline:2px solid var(--focus); outline-offset:-3px; }
+@media(max-width:700px) {
+  .strip[role] > button:is([aria-selected],[aria-pressed]) { padding:6px 3px; gap:4px; flex-wrap:wrap; }
+}

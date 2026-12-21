@@ -16,8 +16,8 @@ export function TaskReview({detail,language,onOpenTab}:{detail:TaskDetail;langua
   return <section className={styles.review} aria-labelledby="tk-review">
     <h3 id="tk-review">{es?"Resumen para revisar":"Review summary"}</h3>
     <ul className={styles.list}>
-      <li><button type="button" className={styles.link} onClick={()=>onOpenTab("execution")}>{es?"Pasos registrados":"Recorded steps"}</button> · {es?`${e.done} terminados, ${e.failed} fallidos, ${e.skipped} omitidos o detenidos, ${e.remaining} pendientes`:`${e.done} done, ${e.failed} failed, ${e.skipped} skipped or stopped, ${e.remaining} remaining`}</li>
-      {detail.files.length>0?<li><button type="button" className={styles.link} onClick={()=>onOpenTab("changes")}>{es?"Cambios de archivos":"File changes"}</button> · {es?`${e.fileActions} operaciones vigentes, ${e.undone} deshechas`:`${e.fileActions} current operations, ${e.undone} undone`}</li>:<li>{es?"Sin cambios de archivos registrados.":"No file changes recorded."}</li>}
+      <li><button type="button" className={styles.link} onClick={()=>onOpenTab("execution")}>{es?"Pasos registrados":"Recorded steps"}</button><strong>{e.done} / {detail.steps.length}</strong>{es?`${e.done} terminados, ${e.failed} fallidos, ${e.skipped} omitidos o detenidos, ${e.remaining} pendientes`:`${e.done} done, ${e.failed} failed, ${e.skipped} skipped or stopped, ${e.remaining} remaining`}</li>
+      {detail.files.length>0?<li><button type="button" className={styles.link} onClick={()=>onOpenTab("changes")}>{es?"Cambios de archivos":"File changes"}</button><strong>{e.fileActions}</strong>{es?`${e.fileActions} operaciones vigentes, ${e.undone} deshechas`:`${e.fileActions} current operations, ${e.undone} undone`}</li>:<li>{es?"Sin cambios de archivos registrados.":"No file changes recorded."}</li>}
     </ul>
     <p className={styles.note}>{es?"Las pruebas mencionadas por un agente no se verifican automáticamente.":"Tests mentioned by an agent are not automatically verified."}</p>
     {detail.task.mode==="simulated"&&<p className={styles.note}>{es?"Ejecución simulada.":"Simulated execution."}</p>}

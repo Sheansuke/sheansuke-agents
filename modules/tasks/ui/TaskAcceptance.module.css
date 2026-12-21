@@ -11,9 +11,9 @@
 .filters button[aria-pressed="true"] { border-color: var(--hybrid-active, var(--accent)); color: var(--text); background: color-mix(in srgb, var(--hybrid-active, var(--accent)) 12%, var(--surface)); font-weight: 600; }
 
 .explorer { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 20px; align-items: start; }
-.master, .inspector { min-width: 0; padding: var(--ui-space-3, 12px); border: 1px solid var(--hybrid-line); border-radius: var(--ui-radius, 10px); background: color-mix(in srgb, var(--muted-surface) 45%, var(--surface)); overflow-wrap: anywhere; }
+.master, .inspector { min-width: 0; padding: var(--ui-space-3, 12px); border:1px solid transparent; border-radius: var(--ui-radius, 10px); background:var(--ui-card); overflow-wrap: anywhere; }
 .list { display: grid; gap: var(--ui-space-2, 8px); margin: 0; padding: 0; list-style: none; }
-.item { display: grid; gap: 10px; width: 100%; margin: 0; padding: var(--ui-space-3, 12px); text-align: left; white-space: normal; border: 1px solid var(--hybrid-line); border-radius: var(--ui-radius, 10px); background: var(--surface); color: var(--text); font: inherit; font-size: 15px; line-height: 1.45; cursor: pointer; }
+.item { display: grid; gap: 10px; width: 100%; margin: 0; padding: var(--ui-space-3, 12px); text-align: left; white-space: normal; border:1px solid transparent; border-radius: var(--ui-radius, 10px); background: var(--surface); color: var(--text); font: inherit; font-size: 15px; line-height: 1.45; cursor: pointer; }
 .list .item:not(:disabled):hover { background: var(--muted-surface); color: var(--text); border-color: var(--muted); }
 .list .item[aria-current="true"], .list .item[aria-current="true"]:not(:disabled):hover { background: color-mix(in srgb, var(--hybrid-active, var(--accent)) 10%, var(--surface)); color: var(--text); border-color: var(--hybrid-active, var(--accent)); box-shadow: inset 3px 0 0 var(--hybrid-active, var(--accent)); }
 .itemText { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--ui-space-2, 8px); align-items: start; font-weight: 600; }
@@ -31,12 +31,12 @@
 
 .inspector h4 { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2, 8px); font-size: 14px; color: var(--muted); margin-bottom: var(--ui-space-3, 12px); }
 .back { display: none; margin: 0 0 var(--ui-space-3, 12px); }
-.section { display: grid; gap: var(--ui-space-2, 8px); padding-block: 16px; border-top: 1px solid var(--hybrid-line); }
+.section { display: grid; gap: var(--ui-space-2, 8px); padding-block: 16px; border:1px solid transparent; }
 .section h5 { font-size: 18px; }
-.statement { display: grid; gap: var(--ui-space-1, 4px); padding: var(--ui-space-2, 8px) var(--ui-space-3, 12px); border: 1px solid var(--hybrid-line); border-radius: var(--ui-radius, 10px); background: var(--surface); }
+.statement { display: grid; gap: var(--ui-space-1, 4px); padding: var(--ui-space-2, 8px) var(--ui-space-3, 12px); border:1px solid transparent; border-radius: var(--ui-radius, 10px); background:var(--muted-surface); }
 .statement[data-stale="true"] { border-style: dashed; color: var(--muted); }
 .facts { display: grid; gap: var(--ui-space-2, 8px); margin: 0; padding: 0; list-style: none; }
-.fact { display: grid; gap: 2px; padding: var(--ui-space-2, 8px); border-left: 3px solid var(--hybrid-line); }
+.fact { display: grid; gap: 2px; padding: var(--ui-space-2, 8px); background:var(--surface); border-radius:8px; }
 .fact[data-stale="false"] { border-left-color: var(--accent); }
 .fact code { font: 14px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
 .warn { padding: var(--ui-space-2, 8px) var(--ui-space-3, 12px); border: 1px solid var(--muted); border-radius: var(--ui-radius, 10px); color: var(--text); font-size: 14px; }
@@ -63,8 +63,16 @@
 @container (min-width: 761px) { .inspector { padding: 20px; } }
 .fact small, .statement small, .evidence h6 small { font-size: 14px; }
 .fact > button { justify-self: start; }
-.evidence { display: grid; gap: var(--ui-space-2, 8px); padding: var(--ui-space-3, 12px); border: 1px solid var(--hybrid-line); border-radius: var(--ui-radius, 10px); background: var(--surface); }
+.evidence { display: grid; gap: var(--ui-space-2, 8px); padding: var(--ui-space-3, 12px); border:1px solid transparent; border-radius: var(--ui-radius, 10px); background:var(--muted-surface); }
 .evidence h6 { margin: 0; font-size: 14px; }
 .evidence h6 small { color: var(--muted); font-weight: 400; }
 .history { color: var(--muted); font-size: 14px; }
 .history summary { cursor: pointer; }
+
+.acceptance .progress { padding:14px; background:var(--ui-card); border-radius:var(--ui-radius); box-shadow:var(--ui-elevation); }
+.progress progress { height:16px; }
+.filters button[aria-pressed=true],.filters button:not(:disabled):hover,.list .item:not(:disabled):hover { background:var(--accent-soft); color:var(--text); box-shadow:var(--ui-elevation); }
+.master,.inspector { box-shadow:var(--ui-elevation); }
+.list .item { box-shadow:var(--ui-elevation); padding:16px; }
+.inspector .section { padding:16px; margin-block:12px; background:var(--surface); border-radius:var(--ui-radius); box-shadow:var(--ui-elevation); }
+.inspector .section h5 { color:var(--text); margin-bottom:4px; }

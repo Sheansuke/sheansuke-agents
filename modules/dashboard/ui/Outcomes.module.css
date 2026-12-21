@@ -104,17 +104,15 @@
 
 .panel { overflow-wrap:anywhere; }
 .controls, .controls label { min-width:0; max-width:100%; }
-.nav { display:flex; flex-wrap:wrap; gap:4px; padding:5px; background:var(--muted-surface); border-radius:12px; margin-bottom:var(--ui-space-4); }
-.nav button, .chart button { background:transparent; color:var(--text); border:0; box-shadow:none; font-size:var(--ui-secondary); white-space:normal; }
-.nav button { padding:10px 18px; border-radius:8px; }
-.nav button[aria-pressed=true] { background:var(--surface); color:var(--text); box-shadow:inset 0 -3px var(--accent),var(--ui-elevation); }
+.nav { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:var(--ui-space-4); }
+.chart button { background:transparent; color:var(--text); border:0; box-shadow:none; font-size:var(--ui-secondary); white-space:normal; }
 .panel .stat:disabled, .chart button:disabled { opacity:1; cursor:default; }
 
 .panel button:focus-visible, .panel summary:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
 .chart button { width:100%; display:grid; grid-template-columns:minmax(10rem,22%) 1fr 4ch; align-items:center; gap:12px; text-align:left; padding:10px 6px; }
 .chart strong { text-align:right; }
 .chart small { color:var(--muted); }
-.chart button:enabled:hover,.nav button:hover { background:var(--muted-surface); }
+.chart button:enabled:hover { background:var(--muted-surface); }
 .track { background:var(--muted-surface); border-radius:5px; overflow:hidden; }
 .track span { display:block; background:var(--accent); height:10px; border-radius:5px; }
 .chart button:nth-of-type(2) .track span { background:var(--muted); }
@@ -122,7 +120,6 @@
 .details .card { margin-top:var(--ui-space-3); }
 @container (max-width: 800px) {
   .tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .nav button { padding:8px 4px; }
   .stat strong { font-size:1.25rem; }
   .chart button { grid-template-columns:1fr auto; gap:6px; }
   .track { grid-row:2; grid-column:1/-1; }
@@ -157,7 +154,7 @@
 .panel .stat small { font-weight:500; }
 .chart { padding:var(--ui-space-3) var(--ui-space-4); border:1px solid var(--border); border-radius:var(--ui-radius); box-shadow:var(--ui-elevation); }
 .chart h4 { margin:0 0 var(--ui-space-2); }
-.panel .tabs button[aria-pressed=true], .panel :is(.stat,.tabs button,.chart button,.nav button):not(:disabled):hover {
+.panel .tabs button[aria-pressed=true], .panel :is(.stat,.tabs button,.chart button):not(:disabled):hover {
   background:var(--accent-soft);
   color:var(--text);
   box-shadow:inset 0 0 0 2px var(--accent),var(--ui-elevation);
