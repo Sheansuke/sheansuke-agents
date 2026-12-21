@@ -32,7 +32,7 @@ pub(super) const MAX_PIXELS: u64 = 25_000_000;
 /// Images of one task.
 pub(super) const MAX_PER_TASK: i64 = 60;
 const THUMB_SIDE: u32 = 360;
-const MAX_THUMB_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_THUMB_BYTES: u64 = 1024 * 1024;
 const MAX_NAME_CHARS: usize = 80;
 /// Image files of the task's recorded changes offered for import.
 const MAX_CANDIDATES: usize = 20;
@@ -101,16 +101,16 @@ pub(super) fn sniff(bytes: &[u8]) -> Option<&'static str> {
     else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { Some("webp") }
     else { None }
 }
-fn mime(format: &str) -> &'static str { match format { "png" => "image/png", "jpeg" => "image/jpeg", "gif" => "image/gif", _ => "image/webp" } }
-fn extension(format: &str) -> &'static str { match format { "png" => "png", "jpeg" => "jpg", "gif" => "gif", _ => "webp" } }
+pub(super) fn mime(format: &str) -> &'static str { match format { "png" => "image/png", "jpeg" => "image/jpeg", "gif" => "image/gif", _ => "image/webp" } }
+pub(super) fn extension(format: &str) -> &'static str { match format { "png" => "png", "jpeg" => "jpg", "gif" => "gif", _ => "webp" } }
 fn image_format(format: &str) -> image::ImageFormat { match format { "png" => image::ImageFormat::Png, "jpeg" => image::ImageFormat::Jpeg, "gif" => image::ImageFormat::Gif, _ => image::ImageFormat::WebP } }
 
-struct Checked { format: &'static str, width: u32, height: u32, thumb: Vec<u8> }
+pub(super) struct Checked { pub format: &'static str, pub width: u32, pub height: u32, pub thumb: Vec<u8> }
 
 /// Checks the bytes as an image and makes its thumbnail. Dimensions are read from the header BEFORE anything is decoded, so a small file that
 /// claims a huge picture is refused without allocating it. "artifact.empty", "artifact.tooLarge", "artifact.unsupportedFormat",
 /// "artifact.imageTooBig", "artifact.invalidImage".
-fn check(bytes: &[u8]) -> io::Result<Checked> {
+pub(super) fn check(bytes: &[u8]) -> io::Result<Checked> {
     if bytes.is_empty() { return Err(code("empty")); }
     if bytes.len() > MAX_BYTES { return Err(code("tooLarge")); }
     let format = sniff(bytes).ok_or_else(|| code("unsupportedFormat"))?;
@@ -129,10 +129,10 @@ fn check(bytes: &[u8]) -> io::Result<Checked> {
     Ok(Checked { format, width, height, thumb: out.into_inner() })
 }
 
-fn sha256(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+pub(super) fn sha256(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
 /// A readable name from what the system gave: the leaf only, no control or reserved characters, bounded.
-fn display_name(raw: &str) -> String {
+pub(super) fn display_name(raw: &str) -> String {
     let leaf = raw.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = leaf.chars().map(|c| if c.is_control() || "<>:\"|?*#".contains(c) { '_' } else { c }).collect();
     let cleaned = cleaned.trim().trim_matches('.').trim().chars().take(MAX_NAME_CHARS).collect::<String>();
@@ -142,7 +142,7 @@ fn display_name(raw: &str) -> String {
 // ---------------------------------------------------------------------------------------------------------------
 // Where the files are
 
-fn safe_component(text: &str) -> bool { !text.is_empty() && text.len() <= 80 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) }
+pub(super) fn safe_component(text: &str) -> bool { !text.is_empty() && text.len() <= 80 && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) }
 fn department_dir(root: &Path, department: &str) -> io::Result<PathBuf> {
     if !safe_component(department) { return Err(code("notFound")); }
     Ok(root.join("artifacts").join(department))
@@ -151,7 +151,7 @@ fn department_dir(root: &Path, department: &str) -> io::Result<PathBuf> {
 pub(super) fn store_root() -> io::Result<PathBuf> { super::chat_storage::app_root() }
 
 /// Writes a file next to its final name and renames it, so a crash leaves a `.part` (collected later), never a half image under the real name.
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir).map_err(disk)?;
     let part = dir.join(format!(".{name}.part"));
     let result = (|| -> io::Result<()> {
@@ -166,7 +166,7 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Reads at most `limit` bytes of a regular file of the artifact folder (never a link).
-fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(super) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let meta = fs::symlink_metadata(path).map_err(|_| code("unavailable"))?;
     if !meta.file_type().is_file() || meta.len() > limit { return Err(code("unavailable")); }
     let mut out = Vec::new();

@@ -69,6 +69,8 @@ pub(super) fn spawn_driver(flow: String) {
         controls().lock().unwrap_or_else(|e| e.into_inner()).remove(&flow);
         // A retry that arrived while this driver was ending found it still registered: start again if work is left.
         if let Ok(f) = flow_store::load(&flow) {
+            // The task queue looks again: this flow may have been the one it waits for (finished, failed or stopped).
+            super::task_queue::kick(&f.department_id);
             let stage = f.current_stage();
             if matches!(f.status.as_str(), "running" | "failed") && f.steps.iter().any(|s| s.status == "pending" && Some(s.stage) == stage) { spawn_driver(flow); }
             else if matches!(f.status.as_str(), "done" | "stopped") { file_gate::release_claims(&flow); if f.plan_id.is_some() { coordinator::flow_ended(&flow); } }
@@ -1139,6 +1141,9 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             opened.map(|_| json!({"opened": true})).map_err(|code| failure(StatusCode::BAD_REQUEST, code))
         }
         // The planning coordinator (coordinator.rs): its role and switch, the planning chat and the user's decisions on a plan.
+        // The backlog of drafts and the task queue (task_backlog / task_queue, modules/tasks): drafts never start anything; the queue hands the next
+        // entry to the coordinator only when the department is free (see queue.rs).
+        "backlogCounts" | "backlogList" | "backlogGet" | "backlogSave" | "backlogDelete" | "backlogImageAdd" | "backlogImageRemove" | "backlogImageContent" | "queueState" | "queueEnqueue" | "queueMove" | "queueRemove" | "queueRefresh" | "queuePause" | "queueResume" | "queuePolicy" => super::task_queue::action(action, body).await,
         "policyGet" | "policySave" | "policyRestore" | "policyPreview" | "setCoordinator" | "setCoordinatorEnabled" | "setAutoRun" | "planMessage" | "planApprove" | "planEdit" | "planDiscard" | "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" | "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configResume" | "configUndoPartial" | "configLeave" | "configDevPropose" => coordinator::action(action, body).await,
         _ => Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")),
     }

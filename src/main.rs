@@ -41,6 +41,8 @@ use uuid::Uuid;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;
 #[path = "../modules/tasks/acceptance.rs"] mod task_acceptance;
 #[path = "../modules/tasks/artifacts.rs"] mod task_artifacts;
+#[path = "../modules/tasks/backlog.rs"] mod backlog;
+#[path = "../modules/tasks/queue.rs"] mod task_queue;
 #[path = "../modules/tasks/impact_ai.rs"] mod task_impact_ai;
 #[path = "../modules/tasks/interventions.rs"] mod task_interventions;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
@@ -84,6 +86,7 @@ use uuid::Uuid;
 #[path = "../modules/app-mcps/proxy.rs"] mod app_mcp;
 #[path = "../modules/inbound-mcp/store.rs"] mod inbound_store;
 #[path = "../modules/inbound-mcp/followup.rs"] mod inbound_followup;
+#[path = "../modules/inbound-mcp/backlog.rs"] mod inbound_backlog;
 #[path = "../modules/inbound-mcp/config.rs"] mod inbound_config;
 #[path = "../modules/inbound-mcp/migration.rs"] mod inbound_migration;
 #[path = "../modules/inbound-mcp/migration_staging.rs"] mod inbound_migration_staging;
@@ -1010,6 +1013,11 @@ async fn task_artifact_add_api(headers: HeaderMap, Json(body): Json<Value>) -> A
     ui_write(&headers)?;
     flow_action("taskArtifactAdd", body).await.map(Json)
 }
+/// Same limit and the same check for a reference image of a backlog draft.
+async fn backlog_image_add_api(headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    flow_action("backlogImageAdd", body).await.map(Json)
+}
 /// Sends a message to the private-chat turn that is running (see chat_steering): steered into it, or told to queue.
 async fn chat_steer_api(headers: HeaderMap, Json(body): Json<chat_steering::SteerRequest>) -> Api<Json<Value>> {
     ui_write(&headers)?;
@@ -1041,6 +1049,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chat_storage::initialize()?;
     // Flows the closing interrupted continue after a short notice (cancellable from the chat).
     tokio::spawn(schedule_auto_resume());
+    // The task queue: reconciles what the closing left half done, then looks at every department's queue every few seconds.
+    tokio::spawn(task_queue::run());
     app_mcp_store::harden_existing_file();
     // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).
     tokio::spawn(inbound_mcp::autostart());
@@ -1106,6 +1116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
         .route("/api/departments/{id}/flow", get(flow_state_api))
         .route("/api/flow/taskArtifactAdd", post(task_artifact_add_api).layer(axum::extract::DefaultBodyLimit::max(task_artifacts::MAX_ENCODED + 64 * 1024)))
+        .route("/api/flow/backlogImageAdd", post(backlog_image_add_api).layer(axum::extract::DefaultBodyLimit::max(task_artifacts::MAX_ENCODED + 64 * 1024)))
         .route("/api/flow/{action}", post(flow_action_api))
         .route("/api/flows/summary", get(flow_summary_api))
         .route("/api/tasks/board", get(tasks_board_api))
