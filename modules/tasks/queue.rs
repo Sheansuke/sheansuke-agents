@@ -68,6 +68,7 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
             reason TEXT,
             criteria_applied INTEGER NOT NULL DEFAULT 0,
             image_refs TEXT NOT NULL DEFAULT '[]',
+            image_hashes TEXT NOT NULL DEFAULT '[]',
             started_unix INTEGER,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -96,6 +97,8 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
     // A table made by an earlier build of this feature has no image snapshot column.
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_queue') WHERE name='image_refs')", [], |r| r.get(0)).map_err(db_err)?;
     if !has { db.execute_batch("ALTER TABLE task_queue ADD COLUMN image_refs TEXT NOT NULL DEFAULT '[]';").map_err(db_err)?; }
+    let hashed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_queue') WHERE name='image_hashes')", [], |r| r.get(0)).map_err(db_err)?;
+    if !hashed { db.execute_batch("ALTER TABLE task_queue ADD COLUMN image_hashes TEXT NOT NULL DEFAULT '[]';").map_err(db_err)?; }
     Ok(())
 }
 
@@ -115,14 +118,14 @@ pub(super) struct Entry {
     pub title: String, pub description: String, pub criteria: Vec<String>, pub refs: Vec<String>, pub request: String, pub content_revision: i64,
     pub mode: String, pub language: String, pub origin: String, pub token_name: Option<String>,
     pub conversation_id: Option<String>, pub plan_id: Option<String>, pub flow_id: Option<String>, pub reason: Option<String>,
-    pub image_refs: Vec<String>, pub criteria_applied: bool, pub started_unix: Option<i64>, pub created_at: String, pub updated_at: String, pub finished_at: Option<String>,
+    pub image_refs: Vec<String>, pub image_hashes: Vec<String>, pub criteria_applied: bool, pub started_unix: Option<i64>, pub created_at: String, pub updated_at: String, pub finished_at: Option<String>,
 }
-const COLUMNS: &str = "id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, conversation_id, plan_id, flow_id, reason, criteria_applied, started_unix, created_at, updated_at, finished_at, image_refs";
+const COLUMNS: &str = "id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, conversation_id, plan_id, flow_id, reason, criteria_applied, started_unix, created_at, updated_at, finished_at, image_refs, image_hashes";
 fn list_of(text: String) -> Vec<String> { serde_json::from_str(&text).unwrap_or_default() }
 fn entry_row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
     Ok(Entry { id: r.get(0)?, department_id: r.get(1)?, backlog_id: r.get(2)?, state: r.get(3)?, position: r.get(4)?, title: r.get(5)?, description: r.get(6)?, criteria: list_of(r.get(7)?), refs: list_of(r.get(8)?),
         request: r.get(9)?, content_revision: r.get(10)?, mode: r.get(11)?, language: r.get(12)?, origin: r.get(13)?, token_name: r.get(14)?, conversation_id: r.get(15)?, plan_id: r.get(16)?, flow_id: r.get(17)?,
-        reason: r.get(18)?, criteria_applied: r.get::<_, i64>(19)? != 0, started_unix: r.get(20)?, created_at: r.get(21)?, updated_at: r.get(22)?, finished_at: r.get(23)?, image_refs: list_of(r.get(24)?) })
+        reason: r.get(18)?, criteria_applied: r.get::<_, i64>(19)? != 0, started_unix: r.get(20)?, created_at: r.get(21)?, updated_at: r.get(22)?, finished_at: r.get(23)?, image_refs: list_of(r.get(24)?), image_hashes: list_of(r.get(25)?) })
 }
 pub(super) fn entry_in(db: &Connection, department: &str, id: &str) -> io::Result<Entry> {
     db.query_row(&format!("SELECT {COLUMNS} FROM task_queue WHERE id=?1 AND department_id=?2"), params![id, department], entry_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))
@@ -184,25 +187,40 @@ pub(super) fn set_policy_in(db: &Connection, department: &str, policy: &str) -> 
 // ---------------------------------------------------------------------------------------------------------------
 // Queueing, ordering, taking out
 
-/// Where the frozen copies of a draft's reference images live: inside the department's own app-managed folder (`resources/queue-<tag>/`), so the
-/// engine's ordinary references (the ones the chat's "#" uses) can carry them to the coordinator and to the agents of the flow, as real images.
+/// Where the frozen copies of a draft's reference images live: inside the department's own app-managed folder (`resources/queue-<tag>-r<revision>/`),
+/// so the engine's ordinary references (the ones the chat's "#" uses) can carry them to the coordinator and to the agents of the flow, as real images.
+/// Every version of the draft gets its OWN folder: a refresh writes the new one completely before anything of the old one is touched, and the old
+/// one is deleted only after the entry points at the new one (so a failure at any step leaves the entry with files that exist).
 fn tag_of(entry: &str) -> String { entry.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect() }
-fn snapshot_dir(root: &Path, department: &str, entry: &str) -> io::Result<std::path::PathBuf> {
+fn resources_dir(root: &Path, department: &str) -> io::Result<std::path::PathBuf> {
     if !super::task_artifacts::safe_component(department) { return Err(code("noFolder")); }
-    Ok(root.join("departments").join(department).join("resources").join(format!("queue-{}", tag_of(entry))))
+    Ok(root.join("departments").join(department).join("resources"))
 }
-fn forget_snapshot(root: Option<&Path>, department: &str, entry: &str) {
-    if let Some(dir) = root.and_then(|r| snapshot_dir(r, department, entry).ok()) { let _ = std::fs::remove_dir_all(dir); }
+fn snapshot_name(entry: &str, revision: i64) -> String { format!("queue-{}-r{revision}", tag_of(entry)) }
+/// Removes every snapshot folder of the entry except `keep` (None: all of them).
+fn prune_snapshots(root: Option<&Path>, department: &str, entry: &str, keep: Option<&str>) {
+    let Some(dir) = root.and_then(|r| resources_dir(r, department).ok()) else { return };
+    let prefix = format!("queue-{}-r", tag_of(entry));
+    let Ok(list) = std::fs::read_dir(dir) else { return };
+    for item in list.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&prefix) && Some(name.as_str()) != keep { let _ = std::fs::remove_dir_all(item.path()); }
+    }
 }
-/// Copies the draft's images, byte for byte (each one re-verified against its SHA-256), into the entry's own folder and returns the references to them.
-/// "artifact.altered" / "artifact.unavailable" when an original is not what was stored; "queue.noFolder" without an app folder.
-fn snapshot_images(db: &Connection, root: Option<&Path>, department: &str, entry: &str, draft: &backlog::Draft) -> io::Result<Vec<String>> {
-    if draft.images.is_empty() { return Ok(vec![]); }
+fn forget_snapshot(root: Option<&Path>, department: &str, entry: &str) { prune_snapshots(root, department, entry, None) }
+/// The copies a draft's images get: their references and the SHA-256 of each one.
+struct Snapshot { refs: Vec<String>, hashes: Vec<String> }
+/// Copies the draft's images, byte for byte (each one re-verified against its SHA-256), into a NEW folder for this revision of the draft.
+/// "artifact.altered" / "artifact.unavailable" when an original is not what was stored; "queue.noFolder" without an app folder. A failure removes
+/// only the new folder.
+fn snapshot_images(db: &Connection, root: Option<&Path>, department: &str, entry: &str, draft: &backlog::Draft) -> io::Result<Snapshot> {
+    if draft.images.is_empty() { return Ok(Snapshot { refs: vec![], hashes: vec![] }); }
     let root = root.ok_or_else(|| code("noFolder"))?;
     if draft.refs.len() + draft.images.len() > super::chat_refs::MAX_REFERENCES { return Err(code("tooManyReferences")); }
-    let dir = snapshot_dir(root, department, entry)?;
+    let name = snapshot_name(entry, draft.revision);
+    let dir = resources_dir(root, department)?.join(&name);
     let _ = std::fs::remove_dir_all(&dir);
-    let mut refs = Vec::new();
+    let mut out = Snapshot { refs: vec![], hashes: vec![] };
     let written = (|| -> io::Result<()> {
         for (n, image) in draft.images.iter().enumerate() {
             let (found, bytes) = backlog::image_bytes_in(db, root, department, &draft.id, &image.id)?;
@@ -210,12 +228,26 @@ fn snapshot_images(db: &Connection, root: Option<&Path>, department: &str, entry
             let stem: String = found.name.rsplit_once('.').map_or(found.name.as_str(), |(s, _)| s).chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).take(40).collect();
             let file = format!("{:02}-{}.{ext}", n + 1, if stem.is_empty() { "image".to_owned() } else { stem });
             super::task_artifacts::write_atomic(&dir, &file, &bytes)?;
-            refs.push(format!("resources/queue-{}/{file}", tag_of(entry)));
+            out.refs.push(format!("resources/{name}/{file}"));
+            out.hashes.push(super::task_artifacts::sha256(&bytes));
         }
         Ok(())
     })();
     if let Err(e) = written { let _ = std::fs::remove_dir_all(&dir); return Err(e); }
-    Ok(refs)
+    Ok(out)
+}
+/// The copies are in a folder anyone may change: right before the images are handed to the coordinator, each one must still be the file that was
+/// copied. "queue.imageAltered" when one is missing or different.
+pub(super) fn verify_snapshot(root: &Path, entry: &Entry) -> io::Result<()> {
+    if entry.image_refs.is_empty() { return Ok(()); }
+    let base = root.join("departments").join(&entry.department_id);
+    if !super::task_artifacts::safe_component(&entry.department_id) || entry.image_hashes.len() != entry.image_refs.len() { return Err(code("imageAltered")); }
+    for (reference, hash) in entry.image_refs.iter().zip(&entry.image_hashes) {
+        if reference.contains("..") { return Err(code("imageAltered")); }
+        let bytes = super::task_artifacts::read_limited(&base.join(reference), super::task_artifacts::MAX_BYTES as u64).map_err(|_| code("imageAltered"))?;
+        if super::task_artifacts::sha256(&bytes) != *hash { return Err(code("imageAltered")); }
+    }
+    Ok(())
 }
 /// What the coordinator and the flow's agents receive as the request's references: the draft's file paths and its frozen image copies.
 pub(super) fn references_of(entry: &Entry) -> Vec<String> { entry.refs.iter().chain(entry.image_refs.iter()).cloned().collect() }
@@ -252,11 +284,11 @@ pub(super) fn enqueue_in(db: &mut Connection, department: &str, backlog_id: &str
     if pending >= MAX_PENDING { return Err(code("full")); }
     let id = uuid::Uuid::new_v4().to_string();
     let request = frozen_text(&id, &draft)?;
-    let image_refs = snapshot_images(&tx, how.root, department, &id, &draft)?;
+    let snapshot = snapshot_images(&tx, how.root, department, &id, &draft)?;
     let created = (|| -> io::Result<Entry> {
         let position: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM task_queue WHERE department_id=?1 AND state='pending'", [department], |r| r.get(0)).map_err(db_err)?;
-        tx.execute("INSERT INTO task_queue(id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, enqueue_key, image_refs) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
-            params![id, department, backlog_id, position, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision, how.mode, how.language, if draft.origin == "mcp" { "mcp" } else { how.origin }, how.token_name.or(draft.token_name.as_deref()), key, serde_json::to_string(&image_refs).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
+        tx.execute("INSERT INTO task_queue(id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, enqueue_key, image_refs, image_hashes) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+            params![id, department, backlog_id, position, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision, how.mode, how.language, if draft.origin == "mcp" { "mcp" } else { how.origin }, how.token_name.or(draft.token_name.as_deref()), key, serde_json::to_string(&snapshot.refs).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&snapshot.hashes).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
         backlog::set_status_in(&tx, backlog_id, "queued")?;
         event_in(&tx, department, Some(&id), "enqueued", how.origin);
         let entry = entry_in(&tx, department, &id)?;
@@ -304,15 +336,28 @@ pub(super) fn refresh_in(db: &mut Connection, department: &str, entry_id: &str, 
     if entry.state != "pending" { return Err(code("notPending")); }
     let draft = backlog::get_in(&tx, department, &entry.backlog_id)?;
     let request = frozen_text(&entry.id, &draft)?;
-    // The images are copied again from the draft as it is now (the old copies go first); a failure leaves the entry as it was.
-    let image_refs = if draft.images.is_empty() { forget_snapshot(root, department, &entry.id); vec![] } else { snapshot_images(&tx, root, department, &entry.id, &draft)? };
-    tx.execute("UPDATE task_queue SET image_refs=?2 WHERE id=?1", params![entry.id, serde_json::to_string(&image_refs).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
-    if draft.origin == "mcp" { tx.execute("UPDATE task_queue SET origin='mcp', token_name=COALESCE(token_name, ?2) WHERE id=?1", params![entry.id, draft.token_name]).map_err(db_err)?; }
-    tx.execute("UPDATE task_queue SET title=?2, description=?3, criteria=?4, refs=?5, request=?6, content_revision=?7, updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND state='pending'",
-        params![entry.id, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision]).map_err(db_err)?;
-    event_in(&tx, department, Some(entry_id), "refreshed", &draft.revision.to_string());
-    let entry = entry_in(&tx, department, entry_id)?;
-    tx.commit().map_err(db_err)?;
+    // The images are copied again from the draft as it is now, into a NEW folder; the old copies are deleted only after the entry points at the new ones,
+    // so a failure anywhere leaves the entry exactly as it was, with files that exist. The same revision means the same images: nothing is copied.
+    let snapshot = if draft.revision == entry.content_revision { Snapshot { refs: entry.image_refs.clone(), hashes: entry.image_hashes.clone() } } else { snapshot_images(&tx, root, department, &entry.id, &draft)? };
+    let fresh = draft.revision != entry.content_revision && !snapshot.refs.is_empty();
+    let rest = (|| -> io::Result<Entry> {
+        tx.execute("UPDATE task_queue SET image_refs=?2, image_hashes=?3 WHERE id=?1", params![entry.id, serde_json::to_string(&snapshot.refs).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&snapshot.hashes).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
+        if draft.origin == "mcp" { tx.execute("UPDATE task_queue SET origin='mcp', token_name=COALESCE(token_name, ?2) WHERE id=?1", params![entry.id, draft.token_name]).map_err(db_err)?; }
+        tx.execute("UPDATE task_queue SET title=?2, description=?3, criteria=?4, refs=?5, request=?6, content_revision=?7, updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND state='pending'",
+            params![entry.id, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision]).map_err(db_err)?;
+        event_in(&tx, department, Some(entry_id), "refreshed", &draft.revision.to_string());
+        let entry = entry_in(&tx, department, entry_id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(entry)
+    })();
+    let entry = match rest {
+        Ok(entry) => entry,
+        // Not committed: only the NEW folder goes; the old copies were never touched.
+        Err(e) => { if fresh { if let Some(dir) = root.and_then(|r| resources_dir(r, department).ok()) { let _ = std::fs::remove_dir_all(dir.join(snapshot_name(&entry.id, draft.revision))); } } return Err(e); }
+    };
+    // Committed: only now do the older copies go.
+    if snapshot.refs.is_empty() { forget_snapshot(root, department, &entry.id); }
+    else { prune_snapshots(root, department, &entry.id, Some(&snapshot_name(&entry.id, draft.revision))); }
     Ok(entry)
 }
 
@@ -553,6 +598,15 @@ pub(super) async fn advance(department: &str, recovering: bool) {
         Ok(Next::Nothing) => return,
         Err(e) => { eprintln!("[sheansuke] La cola de {department} no pudo avanzar: {e}"); return; }
     };
+    // The frozen copies sit in a folder anyone may change: each one must still be the file that was copied, right before it is handed over.
+    let checked = { let e = entry.clone(); blocking(move || verify_snapshot(&chat_storage::app_root()?, &e)).await };
+    if let Err(problem) = checked {
+        let e = entry.clone();
+        let reason = if problem.to_string() == "queue.imageAltered" { "imageAltered".to_owned() } else { "busy".to_owned() };
+        let transient = reason == "busy";
+        let _ = blocking(move || release_in(&flow_store::db()?, &e, &reason, !transient)).await;
+        return;
+    }
     let body = json!({"departmentId": entry.department_id, "conversationId": entry.conversation_id, "text": entry.request, "references": references_of(&entry), "mode": entry.mode, "language": entry.language,
         "origin": if entry.origin == "app" { "user" } else { "inbound" }});
     // An entry an outside tool queued never auto-approves its plan: the person still presses Approve (see Turn::hold_plan).
@@ -1211,9 +1265,77 @@ mod tests {
         backlog::add_image_in(&mut db, &root, "d1", &d.id, "b.png", &replacement).unwrap();
         let refreshed = refresh_in(&mut db, "d1", &entry.id, Some(&root)).unwrap();
         assert_eq!(sha(&std::fs::read(folder.join(&refreshed.image_refs[0])).unwrap()), sha(&replacement));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the old copy is gone");
+        assert!(!dir.exists(), "the old version's folder is gone once the new one is in place");
+        let new_dir = folder.join(refreshed.image_refs[0].rsplit_once('/').unwrap().0);
+        assert_eq!(std::fs::read_dir(&new_dir).unwrap().count(), 1);
         remove_in(&mut db, "d1", &entry.id, Some(&root)).unwrap();
-        assert!(!dir.exists(), "taking the entry out removes its copies");
+        assert!(!new_dir.exists(), "taking the entry out removes its copies");
+    }
+
+    #[test]
+    fn a_refresh_that_fails_keeps_the_old_copies_and_the_entry_exactly_as_it_was() {
+        let (mut db, root) = (database(), temp_root());
+        let blocker = draft(&mut db, "d1", "Blocker", &[]);
+        enqueue_in(&mut db, "d1", &blocker.id, &how()).unwrap();
+        started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
+        let d = draft(&mut db, "d1", "Refresh me", &[]);
+        let original = png(1);
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "a.png", &original).unwrap();
+        let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &Enqueue { root: Some(&root), ..how() }).unwrap();
+        let folder = root.join("departments").join("d1");
+        // The person adds a picture, then one stored original is damaged on disk: the new copy cannot be completed.
+        let added = backlog::add_image_in(&mut db, &root, "d1", &d.id, "b.png", &png(2)).unwrap();
+        std::fs::write(root.join("backlog").join("d1").join(format!("{}.png", added.id)), png(99)).unwrap();
+        assert!(err(refresh_in(&mut db, "d1", &entry.id, Some(&root))).starts_with("artifact."), "a damaged original refuses the copy");
+        let same = entry_in(&db, "d1", &entry.id).unwrap();
+        assert_eq!((same.image_refs.clone(), same.image_hashes.clone(), same.content_revision), (entry.image_refs.clone(), entry.image_hashes.clone(), entry.content_revision));
+        assert_eq!(sha(&std::fs::read(folder.join(&same.image_refs[0])).unwrap()), sha(&original), "the old copy is still there and intact");
+        verify_snapshot(&root, &same).unwrap();
+        let folders: Vec<_> = std::fs::read_dir(folder.join("resources")).unwrap().flatten().collect();
+        assert_eq!(folders.len(), 1, "no half-written folder is left behind");
+        // Once the draft is fixed the refresh works, and only then do the old copies go.
+        backlog::remove_image_in(&mut db, &root, "d1", &d.id, &added.id).unwrap();
+        let ok = refresh_in(&mut db, "d1", &entry.id, Some(&root)).unwrap();
+        verify_snapshot(&root, &ok).unwrap();
+        assert_eq!(std::fs::read_dir(folder.join("resources")).unwrap().flatten().count(), 1);
+    }
+
+    #[test]
+    fn the_copies_are_verified_right_before_they_are_handed_over() {
+        let (mut db, root) = (database(), temp_root());
+        let d = draft(&mut db, "d1", "Verified", &[]);
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "a.png", &png(1)).unwrap();
+        let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &Enqueue { root: Some(&root), ..how() }).unwrap();
+        assert_eq!(entry.image_hashes.len(), entry.image_refs.len());
+        verify_snapshot(&root, &entry).unwrap();
+        let file = root.join("departments").join("d1").join(&entry.image_refs[0]);
+        let good = std::fs::read(&file).unwrap();
+        std::fs::write(&file, png(77)).unwrap();
+        assert_eq!(err(verify_snapshot(&root, &entry)), "queue.imageAltered", "a changed copy is never delivered");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(err(verify_snapshot(&root, &entry)), "queue.imageAltered", "a missing one neither");
+        std::fs::write(&file, good).unwrap();
+        verify_snapshot(&root, &entry).unwrap();
+        let tricky = Entry { image_refs: vec!["resources/../../x.png".into()], ..entry.clone() };
+        assert_eq!(err(verify_snapshot(&root, &tricky)), "queue.imageAltered", "a reference cannot leave the folder");
+        // An entry without images has nothing to verify.
+        let plain = draft(&mut db, "d1", "Plain", &[]);
+        let (none, _) = enqueue_in(&mut db, "d1", &plain.id, &how()).unwrap();
+        verify_snapshot(&root, &none).unwrap();
+    }
+
+    #[test]
+    fn only_the_first_four_images_reach_the_model_as_images_and_the_rest_as_files() {
+        let (mut db, root) = (database(), temp_root());
+        let d = draft(&mut db, "d1", "Six pictures", &[]);
+        for n in 0..6u8 { backlog::add_image_in(&mut db, &root, "d1", &d.id, &format!("p{n}.png"), &png(n + 1)).unwrap(); }
+        let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &Enqueue { root: Some(&root), ..how() }).unwrap();
+        let roots = super::super::chat_refs::build_roots(&root.join("departments").join("d1"), &[]);
+        let attached = super::super::chat_refs::attach(&roots, &references_of(&entry)).unwrap();
+        let kinds: Vec<_> = attached.iter().map(|a| a.path_only).collect();
+        assert_eq!(kinds.iter().filter(|k| **k == Some(super::super::chat_refs::PathOnly::Image)).count(), super::super::chat_refs::MAX_IMAGES, "the engine's limit the screen reports");
+        assert!(kinds[..super::super::chat_refs::MAX_IMAGES].iter().all(|k| *k == Some(super::super::chat_refs::PathOnly::Image)), "in the order of the draft");
+        assert!(kinds[super::super::chat_refs::MAX_IMAGES..].iter().all(|k| *k != Some(super::super::chat_refs::PathOnly::Image)));
     }
 
     #[test]

@@ -1,7 +1,14 @@
 import type {Draft,DraftStatus,QueueEntry,QueueStage,QueueView} from "./backlogApi.ts";
 
 /** Limits the engine enforces (modules/tasks/backlog.rs). The form shows them while the person types; the engine still decides. */
-export const LIMITS={title:120,description:3000,criteria:8,criterion:240,refs:10,images:10,requestBytes:4000} as const;
+export const LIMITS={title:120,description:3000,criteria:8,criterion:240,refs:10,images:10,requestBytes:4000,
+  /** How many reference images the agents' channel attaches as real images (chat_refs::MAX_IMAGES); the rest reach them as file paths. */
+  modelImages:4} as const;
+/** How many of a draft's images reach the coordinator and the agents as images, and how many only as files (the first ones, in the draft's order, are images). */
+export function imageDelivery(count:number):{asImages:number;asFiles:number}{
+  const asImages=Math.min(Math.max(count,0),LIMITS.modelImages);
+  return {asImages,asFiles:Math.max(count,0)-asImages};
+}
 
 /** One item per non-empty line, trimmed, repeats kept once. */
 export function splitLines(text:string):string[]{

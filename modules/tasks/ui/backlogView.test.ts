@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {LIMITS,enqueueKey,errorCode,formChanged,formIssues,moveTarget,needsPerson,requestBytes,splitByStatus,splitLines,stageTone} from "./backlogView.ts";
+import {LIMITS,enqueueKey,imageDelivery,errorCode,formChanged,formIssues,moveTarget,needsPerson,requestBytes,splitByStatus,splitLines,stageTone} from "./backlogView.ts";
 import type {Draft,QueueEntry} from "./backlogApi.ts";
 
 const form=(over:Partial<{title:string;description:string;criteria:string;refs:string}>={})=>({title:"Add spawning",description:"",criteria:"",refs:"",...over});
@@ -71,4 +71,11 @@ test("finished drafts are kept apart from the ones still open",()=>{
   const d=(id:string,status:Draft["status"])=>({id,status}) as Draft;
   const {open,done}=splitByStatus([d("a","draft"),d("b","queued"),d("c","completed")]);
   assert.deepEqual([open.map(x=>x.id),done.map(x=>x.id)],[["a","b"],["c"]]);
+});
+
+test("only the first images reach the agents as images; the screen says how many and how many only as files",()=>{
+  assert.deepEqual(imageDelivery(0),{asImages:0,asFiles:0});
+  assert.deepEqual(imageDelivery(3),{asImages:3,asFiles:0});
+  assert.deepEqual(imageDelivery(LIMITS.modelImages),{asImages:LIMITS.modelImages,asFiles:0});
+  assert.deepEqual(imageDelivery(10),{asImages:4,asFiles:6});
 });

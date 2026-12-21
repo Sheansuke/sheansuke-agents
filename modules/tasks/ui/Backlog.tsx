@@ -4,7 +4,7 @@ import {simulationAvailable} from "../../../web/simulation";
 import {backgroundPollAllowed} from "../../notifications";
 import {backlogDelete,backlogImageAdd,backlogImageContent,backlogImageRemove,backlogList,backlogSave,queueEnqueue,queueRefresh,fileToBase64} from "./backlogApi";
 import type {Draft,DraftImage} from "./backlogApi";
-import {LIMITS,emptyForm,enqueueKey,errorCode,formChanged,formIssues,formOf,requestBytes,splitByStatus,splitLines,toneOfDraft} from "./backlogView";
+import {LIMITS,emptyForm,enqueueKey,errorCode,imageDelivery,formChanged,formIssues,formOf,requestBytes,splitByStatus,splitLines,toneOfDraft} from "./backlogView";
 import type {FormIssue,FormValues} from "./backlogView";
 import {Glyph,StatusChip,errorText,relative} from "./BacklogParts";
 import styles from "./Backlog.module.css";
@@ -23,7 +23,7 @@ const copy={
     back:"Volver al backlog",select:"Elige un borrador para ver su detalle.",
     description:"Descripción",noDescription:"Sin descripción.",acceptance:"Criterios de aceptación",noCriteria:"Sin criterios: la tarea no tendrá nada que revisar al final.",
     references:"Archivos de referencia",noReferences:"Sin archivos de referencia.",refsNote:"Rutas dentro de las carpetas del departamento que los agentes podrán leer.",
-    imagesTitle:"Imágenes de referencia",noImages:"Sin imágenes de referencia.",imagesNote:"Al encolar, el coordinador y los agentes reciben una copia de estas imágenes. No son la evidencia de aceptación del resultado.",
+    imagesTitle:"Imágenes de referencia",noImages:"Sin imágenes de referencia.",imagesNote:"Al encolar, el coordinador y los agentes reciben una copia de estas imágenes. No son la evidencia de aceptación del resultado.",imageSplit:(images:number,files:number)=>`Solo las primeras ${images} llegan a los agentes como imagen; las otras ${files} llegan como archivos (ruta). El orden es el de la lista.`,
     sendToQueue:"Enviar a la cola",sending:"Enviando…",edit:"Editar",delete:"Borrar",deleteQuestion:(t:string)=>`¿Borrar el borrador «${t}»? No se puede deshacer.`,confirmDelete:"Borrar",cancel:"Cancelar",
     runWith:"Ejecutar con",simulated:"Simulado (sin usar tu cuota)",live:"Real (usa tu cuota)",
     queuedAt:(n:number)=>`En la cola, lugar ${n}`,queuedRunning:"En la cola: ya está en marcha.",openQueue:"Ver la cola",
@@ -51,7 +51,7 @@ const copy={
     back:"Back to the backlog",select:"Pick a draft to see its detail.",
     description:"Description",noDescription:"No description.",acceptance:"Acceptance criteria",noCriteria:"No criteria: the task will have nothing to review at the end.",
     references:"Reference files",noReferences:"No reference files.",refsNote:"Paths inside the department's folders that the agents may read.",
-    imagesTitle:"Reference images",noImages:"No reference images.",imagesNote:"When queued, the coordinator and the agents receive a copy of these images. They are not the acceptance evidence of the result.",
+    imagesTitle:"Reference images",noImages:"No reference images.",imagesNote:"When queued, the coordinator and the agents receive a copy of these images. They are not the acceptance evidence of the result.",imageSplit:(images:number,files:number)=>`Only the first ${images} reach the agents as images; the other ${files} arrive as files (a path). The order is the list order.`,
     sendToQueue:"Send to queue",sending:"Sending…",edit:"Edit",delete:"Delete",deleteQuestion:(t:string)=>`Delete the draft “${t}”? This cannot be undone.`,confirmDelete:"Delete",cancel:"Cancel",
     runWith:"Run with",simulated:"Simulated (no quota used)",live:"Live (uses your quota)",
     queuedAt:(n:number)=>`In the queue, place ${n}`,queuedRunning:"In the queue: already running.",openQueue:"Open the queue",
@@ -186,6 +186,7 @@ function DraftForm({departmentId,draft,c,language,onSaved,onCancel}:{departmentI
     <fieldset className={styles.field}>
       <legend>{c.fImages}</legend>
       {draft&&<ImageGrid departmentId={departmentId} draft={draft} c={c} busy={busy} onRemove={async image=>{setBusy(true);setError("");try{const next=await backlogImageRemove(departmentId,draft.id,image.id);onSaved(next);setBusy(false)}catch(err){setError(errorText(language,errorCode(err)));setBusy(false)}}}/>}
+      {imageDelivery(total).asFiles>0&&<p className={styles.notice} data-tone="warn" role="note">{c.imageSplit(imageDelivery(total).asImages,imageDelivery(total).asFiles)}</p>}
       {files.length>0&&<><ul className={styles.refs}>{files.map((f,n)=><li key={`${f.name}-${n}`}><code>{f.name}</code> <button type="button" className={styles.link} aria-label={c.removeImage(f.name)} onClick={()=>setFiles(list=>list.filter((_,i)=>i!==n))}>{c.remove}</button></li>)}</ul><span className={styles.hint}>{c.pendingImages}</span></>}
       <input ref={picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={e=>{const list=Array.from(e.target.files??[]);e.target.value="";setFiles(f=>[...f,...list].slice(0,Math.max(0,LIMITS.images-(draft?.images.length??0))))}}/>
       <button type="button" className={styles.secondary} disabled={busy||total>=LIMITS.images} onClick={()=>picker.current?.click()}><Glyph name="image"/>{c.addImage}</button>
@@ -223,7 +224,7 @@ function Inspector({departmentId,draft,c,language,coordinatorOn,busy,onEdit,onDe
     <section className={styles.section} aria-label={c.description}><h5>{c.description}</h5>{draft.description?<p className={styles.text}>{draft.description}</p>:<p className={styles.sub}>{c.noDescription}</p>}</section>
     <section className={styles.section} aria-label={c.acceptance}><h5>{c.acceptance}</h5>{draft.criteria.length?<ol className={styles.criteria}>{draft.criteria.map((t,n)=><li key={n}>{t}</li>)}</ol>:<p className={styles.sub}>{c.noCriteria}</p>}</section>
     <section className={styles.section} aria-label={c.references}><h5>{c.references}</h5>{draft.refs.length?<><ul className={styles.refs}>{draft.refs.map(r=><li key={r}><code>{r}</code></li>)}</ul><p className={styles.sub}>{c.refsNote}</p></>:<p className={styles.sub}>{c.noReferences}</p>}</section>
-    <section className={styles.section} aria-label={c.imagesTitle}><h5>{c.imagesTitle}</h5>{draft.images.length?<ImageGrid departmentId={departmentId} draft={draft} c={c}/>:<p className={styles.sub}>{c.noImages}</p>}<p className={styles.sub}>{c.imagesNote}</p></section>
+    <section className={styles.section} aria-label={c.imagesTitle}><h5>{c.imagesTitle}</h5>{draft.images.length?<ImageGrid departmentId={departmentId} draft={draft} c={c}/>:<p className={styles.sub}>{c.noImages}</p>}<p className={styles.sub}>{c.imagesNote}</p>{imageDelivery(draft.images.length).asFiles>0&&<p className={styles.notice} data-tone="warn" role="note">{c.imageSplit(imageDelivery(draft.images.length).asImages,imageDelivery(draft.images.length).asFiles)}</p>}</section>
     {!completed&&(asking
       ?<div className={styles.notice} data-tone="danger" role="alertdialog" aria-labelledby={`del-${draft.id}`}><p id={`del-${draft.id}`} style={{margin:0}}>{c.deleteQuestion(draft.title)}</p>
         <div className={styles.actions}><button ref={ask} type="button" className={styles.danger} disabled={busy} onClick={()=>{setAsking(false);onDelete()}}>{c.confirmDelete}</button><button type="button" className={styles.secondary} onClick={()=>setAsking(false)}>{c.cancel}</button></div></div>

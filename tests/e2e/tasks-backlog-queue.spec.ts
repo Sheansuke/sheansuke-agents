@@ -178,6 +178,21 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     expect((await flowAction<any>("backlogList",{departmentId:lab.id})).total).toBe(0);
   });
 
+  test("more than four reference images say how many reach the agents as images and how many as files",async({page})=>{
+    const made=await draft("Many pictures");
+    for(let n=0;n<6;n++)await flowAction("backlogImageAdd",{departmentId:lab.id,id:made.id,name:`p${n}.png`,data:png(16+n,12,30+n*20).toString("base64")});
+    await openTasks(page);
+    const drawer=drawerOf(page);
+    await tab(page,"Backlog").click();
+    await drawer.getByRole("button",{name:/Many pictures/}).click();
+    await expect(drawer.getByRole("article").getByRole("note").filter({hasText:"Only the first 4 reach the agents as images; the other 2 arrive as files"})).toBeVisible();
+    await shot(page,"10-backlog-image-limit-light.png");
+    // The engine delivers exactly that: six references, the first four attachable as images.
+    await enqueue(made.id,"k-many");
+    await expectStage("Many pictures","planDraft");
+    expect((await plans()).plan.references).toHaveLength(6);
+  });
+
   test("a bad image is refused with a clear message and leaves the draft as it was",async({page})=>{
     const made=await draft("Image rules");
     await openTasks(page);
@@ -200,6 +215,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
   });
 
   test("sending to the queue is explicit; the queue runs one task at a time in order and waits for the person's approval of each plan",async({page})=>{
+    const tasksBefore=(await apiJson<any>(`/api/departments/${lab.id}/tasks`)).total;
     const [alpha,bravo,charlie]=[await draft("Alpha task","first",["Alpha is done"]),await draft("Bravo task","second"),await draft("Charlie task","third")];
     await flowAction("backlogImageAdd",{departmentId:lab.id,id:alpha.id,name:"alpha ref.png",data:png(40,30,90).toString("base64")});
     await openTasks(page);
@@ -221,7 +237,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     expect(JSON.stringify(drafted.plan)).toContain("Alpha is done");
     // The reference image travels with the request as one of its references (a frozen copy inside the department's own folder), so the coordinator
     // and the flow's agents receive it through the same path as a "#" file.
-    expect(drafted.plan.references).toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}\/01-alpha_ref\.png$/)]);
+    expect(drafted.plan.references).toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}-r\d+\/01-alpha_ref\.png$/)]);
     expect((await apiJson<any>(`/api/departments/${lab.id}/flow`)).flow).toBeNull();
     await tab(page,"Queue").click();
     await expect(drawer.getByRole("heading",{name:"Running"})).toBeVisible();
@@ -259,7 +275,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     await expect.poll(async()=>(await queue()).recent.filter((e:any)=>e.state==="done").length,{timeout:30_000}).toBe(2);
     await expect(drawer.getByText("Nothing in the queue")).toBeVisible();
     // Exactly two flows ran, one per queued task that was not taken out.
-    expect((await apiJson<any>(`/api/departments/${lab.id}/tasks`)).total).toBe(2);
+    expect((await apiJson<any>(`/api/departments/${lab.id}/tasks`)).total-tasksBefore).toBe(2);
   });
 
   test("a failed task pauses the queue and nothing advances until the person resumes",async({page})=>{
@@ -454,7 +470,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     await expectStage("Spawn waves v2","planDraft");
     const status=await call(mine,"get_queue_status");
     expect(status.answer.queue.running).toMatchObject({title:"Spawn waves v2",stage:"planDraft"});
-    expect((await plans()).plan.references,"the MCP attachment is delivered too").toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}\/01-mock\.png$/)]);
+    expect((await plans()).plan.references,"the MCP attachment is delivered too").toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}-r\d+\/01-mock\.png$/)]);
     expect(JSON.stringify(status.answer)).not.toContain("from MCP");
     expect((await call(stranger,"get_queue_status")).answer.queue.running).toBeNull();
     expect((await plans()).plan.status).toBe("draft");
