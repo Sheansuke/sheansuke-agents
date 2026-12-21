@@ -35,7 +35,7 @@
 //! ## Attribution
 //! Providers are listed by PARTICIPATION (steps that ran). The acceptance of a task belongs to the task; it is never credited to the last provider.
 use std::{collections::HashMap, io};
-use rusqlite::{params_from_iter, types::Value as Sql, Connection};
+use rusqlite::{params_from_iter, types::Value as Sql, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use super::task_acceptance::{self, Observed};
@@ -99,7 +99,7 @@ pub(super) fn since_for(days: Option<i64>, now: i64) -> Option<String> { days.fi
 pub(super) struct Query { pub since: Option<String>, pub department: Option<String> }
 
 /// Interventions of one kind that count (the ones the user took) and the ones that are shown apart.
-const COUNTED: [&str; 9] = ["planApproval", "commandApproval", "deliveryAction", "commandRejection", "reviewRejection", "steering", "retry", "skip", "continue"];
+const COUNTED: [&str; 12] = ["planApproval", "commandApproval", "fileApproval", "deliveryAction", "commandRejection", "fileRejection", "reviewRejection", "steering", "externalFollowup", "retry", "skip", "continue"];
 /// `stop` is a decision too; kept in its own constant so the list above stays the ones a paused step offers first.
 const ALSO_COUNTED: [&str; 1] = ["stop"];
 const EXCLUDED: [&str; 5] = ["commandAutomatic", "commandExpired", "deliveryQuery", "automaticNote", "commandWaitMs"];
@@ -116,6 +116,10 @@ struct Task {
     kinds: HashMap<String, i64>,
     rejections: i64, invalidated: i64, changed_by_user: i64,
     complete_history: bool,
+    attempts: i64, retry_steps: i64, recorded_attempts: i64,
+    plan_wait_seconds: Option<i64>,
+    file_wait_ms: Option<i64>, comparison_group: Option<String>,
+    attempt_providers: Vec<String>,
     /// A decision of the user may be missing from this task (a write of the journal failed): never read as zero.
     lost_events: bool,
     /// The marks of lost decisions could not be read: nothing can be said about this task's history.
@@ -174,7 +178,7 @@ fn load(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Obser
             Ok(Task { flow: r.get(0)?, plan: r.get(1)?, department_id: r.get(2)?, department_name: r.get(3)?, status: r.get(4)?, created_at: r.get(5)?, finished_at: r.get(6)?,
                 title: one_line(goal.as_deref().filter(|g| !g.trim().is_empty()).unwrap_or(&request), 120),
                 criteria: r.get(9)?, met_now: r.get(10)?, stale_reviews: r.get(11)?, accepted_at: None, reopened: false,
-                steps_ran: 0, steps_timed: 0, agent_ms: 0, providers: Vec::new(), kinds: HashMap::new(), rejections: 0, invalidated: 0, changed_by_user: 0, complete_history: false, lost_events: false, unverified: false })
+                steps_ran: 0, steps_timed: 0, agent_ms: 0, providers: Vec::new(), kinds: HashMap::new(), rejections: 0, invalidated: 0, changed_by_user: 0, complete_history: false, attempts: 0, retry_steps: 0, recorded_attempts: 0, plan_wait_seconds: None, file_wait_ms: None, comparison_group: None, attempt_providers: Vec::new(), lost_events: false, unverified: false })
         }).map_err(db_err)?;
         for row in rows { tasks.push(row.map_err(db_err)?); }
     }
@@ -182,6 +186,47 @@ fn load(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Obser
     tasks.truncate(MAX_TASKS as usize);
     let mut at: HashMap<String, usize> = HashMap::new();
     for (i, t) in tasks.iter().enumerate() { at.insert(t.flow.clone(), i); }
+    {
+        let sql=format!("WITH {cte} SELECT g.flow_id,g.label FROM cohort JOIN task_outcome_groups g ON g.flow_id=cohort.id");
+        let mut stmt=db.prepare(&sql).map_err(db_err)?;
+        let rows=stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db_err)?;
+        for row in rows { let (id,label)=row.map_err(db_err)?; if let Some(&i)=at.get(&id) { tasks[i].comparison_group=Some(label); } }
+    }
+    {
+        let sql=format!("WITH {cte} SELECT w.flow_id,SUM(w.wait_ms) FROM cohort JOIN task_file_approval_waits w ON w.flow_id=cohort.id GROUP BY w.flow_id");
+        let mut stmt=db.prepare(&sql).map_err(db_err)?;
+        let rows=stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).map_err(db_err)?;
+        for row in rows { let (id,ms)=row.map_err(db_err)?; if let Some(&i)=at.get(&id) { tasks[i].file_wait_ms=Some(ms); } }
+    }
+    // Time from the saved proposal to the user's recorded approval. No approval event means unknown.
+    {
+        let sql = format!("WITH {cte} SELECT cohort.id, MIN(i.created_at), p.created_at FROM cohort
+          JOIN plans p ON p.id=cohort.plan_id JOIN task_interventions i ON i.flow_id=cohort.id
+          WHERE i.kind='planApproval' AND i.origin='human' GROUP BY cohort.id");
+        let mut stmt=db.prepare(&sql).map_err(db_err)?;
+        let rows=stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).map_err(db_err)?;
+        for row in rows { let (id,approved,created)=row.map_err(db_err)?;
+            if let Some(&i)=at.get(&id) { tasks[i].plan_wait_seconds=parse_utc(&approved).zip(parse_utc(&created)).map(|(a,b)|a-b).filter(|n|*n>=0); }
+        }
+    }
+    // Attempt counters survive retries even in old tasks. The journal only covers attempts started after installation.
+    {
+        let sql = format!("WITH {cte} SELECT s.flow_id, SUM(s.attempts), SUM(MAX(s.attempts-1,0)),
+            (SELECT COUNT(*) FROM flow_attempt_history h WHERE h.flow_id=s.flow_id)
+            FROM cohort JOIN flow_steps s ON s.flow_id=cohort.id GROUP BY s.flow_id");
+        let mut stmt = db.prepare(&sql).map_err(db_err)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?))).map_err(db_err)?;
+        for row in rows { let (id, attempts, retries, recorded) = row.map_err(db_err)?;
+            if let Some(&i) = at.get(&id) { tasks[i].attempts=attempts; tasks[i].retry_steps=retries; tasks[i].recorded_attempts=recorded; }
+        }
+    }
+    {
+        let sql=format!("WITH {cte} SELECT DISTINCT h.flow_id, CASE WHEN h.runtime='ollama' THEN 'ollama' ELSE h.provider END
+          FROM cohort JOIN flow_attempt_history h ON h.flow_id=cohort.id ORDER BY 1,2");
+        let mut stmt=db.prepare(&sql).map_err(db_err)?;
+        let rows=stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).map_err(db_err)?;
+        for row in rows { let (id,p)=row.map_err(db_err)?; if let (Some(&i),Some(p))=(at.get(&id),p) { tasks[i].attempt_providers.push(p); } }
+    }
 
     // Steps that ran: how many, how many have a duration, the sum of those durations, and the providers that took part.
     {
@@ -239,7 +284,10 @@ fn load(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Obser
             t.accepted_at = list.iter().filter_map(|c| c["review"]["reviewedAt"].as_str()).max().map(str::to_owned);
         } else if list.iter().any(|c| c["review"]["stale"] == true) { t.reopened = true; }
     }
-    let since_marker = super::task_interventions::since_in(db);
+    let extended_since:Option<String>=db.query_row("SELECT value FROM app_state WHERE key='outcome_extended_since'",[],|r|r.get(0)).optional().map_err(db_err)?;
+    let since_marker = match (super::task_interventions::since_in(db),extended_since) {
+        (Some(a),Some(b))=>Some(a.max(b)), _=>None,
+    };
     // Complete only when the journal existed when the task began AND no write of it is known to have failed since.
     // If the marks cannot be read the answer is "unknown", never "none": every history is then unverified and out of the averages.
     let gaps = super::task_interventions::gaps_in(db);
@@ -285,6 +333,67 @@ fn kinds_json(kinds: &HashMap<String, i64>, which: &[&str]) -> Value {
 fn counted_kinds(kinds: &HashMap<String, i64>) -> Value {
     let all: Vec<&str> = COUNTED.iter().chain(ALSO_COUNTED.iter()).copied().collect();
     kinds_json(kinds, &all)
+}
+
+/// Provider usage is kept in its original counting convention. In particular, cached input may
+/// already be included in input; adding the two would double count it for some providers.
+fn attempt_usage(db: &Connection, q: &Query, tasks: &[Task]) -> io::Result<Vec<Value>> {
+    let (cte, args) = cohort_cte(q);
+    let allowed: std::collections::HashSet<&str> = tasks.iter().map(|t| t.flow.as_str()).collect();
+    let sql = format!("WITH {cte} SELECT h.flow_id, h.provider, h.runtime, h.reported_model, h.input_counts,
+      COUNT(*), COUNT(h.elapsed_ms), SUM(h.elapsed_ms), COUNT(h.input_tokens), SUM(h.input_tokens),
+      COUNT(h.output_tokens), SUM(h.output_tokens), COUNT(h.cache_read), SUM(h.cache_read),
+      COUNT(h.cache_write), SUM(h.cache_write), SUM(COALESCE(h.derived,0)),
+      SUM(CASE WHEN h.limit_kind='quota' THEN 1 ELSE 0 END), SUM(CASE WHEN h.limit_kind='rate' THEN 1 ELSE 0 END)
+      FROM cohort JOIN flow_attempt_history h ON h.flow_id=cohort.id
+      GROUP BY h.flow_id,h.provider,h.runtime,h.reported_model,h.input_counts");
+    let mut stmt=db.prepare(&sql).map_err(db_err)?;
+    let rows=stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_,String>(0)?,
+        (r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?),
+        (5..19).map(|i| r.get::<_,Option<i64>>(i)).collect::<rusqlite::Result<Vec<_>>>()?))).map_err(db_err)?;
+    type Key=(Option<String>,Option<String>,Option<String>,Option<String>);
+    let mut groups: HashMap<Key,Vec<Option<i64>>> = HashMap::new();
+    for row in rows {
+        let (flow,key,values)=row.map_err(db_err)?;
+        if !allowed.contains(flow.as_str()) { continue; }
+        let acc=groups.entry(key).or_insert_with(|| vec![None;14]);
+        for (a,v) in acc.iter_mut().zip(values) { if let Some(n)=v { *a=Some(a.unwrap_or(0)+n); } }
+    }
+    let mut out:Vec<Value>=groups.into_iter().map(|((provider,runtime,model,input_counts),v)| json!({
+        "provider":provider,"runtime":runtime,"model":model,"inputCounts":input_counts,
+        "attempts":v[0],"timed":v[1],"elapsedMs":v[2],
+        "input":{"samples":v[3],"tokens":v[4]},"output":{"samples":v[5],"tokens":v[6]},
+        "cacheRead":{"samples":v[7],"tokens":v[8]},"cacheWrite":{"samples":v[9],"tokens":v[10]},"derived":v[11],"quotaSignals":v[12],"rateSignals":v[13]
+    })).collect();
+    out.sort_by(|a,b| a["provider"].as_str().cmp(&b["provider"].as_str()).then_with(|| a["model"].as_str().cmp(&b["model"].as_str())));
+    Ok(out)
+}
+
+/// Comparisons are opt-in. Only closed tasks with a complete attempt journal and exactly one
+/// provider can be attributed to a provider. Group labels describe comparable work, not quality.
+fn comparisons(tasks: &[Task]) -> Value {
+    let mut groups: std::collections::BTreeMap<String, Vec<&Task>>=Default::default();
+    for t in tasks { if let Some(label)=&t.comparison_group { groups.entry(label.to_lowercase()).or_default().push(t); } }
+    let total=groups.len();
+    let groups:Vec<Value>=groups.into_iter().take(50).map(|(label, members)| {
+        let mut providers:std::collections::BTreeMap<String,Vec<&Task>>=Default::default();
+        for t in &members {
+            if t.closed() && t.attempts>0 && t.recorded_attempts==t.attempts && t.attempt_providers.len()==1 {
+                providers.entry(t.attempt_providers[0].clone()).or_default().push(t);
+            }
+        }
+        let included:usize=providers.values().map(Vec::len).sum();
+        let rows:Vec<Value>=providers.into_iter().map(|(provider,ts)| {
+            let accepted=ts.iter().filter(|t|t.accepted()).count();
+            json!({"provider":provider,"tasks":ts.len(),"withCriteria":ts.iter().filter(|t|t.with_criteria()).count(),
+              "accepted":accepted,"acceptanceSeconds":stats(ts.iter().filter_map(|t|t.elapsed()).collect()),
+              "retries":ts.iter().map(|t|t.retry_steps).sum::<i64>(),
+              "interventionTasks":ts.iter().filter(|t|t.complete_history).count(),
+              "interventions":ts.iter().filter(|t|t.complete_history).map(|t|t.total()).sum::<i64>()})
+        }).collect();
+        json!({"label":label,"tasks":members.len(),"excluded":members.len()-included,"providers":rows})
+    }).collect();
+    json!({"groups":groups,"totalGroups":total,"ungrouped":tasks.iter().filter(|t|t.comparison_group.is_none()).count()})
 }
 
 pub(super) fn outcomes_in(db: &Connection, q: &Query, observe: &mut dyn FnMut(&str, &str) -> Observed) -> io::Result<Value> {
@@ -342,6 +451,14 @@ pub(super) fn outcomes_in(db: &Connection, q: &Query, observe: &mut dyn FnMut(&s
             "stillOpen": tasks.len() - closed.len(), "total": total, "perTask": perf, "byKind": counted_kinds(&by_kind), "excluded": kinds_json(&excluded, &["commandAutomatic", "commandExpired", "deliveryQuery", "automaticNote"]),
             "commandWait": {"tasks": wait_tasks, "ms": wait_total}},
         "providers": providers, "multiProvider": multi, "departments": departments_in(db, q.since.as_deref())?,
+        "attemptHistory": {"expected":tasks.iter().map(|t|t.attempts).sum::<i64>(),
+            "recorded":tasks.iter().map(|t|t.recorded_attempts).sum::<i64>(),
+            "retries":tasks.iter().map(|t|t.retry_steps).sum::<i64>(),
+            "tasksRetried":tasks.iter().filter(|t|t.retry_steps>0).count(),
+            "usage":attempt_usage(db,q,tasks)?},
+        "planApprovalWaitSeconds":stats(tasks.iter().filter_map(|t|t.plan_wait_seconds).collect()),
+        "fileApprovalWait": {"tasks":tasks.iter().filter(|t|t.file_wait_ms.is_some()).count(),"ms":tasks.iter().filter_map(|t|t.file_wait_ms).sum::<i64>()},
+        "comparisons": comparisons(tasks),
     }))
 }
 
@@ -352,6 +469,7 @@ pub(super) fn tasks_in(db: &Connection, q: &Query, filter: &str, offset: usize, 
     let mut list: Vec<&Task> = c.tasks.iter().filter(|t| match filter {
         "accepted" => t.accepted(),
         "awaiting" => t.with_criteria() && !t.accepted(),
+        "retried" => t.retry_steps > 0,
         "withoutCriteria" => !t.with_criteria(),
         "interventions" => t.closed() && t.complete_history && t.total() > 0,
         "partial" => t.closed() && !t.complete_history,
@@ -371,6 +489,9 @@ pub(super) fn tasks_in(db: &Connection, q: &Query, filter: &str, offset: usize, 
         "criteria": t.criteria, "reopened": t.reopened && !t.accepted(),
         "elapsedSeconds": t.elapsed(), "reviewLagSeconds": t.review_lag(), "agentMs": if t.agent_complete() { json!(t.agent_ms) } else { Value::Null },
         "steps": {"ran": t.steps_ran, "timed": t.steps_timed},
+        "attempts": {"total":t.attempts,"retries":t.retry_steps,"recorded":t.recorded_attempts},
+        "planApprovalWaitSeconds":t.plan_wait_seconds,
+        "fileApprovalWaitMs":t.file_wait_ms,"comparisonGroup":t.comparison_group,
         "providers": t.providers.iter().map(|(p, n)| json!({"provider": p, "steps": n})).collect::<Vec<_>>(),
         "interventions": {"total": t.total(), "byKind": counted_kinds(&t.kinds), "complete": t.complete_history, "coverage": t.coverage()},
         "firstReview": t.first_review(),
@@ -379,7 +500,7 @@ pub(super) fn tasks_in(db: &Connection, q: &Query, filter: &str, offset: usize, 
 }
 
 /// The filters `tasks_in` understands; anything else from outside is read as "all".
-const FILTERS: [&str; 6] = ["all", "accepted", "awaiting", "withoutCriteria", "interventions", "partial"];
+const FILTERS: [&str; 7] = ["retried", "all", "accepted", "awaiting", "withoutCriteria", "interventions", "partial"];
 /// The period and department as they arrive from the UI or the local web API (a trust boundary): at most ten years, a bounded department id.
 fn query_from(days: Option<i64>, department: Option<String>) -> Query {
     Query { since: since_for(days.map(|d| d.min(3650)), now()), department: department.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty() && d.chars().count() <= 100) }
@@ -393,6 +514,21 @@ pub(super) fn tasks(days: Option<i64>, department: Option<String>, filter: &str,
     let filter = if FILTERS.contains(&filter) { filter } else { "all" };
     tasks_in(&db, &query_from(days, department), filter, offset.min(MAX_TASKS as usize), limit, &mut |d, f| task_acceptance::observed(d, f))
 }
+/// An optional user-chosen label for comparable tasks. Empty removes it. Never inferred from prompts.
+pub(super) fn set_group(flow: &str, label: Option<&str>) -> io::Result<()> {
+    let label=label.map(str::trim).filter(|s|!s.is_empty());
+    if flow.is_empty() || flow.len()>100 || label.is_some_and(|s|s.chars().count()>64 || s.chars().any(char::is_control)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,"dashboard.invalidGroup"));
+    }
+    let db=super::chat_storage::open()?;
+    let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM flows WHERE id=?1)",[flow],|r|r.get(0)).map_err(db_err)?;
+    if !exists { return Err(io::Error::new(io::ErrorKind::NotFound,"dashboard.taskNotFound")); }
+    match label {
+        Some(label)=>{db.execute("INSERT INTO task_outcome_groups(flow_id,label) VALUES(?1,?2) ON CONFLICT(flow_id) DO UPDATE SET label=excluded.label",rusqlite::params![flow,label]).map_err(db_err)?;}
+        None=>{db.execute("DELETE FROM task_outcome_groups WHERE flow_id=?1",[flow]).map_err(db_err)?;}
+    }
+    Ok(())
+}
 fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
 #[cfg(test)]
@@ -405,7 +541,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         super::super::chat_storage::prepare(&mut db).unwrap();
         db.execute_batch("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('c','default','general',NULL,'c');
-            UPDATE app_state SET value='2026-01-01 00:00:00' WHERE key='task_interventions_since';").unwrap();
+            UPDATE app_state SET value='2026-01-01 00:00:00' WHERE key IN ('task_interventions_since','outcome_extended_since');").unwrap();
         db
     }
     fn nothing(_: &str, _: &str) -> Observed { Observed::default() }
@@ -441,6 +577,75 @@ mod tests {
         db.execute("INSERT INTO acceptance_review_history(criterion_id,verdict,criterion_version,reviewed_at,ended_at,ended_reason) VALUES(?1,?2,1,?3,?3,?4)", rusqlite::params![criterion, verdict, at, reason]).unwrap();
     }
     fn n(v: &Value) -> i64 { v.as_i64().unwrap() }
+
+    #[test]
+    fn attempts_survive_retry_and_usage_keeps_coverage_and_cache_semantics() {
+        let mut db=db();
+        task(&db,"history","2026-03-01 10:00:00","done",&[]);
+        db.execute("INSERT INTO flow_steps(flow_id,position,agent_id,agent_name,provider,status,attempts) VALUES('history',1,'a','A','codex','pending',0)",[]).unwrap();
+        super::super::flow_store::step_started_in(&db,"history",1,&json!({})).unwrap();
+        super::super::flow_store::step_run_in(&db,"history",1,r#"{"provider":"codex","reportedModel":"m","elapsedMs":100,"limitKind":"rate","usage":{"input":20,"output":3,"cacheRead":10,"inputCounts":"includesCache"}}"#).unwrap();
+        super::super::flow_store::step_failed_in(&db,"history",1,"failed").unwrap();
+        super::super::flow_store::step_started_in(&db,"history",1,&json!({})).unwrap();
+        super::super::flow_store::step_run_in(&db,"history",1,r#"{"provider":"codex","reportedModel":"m","elapsedMs":200,"usage":{"input":30,"output":4,"inputCounts":"includesCache"}}"#).unwrap();
+        super::super::flow_store::step_done_in(&mut db,"history",1,"done",None).unwrap();
+        let s=summary(&db);
+        assert_eq!(s["attemptHistory"]["expected"],2);
+        assert_eq!(s["attemptHistory"]["recorded"],2);
+        assert_eq!(s["attemptHistory"]["retries"],1);
+        let u=&s["attemptHistory"]["usage"][0];
+        assert_eq!(u["elapsedMs"],300); assert_eq!(u["input"]["tokens"],50);
+        assert_eq!(u["cacheRead"]["samples"],1); assert_eq!(u["inputCounts"],"includesCache");
+        assert_eq!(u["rateSignals"],1);
+        let states:Vec<String>=db.prepare("SELECT outcome FROM flow_attempt_history WHERE flow_id='history' ORDER BY attempt").unwrap()
+            .query_map([],|r|r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(states,vec!["failed","done"]);
+    }
+
+    #[test]
+    fn comparison_excludes_legacy_and_mixed_provider_tasks() {
+        let db=db();
+        task(&db,"legacy","2026-03-01 10:00:00","done",&[]);
+        step(&db,"legacy",1,"claude",Some(10));
+        db.execute("INSERT INTO task_outcome_groups(flow_id,label) VALUES('legacy','Fix tests')",[]).unwrap();
+        let s=summary(&db);
+        assert_eq!(s["attemptHistory"]["expected"],1);
+        assert_eq!(s["attemptHistory"]["recorded"],0);
+        assert_eq!(s["comparisons"]["groups"][0]["excluded"],1);
+        assert_eq!(s["comparisons"]["groups"][0]["providers"].as_array().unwrap().len(),0);
+    }
+
+    #[test]
+    fn comparison_keeps_single_provider_tasks_and_excludes_mixed_attempts() {
+        let db=db();
+        for id in ["single","mixed"] {
+            task(&db,id,"2026-03-01 10:00:00","done",&[]);
+            db.execute("INSERT INTO task_outcome_groups(flow_id,label) VALUES(?1,'Fix tests')",[id]).unwrap();
+            db.execute("INSERT INTO flow_steps(flow_id,position,agent_id,agent_name,provider,status,attempts) VALUES(?1,1,'a','A','claude','done',2)",[id]).unwrap();
+            for attempt in 1..=2 {
+                let provider=if id=="mixed" && attempt==2 {"codex"} else {"claude"};
+                db.execute("INSERT INTO flow_attempt_history(flow_id,position,attempt,provider,outcome) VALUES(?1,1,?2,?3,'done')",rusqlite::params![id,attempt,provider]).unwrap();
+            }
+        }
+        super::super::attempt_history::file_decision(&db,"single","file-1",true,1200,Some(1));
+        let s=summary(&db);
+        assert_eq!(s["comparisons"]["groups"][0]["excluded"],1);
+        assert_eq!(s["comparisons"]["groups"][0]["providers"][0]["tasks"],1);
+        assert_eq!(s["fileApprovalWait"]["ms"],1200);
+        assert_eq!(s["interventions"]["byKind"]["fileApproval"],1);
+    }
+
+    #[test]
+    fn malformed_run_details_do_not_break_step_state_changes() {
+        let db=db();
+        task(&db,"bad","2026-03-01 10:00:00","running",&[]);
+        db.execute("INSERT INTO flow_steps(flow_id,position,agent_id,agent_name,provider,status,attempts) VALUES('bad',1,'a','A','codex','pending',0)",[]).unwrap();
+        super::super::flow_store::step_started_in(&db,"bad",1,&json!({})).unwrap();
+        super::super::flow_store::step_run_in(&db,"bad",1,"invalid json").unwrap();
+        super::super::flow_store::step_failed_in(&db,"bad",1,"error").unwrap();
+        let outcome:String=db.query_row("SELECT outcome FROM flow_attempt_history WHERE flow_id='bad'",[],|r|r.get(0)).unwrap();
+        assert_eq!(outcome,"failed");
+    }
 
     // ---- Time to acceptance ----
 
@@ -753,6 +958,10 @@ mod tests {
             review(&db, &c[0], "met", &format!("2026-03-01 1{}:00:00", i + 1));
         }
         task(&db, "wait", "2026-03-01 10:00:00", "done", &["a"]);
+        db.execute("INSERT INTO flow_steps(flow_id,position,agent_id,agent_name,provider,status,attempts) VALUES('wait',1,'a','A','claude','done',2)", []).unwrap();
+        let retries = tasks_in(&db, &all(), "retried", 0, 10, &mut nothing).unwrap();
+        assert_eq!(retries["total"], 1);
+        assert_eq!(retries["items"][0]["id"], "wait");
         let page = tasks_in(&db, &all(), "accepted", 0, 2, &mut nothing).unwrap();
         assert_eq!((n(&page["total"]), page["items"].as_array().unwrap().len(), page["hasMore"].as_bool()), (5, 2, Some(true)));
         assert_eq!(page["items"][0]["id"], "t4", "slowest first, identified by its plan (what the Tasks screen opens)");

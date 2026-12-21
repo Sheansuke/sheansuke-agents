@@ -8,6 +8,7 @@ const outcomes=(over:Partial<Outcomes>={}):Outcomes=>({since:null,department:nul
   tasks:{started:3,withCriteria:2,withoutCriteria:1,accepted:1,awaiting:1,awaitingFinished:1,reopened:0,closed:3},
   acceptance:{elapsedSeconds:{n:1,min:60,median:60,p90:60,max:60},reviewLagSeconds:null,agentMs:null,excluded:{withoutCriteria:1,awaiting:1,inconsistentDates:0},acceptedBeforeFlowEnd:0,agentTimeMissing:0},
   firstReview:{accepted:1,first:1,afterRejection:0,afterRevalidation:0,experimental:true},
+  attemptHistory:{expected:0,recorded:0,retries:0,tasksRetried:0,usage:[]},planApprovalWaitSeconds:null,fileApprovalWait:{tasks:0,ms:0},comparisons:{totalGroups:0,ungrouped:3,groups:[]},
   interventions:{since:null,closedTasks:3,counted:3,partialHistory:0,lostEvents:0,unverified:0,stillOpen:0,total:0,perTask:{mean:0,median:0,max:0,withNone:3},byKind:kinds(),excluded:{commandAutomatic:0,commandExpired:0,deliveryQuery:0,automaticNote:0},commandWait:{tasks:0,ms:0}},
   providers:[],multiProvider:0,departments:[],...over});
 

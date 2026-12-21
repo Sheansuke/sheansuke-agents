@@ -20,7 +20,7 @@ export function spanText(seconds:number|null|undefined):string{
 /** The decisions the user took, grouped the way the screen shows them. */
 export type InterventionGroups={approvals:number;rejections:number;corrections:number};
 export function interventionGroups(k:KindCounts):InterventionGroups{
-  return {approvals:k.planApproval+k.commandApproval+k.deliveryAction,rejections:k.commandRejection+k.reviewRejection,corrections:k.steering+k.retry+k.skip+k.continue+k.stop};
+  return {approvals:k.planApproval+k.commandApproval+k.deliveryAction+(k.fileApproval??0),rejections:k.commandRejection+k.reviewRejection+(k.fileRejection??0),corrections:k.steering+k.retry+k.skip+k.continue+k.stop+(k.externalFollowup??0)};
 }
 
 /** What the screen can honestly say about a period, from the engine's own denominators. */
