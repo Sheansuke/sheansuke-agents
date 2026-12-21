@@ -416,7 +416,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
           <button type="button" className={stale?"alt compact":"compact"} disabled={!approvable||busy} title={state.unfinished?c.approveBlocked:stale?c.stale:undefined} onClick={()=>void approve()}>{c.approve}</button>
           <button type="button" className="alt compact" disabled={busy} onClick={startEditing}>{c.edit}</button>
           <button type="button" className="alt compact" onClick={changes}>{c.changes}</button>
-          <button type="button" className="alt compact danger" disabled={busy} onClick={()=>setConfirmDiscard(true)}>{c.discard}</button>
+          <button type="button" className="compact danger" disabled={busy} onClick={()=>setConfirmDiscard(true)}>{c.discard}</button>
           {state.unfinished&&<small>{c.approveBlocked}</small>}
         </>}
         {editing&&<><button type="button" className="compact" disabled={!!problem||busy} onClick={()=>void save()}>{c.save}</button><button type="button" className="alt compact" onClick={()=>setEditing(false)}>{c.cancel}</button></>}

@@ -1,4 +1,5 @@
 import {mkdirSync} from "node:fs";
+import {request as httpRequest} from "node:http";
 import {createServer} from "node:net";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -115,6 +116,47 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
   });
   test.beforeEach(async()=>{await resetLab();await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:lab.id}})});
 
+  test("draft lists, department browsing and search",async({page})=>{
+    for(let i=1;i<=15;i++)await draft("Pending example "+i);
+    await draft("Other pending task");
+    await openTasks(page);
+    const drawer=drawerOf(page);
+    await tab(page,"Backlog").click();
+    const drafts=drawer.getByRole("list").filter({has:page.locator("[data-draft]")});
+    await expect(drafts.locator("[data-draft]")).toHaveCount(16);
+    expect(await drafts.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
+    await drawer.getByRole("button",{name:/Finished \(/}).hover();
+    await shot(page,"12-backlog-many.png");
+    await drawer.getByRole("button",{name:"New draft"}).click();
+    const form=drawer.getByRole("form",{name:"New draft"});
+    await form.getByLabel("Title").fill("List example");
+    for(const name of [/Description/,/Acceptance criteria/]){
+      const field=form.getByRole("textbox",{name});
+      await field.pressSequentially("* First");
+      await field.press("Enter");
+      await field.pressSequentially("Second");
+      await expect(field).toHaveValue("• First\n• Second");
+      await field.press("Enter");
+      await field.press("Enter");
+      await expect(field).toHaveValue("• First\n• Second\n");
+    }
+    await page.route("**/references?*",route=>{
+      const folder=new URL(route.request().url()).searchParams.get("q");
+      return route.fulfill({json:folder?[{ref:"docs/guide.md",kind:"file"}]:[{ref:"docs",kind:"dir"}]});
+    });
+    await form.getByRole("button",{name:"Browse files"}).click();
+    await form.getByRole("button",{name:/docs$/}).click();
+    await form.getByRole("button",{name:/guide.md/}).click();
+    await shot(page,"11-reference-browser.png");
+    await form.getByRole("button",{name:/Remove: docs/}).click();
+    await form.getByRole("button",{name:"Save draft"}).click();
+    await expect(drawer.getByRole("region",{name:"Description"}).locator("ul li")).toHaveText(["First","Second"]);
+    await expect(drawer.getByRole("region",{name:"Acceptance criteria"}).locator("ol li")).toHaveText(["First","Second"]);
+    await drawer.getByRole("searchbox",{name:"Search drafts"}).fill("Other");
+    await expect(drawer.locator("[data-draft]")).toHaveCount(1);
+    await expect(drawer.locator("[data-draft]")).toContainText("Other pending task");
+  });
+
   test("a draft is created, edited, given a picture and deleted without starting anything; the empty state and the form errors are clear",async({page})=>{
     await openTasks(page);
     const drawer=drawerOf(page);
@@ -210,8 +252,25 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     const slightlyOver=await api.post("/api/flow/backlogImageAdd",{data:{departmentId:lab.id,id:made.id,name:"over.png",data:Buffer.alloc(8*1024*1024+1,1).toString("base64")}});
     expect(slightlyOver.status()).toBe(400);
     expect(await slightlyOver.text()).toContain("artifact.tooLarge");
-    const huge=await api.post("/api/flow/backlogImageAdd",{data:{departmentId:lab.id,id:made.id,name:"huge.png",data:Buffer.alloc(12*1024*1024,1).toString("base64")}});
-    expect(huge.status(),"the transport refuses a body far over the limit before the engine reads it").toBe(413);
+    // Pace the upload so Windows can deliver the early 413 before further writes reset the socket.
+    const body=Buffer.from(JSON.stringify({departmentId:lab.id,id:made.id,name:"huge.png",data:Buffer.alloc(12*1024*1024,1).toString("base64")}));
+    const status=await new Promise<number|undefined>((resolve,reject)=>{
+      const req=httpRequest(origin+"/api/flow/backlogImageAdd",{method:"POST",headers:{
+        "X-Sheansuke-UI":uiToken,"Content-Type":"application/json","Content-Length":Buffer.byteLength(body),
+      }},res=>{res.resume();resolve(res.statusCode)});
+      req.on("error",reject);
+      let offset=0;
+      const chunkSize=64*1024;
+      const timer=setInterval(()=>{
+        if(req.writableNeedDrain)return;
+        req.write(body.subarray(offset,offset+chunkSize));
+        offset+=chunkSize;
+        if(offset>=body.length){clearInterval(timer);req.end()}
+      },2);
+      req.once("close",()=>clearInterval(timer));
+      req.once("response",()=>clearInterval(timer));
+    });
+    expect(status,"the transport refuses a body far over the limit before the engine reads it").toBe(413);
     expect((await flowAction<any>("backlogGet",{departmentId:lab.id,id:made.id})).images).toEqual([]);
   });
 

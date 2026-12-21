@@ -4,9 +4,12 @@ import {simulationAvailable} from "../../../web/simulation";
 import {backgroundPollAllowed} from "../../notifications";
 import {backlogDelete,backlogImageAdd,backlogImageContent,backlogImageRemove,backlogList,backlogSave,queueEnqueue,queueRefresh,fileToBase64} from "./backlogApi";
 import type {Draft,DraftImage} from "./backlogApi";
-import {LIMITS,emptyForm,enqueueKey,errorCode,imageDelivery,formChanged,formIssues,formOf,requestBytes,splitByStatus,splitLines,toneOfDraft} from "./backlogView";
+import {LIMITS,markdownText,criterionLines,emptyForm,enqueueKey,errorCode,imageDelivery,formChanged,formIssues,formOf,requestBytes,splitByStatus,splitLines,toneOfDraft} from "./backlogView";
 import type {FormIssue,FormValues} from "./backlogView";
 import {Glyph,StatusChip,errorText,relative} from "./BacklogParts";
+import {ChatMarkdown} from "../../agents-chat";
+import {tabStrip,TabIcon} from "../../../web/SectionTabs";
+import {ReferencePicker,listKeys} from "./DraftFields";
 import styles from "./Backlog.module.css";
 
 /** The Backlog: drafts of tasks prepared ahead of time (engine: modules/tasks/backlog.rs). Saving, editing or deleting a draft starts nothing,
@@ -32,8 +35,8 @@ const copy={
     sentNote:(n:number)=>`Enviado a la cola (lugar ${n}). Empieza cuando el departamento esté libre y las anteriores terminen; el plan seguirá esperando tu aprobación.`,
     sentRunning:"Enviado a la cola. Empieza en cuanto el departamento esté libre; el plan seguirá esperando tu aprobación.",
     completedNote:"Esta tarea ya se ejecutó. Su resultado está en Tareas.",
-    formNew:"Nuevo borrador",formEdit:"Editar borrador",fTitle:"Título",fDescription:"Descripción",fCriteria:"Criterios de aceptación (uno por línea)",fRefs:"Archivos de referencia (una ruta por línea)",
-    fCriteriaHint:"Opcional. Máximo 8, de 240 caracteres.",fRefsHint:"Opcional. Rutas dentro de las carpetas del departamento, como en el chat con #.",
+    formNew:"Nuevo borrador",formEdit:"Editar borrador",fTitle:"Título",fDescription:"Descripción",fCriteria:"Criterios de aceptación (uno por línea)",
+    fCriteriaHint:"Opcional. Máximo 8, de 240 caracteres.",
     fImages:"Imágenes de referencia",addImage:"Añadir imagen",removeImage:(n:string)=>`Quitar la imagen ${n}`,pendingImages:"Se subirán al guardar.",
     save:"Guardar borrador",saving:"Guardando…",discard:"Descartar cambios",
     chars:(n:number,max:number)=>`${n} / ${max}`,bytes:(n:number,max:number)=>`${n} de ${max} bytes de la petición`,
@@ -60,8 +63,8 @@ const copy={
     sentNote:(n:number)=>`Sent to the queue (place ${n}). It starts when the department is free and the earlier ones finish; the plan will still wait for your approval.`,
     sentRunning:"Sent to the queue. It starts as soon as the department is free; the plan will still wait for your approval.",
     completedNote:"This task already ran. Its result is in Tasks.",
-    formNew:"New draft",formEdit:"Edit draft",fTitle:"Title",fDescription:"Description",fCriteria:"Acceptance criteria (one per line)",fRefs:"Reference files (one path per line)",
-    fCriteriaHint:"Optional. Up to 8, 240 characters each.",fRefsHint:"Optional. Paths inside the department's folders, like # in the chat.",
+    formNew:"New draft",formEdit:"Edit draft",fTitle:"Title",fDescription:"Description",fCriteria:"Acceptance criteria (one per line)",
+    fCriteriaHint:"Optional. Up to 8, 240 characters each.",
     fImages:"Reference images",addImage:"Add image",removeImage:(n:string)=>`Remove image ${n}`,pendingImages:"They are uploaded when you save.",
     save:"Save draft",saving:"Saving…",discard:"Discard changes",
     chars:(n:number,max:number)=>`${n} / ${max}`,bytes:(n:number,max:number)=>`${n} of ${max} request bytes`,
@@ -149,8 +152,9 @@ function DraftForm({departmentId,draft,c,language,onSaved,onCancel}:{departmentI
   const id=useRef(`bf-${Math.random().toString(36).slice(2,8)}`).current;
   useEffect(()=>{title.current?.focus()},[]);
   const issues=formIssues(form);
-  const criteria=splitLines(form.criteria);
-  const bytes=requestBytes(form.title.trim().replace(/\s+/g," "),form.description,criteria);
+  const description=markdownText(form.description);
+  const criteria=criterionLines(form.criteria);
+  const bytes=requestBytes(form.title.trim().replace(/\s+/g," "),description,criteria);
   const dirty=draft?formChanged(initial,form)||files.length>0:form.title.trim()!==""||form.description.trim()!==""||form.criteria.trim()!==""||form.refs.trim()!==""||files.length>0;
   const set=(key:keyof FormValues)=>(e:React.ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>setForm(f=>({...f,[key]:e.target.value}));
   async function submit(e:React.FormEvent){
@@ -158,7 +162,7 @@ function DraftForm({departmentId,draft,c,language,onSaved,onCancel}:{departmentI
     if(issues.length){title.current?.focus();return}
     setBusy(true);
     try{
-      let saved=await backlogSave({departmentId,id:draft?.id,title:form.title.trim().replace(/\s+/g," "),description:form.description.trim(),criteria,refs:splitLines(form.refs),expected:draft?.revision,clientRef:draft?undefined:`app-${crypto.randomUUID()}`});
+      let saved=await backlogSave({departmentId,id:draft?.id,title:form.title.trim().replace(/\s+/g," "),description:description.trim(),criteria,refs:splitLines(form.refs),expected:draft?.revision,clientRef:draft?undefined:`app-${crypto.randomUUID()}`});
       for(const file of files)saved=await backlogImageAdd(departmentId,saved.id,file.name,await fileToBase64(file));
       onSaved(saved,c.saved);
     }catch(err){
@@ -174,15 +178,13 @@ function DraftForm({departmentId,draft,c,language,onSaved,onCancel}:{departmentI
       <input ref={title} id={`${id}-t`} value={form.title} onChange={set("title")} aria-invalid={shown&&(issues.includes("titleEmpty")||issues.includes("titleLong"))} aria-describedby={shown?`${id}-issues`:undefined} autoComplete="off"/>
     </Field>
     <Field id={`${id}-d`} label={c.fDescription} count={[...form.description].length} max={LIMITS.description} over={issues.includes("descriptionLong")}>
-      <textarea id={`${id}-d`} value={form.description} onChange={set("description")} rows={6}/>
+      <textarea id={`${id}-d`} value={form.description} onChange={set("description")} onKeyDown={e=>listKeys(e,description=>setForm(f=>({...f,description})))} rows={6}/>
     </Field>
     <Field id={`${id}-c`} label={c.fCriteria} hint={c.fCriteriaHint} count={criteria.length} max={LIMITS.criteria} over={issues.includes("tooManyCriteria")}>
-      <textarea id={`${id}-c`} value={form.criteria} onChange={set("criteria")} rows={4} aria-describedby={`${id}-c-hint`}/>
+      <textarea id={`${id}-c`} value={form.criteria} onChange={set("criteria")} onKeyDown={e=>listKeys(e,criteria=>setForm(f=>({...f,criteria})))} rows={4} aria-describedby={`${id}-c-hint`}/>
     </Field>
-    <details className={styles.details} open={!!form.refs||undefined}>
-      <summary>{c.fRefs}</summary>
-      <Field id={`${id}-r`} label={c.fRefs} hint={c.fRefsHint}><textarea id={`${id}-r`} value={form.refs} onChange={set("refs")} rows={3} spellCheck={false} aria-describedby={`${id}-r-hint`}/></Field>
-    </details>
+    <small className={styles.sub}>{language==="es"?"Markdown en ambos campos · * + espacio inicia una lista. Enter continúa y otro Enter termina.":"Markdown in both fields · Type * then space for a list. Enter continues, Enter twice ends it."}</small>
+    <ReferencePicker departmentId={departmentId} language={language} label={c.references} remove={c.remove} value={form.refs} change={refs=>setForm(f=>({...f,refs}))}/>
     <fieldset className={styles.field}>
       <legend>{c.fImages}</legend>
       {draft&&<ImageGrid departmentId={departmentId} draft={draft} c={c} busy={busy} onRemove={async image=>{setBusy(true);setError("");try{const next=await backlogImageRemove(departmentId,draft.id,image.id);onSaved(next);setBusy(false)}catch(err){setError(errorText(language,errorCode(err)));setBusy(false)}}}/>}
@@ -221,8 +223,8 @@ function Inspector({departmentId,draft,c,language,coordinatorOn,busy,onEdit,onDe
     {completed&&<p className={styles.notice} data-tone="info" role="note">{c.completedNote}</p>}
     {note&&<p className={styles.notice} data-tone="info" role="status">{note}</p>}
     {error&&<p className={styles.notice} data-tone="danger" role="alert">{error}</p>}
-    <section className={styles.section} aria-label={c.description}><h5>{c.description}</h5>{draft.description?<p className={styles.text}>{draft.description}</p>:<p className={styles.sub}>{c.noDescription}</p>}</section>
-    <section className={styles.section} aria-label={c.acceptance}><h5>{c.acceptance}</h5>{draft.criteria.length?<ol className={styles.criteria}>{draft.criteria.map((t,n)=><li key={n}>{t}</li>)}</ol>:<p className={styles.sub}>{c.noCriteria}</p>}</section>
+    <section className={styles.section} aria-label={c.description}><h5>{c.description}</h5>{draft.description?<ChatMarkdown text={draft.description} language={language}/>:<p className={styles.sub}>{c.noDescription}</p>}</section>
+    <section className={styles.section} aria-label={c.acceptance}><h5>{c.acceptance}</h5>{draft.criteria.length?<ol className={styles.criteria}>{draft.criteria.map((t,n)=><li key={n}><ChatMarkdown text={t} language={language}/></li>)}</ol>:<p className={styles.sub}>{c.noCriteria}</p>}</section>
     <section className={styles.section} aria-label={c.references}><h5>{c.references}</h5>{draft.refs.length?<><ul className={styles.refs}>{draft.refs.map(r=><li key={r}><code>{r}</code></li>)}</ul><p className={styles.sub}>{c.refsNote}</p></>:<p className={styles.sub}>{c.noReferences}</p>}</section>
     <section className={styles.section} aria-label={c.imagesTitle}><h5>{c.imagesTitle}</h5>{draft.images.length?<ImageGrid departmentId={departmentId} draft={draft} c={c}/>:<p className={styles.sub}>{c.noImages}</p>}<p className={styles.sub}>{c.imagesNote}</p>{imageDelivery(draft.images.length).asFiles>0&&<p className={styles.notice} data-tone="warn" role="note">{c.imageSplit(imageDelivery(draft.images.length).asImages,imageDelivery(draft.images.length).asFiles)}</p>}</section>
     {!completed&&(asking
@@ -257,7 +259,11 @@ export function Backlog({departmentId,language,open,coordinatorOn,selectedId,onS
     const ro=new ResizeObserver(measure);ro.observe(el);return()=>ro.disconnect();
   },[]);
   const {open:openItems,done}=splitByStatus(data.items);
-  const shown=filter==="open"?openItems:done;
+  const [search,setSearch]=useState("");
+  const query=search.trim().toLowerCase();
+  const group=filter==="open"?openItems:done;
+  const shown=query?group.filter(d=>[d.title,d.description,...d.criteria].some(t=>t.toLowerCase().includes(query))):group;
+  const searchLabel=language==="es"?"Buscar borradores":"Search drafts";
   const selected=data.items.find(d=>d.id===selectedId)??null;
   // A draft that disappeared (deleted elsewhere) clears the selection instead of showing a ghost.
   useEffect(()=>{if(selectedId&&data.status==="ready"&&!selected&&mode==="view")onSelect(null)},[selectedId,selected,data.status,mode,onSelect]);
@@ -281,16 +287,18 @@ export function Backlog({departmentId,language,open,coordinatorOn,selectedId,onS
       <button type="button" className={styles.primary} onClick={()=>{setMode("new");setNote("");setError("");onSelect(null)}}><Glyph name="plus"/>{c.new}</button>
     </div>
     <p className={styles.sub}>{c.sub}</p>
-    <div className={styles.split} data-wide={wide?"true":"false"} data-detail={detailActive?"true":"false"}>
+    <div className={styles.split} data-wide={wide?"true":"false"} data-empty={!data.items.length&&!showDetail} data-detail={detailActive?"true":"false"}>
       <div className={styles.listPane}>
-        <div className={styles.filters} role="group" aria-label={c.filters}>
-          <button type="button" className={styles.filter} aria-pressed={filter==="open"} onClick={()=>setFilter("open")}>{c.filterOpen} ({openItems.length})</button>
-          <button type="button" className={styles.filter} aria-pressed={filter==="done"} onClick={()=>setFilter("done")}>{c.filterDone} ({done.length})</button>
+        <div className={tabStrip+" "+styles.filters} role="group" aria-label={c.filters}>
+          <button type="button" aria-pressed={filter==="open"} onClick={()=>setFilter("open")}><TabIcon name="inbox"/>{c.filterOpen} ({openItems.length})</button>
+          <button type="button" aria-pressed={filter==="done"} onClick={()=>setFilter("done")}><TabIcon name="done"/>{c.filterDone} ({done.length})</button>
         </div>
         {data.status==="loading"&&<p className={styles.sub} role="status">{c.loading}</p>}
         {data.status==="error"&&<div className={styles.empty}><p role="alert">{c.failed}</p><button type="button" className={styles.secondary} onClick={()=>void data.reload()}>{c.retry}</button></div>}
         {data.stale&&<p className={styles.sub} role="status">{c.stale}</p>}
-        {data.status==="ready"&&shown.length===0&&<div className={styles.empty}><p><strong>{filter==="open"?c.emptyTitle:c.emptyDone}</strong></p>{filter==="open"&&<p>{c.emptyBody}</p>}{filter==="open"&&<button type="button" className={styles.primary} onClick={()=>setMode("new")}><Glyph name="plus"/>{c.new}</button>}</div>}
+        {(data.items.length>0||search)&&<input type="search" className={styles.search} aria-label={searchLabel} placeholder={searchLabel} value={search} onChange={e=>setSearch(e.target.value)}/>}
+        {query&&<span className={styles.sub} role="status">{shown.length} / {group.length}</span>}
+        {data.status==="ready"&&!query&&shown.length===0&&<div className={styles.empty}><p><strong>{filter==="open"?c.emptyTitle:c.emptyDone}</strong></p>{filter==="open"&&<p>{c.emptyBody}</p>}</div>}
         {shown.length>0&&<ul className={styles.items} aria-label={c.list}>{shown.map(d=><li key={d.id}>
           <button type="button" className={styles.row} data-draft={d.id} data-tone={toneOfDraft(d)} aria-current={selectedId===d.id&&mode==="view"?"true":undefined} onClick={()=>pick(d.id)}>
             <span className={styles.rowTitle}>{d.title}</span>
@@ -299,7 +307,7 @@ export function Backlog({departmentId,language,open,coordinatorOn,selectedId,onS
       </div>
       <div className={styles.detailPane}>
         {!wide&&showDetail&&<button type="button" className={styles.back} onClick={back}><Glyph name="back"/>{c.back}</button>}
-        {mode==="new"&&<div className={styles.inspector}><DraftForm key="new" departmentId={departmentId} draft={null} c={c} language={language} onCancel={back} onSaved={(saved,message)=>{data.replace(saved);setMode("view");lastRow.current=saved.id;onSelect(saved.id);setNote(message??"");onChanged();void data.reload()}}/></div>}
+        {mode==="new"&&<div className={styles.inspector}><DraftForm key="new" departmentId={departmentId} draft={null} c={c} language={language} onCancel={back} onSaved={(saved,message)=>{data.replace(saved);setSearch("");setMode("view");lastRow.current=saved.id;onSelect(saved.id);setNote(message??"");onChanged();void data.reload()}}/></div>}
         {mode==="edit"&&selected&&<div className={styles.inspector}><DraftForm key={`${selected.id}-${selected.revision}`} departmentId={departmentId} draft={selected} c={c} language={language} onCancel={()=>setMode("view")} onSaved={(saved,message)=>{data.replace(saved);if(message){setMode("view");setNote(message);onChanged();void data.reload()}}}/></div>}
         {mode==="view"&&selected&&<Inspector departmentId={departmentId} draft={selected} c={c} language={language} coordinatorOn={coordinatorOn} busy={busy} note={note} error={error}
           onEdit={()=>{setNote("");setError("");setMode("edit")}}
@@ -307,7 +315,7 @@ export function Backlog({departmentId,language,open,coordinatorOn,selectedId,onS
           onSend={m=>void send(selected,m)}
           onUpdateQueued={()=>{if(selected.queue)void act(()=>queueRefresh(departmentId,selected.queue!.id),()=>{void data.reload()})}}
           onOpenQueue={onOpenQueue}/>}
-        {mode==="view"&&!selected&&wide&&<div className={styles.empty}><p>{note||c.select}</p></div>}
+        {mode==="view"&&!selected&&wide&&shown.length>0&&<div className={styles.empty}><p>{note||c.select}</p></div>}
       </div>
     </div>
   </div>;

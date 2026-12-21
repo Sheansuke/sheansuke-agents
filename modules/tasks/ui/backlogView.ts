@@ -11,6 +11,9 @@ export function imageDelivery(count:number):{asImages:number;asFiles:number}{
 }
 
 /** One item per non-empty line, trimmed, repeats kept once. */
+export const markdownText=(text:string)=>text.replace(/^• /gm,"* ");
+export const criterionLines=(text:string)=>splitLines(text.replace(/^\s*[-*•] +/gm,""));
+
 export function splitLines(text:string):string[]{
   const out:string[]=[];
   for(const line of text.split(/\r?\n/)){const t=line.trim();if(t&&!out.includes(t))out.push(t)}
@@ -30,14 +33,14 @@ export function requestBytes(title:string,description:string,criteria:readonly s
 export function formIssues(form:FormValues):FormIssue[]{
   const issues:FormIssue[]=[];
   const title=form.title.trim().replace(/\s+/g," ");
-  const criteria=splitLines(form.criteria);
+  const criteria=criterionLines(form.criteria);
   if(!title)issues.push("titleEmpty");
   if([...title].length>LIMITS.title)issues.push("titleLong");
   if([...form.description.trim()].length>LIMITS.description)issues.push("descriptionLong");
   if(criteria.length>LIMITS.criteria)issues.push("tooManyCriteria");
   if(criteria.some(c=>[...c].length>LIMITS.criterion))issues.push("criterionLong");
   if(splitLines(form.refs).length>LIMITS.refs)issues.push("tooManyRefs");
-  if(!issues.length&&requestBytes(title,form.description,criteria)>LIMITS.requestBytes)issues.push("requestLong");
+  if(!issues.length&&requestBytes(title,markdownText(form.description),criteria)>LIMITS.requestBytes)issues.push("requestLong");
   return issues;
 }
 export const formOf=(draft:Pick<Draft,"title"|"description"|"criteria"|"refs">):FormValues=>({title:draft.title,description:draft.description,criteria:joinLines(draft.criteria),refs:joinLines(draft.refs)});
