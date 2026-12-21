@@ -213,7 +213,7 @@ pub(super) fn enqueue_in(db: &mut Connection, department: &str, backlog_id: &str
     let request = frozen_text(&id, &draft)?;
     let position: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM task_queue WHERE department_id=?1 AND state='pending'", [department], |r| r.get(0)).map_err(db_err)?;
     tx.execute("INSERT INTO task_queue(id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, enqueue_key) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-        params![id, department, backlog_id, position, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision, how.mode, how.language, how.origin, how.token_name, key]).map_err(db_err)?;
+        params![id, department, backlog_id, position, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision, how.mode, how.language, if draft.origin == "mcp" { "mcp" } else { how.origin }, how.token_name.or(draft.token_name.as_deref()), key]).map_err(db_err)?;
     backlog::set_status_in(&tx, backlog_id, "queued")?;
     event_in(&tx, department, Some(&id), "enqueued", how.origin);
     let entry = entry_in(&tx, department, &id)?;
@@ -257,6 +257,7 @@ pub(super) fn refresh_in(db: &mut Connection, department: &str, entry_id: &str) 
     if entry.state != "pending" { return Err(code("notPending")); }
     let draft = backlog::get_in(&tx, department, &entry.backlog_id)?;
     let request = frozen_text(&entry.id, &draft)?;
+    if draft.origin == "mcp" { tx.execute("UPDATE task_queue SET origin='mcp', token_name=COALESCE(token_name, ?2) WHERE id=?1", params![entry.id, draft.token_name]).map_err(db_err)?; }
     tx.execute("UPDATE task_queue SET title=?2, description=?3, criteria=?4, refs=?5, request=?6, content_revision=?7, updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND state='pending'",
         params![entry.id, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision]).map_err(db_err)?;
     event_in(&tx, department, Some(entry_id), "refreshed", &draft.revision.to_string());
@@ -745,6 +746,17 @@ mod tests {
         let (again, duplicate) = enqueue_in(&mut db, "d1", &a.id, &how()).unwrap();
         assert!(duplicate && again.id == entry.id);
         assert_eq!(db.query_row::<i64, _, _>("SELECT COUNT(*) FROM task_queue", [], |r| r.get(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn outside_authored_content_keeps_its_origin_when_the_person_queues_it() {
+        let mut db = database();
+        let d = draft(&mut db, "d1", "Edited by a tool", &[]);
+        backlog::mark_outside_edit_in(&db, &d.id, "codex").unwrap();
+        let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &how()).unwrap();
+        assert_eq!((entry.origin.as_str(), entry.token_name.as_deref()), ("mcp", Some("codex")), "queued by the person, but the text is a tool's: no auto-approval");
+        let own = draft(&mut db, "d1", "Mine", &[]);
+        assert_eq!(enqueue_in(&mut db, "d1", &own.id, &how()).unwrap().0.origin, "app");
     }
 
     #[test]

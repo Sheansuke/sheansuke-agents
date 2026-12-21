@@ -236,6 +236,7 @@ pub(super) fn run(db: &mut Connection, who: &Principal, name: &str, args: &Value
             backlog::update_in(db, &department, id, &fields, Some(revision)).map_err(io_text)?;
             for image in &remove { backlog::remove_image_in(db, &root, &department, id, image).map_err(io_text)?; }
             for f in &add { backlog::add_image_in(db, &root, &department, id, &f.name, &f.bytes).map_err(io_text)?; }
+            backlog::mark_outside_edit_in(db, id, &who.name).map_err(io_text)?;
             let draft = backlog::get_in(db, &department, id).map_err(io_text)?;
             let note = if draft.status == "queued" { "Saved. This draft is queued: the queue keeps the version it froze and shows the entry as changed until the user refreshes it in the app." } else { "Saved. Nothing was started." };
             Ok(pretty(&json!({"draft": draft_json(db, &draft, true).map_err(io_text)?, "note": note})))

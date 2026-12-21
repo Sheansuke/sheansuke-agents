@@ -255,6 +255,13 @@ pub(super) fn update_in(db: &mut Connection, department: &str, id: &str, fields:
     get_in(db, department, id)
 }
 
+/// An outside tool changed this draft: from now on its content counts as outside-authored (shown as such, and a queue entry made from it never
+/// auto-approves its plan), whoever wrote it first. Ownership (`token_id`) is not changed.
+pub(super) fn mark_outside_edit_in(db: &Connection, id: &str, token_name: &str) -> io::Result<()> {
+    db.execute("UPDATE backlog_tasks SET origin='mcp', token_name=?2 WHERE id=?1", params![id, token_name]).map_err(db_err)?;
+    Ok(())
+}
+
 /// Deletes a draft that is not in the queue (its images' files too). "backlog.queued": take it out of the queue first.
 pub(super) fn delete_in(db: &mut Connection, root: &Path, department: &str, id: &str) -> io::Result<()> {
     let _guard = lock();
