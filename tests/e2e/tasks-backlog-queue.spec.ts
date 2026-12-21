@@ -201,6 +201,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
 
   test("sending to the queue is explicit; the queue runs one task at a time in order and waits for the person's approval of each plan",async({page})=>{
     const [alpha,bravo,charlie]=[await draft("Alpha task","first",["Alpha is done"]),await draft("Bravo task","second"),await draft("Charlie task","third")];
+    await flowAction("backlogImageAdd",{departmentId:lab.id,id:alpha.id,name:"alpha ref.png",data:png(40,30,90).toString("base64")});
     await openTasks(page);
     const drawer=drawerOf(page);
     await tab(page,"Backlog").click();
@@ -218,6 +219,9 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     const drafted=await plans();
     expect(drafted.plan.status).toBe("draft");
     expect(JSON.stringify(drafted.plan)).toContain("Alpha is done");
+    // The reference image travels with the request as one of its references (a frozen copy inside the department's own folder), so the coordinator
+    // and the flow's agents receive it through the same path as a "#" file.
+    expect(drafted.plan.references).toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}\/01-alpha_ref\.png$/)]);
     expect((await apiJson<any>(`/api/departments/${lab.id}/flow`)).flow).toBeNull();
     await tab(page,"Queue").click();
     await expect(drawer.getByRole("heading",{name:"Running"})).toBeVisible();
@@ -450,6 +454,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     await expectStage("Spawn waves v2","planDraft");
     const status=await call(mine,"get_queue_status");
     expect(status.answer.queue.running).toMatchObject({title:"Spawn waves v2",stage:"planDraft"});
+    expect((await plans()).plan.references,"the MCP attachment is delivered too").toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}\/01-mock\.png$/)]);
     expect(JSON.stringify(status.answer)).not.toContain("from MCP");
     expect((await call(stranger,"get_queue_status")).answer.queue.running).toBeNull();
     expect((await plans()).plan.status).toBe("draft");

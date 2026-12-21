@@ -323,6 +323,15 @@ pub(super) fn fingerprint_in(db: &Connection, plan: &str, criterion: &str, seen:
     Ok(evidence_in(db, &c, seen, &attempts_in(db, plan)?, &HashMap::new())?.fingerprint)
 }
 
+/// How many criteria of the plan have no CURRENT review (never reviewed, or a review whose wording or evidence fingerprint is stale, exactly as the
+/// Acceptance tab judges it) and how many are currently judged not met. The task queue uses this before it moves on.
+pub(super) fn review_counts_in(db: &Connection, plan: &str, seen: &Observed) -> io::Result<(i64, i64)> {
+    let view = view_in(db, plan, seen, &attempts_in(db, plan)?, &HashMap::new())?;
+    let criteria = view["criteria"].as_array().cloned().unwrap_or_default();
+    let status = |c: &Value| c["status"].as_str().unwrap_or("pending").to_owned();
+    Ok((criteria.iter().filter(|c| !matches!(status(c).as_str(), "met" | "notMet")).count() as i64, criteria.iter().filter(|c| status(c) == "notMet").count() as i64))
+}
+
 fn review_stale(version_then: i64, version_now: i64, fingerprint_then: &str, fingerprint_now: &str) -> Option<&'static str> {
     if version_then != version_now { Some("criterionChanged") } else if fingerprint_then != fingerprint_now { Some("evidenceChanged") } else { None }
 }

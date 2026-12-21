@@ -258,7 +258,7 @@ pub(super) fn run(db: &mut Connection, who: &Principal, name: &str, args: &Value
             let entry_id = str_arg(args, "entryId")?;
             let entry = task_queue::entry_in(db, &department, entry_id).map_err(io_text)?;
             reachable(db, who, &department, &entry.backlog_id).map_err(|_| "queue.notFound".to_owned())?;
-            let removed = task_queue::remove_in(db, &department, entry_id).map_err(io_text)?;
+            let removed = task_queue::remove_in(db, &department, entry_id, chat_storage::app_root().ok().as_deref()).map_err(io_text)?;
             task_queue::kick(&department);
             Ok(pretty(&json!({"entryId": removed.id, "state": removed.state, "draftId": removed.backlog_id, "note": "Taken out of the queue. The draft stays in the backlog."})))
         }
@@ -463,7 +463,7 @@ mod tests {
         let handles: Vec<_> = (0..6).map(|n| { let (path, id) = (path.clone(), id.clone()); std::thread::spawn(move || {
             let mut db = Connection::open(&path).unwrap();
             db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
-            task_queue::enqueue_in(&mut db, "d1", &id, &task_queue::Enqueue { mode: "simulated", language: "en", key: Some(&format!("client-{n}")), origin: "mcp", token_name: Some("t"), coordinator_ready: true }).map(|(e, dup)| (e.id, dup))
+            task_queue::enqueue_in(&mut db, "d1", &id, &task_queue::Enqueue { mode: "simulated", language: "en", key: Some(&format!("client-{n}")), origin: "mcp", token_name: Some("t"), coordinator_ready: true, root: None }).map(|(e, dup)| (e.id, dup))
         }) }).collect();
         let results: Vec<(String, bool)> = handles.into_iter().map(|h| h.join().unwrap().unwrap()).collect();
         assert!(results.iter().all(|(entry, _)| *entry == results[0].0), "every client got the same entry");

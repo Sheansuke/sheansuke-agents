@@ -67,6 +67,7 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
             flow_id TEXT,
             reason TEXT,
             criteria_applied INTEGER NOT NULL DEFAULT 0,
+            image_refs TEXT NOT NULL DEFAULT '[]',
             started_unix INTEGER,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -91,7 +92,11 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
             detail TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE INDEX IF NOT EXISTS queue_events_by_department ON task_queue_events(department_id, id);").map_err(db_err)
+        CREATE INDEX IF NOT EXISTS queue_events_by_department ON task_queue_events(department_id, id);").map_err(db_err)?;
+    // A table made by an earlier build of this feature has no image snapshot column.
+    let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_queue') WHERE name='image_refs')", [], |r| r.get(0)).map_err(db_err)?;
+    if !has { db.execute_batch("ALTER TABLE task_queue ADD COLUMN image_refs TEXT NOT NULL DEFAULT '[]';").map_err(db_err)?; }
+    Ok(())
 }
 
 pub(super) fn unix_now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
@@ -110,14 +115,14 @@ pub(super) struct Entry {
     pub title: String, pub description: String, pub criteria: Vec<String>, pub refs: Vec<String>, pub request: String, pub content_revision: i64,
     pub mode: String, pub language: String, pub origin: String, pub token_name: Option<String>,
     pub conversation_id: Option<String>, pub plan_id: Option<String>, pub flow_id: Option<String>, pub reason: Option<String>,
-    pub criteria_applied: bool, pub started_unix: Option<i64>, pub created_at: String, pub updated_at: String, pub finished_at: Option<String>,
+    pub image_refs: Vec<String>, pub criteria_applied: bool, pub started_unix: Option<i64>, pub created_at: String, pub updated_at: String, pub finished_at: Option<String>,
 }
-const COLUMNS: &str = "id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, conversation_id, plan_id, flow_id, reason, criteria_applied, started_unix, created_at, updated_at, finished_at";
+const COLUMNS: &str = "id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, conversation_id, plan_id, flow_id, reason, criteria_applied, started_unix, created_at, updated_at, finished_at, image_refs";
 fn list_of(text: String) -> Vec<String> { serde_json::from_str(&text).unwrap_or_default() }
 fn entry_row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
     Ok(Entry { id: r.get(0)?, department_id: r.get(1)?, backlog_id: r.get(2)?, state: r.get(3)?, position: r.get(4)?, title: r.get(5)?, description: r.get(6)?, criteria: list_of(r.get(7)?), refs: list_of(r.get(8)?),
         request: r.get(9)?, content_revision: r.get(10)?, mode: r.get(11)?, language: r.get(12)?, origin: r.get(13)?, token_name: r.get(14)?, conversation_id: r.get(15)?, plan_id: r.get(16)?, flow_id: r.get(17)?,
-        reason: r.get(18)?, criteria_applied: r.get::<_, i64>(19)? != 0, started_unix: r.get(20)?, created_at: r.get(21)?, updated_at: r.get(22)?, finished_at: r.get(23)? })
+        reason: r.get(18)?, criteria_applied: r.get::<_, i64>(19)? != 0, started_unix: r.get(20)?, created_at: r.get(21)?, updated_at: r.get(22)?, finished_at: r.get(23)?, image_refs: list_of(r.get(24)?) })
 }
 pub(super) fn entry_in(db: &Connection, department: &str, id: &str) -> io::Result<Entry> {
     db.query_row(&format!("SELECT {COLUMNS} FROM task_queue WHERE id=?1 AND department_id=?2"), params![id, department], entry_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))
@@ -179,7 +184,43 @@ pub(super) fn set_policy_in(db: &Connection, department: &str, policy: &str) -> 
 // ---------------------------------------------------------------------------------------------------------------
 // Queueing, ordering, taking out
 
-pub(super) struct Enqueue<'a> { pub mode: &'a str, pub language: &'a str, pub key: Option<&'a str>, pub origin: &'a str, pub token_name: Option<&'a str>, pub coordinator_ready: bool }
+/// Where the frozen copies of a draft's reference images live: inside the department's own app-managed folder (`resources/queue-<tag>/`), so the
+/// engine's ordinary references (the ones the chat's "#" uses) can carry them to the coordinator and to the agents of the flow, as real images.
+fn tag_of(entry: &str) -> String { entry.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect() }
+fn snapshot_dir(root: &Path, department: &str, entry: &str) -> io::Result<std::path::PathBuf> {
+    if !super::task_artifacts::safe_component(department) { return Err(code("noFolder")); }
+    Ok(root.join("departments").join(department).join("resources").join(format!("queue-{}", tag_of(entry))))
+}
+fn forget_snapshot(root: Option<&Path>, department: &str, entry: &str) {
+    if let Some(dir) = root.and_then(|r| snapshot_dir(r, department, entry).ok()) { let _ = std::fs::remove_dir_all(dir); }
+}
+/// Copies the draft's images, byte for byte (each one re-verified against its SHA-256), into the entry's own folder and returns the references to them.
+/// "artifact.altered" / "artifact.unavailable" when an original is not what was stored; "queue.noFolder" without an app folder.
+fn snapshot_images(db: &Connection, root: Option<&Path>, department: &str, entry: &str, draft: &backlog::Draft) -> io::Result<Vec<String>> {
+    if draft.images.is_empty() { return Ok(vec![]); }
+    let root = root.ok_or_else(|| code("noFolder"))?;
+    if draft.refs.len() + draft.images.len() > super::chat_refs::MAX_REFERENCES { return Err(code("tooManyReferences")); }
+    let dir = snapshot_dir(root, department, entry)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut refs = Vec::new();
+    let written = (|| -> io::Result<()> {
+        for (n, image) in draft.images.iter().enumerate() {
+            let (found, bytes) = backlog::image_bytes_in(db, root, department, &draft.id, &image.id)?;
+            let ext = super::task_artifacts::extension(&found.format);
+            let stem: String = found.name.rsplit_once('.').map_or(found.name.as_str(), |(s, _)| s).chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).take(40).collect();
+            let file = format!("{:02}-{}.{ext}", n + 1, if stem.is_empty() { "image".to_owned() } else { stem });
+            super::task_artifacts::write_atomic(&dir, &file, &bytes)?;
+            refs.push(format!("resources/queue-{}/{file}", tag_of(entry)));
+        }
+        Ok(())
+    })();
+    if let Err(e) = written { let _ = std::fs::remove_dir_all(&dir); return Err(e); }
+    Ok(refs)
+}
+/// What the coordinator and the flow's agents receive as the request's references: the draft's file paths and its frozen image copies.
+pub(super) fn references_of(entry: &Entry) -> Vec<String> { entry.refs.iter().chain(entry.image_refs.iter()).cloned().collect() }
+
+pub(super) struct Enqueue<'a> { pub mode: &'a str, pub language: &'a str, pub key: Option<&'a str>, pub origin: &'a str, pub token_name: Option<&'a str>, pub coordinator_ready: bool, pub root: Option<&'a Path> }
 
 fn frozen_text(entry_id: &str, d: &backlog::Draft) -> io::Result<String> {
     let text = backlog::compose_request(entry_id, &d.title, &d.description, &d.criteria);
@@ -211,13 +252,18 @@ pub(super) fn enqueue_in(db: &mut Connection, department: &str, backlog_id: &str
     if pending >= MAX_PENDING { return Err(code("full")); }
     let id = uuid::Uuid::new_v4().to_string();
     let request = frozen_text(&id, &draft)?;
-    let position: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM task_queue WHERE department_id=?1 AND state='pending'", [department], |r| r.get(0)).map_err(db_err)?;
-    tx.execute("INSERT INTO task_queue(id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, enqueue_key) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-        params![id, department, backlog_id, position, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision, how.mode, how.language, if draft.origin == "mcp" { "mcp" } else { how.origin }, how.token_name.or(draft.token_name.as_deref()), key]).map_err(db_err)?;
-    backlog::set_status_in(&tx, backlog_id, "queued")?;
-    event_in(&tx, department, Some(&id), "enqueued", how.origin);
-    let entry = entry_in(&tx, department, &id)?;
-    tx.commit().map_err(db_err)?;
+    let image_refs = snapshot_images(&tx, how.root, department, &id, &draft)?;
+    let created = (|| -> io::Result<Entry> {
+        let position: i64 = tx.query_row("SELECT COALESCE(MAX(position),0)+1 FROM task_queue WHERE department_id=?1 AND state='pending'", [department], |r| r.get(0)).map_err(db_err)?;
+        tx.execute("INSERT INTO task_queue(id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, enqueue_key, image_refs) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![id, department, backlog_id, position, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision, how.mode, how.language, if draft.origin == "mcp" { "mcp" } else { how.origin }, how.token_name.or(draft.token_name.as_deref()), key, serde_json::to_string(&image_refs).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
+        backlog::set_status_in(&tx, backlog_id, "queued")?;
+        event_in(&tx, department, Some(&id), "enqueued", how.origin);
+        let entry = entry_in(&tx, department, &id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(entry)
+    })();
+    let entry = match created { Ok(e) => e, Err(e) => { forget_snapshot(how.root, department, &id); return Err(e); } };
     Ok((entry, false))
 }
 
@@ -236,7 +282,7 @@ pub(super) fn move_in(db: &mut Connection, department: &str, entry_id: &str, to:
 
 /// Takes a WAITING entry out of the queue; its draft stays and goes back to draft. A second call changes nothing. "queue.notPending" for a
 /// running or finished entry (stop its flow instead).
-pub(super) fn remove_in(db: &mut Connection, department: &str, entry_id: &str) -> io::Result<Entry> {
+pub(super) fn remove_in(db: &mut Connection, department: &str, entry_id: &str, root: Option<&Path>) -> io::Result<Entry> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     let entry = entry_in(&tx, department, entry_id)?;
     if entry.state == "removed" { tx.commit().map_err(db_err)?; return Ok(entry); }
@@ -247,16 +293,20 @@ pub(super) fn remove_in(db: &mut Connection, department: &str, entry_id: &str) -
     event_in(&tx, department, Some(entry_id), "removed", "");
     let entry = entry_in(&tx, department, entry_id)?;
     tx.commit().map_err(db_err)?;
+    forget_snapshot(root, department, entry_id);
     Ok(entry)
 }
 
 /// Copies the draft's CURRENT content into a waiting entry (the person saw it changed and wants the new version). Never touches a running one.
-pub(super) fn refresh_in(db: &mut Connection, department: &str, entry_id: &str) -> io::Result<Entry> {
+pub(super) fn refresh_in(db: &mut Connection, department: &str, entry_id: &str, root: Option<&Path>) -> io::Result<Entry> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     let entry = entry_in(&tx, department, entry_id)?;
     if entry.state != "pending" { return Err(code("notPending")); }
     let draft = backlog::get_in(&tx, department, &entry.backlog_id)?;
     let request = frozen_text(&entry.id, &draft)?;
+    // The images are copied again from the draft as it is now (the old copies go first); a failure leaves the entry as it was.
+    let image_refs = if draft.images.is_empty() { forget_snapshot(root, department, &entry.id); vec![] } else { snapshot_images(&tx, root, department, &entry.id, &draft)? };
+    tx.execute("UPDATE task_queue SET image_refs=?2 WHERE id=?1", params![entry.id, serde_json::to_string(&image_refs).unwrap_or_else(|_| "[]".into())]).map_err(db_err)?;
     if draft.origin == "mcp" { tx.execute("UPDATE task_queue SET origin='mcp', token_name=COALESCE(token_name, ?2) WHERE id=?1", params![entry.id, draft.token_name]).map_err(db_err)?; }
     tx.execute("UPDATE task_queue SET title=?2, description=?3, criteria=?4, refs=?5, request=?6, content_revision=?7, updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND state='pending'",
         params![entry.id, draft.title, draft.description, serde_json::to_string(&draft.criteria).unwrap_or_else(|_| "[]".into()), serde_json::to_string(&draft.refs).unwrap_or_else(|_| "[]".into()), request, draft.revision]).map_err(db_err)?;
@@ -270,8 +320,9 @@ pub(super) fn refresh_in(db: &mut Connection, department: &str, entry_id: &str) 
 // Reconciling (the one place that advances the queue)
 
 /// What the engine knows that SQLite does not: the planning turn runs in memory.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Env { pub planning_busy: bool, pub now: i64, pub recovering: bool }
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Env { pub planning_busy: bool, pub now: i64, pub recovering: bool, pub observe: fn(&str, &str) -> task_acceptance::Observed }
+impl Default for Env { fn default() -> Self { Self { planning_busy: false, now: 0, recovering: false, observe: task_acceptance::observed } } }
 
 /// What the caller must do after a reconcile.
 #[derive(Debug)]
@@ -286,11 +337,6 @@ fn finish_in(db: &Connection, department: &str, entry: &Entry, state: &str, reas
     Ok(())
 }
 
-/// Criteria of the plan without the person's verdict on their current wording, and criteria judged not met.
-fn review_counts_in(db: &Connection, plan: &str) -> io::Result<(i64, i64)> {
-    db.query_row("SELECT COALESCE(SUM(r.criterion_id IS NULL),0), COALESCE(SUM(r.verdict='notMet'),0)
-        FROM acceptance_criteria c LEFT JOIN acceptance_reviews r ON r.criterion_id=c.id AND r.criterion_version=c.version WHERE c.plan_id=?1", [plan], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)
-}
 
 /// Brings the active entry in line with the plan and flow tables, and claims the next waiting entry when the department is free.
 /// Safe to call any number of times, at any moment, from any entry point.
@@ -357,7 +403,7 @@ pub(super) fn reconcile_in(db: &mut Connection, department: &str, env: &Env) -> 
             match status.as_deref() {
                 Some("done") => {
                     let policy = control_in(db, department)?.policy;
-                    let (open, not_met) = review_counts_in(db, &plan_id)?;
+                    let (open, not_met) = task_acceptance::review_counts_in(db, &plan_id, &(env.observe)(department, flow))?;
                     if policy == "review" && not_met > 0 { finish_in(db, department, &entry, "failed", Some("criteriaNotMet"))?; pause_in(db, department, "criteriaNotMet")?; }
                     else if policy == "review" && open > 0 { /* waits for the person's verdicts (stage "acceptance") */ }
                     else { finish_in(db, department, &entry, "done", None)?; let root = chat_storage::app_root()?; let _ = backlog::trim_completed_in(db, &root, department); }
@@ -501,13 +547,13 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + Send + 
 pub(super) async fn advance(department: &str, recovering: bool) {
     let _guard = advance_lock().lock().await;
     let (d, busy) = (department.to_owned(), coordinator::planning_busy(department));
-    let next = blocking(move || { let mut db = flow_store::db()?; reconcile_in(&mut db, &d, &Env { planning_busy: busy, now: unix_now(), recovering }) }).await;
+    let next = blocking(move || { let mut db = flow_store::db()?; reconcile_in(&mut db, &d, &Env { planning_busy: busy, now: unix_now(), recovering, ..Env::default() }) }).await;
     let entry = match next {
         Ok(Next::Start(entry)) => entry,
         Ok(Next::Nothing) => return,
         Err(e) => { eprintln!("[sheansuke] La cola de {department} no pudo avanzar: {e}"); return; }
     };
-    let body = json!({"departmentId": entry.department_id, "conversationId": entry.conversation_id, "text": entry.request, "references": entry.refs, "mode": entry.mode, "language": entry.language,
+    let body = json!({"departmentId": entry.department_id, "conversationId": entry.conversation_id, "text": entry.request, "references": references_of(&entry), "mode": entry.mode, "language": entry.language,
         "origin": if entry.origin == "app" { "user" } else { "inbound" }});
     // An entry an outside tool queued never auto-approves its plan: the person still presses Approve (see Turn::hold_plan).
     let started = coordinator::start_queued(body, message_id(&entry.id), entry.id.clone(), entry.origin != "app").await;
@@ -549,7 +595,7 @@ pub(super) async fn run() {
     }
 }
 
-fn env_now(department: &str) -> Env { Env { planning_busy: coordinator::planning_busy(department), now: unix_now(), recovering: false } }
+fn env_now(department: &str) -> Env { Env { planning_busy: coordinator::planning_busy(department), now: unix_now(), ..Env::default() } }
 fn fail(e: io::Error) -> (axum::http::StatusCode, String) {
     let text = e.to_string();
     let known = text.starts_with("queue.") || text.starts_with("backlog.") || text.starts_with("artifact.") || text.starts_with("refs.") || text.starts_with("plan.");
@@ -659,15 +705,15 @@ async fn run_action(action: &str, department: &str, body: Value) -> io::Result<V
             blocking(move || {
                 let mut db = flow_store::db()?;
                 let ready = coordinator_ready_in(&db, &d);
-                let (entry, duplicate) = enqueue_in(&mut db, &d, &backlog_id, &Enqueue { mode: &mode, language: &language, key: key.as_deref(), origin: "app", token_name: None, coordinator_ready: ready })?;
+                let (entry, duplicate) = enqueue_in(&mut db, &d, &backlog_id, &Enqueue { mode: &mode, language: &language, key: key.as_deref(), origin: "app", token_name: None, coordinator_ready: ready, root: chat_storage::app_root().ok().as_deref() })?;
                 let mut view = entry_view(&db, &entry, false, &env)?;
                 view["duplicate"] = json!(duplicate);
                 Ok(view)
             }).await
         }
         "queueMove" => { let (entry, to) = (str_of(&body, "entryId")?.to_owned(), body.get("to").and_then(Value::as_u64).ok_or_else(|| code("invalidRequest"))? as usize); blocking(move || { let mut db = flow_store::db()?; move_in(&mut db, &d, &entry, to)?; view_in(&db, &d, false, &env) }).await }
-        "queueRemove" => { let entry = str_of(&body, "entryId")?.to_owned(); blocking(move || { let mut db = flow_store::db()?; remove_in(&mut db, &d, &entry)?; view_in(&db, &d, false, &env) }).await }
-        "queueRefresh" => { let entry = str_of(&body, "entryId")?.to_owned(); blocking(move || { let mut db = flow_store::db()?; refresh_in(&mut db, &d, &entry)?; view_in(&db, &d, false, &env) }).await }
+        "queueRemove" => { let entry = str_of(&body, "entryId")?.to_owned(); blocking(move || { let mut db = flow_store::db()?; remove_in(&mut db, &d, &entry, chat_storage::app_root().ok().as_deref())?; view_in(&db, &d, false, &env) }).await }
+        "queueRefresh" => { let entry = str_of(&body, "entryId")?.to_owned(); blocking(move || { let mut db = flow_store::db()?; refresh_in(&mut db, &d, &entry, chat_storage::app_root().ok().as_deref())?; view_in(&db, &d, false, &env) }).await }
         "queuePause" => blocking(move || { let db = flow_store::db()?; pause_by_user_in(&db, &d)?; view_in(&db, &d, false, &env) }).await,
         "queueResume" => blocking(move || { let db = flow_store::db()?; resume_in(&db, &d)?; view_in(&db, &d, false, &env) }).await,
         "queuePolicy" => { let policy = str_of(&body, "policy")?.to_owned(); blocking(move || { let db = flow_store::db()?; set_policy_in(&db, &d, &policy)?; view_in(&db, &d, false, &env) }).await }
@@ -685,7 +731,7 @@ pub(super) fn draft_view(db: &Connection, draft: &backlog::Draft, env: &Env) -> 
 /// The same action layer for an MCP caller: the department is already resolved from the token, which decides what it may do.
 pub(super) fn mcp_enqueue_in(db: &mut Connection, department: &str, backlog_id: &str, key: &str, mode: &str, language: &str, token: &str) -> io::Result<(Entry, bool)> {
     let ready = coordinator_ready_in(db, department);
-    enqueue_in(db, department, backlog_id, &Enqueue { mode, language, key: Some(key), origin: "mcp", token_name: Some(token), coordinator_ready: ready })
+    enqueue_in(db, department, backlog_id, &Enqueue { mode, language, key: Some(key), origin: "mcp", token_name: Some(token), coordinator_ready: ready, root: chat_storage::app_root().ok().as_deref() })
 }
 pub(super) fn mcp_status_in(db: &Connection, department: &str) -> io::Result<Value> { view_in(db, department, false, &env_now(department)) }
 pub(super) fn app_root_for_mcp() -> io::Result<std::path::PathBuf> { chat_storage::app_root() }
@@ -705,7 +751,8 @@ mod tests {
             INSERT INTO conversations(id, department_id, kind) VALUES('c1','d1','general'),('c2','d2','general');
             CREATE TABLE messages(id TEXT PRIMARY KEY, conversation_id TEXT, body TEXT);
             CREATE TABLE plans(id TEXT PRIMARY KEY, department_id TEXT, conversation_id TEXT, status TEXT, request TEXT, flow_id TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-            CREATE TABLE flows(id TEXT PRIMARY KEY, department_id TEXT, status TEXT, plan_id TEXT);").unwrap();
+            CREATE TABLE flows(id TEXT PRIMARY KEY, department_id TEXT, status TEXT, plan_id TEXT);
+            CREATE TABLE flow_steps(flow_id TEXT, position INTEGER, status TEXT, attempts INTEGER, PRIMARY KEY(flow_id, position));").unwrap();
         backlog::ensure(&db).unwrap();
         task_acceptance::ensure(&db).unwrap();
         db
@@ -714,8 +761,8 @@ mod tests {
         let criteria: Vec<String> = criteria.iter().map(|c| (*c).to_owned()).collect();
         backlog::create_in(db, department, &Author::app(), &Fields { title, description: "details", criteria: &criteria, refs: &[] }, None).unwrap().0
     }
-    fn how() -> Enqueue<'static> { Enqueue { mode: "simulated", language: "en", key: None, origin: "app", token_name: None, coordinator_ready: true } }
-    fn idle(now: i64) -> Env { Env { planning_busy: false, now, recovering: false } }
+    fn how() -> Enqueue<'static> { Enqueue { mode: "simulated", language: "en", key: None, origin: "app", token_name: None, coordinator_ready: true, root: None } }
+    fn idle(now: i64) -> Env { Env { planning_busy: false, now, recovering: false, observe: |_, _| task_acceptance::Observed::default() } }
     fn err<T>(r: io::Result<T>) -> String { r.err().map(|e| e.to_string()).unwrap_or_default() }
     fn state_of(db: &Connection, id: &str) -> String { db.query_row("SELECT state FROM task_queue WHERE id=?1", [id], |r| r.get(0)).unwrap() }
     fn started(next: Next) -> Entry { match next { Next::Start(e) => e, Next::Nothing => panic!("expected the queue to start an entry") } }
@@ -769,7 +816,7 @@ mod tests {
         assert!(duplicate && again.id == first.id);
         assert_eq!(err(enqueue_in(&mut db, "d1", &b.id, &keyed)), "queue.keyInUse");
         // Even after the entry was taken out, the key still answers with the original operation.
-        remove_in(&mut db, "d1", &first.id).unwrap();
+        remove_in(&mut db, "d1", &first.id, None).unwrap();
         assert!(enqueue_in(&mut db, "d1", &a.id, &keyed).unwrap().1);
     }
 
@@ -897,18 +944,18 @@ mod tests {
         assert_eq!(order(&db), "DABC");
         move_in(&mut db, "d1", &entries[3].id, 99).unwrap();
         assert_eq!(order(&db), "ABCD", "clamped to the end");
-        let removed = remove_in(&mut db, "d1", &entries[1].id).unwrap();
+        let removed = remove_in(&mut db, "d1", &entries[1].id, None).unwrap();
         assert_eq!(removed.state, "removed");
         assert_eq!(order(&db), "ACD");
         assert_eq!(pending_in(&db, "d1").unwrap().iter().map(|e| e.position).collect::<Vec<_>>(), vec![1, 2, 3]);
         assert_eq!(backlog::get_in(&db, "d1", &entries[1].backlog_id).unwrap().status, "draft", "the draft stays");
-        assert_eq!(remove_in(&mut db, "d1", &entries[1].id).unwrap().state, "removed", "repeating it changes nothing");
+        assert_eq!(remove_in(&mut db, "d1", &entries[1].id, None).unwrap().state, "removed", "repeating it changes nothing");
         // A running entry cannot be moved or taken out; another department cannot touch it.
         let running = started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
         assert_eq!(running.title, "A");
         assert_eq!(err(move_in(&mut db, "d1", &running.id, 0)), "queue.notPending");
-        assert_eq!(err(remove_in(&mut db, "d1", &running.id)), "queue.notPending");
-        assert_eq!(err(remove_in(&mut db, "d2", &entries[2].id)), "queue.notFound");
+        assert_eq!(err(remove_in(&mut db, "d1", &running.id, None)), "queue.notPending");
+        assert_eq!(err(remove_in(&mut db, "d2", &entries[2].id, None)), "queue.notFound");
         // Taken out and queued again: a fresh entry at the end.
         let (again, duplicate) = enqueue_in(&mut db, "d1", &entries[1].backlog_id, &how()).unwrap();
         assert!(!duplicate);
@@ -923,14 +970,14 @@ mod tests {
         backlog::update_in(&mut db, "d1", &d.id, &Fields { title: "Edited title", description: "new", criteria: &["second".to_owned()], refs: &[] }, None).unwrap();
         let view = view_in(&db, "d1", false, &idle(1)).unwrap();
         assert_eq!((view["pending"][0]["changed"].as_bool(), view["pending"][0]["title"].as_str()), (Some(true), Some("Original title")));
-        let refreshed = refresh_in(&mut db, "d1", &entry.id).unwrap();
+        let refreshed = refresh_in(&mut db, "d1", &entry.id, None).unwrap();
         assert_eq!((refreshed.title.as_str(), refreshed.criteria.clone()), ("Edited title", vec!["second".to_owned()]));
         assert!(refreshed.request.contains("Edited title") && refreshed.request.contains("second"));
         assert_eq!(view_in(&db, "d1", false, &idle(1)).unwrap()["pending"][0]["changed"], false);
         // Once running, the content it started with stays and a refresh is refused.
         let running = started(reconcile_in(&mut db, "d1", &idle(2)).unwrap());
         backlog::update_in(&mut db, "d1", &d.id, &Fields { title: "Edited again", description: "", criteria: &[], refs: &[] }, None).unwrap();
-        assert_eq!(err(refresh_in(&mut db, "d1", &running.id)), "queue.notPending");
+        assert_eq!(err(refresh_in(&mut db, "d1", &running.id, None)), "queue.notPending");
         assert_eq!(entry_in(&db, "d1", &running.id).unwrap().title, "Edited title");
         assert_eq!(view_in(&db, "d1", false, &idle(3)).unwrap()["running"]["changed"], true);
     }
@@ -1085,7 +1132,7 @@ mod tests {
         assert!(matches!(reconcile_in(&mut db, "d1", &idle(3)).unwrap(), Next::Nothing));
         assert_eq!(state_of(&db, &a.id), "active");
         assert_eq!(view_in(&db, "d1", false, &idle(3)).unwrap()["running"]["stage"], "acceptance");
-        let review = |db: &Connection, n: usize, verdict: &str| db.execute("INSERT OR REPLACE INTO acceptance_reviews(criterion_id, verdict, criterion_version) VALUES(?1,?2,?3)", params![criteria[n].0, verdict, criteria[n].1]).unwrap();
+        let review = |db: &Connection, n: usize, verdict: &str| { let fp = task_acceptance::fingerprint_in(db, "p1", &criteria[n].0, &task_acceptance::Observed::default()).unwrap(); db.execute("INSERT OR REPLACE INTO acceptance_reviews(criterion_id, verdict, criterion_version, evidence_fingerprint) VALUES(?1,?2,?3,?4)", params![criteria[n].0, verdict, criteria[n].1, fp]).unwrap(); };
         review(&db, 0, "met");
         assert!(matches!(reconcile_in(&mut db, "d1", &idle(4)).unwrap(), Next::Nothing));
         review(&db, 1, "met");
@@ -1096,9 +1143,126 @@ mod tests {
         drafted(&db, &b, "p2"); reconcile_in(&mut db, "d1", &idle(6)).unwrap();
         approve(&db, "p2", "f2"); end_flow(&db, "f2", "done");
         let c: Vec<(String, i64)> = { let mut q = db.prepare("SELECT id, version FROM acceptance_criteria WHERE plan_id='p2' ORDER BY position").unwrap(); q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect() };
-        for (id, version) in &c { db.execute("INSERT INTO acceptance_reviews(criterion_id, verdict, criterion_version) VALUES(?1,'notMet',?2)", params![id, version]).unwrap(); }
+        for (id, version) in &c { let fp = task_acceptance::fingerprint_in(&db, "p2", id, &task_acceptance::Observed::default()).unwrap(); db.execute("INSERT INTO acceptance_reviews(criterion_id, verdict, criterion_version, evidence_fingerprint) VALUES(?1,'notMet',?2,?3)", params![id, version, fp]).unwrap(); }
         reconcile_in(&mut db, "d1", &idle(7)).unwrap();
         assert_eq!((state_of(&db, &b.id).as_str(), control_in(&db, "d1").unwrap().reason.as_deref()), ("failed", Some("criteriaNotMet")));
+    }
+
+    fn temp_root() -> std::path::PathBuf { let dir = std::env::temp_dir().join(format!("sheansuke-queue-images-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(dir.join("departments").join("d1")).unwrap(); dir }
+    fn png(shade: u8) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(10, 10, |x, y| image::Rgb([shade, x as u8, y as u8]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+    fn sha(bytes: &[u8]) -> String { super::super::task_artifacts::sha256(bytes) }
+
+    #[test]
+    fn reference_images_reach_the_engines_references_as_frozen_byte_exact_copies() {
+        let (mut db, root) = (database(), temp_root());
+        let d = draft(&mut db, "d1", "Visual task", &[]);
+        let (first, second) = (png(10), png(20));
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "arena mockup.PNG", &first).unwrap();
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "hud", &second).unwrap();
+        let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &Enqueue { root: Some(&root), ..how() }).unwrap();
+        // Two copies inside the department's own folder, identical to what was stored, with names that are safe references.
+        assert_eq!(entry.image_refs.len(), 2);
+        let folder = root.join("departments").join("d1");
+        let hashes: Vec<String> = entry.image_refs.iter().map(|r| sha(&std::fs::read(folder.join(r)).unwrap())).collect();
+        assert_eq!(hashes, vec![sha(&first), sha(&second)]);
+        assert!(entry.image_refs[0].starts_with("resources/queue-") && entry.image_refs[0].ends_with("01-arena_mockup.png") && entry.image_refs[1].ends_with("02-hud.png"));
+        // These are what the coordinator's planning turn and the flow's agents receive, through the SAME function the chat uses for "#" references:
+        // each one resolves inside the department and is attached as a real image.
+        let references = references_of(&entry);
+        assert_eq!(references, entry.image_refs);
+        let roots = super::super::chat_refs::build_roots(&folder, &[]);
+        let attached = super::super::chat_refs::attach(&roots, &references).unwrap();
+        assert_eq!(attached.len(), 2);
+        assert!(attached.iter().all(|a| a.path_only == Some(super::super::chat_refs::PathOnly::Image)), "small images go to the model as images");
+        // The queue hands exactly these references over when it starts the entry.
+        let claimed = started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
+        assert_eq!(references_of(&claimed), references);
+        // Frozen: the person changes the draft's pictures afterwards, the entry still carries the versions queued.
+        let third = png(30);
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "new", &third).unwrap();
+        let old = backlog::get_in(&db, "d1", &d.id).unwrap().images[0].id.clone();
+        backlog::remove_image_in(&mut db, &root, "d1", &d.id, &old).unwrap();
+        let still = entry_in(&db, "d1", &entry.id).unwrap();
+        assert_eq!(still.image_refs, entry.image_refs);
+        assert_eq!(sha(&std::fs::read(folder.join(&still.image_refs[0])).unwrap()), sha(&first));
+        assert_eq!(view_in(&db, "d1", false, &idle(2)).unwrap()["running"]["changed"], true);
+    }
+
+    #[test]
+    fn a_waiting_entry_takes_the_new_images_on_refresh_and_removing_it_deletes_its_copies() {
+        let (mut db, root) = (database(), temp_root());
+        let blocker = draft(&mut db, "d1", "Blocker", &[]);
+        enqueue_in(&mut db, "d1", &blocker.id, &how()).unwrap();
+        started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
+        let d = draft(&mut db, "d1", "Waits", &[]);
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "a.png", &png(1)).unwrap();
+        let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &Enqueue { root: Some(&root), ..how() }).unwrap();
+        let folder = root.join("departments").join("d1");
+        let dir = folder.join(entry.image_refs[0].rsplit_once('/').unwrap().0);
+        assert!(dir.is_dir());
+        let replacement = png(2);
+        let old = backlog::get_in(&db, "d1", &d.id).unwrap().images[0].id.clone();
+        backlog::remove_image_in(&mut db, &root, "d1", &d.id, &old).unwrap();
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "b.png", &replacement).unwrap();
+        let refreshed = refresh_in(&mut db, "d1", &entry.id, Some(&root)).unwrap();
+        assert_eq!(sha(&std::fs::read(folder.join(&refreshed.image_refs[0])).unwrap()), sha(&replacement));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the old copy is gone");
+        remove_in(&mut db, "d1", &entry.id, Some(&root)).unwrap();
+        assert!(!dir.exists(), "taking the entry out removes its copies");
+    }
+
+    #[test]
+    fn an_altered_original_or_too_many_references_refuse_to_queue_and_leave_nothing_behind() {
+        let (mut db, root) = (database(), temp_root());
+        let d = draft(&mut db, "d1", "Altered", &[]);
+        let image = backlog::add_image_in(&mut db, &root, "d1", &d.id, "a.png", &png(5)).unwrap();
+        std::fs::write(root.join("backlog").join("d1").join(format!("{}.png", image.id)), png(6)).unwrap();
+        assert_eq!(err(enqueue_in(&mut db, "d1", &d.id, &Enqueue { root: Some(&root), ..how() })), "artifact.altered");
+        assert_eq!(db.query_row::<i64, _, _>("SELECT COUNT(*) FROM task_queue", [], |r| r.get(0)).unwrap(), 0);
+        assert!(!root.join("departments").join("d1").join("resources").exists() || std::fs::read_dir(root.join("departments").join("d1").join("resources")).unwrap().count() == 0);
+        // Without an app folder the pictures cannot travel: the queue says so instead of running the task without them.
+        let e = draft(&mut db, "d1", "No folder", &[]);
+        backlog::add_image_in(&mut db, &root, "d1", &e.id, "a.png", &png(7)).unwrap();
+        assert_eq!(err(enqueue_in(&mut db, "d1", &e.id, &how())), "queue.noFolder");
+        // Paths and pictures together stay within what a message may reference.
+        let many = draft(&mut db, "d1", "Many", &[]);
+        for n in 0..4u8 { backlog::add_image_in(&mut db, &root, "d1", &many.id, &format!("{n}.png"), &png(50 + n)).unwrap(); }
+        let refs: Vec<String> = (0..7).map(|n| format!("resources/f{n}.md")).collect();
+        backlog::update_in(&mut db, "d1", &many.id, &Fields { title: "Many", description: "", criteria: &[], refs: &refs }, None).unwrap();
+        assert_eq!(err(enqueue_in(&mut db, "d1", &many.id, &Enqueue { root: Some(&root), ..how() })), "queue.tooManyReferences");
+    }
+
+    #[test]
+    fn a_review_made_on_evidence_that_changed_since_does_not_let_the_queue_move_on() {
+        let mut db = database();
+        set_policy_in(&db, "d1", "review").unwrap();
+        let ids: Vec<_> = ["A", "B"].iter().map(|t| { let d = draft(&mut db, "d1", t, &["works"]); enqueue_in(&mut db, "d1", &d.id, &how()).unwrap().0 }).collect();
+        let a = started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
+        drafted(&db, &a, "p1"); reconcile_in(&mut db, "d1", &idle(2)).unwrap();
+        approve(&db, "p1", "f1"); end_flow(&db, "f1", "done");
+        let (criterion, version): (String, i64) = db.query_row("SELECT id, version FROM acceptance_criteria WHERE plan_id='p1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let none = task_acceptance::Observed::default();
+        // The person reviews the criterion as met, seeing today's evidence.
+        let fp = task_acceptance::fingerprint_in(&db, "p1", &criterion, &none).unwrap();
+        db.execute("INSERT INTO acceptance_reviews(criterion_id, verdict, criterion_version, evidence_fingerprint) VALUES(?1,'met',?2,?3)", params![criterion, version, fp]).unwrap();
+        // Evidence appears afterwards (an agent statement): the review no longer matches what is on record, exactly as Acceptance shows it.
+        db.execute("INSERT INTO flow_steps(flow_id, position, status, attempts) VALUES('f1',1,'done',1)", []).unwrap();
+        db.execute("INSERT INTO acceptance_evidence(id, criterion_id, flow_id, step, attempt, criterion_version, kind, claim_id, claim) VALUES('e1',?1,'f1',1,1,?2,'agentClaim','c1','notMet')", params![criterion, version]).unwrap();
+        assert_ne!(task_acceptance::fingerprint_in(&db, "p1", &criterion, &none).unwrap(), fp, "the evidence fingerprint moved");
+        assert!(matches!(reconcile_in(&mut db, "d1", &idle(3)).unwrap(), Next::Nothing), "the queue waits: the review is outdated");
+        assert_eq!(state_of(&db, &a.id), "active");
+        assert_eq!(view_in(&db, "d1", false, &idle(3)).unwrap()["running"]["stage"], "acceptance");
+        // Reviewing again against the current evidence lets it move on.
+        let fresh = task_acceptance::fingerprint_in(&db, "p1", &criterion, &none).unwrap();
+        db.execute("UPDATE acceptance_reviews SET evidence_fingerprint=?2 WHERE criterion_id=?1", params![criterion, fresh]).unwrap();
+        assert!(matches!(reconcile_in(&mut db, "d1", &idle(4)).unwrap(), Next::Start(e) if e.id == ids[1].id));
+        // The old way of counting (wording version only) would have let it through: the fingerprint is what stopped it.
+        assert_eq!(state_of(&db, &a.id), "done");
     }
 
     #[test]
@@ -1117,7 +1281,7 @@ mod tests {
         let d = draft(&mut db, "d1", "A", &[]);
         let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &how()).unwrap();
         pause_by_user_in(&db, "d1").unwrap(); resume_in(&db, "d1").unwrap();
-        remove_in(&mut db, "d1", &entry.id).unwrap();
+        remove_in(&mut db, "d1", &entry.id, None).unwrap();
         let events: Vec<String> = { let mut q = db.prepare("SELECT event FROM task_queue_events WHERE department_id='d1' ORDER BY id").unwrap(); q.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect() };
         assert_eq!(events, vec!["enqueued", "paused", "resumed", "removed"]);
         for n in 0..(KEEP_EVENTS + 20) { event_in(&db, "d1", None, "noise", &n.to_string()); }

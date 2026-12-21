@@ -349,6 +349,16 @@ pub(super) fn remove_image_in(db: &mut Connection, root: &Path, department: &str
     Ok(())
 }
 
+/// The verified bytes of one reference image (re-hashed; a file changed on disk is refused with "artifact.altered").
+pub(super) fn image_bytes_in(db: &Connection, root: &Path, department: &str, id: &str, image: &str) -> io::Result<(Image, Vec<u8>)> {
+    let draft = get_in(db, department, id)?;
+    let found = draft.images.iter().find(|i| i.id == image).cloned().ok_or_else(|| code("notFound"))?;
+    let path = dir_of(root, department)?.join(format!("{}.{}", found.id, artifacts::extension(&found.format)));
+    let bytes = artifacts::read_limited(&path, found.bytes as u64).map_err(|_| io::Error::other("artifact.unavailable"))?;
+    if artifacts::sha256(&bytes) != found.sha256 { return Err(io::Error::other("artifact.altered")); }
+    Ok((found, bytes))
+}
+
 /// The picture (or its thumbnail) as a data URL. The full image is re-hashed on every read; a changed file is refused ("artifact.altered").
 pub(super) fn image_content_in(db: &Connection, root: &Path, department: &str, id: &str, image: &str, thumbnail: bool) -> io::Result<Value> {
     let draft = get_in(db, department, id)?;
