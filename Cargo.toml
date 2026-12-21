@@ -7,7 +7,7 @@ license = "Apache-2.0"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
 # Hashes of the inbound MCP tokens (only the hash is stored).
@@ -20,11 +20,11 @@ portable-pty = "0.9"
 vt100 = "0.18"
 
 
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Shrinks big images before they go to a model (the original file is never touched).
 # Text of PDF files attached to a chat (documents are read locally; the file is never changed).
-pdf-extract = "0.9"
+pdf-extract = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # HTTP MCP servers configured in the app (phase C.3). rustls with ring: no OpenSSL or extra build tools on Windows.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

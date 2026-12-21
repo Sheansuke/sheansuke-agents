@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup default stable
-      - run: cargo install cargo-audit --version 0.21.2 --locked
+      - run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit engine dependencies
         run: cargo audit --file Cargo.lock
       - name: Audit desktop dependencies
