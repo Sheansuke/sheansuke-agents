@@ -40,6 +40,7 @@ use uuid::Uuid;
 #[path = "../modules/tasks/delivery_store.rs"] mod delivery_store;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;
 #[path = "../modules/tasks/acceptance.rs"] mod task_acceptance;
+#[path = "../modules/tasks/artifacts.rs"] mod task_artifacts;
 #[path = "../modules/tasks/interventions.rs"] mod task_interventions;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
 #[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
@@ -1003,6 +1004,11 @@ async fn flow_action_api(UrlPath(action): UrlPath<String>, headers: HeaderMap, J
     if matches!(action.as_str(), "state" | "summary" | "tasks" | "task" | "board" | "taskImpact" | "taskAcceptance") { return Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")); }
     flow_action(&action, body).await.map(Json)
 }
+/// The user attaches an image to a task (see task_artifacts): the same flow action, with a body limit that fits one image.
+async fn task_artifact_add_api(headers: HeaderMap, Json(body): Json<Value>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    flow_action("taskArtifactAdd", body).await.map(Json)
+}
 /// Sends a message to the private-chat turn that is running (see chat_steering): steered into it, or told to queue.
 async fn chat_steer_api(headers: HeaderMap, Json(body): Json<chat_steering::SteerRequest>) -> Api<Json<Value>> {
     ui_write(&headers)?;
@@ -1098,6 +1104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/departments/{id}/git/worktrees/remove", post(git_remove_worktree_api))
         .route("/api/departments/{id}/file-approvals", get(file_approvals_api))
         .route("/api/departments/{id}/flow", get(flow_state_api))
+        .route("/api/flow/taskArtifactAdd", post(task_artifact_add_api).layer(axum::extract::DefaultBodyLimit::max(task_artifacts::MAX_ENCODED + 64 * 1024)))
         .route("/api/flow/{action}", post(flow_action_api))
         .route("/api/flows/summary", get(flow_summary_api))
         .route("/api/tasks/board", get(tasks_board_api))

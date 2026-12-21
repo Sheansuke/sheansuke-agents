@@ -67,10 +67,20 @@ export type ReviewStaleReason="criterionChanged"|"evidenceChanged";
 export type AcceptanceReview={verdict:"met"|"notMet";note:string|null;reviewedAt:string;stale:boolean;staleReason:ReviewStaleReason|null};
 /** An earlier verdict and why it stopped counting. */
 export type ReviewHistoryEntry={verdict:"met"|"notMet";note:string|null;reviewedAt:string;endedAt:string;endedReason:"replaced"|"reset"|ReviewStaleReason};
-export type AcceptanceCriterion={id:string;number:number;text:string;version:number;status:AcceptanceStatus;review:AcceptanceReview|null;history:ReviewHistoryEntry[];/** Send it back with a review: the engine refuses the review when the evidence changed since. */evidenceFingerprint:string;agentClaim:"met"|"notMet"|null;evidenceCount:number;claims:AcceptanceClaim[]};
+/** An image the user attached or imported (modules/tasks/artifacts.rs). `verified` is what the engine computed or checked from the stored bytes; the name is declared.
+ *  Nothing about the code state is claimed: `validity` is "unknown" unless something provable (a retry, an undone source, a changed criterion, a removal) makes it "stale". */
+export type ArtifactStaleReason="removed"|"criterionChanged"|"retried"|"fileUndone"|"fileGone";
+export type ArtifactOrigin="manualUpload"|"taskFile";
+export type TaskArtifact={id:string;verified:{sha256:string;bytes:number;width:number;height:number;format:"png"|"jpeg"|"webp"|"gif";mime:string;addedAt:string;origin:ArtifactOrigin;step:number|null};
+  declared:{name:string};sourcePath:string|null;linkedAt:string|null;removed:boolean;validity:"unknown"|"stale";staleReason:ArtifactStaleReason|null};
+/** An image file the file log recorded for this task's flow, offered for import. */
+export type ArtifactCandidate={entryId:string;name:string;path:string;step:number|null;change:string};
+export type TaskArtifacts={total:number;unlinked:TaskArtifact[];candidates:ArtifactCandidate[];limits:{maxBytes:number;maxSide:number;formats:string[]}};
+export type ArtifactContent={id:string;mime:string;bytes:number;dataUrl:string};
+export type AcceptanceCriterion={id:string;number:number;text:string;version:number;status:AcceptanceStatus;review:AcceptanceReview|null;history:ReviewHistoryEntry[];artifacts:TaskArtifact[];/** Send it back with a review: the engine refuses the review when the evidence changed since. */evidenceFingerprint:string;agentClaim:"met"|"notMet"|null;evidenceCount:number;claims:AcceptanceClaim[]};
 export type AcceptanceSummary={total:number;met:number;notMet:number;pending:number;withoutEvidence:number};
 /** `supported:false`: the task has no plan (a direct flow), so it has no criteria. `started:false`: nothing ran yet, so nothing can be reviewed. */
-export type TaskAcceptance={criteria:AcceptanceCriterion[];summary:AcceptanceSummary;supported?:boolean;started?:boolean};
+export type TaskAcceptance={criteria:AcceptanceCriterion[];summary:AcceptanceSummary;supported?:boolean;started?:boolean;artifacts?:TaskArtifacts};
 export type TaskPlan={id:string;goal:string;summary:string;revision:number;status:string;file:string|null;direct:boolean;
   tasks:{agentId:string;agentName:string;task:string;expectedOutput:string;skip:boolean;skipReason?:string|null;subtasks?:string[]}[];assumptions:string[];risks:string[];suggestions:string[];
   /** Acceptance criteria approved with the plan (none for plans made before the feature). */

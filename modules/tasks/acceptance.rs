@@ -87,6 +87,7 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
     // A table made by an earlier build of this feature has no fingerprint column.
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('acceptance_reviews') WHERE name='evidence_fingerprint')", [], |r| r.get(0)).map_err(db_err)?;
     if !has { db.execute_batch("ALTER TABLE acceptance_reviews ADD COLUMN evidence_fingerprint TEXT NOT NULL DEFAULT '';").map_err(db_err)?; }
+    super::task_artifacts::ensure(db)?;
     Ok(())
 }
 
@@ -273,7 +274,7 @@ pub(super) fn frozen(criteria: &[Criterion]) -> Value {
 // that stores the review (claims also write in an IMMEDIATE transaction), and refuses with "acceptance.evidenceChanged" when it differs, so a
 // verdict is never stored for evidence the user did not see.
 
-struct Evidence { claims: Vec<Value>, valid_facts: i64, latest_claim: Option<String>, fingerprint: String }
+struct Evidence { claims: Vec<Value>, artifacts: Vec<Value>, valid_facts: i64, latest_claim: Option<String>, fingerprint: String }
 
 /// The attempts of the steps of the plan's flow, by position (read inside the caller's transaction).
 fn attempts_in(db: &Connection, plan: &str) -> io::Result<HashMap<i64, i64>> {
@@ -304,9 +305,13 @@ fn evidence_in(db: &Connection, c: &Criterion, seen: &Observed, attempts: &HashM
         if claim_reason.is_none() { latest_claim = claim.clone(); parts.push(format!("c:{id}:{}", claim.as_deref().unwrap_or(""))); }
         claims.push(json!({"id": id, "kind": "agentClaim", "step": step, "agent": agents.get(step), "claim": claim, "note": note, "createdAt": at, "stale": claim_reason.is_some(), "staleReason": claim_reason, "evidence": evidence}));
     }
+    // Images the user linked to this criterion (task_artifacts.rs): the current ones are evidence like a fact, so linking, unlinking,
+    // removing or replacing one changes the fingerprint. Without links nothing is added and the fingerprint is what it always was.
+    let (artifacts, artifact_parts) = super::task_artifacts::linked_in(db, &c.id, c.version, seen, attempts)?;
+    parts.extend(artifact_parts);
     parts.sort();
     let digest = Sha256::digest(parts.join("|").as_bytes());
-    Ok(Evidence { claims, valid_facts, latest_claim, fingerprint: format!("{digest:x}") })
+    Ok(Evidence { claims, artifacts, valid_facts, latest_claim, fingerprint: format!("{digest:x}") })
 }
 
 /// The fingerprint of a criterion's current evidence (what the screen sends back with a review).
@@ -370,7 +375,7 @@ pub(super) fn view_in(db: &Connection, plan: &str, seen: &Observed, attempts: &H
         rows.push(json!({"id": c.id, "number": i + 1, "text": c.text, "version": c.version, "status": status,
             "review": review.as_ref().map(|(verdict, note, _, _, at)| json!({"verdict": verdict, "note": note, "reviewedAt": at, "stale": stale.is_some(), "staleReason": stale})),
             "history": history, "evidenceFingerprint": ev.fingerprint,
-            "agentClaim": ev.latest_claim, "evidenceCount": ev.valid_facts, "claims": ev.claims}));
+            "agentClaim": ev.latest_claim, "evidenceCount": ev.valid_facts, "claims": ev.claims, "artifacts": ev.artifacts}));
     }
     Ok(json!({"criteria": rows, "summary": {"total": criteria.len(), "met": met, "notMet": not_met, "pending": criteria.len() - met - not_met, "withoutEvidence": without}}))
 }

@@ -667,8 +667,9 @@ pub(super) async fn flow_steering(agent: &chat_storage::DepartmentAgent, text: &
 fn flow_failure(e: io::Error) -> Failure {
     let message = e.to_string();
     if matches!(message.as_str(), "flow.notFound" | "flow.departmentNotFound" | "task.notFound" | "task.departmentNotFound" | "acceptance.planNotFound") { failure(StatusCode::NOT_FOUND, message) }
-    else if matches!(message.as_str(), "acceptance.notStarted" | "acceptance.locked" | "acceptance.planClosed" | "acceptance.evidenceChanged") { failure(StatusCode::CONFLICT, message) }
-    else if message.starts_with("acceptance.") { failure(StatusCode::BAD_REQUEST, message) }
+    else if matches!(message.as_str(), "acceptance.notStarted" | "acceptance.locked" | "acceptance.planClosed" | "acceptance.evidenceChanged" | "artifact.limit" | "artifact.altered" | "artifact.sourceChanged") { failure(StatusCode::CONFLICT, message) }
+    else if message == "artifact.notFound" { failure(StatusCode::NOT_FOUND, message) }
+    else if message.starts_with("acceptance.") || message.starts_with("artifact.") && message != "artifact.disk" { failure(StatusCode::BAD_REQUEST, message) }
     else if matches!(message.as_str(), "flow.locked" | "flow.busy" | "flow.notPaused") { failure(StatusCode::CONFLICT, message) }
     else if message.starts_with("flow.") || message.starts_with("task.") { failure(StatusCode::BAD_REQUEST, message) }
     else { eprintln!("[sheansuke] Error del flujo: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "flow.disk") }
@@ -826,7 +827,13 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
         // "taskAcceptance" {departmentId, taskId}: the task's acceptance criteria with their evidence and review (task_acceptance.rs). Read only.
         // "taskAcceptanceReview" {departmentId, taskId, criterionId, verdict: "met"|"not_met"|"pending", note?}: the user's own review, then the same view.
         // The task is looked up inside the department (another department's id is "task.notFound") and the criterion inside that task's plan.
-        "taskAcceptance" | "taskAcceptanceReview" => {
+        // Visual artifacts (task_artifacts.rs). All of them answer with the refreshed acceptance view, except "taskArtifactContent":
+        // "taskArtifactAdd" {departmentId, taskId, name, data (base64 of the image), criterionId?}: the user attaches an image from the app.
+        // "taskArtifactImport" {departmentId, taskId, entryId, criterionId?}: imports an image file the file log recorded for THIS task's flow.
+        // "taskArtifactLink" {departmentId, taskId, artifactId, criterionId, linked}, "taskArtifactRemove" {…, artifactId},
+        // "taskArtifactContent" {…, artifactId, variant: "thumb"|"full"} -> {mime, dataUrl}. Nothing here runs a command or a model.
+        "taskAcceptance" | "taskAcceptanceReview" | "taskArtifactAdd" | "taskArtifactImport" | "taskArtifactLink" | "taskArtifactRemove" | "taskArtifactContent" => {
+            let action = action.to_owned();
             let department = text_field(&body, "departmentId")?.to_owned();
             let id = text_field(&body, "taskId")?.to_owned();
             let review = if action == "taskAcceptanceReview" { Some((text_field(&body, "criterionId")?.to_owned(), text_field(&body, "verdict")?.to_owned(), body.get("note").and_then(Value::as_str).unwrap_or_default().to_owned())) } else { None };
@@ -835,8 +842,37 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             blocking_store(move || {
                 let mut db = flow_store::db()?;
                 let detail = task_store::detail_in(&db, &department, &id, &[], &[])?;
-                let Some(plan) = detail["task"]["planId"].as_str().map(str::to_owned) else { return Ok(json!({"criteria": [], "summary": {"total": 0, "met": 0, "notMet": 0, "pending": 0, "withoutEvidence": 0}, "supported": false})) };
-                let seen = match detail["task"]["flowId"].as_str() { Some(flow) => task_acceptance::observed(&department, flow), None => task_acceptance::Observed::default() };
+                let Some(plan) = detail["task"]["planId"].as_str().map(str::to_owned) else {
+                    if action.starts_with("taskArtifact") { return Err(io::Error::other("acceptance.planNotFound")); }
+                    return Ok(json!({"criteria": [], "summary": {"total": 0, "met": 0, "notMet": 0, "pending": 0, "withoutEvidence": 0}, "supported": false}));
+                };
+                let flow = detail["task"]["flowId"].as_str().map(str::to_owned);
+                let seen = match &flow { Some(flow) => task_acceptance::observed(&department, flow), None => task_acceptance::Observed::default() };
+                let steps = detail["steps"].as_array().cloned().unwrap_or_default();
+                let attempts: HashMap<i64, i64> = steps.iter().filter_map(|s| Some((s["position"].as_i64()?, s["attempts"].as_i64()?))).collect();
+                let task_id = detail["task"]["id"].as_str().unwrap_or(&id).to_owned();
+                let task = task_artifacts::Task { department: &department, id: &task_id, flow: flow.as_deref(), plan: Some(&plan) };
+                let field = |name: &str| text_field(&body, name).map(str::to_owned).map_err(|_| io::Error::other("flow.invalidRequest"));
+                let criterion = body.get("criterionId").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+                if action.starts_with("taskArtifact") {
+                    let root = task_artifacts::store_root()?;
+                    match action.as_str() {
+                        "taskArtifactContent" => return task_artifacts::content_in(&db, &root, &task, &field("artifactId")?, body.get("variant").and_then(Value::as_str) != Some("full")),
+                        "taskArtifactAdd" => {
+                            let bytes = task_artifacts::decode(&field("data")?)?;
+                            task_artifacts::add_in(&mut db, &root, &task, task_artifacts::Source::Upload, body.get("name").and_then(Value::as_str).unwrap_or_default(), &bytes, criterion.as_deref(), &attempts)?;
+                        }
+                        "taskArtifactImport" => {
+                            let entry = field("entryId")?;
+                            let scope = file_gate::department_scope(&department).map_err(io::Error::other)?;
+                            // The (size, hash) the file log stamped when the agent wrote the file: the import refuses a file that is no longer that.
+                            let expected = file_access::read_log_all(&scope).into_iter().find(|e| e.id == entry).and_then(|e| Some((e.meta.after_size?, e.meta.after_hash?)));
+                            task_artifacts::import_in(&mut db, &root, &task, &scope.roots, &seen, &entry, expected, criterion.as_deref(), &attempts)?;
+                        }
+                        "taskArtifactLink" => task_artifacts::link_in(&mut db, &task, &field("artifactId")?, &field("criterionId")?, body.get("linked").and_then(Value::as_bool).unwrap_or(true))?,
+                        _ => task_artifacts::remove_in(&mut db, &root, &task, &field("artifactId")?)?,
+                    }
+                }
                 if let Some((criterion, verdict, note)) = &review { task_acceptance::review_in(&mut db, &plan, criterion, verdict, note, fingerprint.as_deref(), &seen)?; }
                 // Re-read after a review: the attempts come from the same state the review was checked against.
                 let detail = if review.is_some() { task_store::detail_in(&db, &department, &id, &[], &[])? } else { detail };
@@ -844,6 +880,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                 let attempts: HashMap<i64, i64> = steps.iter().filter_map(|s| Some((s["position"].as_i64()?, s["attempts"].as_i64()?))).collect();
                 let agents: HashMap<i64, String> = steps.iter().filter_map(|s| Some((s["position"].as_i64()?, s["agentName"].as_str()?.to_owned()))).collect();
                 let mut view = task_acceptance::view_in(&db, &plan, &seen, &attempts, &agents)?;
+                view["artifacts"] = task_artifacts::task_view_in(&db, &task, &seen, &attempts)?;
                 view["supported"] = json!(true);
                 view["started"] = json!(detail["task"]["flowId"].is_string());
                 Ok(view)

@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {AcceptanceStatus,Board,TaskAcceptance,TaskDetail,TaskFilter,TaskImpact,TaskList} from "./types";
+import type {AcceptanceStatus,ArtifactContent,Board,TaskAcceptance,TaskDetail,TaskFilter,TaskImpact,TaskList} from "./types";
 
 /** Engine reads of the task history. Both transports reach the same engine code (flow action "tasks" / "task"); errors carry a
  *  "task.*" code. Nothing here writes: the actions of a task are the existing flow commands. */
@@ -34,3 +34,17 @@ export async function reviewCriterion(departmentId:string,taskId:string,criterio
   if(isTauri())return invoke<TaskAcceptance>("agent_flow",{action:"taskAcceptanceReview",body}).catch(e=>{throw Error(String(e))});
   const r=await fetch("/api/flow/taskAcceptanceReview",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw await fail(r);return r.json();
 }
+
+/** Visual artifacts (modules/tasks/artifacts.rs). Every call answers with the refreshed acceptance view, except `artifactContent`.
+ *  Nothing here runs a command, a browser or a model: the user attaches an image or imports one the file log already recorded. */
+async function artifactAction<T>(action:string,body:Record<string,unknown>):Promise<T>{
+  if(isTauri())return invoke<T>("agent_flow",{action,body}).catch(e=>{throw Error(String(e))});
+  const r=await fetch("/api/flow/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify(body)});if(!r.ok)throw await fail(r);return r.json();
+}
+/** Attaches an image (base64 of the file, no data-URL prefix) to the task; with `criterionId` it is linked to that criterion in the same step. */
+export const addArtifact=(departmentId:string,taskId:string,name:string,data:string,criterionId?:string)=>artifactAction<TaskAcceptance>("taskArtifactAdd",{departmentId,taskId,name,data,criterionId});
+/** Imports one of the image files the file log recorded for this task's flow (never a path of the caller's choosing). */
+export const importArtifact=(departmentId:string,taskId:string,entryId:string,criterionId?:string)=>artifactAction<TaskAcceptance>("taskArtifactImport",{departmentId,taskId,entryId,criterionId});
+export const linkArtifact=(departmentId:string,taskId:string,artifactId:string,criterionId:string,linked:boolean)=>artifactAction<TaskAcceptance>("taskArtifactLink",{departmentId,taskId,artifactId,criterionId,linked});
+export const removeArtifact=(departmentId:string,taskId:string,artifactId:string)=>artifactAction<TaskAcceptance>("taskArtifactRemove",{departmentId,taskId,artifactId});
+export const artifactContent=(departmentId:string,taskId:string,artifactId:string,variant:"thumb"|"full")=>artifactAction<ArtifactContent>("taskArtifactContent",{departmentId,taskId,artifactId,variant});

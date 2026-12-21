@@ -1,10 +1,11 @@
 import React,{useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {TaskFile} from "./TaskFile";
+import {CriterionArtifacts,TaskArtifactsPanel} from "./AcceptanceArtifacts";
 import {reviewCriterion,taskAcceptance} from "./api";
 import {ACCEPTANCE_FILTERS,acceptanceEmpty,canReview,correctionDraft,filterCounts,filterCriteria,progressOf,uniqueFacts,type AcceptanceFilter,type NamedFact} from "./acceptanceView";
 import {shortPath} from "./impactView";
-import type {AcceptanceClaim,AcceptanceCriterion,AcceptanceStatus,EvidenceStaleReason,ReviewHistoryEntry,ReviewStaleReason,TaskAcceptance as Acceptance} from "./types";
+import type {AcceptanceClaim,AcceptanceCriterion,AcceptanceStatus,EvidenceStaleReason,ReviewHistoryEntry,ReviewStaleReason,TaskArtifact,TaskAcceptance as Acceptance} from "./types";
 import styles from "./TaskAcceptance.module.css";
 
 const text={
@@ -120,7 +121,7 @@ function History({entries,c}:{entries:ReviewHistoryEntry[];c:Copy}){
     </li>)}</ul></details>;
 }
 
-function Inspector({criterion,c,es,taskTitle,departmentId,taskId,reviewable,onSaved,onCorrection,heading}:{criterion:AcceptanceCriterion;c:Copy;es:boolean;taskTitle:string;departmentId:string;taskId:string;reviewable:boolean;
+function Inspector({criterion,c,es,taskTitle,departmentId,taskId,reviewable,unlinked,onSaved,onCorrection,heading}:{criterion:AcceptanceCriterion;c:Copy;es:boolean;taskTitle:string;departmentId:string;taskId:string;reviewable:boolean;unlinked:TaskArtifact[];
   onSaved:(data:Acceptance)=>void;onCorrection:(text:string)=>void;heading:React.RefObject<HTMLHeadingElement|null>}){
   const [note,setNote]=useState(criterion.review?.note??"");
   const [state,setState]=useState<"idle"|"saving"|"saved"|"error"|"changed"|"prepared">("idle");
@@ -143,7 +144,7 @@ function Inspector({criterion,c,es,taskTitle,departmentId,taskId,reviewable,onSa
     {criterion.review?.stale&&criterion.review.staleReason&&<p className={styles.warn} role="status"><strong>{c.reviewStale}.</strong> {c.staleReviewWhy[criterion.review.staleReason]} {c.staleReview}</p>}
     <section className={styles.section} aria-labelledby={`ev-${criterion.id}`}>
       <h5 id={`ev-${criterion.id}`}>{c.evidencePanel}</h5>
-      {criterion.evidenceCount===0&&<p className={styles.warn} role="note">{c.noFacts}</p>}
+      {criterion.evidenceCount===0&&(criterion.artifacts??[]).length===0&&<p className={styles.warn} role="note">{c.noFacts}</p>}
       <div className={styles.evidence}>
         <h6>{c.factsTitle}{facts.length>0&&<small> · {c.evidence(criterion.evidenceCount)}{staleCount>0?` · ${c.staleItems(staleCount)}`:""}</small>}</h6>
         {facts.length>0?<ul className={styles.facts}>{facts.map(f=><FactRow key={f.id} fact={f} c={c} context={context}/>)}</ul>:<p className={styles.note}>—</p>}
@@ -152,6 +153,7 @@ function Inspector({criterion,c,es,taskTitle,departmentId,taskId,reviewable,onSa
         {statements.length===0?<p className={styles.note}>{c.noStatements}</p>:<ul className={styles.facts}>{statements.map(x=><StatementRow key={x.id} claim={x} c={c}/>)}</ul>}
       </div>
     </section>
+    <CriterionArtifacts criterion={criterion} ctx={{departmentId,taskId,language:es?"es":"en"}} unlinked={unlinked} onData={onSaved}/>
     <section className={styles.section} aria-labelledby={`rv-${criterion.id}`}>
       <h5 id={`rv-${criterion.id}`}>{c.yourReview}</h5>
       <p className={styles.note}>{c.reviewHelp}</p>
@@ -232,10 +234,11 @@ export function TaskAcceptance({departmentId,taskId,taskTitle,language,active,on
         </div>
         <aside className={styles.inspector} aria-label={c.inspector}>
           <button type="button" className={"alt compact "+styles.back} onClick={()=>setSelected(null)}>← {c.back}</button>
-          {current?<Inspector key={current.id+":"+current.version} criterion={current} c={c} es={es} taskTitle={taskTitle} departmentId={departmentId} taskId={taskId} reviewable={canReview(data)} onSaved={setData} onCorrection={onRequestCorrection} heading={heading}/>
+          {current?<Inspector key={current.id+":"+current.version} criterion={current} c={c} es={es} taskTitle={taskTitle} departmentId={departmentId} taskId={taskId} reviewable={canReview(data)} unlinked={data.artifacts?.unlinked??[]} onSaved={setData} onCorrection={onRequestCorrection} heading={heading}/>
             :<p className={styles.note}>{c.inspectorEmpty}</p>}
         </aside>
       </div>
     </>}
+    {data&&data.supported!==false&&<TaskArtifactsPanel data={data} ctx={{departmentId,taskId,language:es?"es":"en"}} onData={setData}/>}
   </div></div>;
 }
