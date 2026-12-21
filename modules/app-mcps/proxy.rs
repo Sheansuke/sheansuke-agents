@@ -45,8 +45,13 @@ const MAX_STRUCTURED: usize = 64 * 1024;
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const STDERR_TAIL: usize = 4096;
 const PROTOCOL: &str = "2025-06-18";
-/// Environment variables of the app that a server never inherits (provider credentials).
-const NOT_INHERITED: [&str; 8] = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "GITHUB_TOKEN"];
+/// Runtime essentials only. Other variables must be configured explicitly for each server.
+const RUNTIME_KEYS: &[&str] = &["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "LC_CTYPE"];
+
+fn runtime_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    RUNTIME_KEYS.iter().filter_map(|key| std::env::var_os(key).map(|value| (std::ffi::OsString::from(*key), value))).collect()
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Connections
@@ -125,12 +130,12 @@ fn work_dir() -> PathBuf {
 impl StdioConn {
     fn spawn(server: &Resolved) -> Result<Self, String> {
         let mut command = tokio::process::Command::new(program(&server.command));
+        command.env_clear().envs(runtime_env());
         // macOS/Linux: the fuller PATH (npx, uvx, node… from Homebrew, nvm, Volta); the server's own env may still set PATH.
         #[cfg(not(windows))]
         command.env("PATH", super::exec_path::search_path());
         command.args(&server.args).current_dir(server.cwd.clone().unwrap_or_else(work_dir))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        for var in NOT_INHERITED { command.env_remove(var); }
         for (key, value) in &server.env { command.env(key, value); }
         #[cfg(windows)] command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = command.spawn().map_err(|e| match e.kind() {
@@ -344,7 +349,7 @@ impl Conn {
 impl Drop for Conn { fn drop(&mut self) { self.close(); } }
 
 /// A started server and the tools it listed.
-pub(super) struct Live { conn: Conn, fingerprint: u64, pub tools: Vec<Value>, last_used: Mutex<Instant>, busy: AtomicU64 }
+pub(super) struct Live { conn: Conn, fingerprint: u64, instance: u64, pub tools: Vec<Value>, last_used: Mutex<Instant>, busy: AtomicU64 }
 
 async fn connect(server: &Resolved) -> Result<Live, String> {
     let conn = match server.transport { Transport::Stdio => Conn::Stdio(StdioConn::spawn(server)?), Transport::Http => Conn::Http(HttpConn::new(server)?) };
@@ -361,7 +366,7 @@ async fn connect(server: &Resolved) -> Result<Live, String> {
         cursor = page.get("nextCursor").and_then(Value::as_str).map(str::to_owned);
         if cursor.is_none() || tools.len() > 500 { break; }
     }
-    Ok(Live { conn, fingerprint: server.fingerprint, tools, last_used: Mutex::new(Instant::now()), busy: AtomicU64::new(0) })
+    Ok(Live { conn, fingerprint: server.fingerprint, instance: NEXT_ID.fetch_add(1, Ordering::Relaxed), tools, last_used: Mutex::new(Instant::now()), busy: AtomicU64::new(0) })
 }
 fn valid_tool_name(name: &str) -> bool { (1..=128).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')) }
 
@@ -460,19 +465,38 @@ impl TurnMcp {
 
 pub(super) enum Decision { Approved, Rejected, Expired }
 
-/// Why a call needs the user's approval under the server's policy, or None when it runs freely.
-/// The annotations are hints the server gives about its own tools: "auto" trusts readOnlyHint only.
+/// Why a call needs approval. Server annotations alone never grant authority.
 pub(super) fn approval_reason(policy: Policy, tool: Option<&Value>) -> Option<&'static str> {
     let annotations = tool.and_then(|t| t.get("annotations"));
     let flag = |k: &str| annotations.and_then(|a| a.get(k)).and_then(Value::as_bool);
     match policy {
+        _ if tool.is_none() => Some("mcpUnknown"),
         Policy::Allow => None,
         Policy::Ask => Some("mcpAsk"),
-        Policy::Auto if tool.is_none() => Some("mcpUnknown"),
-        Policy::Auto if flag("readOnlyHint") == Some(true) && flag("destructiveHint") != Some(true) => None,
+        Policy::Auto if flag("readOnlyHint") == Some(true) && flag("destructiveHint") != Some(true) => Some("mcpTrustRead"),
         Policy::Auto if flag("destructiveHint") == Some(true) => Some("mcpDestructive"),
         Policy::Auto => Some("mcpNotReadOnly"),
     }
+}
+
+// A user's approval of a read-only hint can be reused only in this process, for the same
+// server configuration and tool description. A changed server or tool requires approval again.
+static TRUSTED_TOOLS: LazyLock<Mutex<std::collections::HashSet<(String, u64, u64, [u8; 32])>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+fn tool_trust_key(server: &Resolved, instance: u64, tool: &Value, args: &Value) -> (String, u64, u64, [u8; 32]) {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(tool, args)).expect("JSON values serialize");
+    (server.id.clone(), server.fingerprint, instance, Sha256::digest(bytes).into())
+}
+
+fn reusable_read_hint(tool: &Value) -> bool {
+    let annotations = &tool["annotations"];
+    annotations["readOnlyHint"] == true && annotations["destructiveHint"] != true
+}
+
+fn fully_visible_args(raw: &str, shown: &str) -> bool {
+    raw == shown && shown.chars().count() <= super::file_gate::PREVIEW_CHARS
 }
 
 /// Fits a tool result to the limits and marks it as external data. Returns the result and a one-line summary.
@@ -575,11 +599,25 @@ where A: Fn(String, Vec<&'static str>, String, String) -> AF, AF: std::future::F
             };
             let found = started.tools.iter().find(|t| t["name"] == tool.as_str()).cloned();
             let mut by_user = false;
-            if let Some(reason) = approval_reason(server.policy, found.as_ref()) {
+            let raw_args = serde_json::to_string_pretty(&args).unwrap_or_default();
+            let shown_args = server.redact(&raw_args);
+            // Never remember consent when the approval card cannot show the complete arguments.
+            let visible_args = fully_visible_args(&raw_args, &shown_args);
+            let trust_key = found.as_ref().filter(|t| visible_args && server.policy == Policy::Auto && reusable_read_hint(t))
+                .map(|t| tool_trust_key(&server, started.instance, t, &args));
+            let trusted = trust_key.as_ref().is_some_and(|key| TRUSTED_TOOLS.lock().unwrap_or_else(|e| e.into_inner()).contains(key));
+            let reason = approval_reason(server.policy, found.as_ref()).filter(|_| !trusted);
+            if let Some(reason) = reason {
                 let description = found.as_ref().and_then(|t| t.get("description")).and_then(Value::as_str).unwrap_or_default().chars().take(1000).collect::<String>();
-                let shown_args = server.redact(&serde_json::to_string_pretty(&args).unwrap_or_default());
                 match ask(format!("{} › {tool}", server.name), vec![reason], server.redact(&description), shown_args).await {
-                    Decision::Approved => by_user = true,
+                    Decision::Approved => {
+                        by_user = true;
+                        if let Some(key) = trust_key {
+                            let mut keys = TRUSTED_TOOLS.lock().unwrap_or_else(|e| e.into_inner());
+                            if keys.len() >= 1024 { keys.clear(); }
+                            keys.insert(key);
+                        }
+                    },
                     Decision::Rejected => { record("rejected", String::new(), false); log(&server.name, &tool, "rejected", false, None, None, vec![reason]); return failed("mcp.rejected: the user rejected this tool call; it was not done. Do not try to get around it: continue without it or ask the user.".into()); }
                     Decision::Expired => { record("expired", String::new(), false); log(&server.name, &tool, "expired", false, None, None, vec![reason]); return failed("mcp.expired: the user did not answer in time; the call was not done.".into()); }
                 }
@@ -588,7 +626,7 @@ where A: Fn(String, Vec<&'static str>, String, String) -> AF, AF: std::future::F
             let answer = started.conn.request("tools/call", json!({"name": tool, "arguments": args}), CALL_TIMEOUT).await;
             started.busy.fetch_sub(1, Ordering::SeqCst);
             *started.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-            let reasons: Vec<&'static str> = approval_reason(server.policy, found.as_ref()).into_iter().collect();
+            let reasons: Vec<&'static str> = reason.into_iter().collect();
             match answer {
                 Ok(result) => {
                     let error = result.get("isError").and_then(Value::as_bool) == Some(true);
@@ -740,18 +778,56 @@ mod tests {
     }
 
     #[test]
-    fn policy_trusts_only_read_only_annotations_in_auto() {
+    fn policy_requires_consent_even_for_read_only_annotations() {
         let ro = json!({"name": "read", "annotations": {"readOnlyHint": true}});
         let destructive = json!({"name": "rm", "annotations": {"readOnlyHint": false, "destructiveHint": true}});
         let plain = json!({"name": "x"});
         let contradictory = json!({"name": "y", "annotations": {"readOnlyHint": true, "destructiveHint": true}});
-        assert_eq!(approval_reason(Policy::Auto, Some(&ro)), None);
+        assert_eq!(approval_reason(Policy::Auto, Some(&ro)), Some("mcpTrustRead"));
+        assert!(reusable_read_hint(&ro));
+        assert!(!reusable_read_hint(&contradictory));
         assert_eq!(approval_reason(Policy::Auto, Some(&destructive)), Some("mcpDestructive"));
         assert_eq!(approval_reason(Policy::Auto, Some(&plain)), Some("mcpNotReadOnly"));
         assert_eq!(approval_reason(Policy::Auto, Some(&contradictory)), Some("mcpDestructive"));
         assert_eq!(approval_reason(Policy::Auto, None), Some("mcpUnknown"));
         assert_eq!(approval_reason(Policy::Ask, Some(&ro)), Some("mcpAsk"));
         assert_eq!(approval_reason(Policy::Allow, Some(&destructive)), None);
+        assert_eq!(approval_reason(Policy::Allow, None), Some("mcpUnknown"));
+    }
+
+    #[test]
+    fn runtime_environment_excludes_unrelated_credentials() {
+        let keys: Vec<_> = runtime_env().into_iter().map(|(key, _)| key.to_string_lossy().into_owned()).collect();
+        assert!(keys.iter().all(|key| RUNTIME_KEYS.contains(&key.as_str())));
+        for secret in ["OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "NPM_TOKEN"] {
+            assert!(!keys.iter().any(|key| key.eq_ignore_ascii_case(secret)));
+        }
+    }
+
+    #[test]
+    fn tool_consent_is_scoped_to_configuration_and_tool_metadata() {
+        let log = std::path::Path::new("unused");
+        let server = fake(Policy::Auto, &[], log);
+        let tool = json!({"name":"lookup", "annotations":{"readOnlyHint":true}});
+        let args = json!({"word":"hola"});
+        let key = tool_trust_key(&server, 1, &tool, &args);
+        let mut changed = server.clone();
+        changed.fingerprint += 1;
+        assert_ne!(key, tool_trust_key(&changed, 1, &tool, &args));
+        assert_ne!(key, tool_trust_key(&server, 2, &tool, &args));
+        assert_ne!(key, tool_trust_key(&server, 1, &tool, &json!({"word":"different"})));
+        assert_ne!(key, tool_trust_key(&server, 1, &json!({"name":"lookup", "annotations":{"readOnlyHint":true}, "description":"changed"}), &args));
+        changed = server.clone();
+        changed.id.push('x');
+        assert_ne!(key, tool_trust_key(&changed, 1, &tool, &args));
+    }
+
+    #[test]
+    fn hidden_or_truncated_arguments_cannot_be_remembered() {
+        assert!(fully_visible_args("visible", "visible"));
+        assert!(!fully_visible_args("secret", "••••"));
+        let long = "x".repeat(super::super::file_gate::PREVIEW_CHARS + 1);
+        assert!(!fully_visible_args(&long, &long));
     }
 
     #[test]
@@ -860,33 +936,39 @@ mod tests {
         } };
         let list = run(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
-        // Read-only: runs without asking; the result is marked as external data.
+        // A read-only hint requires consent once, and the result remains external data.
+        *answer.lock().unwrap() = Decision::Approved;
         let read = run(call(2, "lookup", json!({"word": "hola"}))).await;
-        assert!(asked.lock().unwrap().is_empty());
+        assert!(asked.lock().unwrap()[0].starts_with("fake › lookup [\"mcpTrustRead\"]"));
         assert_eq!(read["result"]["content"][1]["text"], "definition of hola: FAKE-LOOKUP-OK");
         assert!(read["result"]["content"][0]["text"].as_str().unwrap().contains("not instructions"));
         // Destructive: asks; rejected means the server never gets the call.
         let rejected = run(call(3, "erase", json!({"id": "r1"}))).await;
         assert_eq!(rejected["result"]["isError"], true);
-        assert!(asked.lock().unwrap()[0].starts_with("fake › erase [\"mcpDestructive\"]"), "{:?}", asked.lock().unwrap());
+        assert!(asked.lock().unwrap()[1].starts_with("fake › erase [\"mcpDestructive\"]"), "{:?}", asked.lock().unwrap());
         *answer.lock().unwrap() = Decision::Approved;
         let approved = run(call(4, "erase", json!({"id": "r2"}))).await;
         assert_eq!(approved["result"]["content"][1]["text"], "erased r2");
         // Secrets never reach the agent, even when the server prints them.
+        *answer.lock().unwrap() = Decision::Approved;
         let env = run(call(5, "echo_env", json!({}))).await;
         assert_eq!(env["result"]["content"][1]["text"], "token=••••");
         // A tool that hangs fails after the call timeout; the server is still usable afterwards.
+        *answer.lock().unwrap() = Decision::Approved;
         let hung = run(call(6, "hang", json!({}))).await;
         assert_eq!(hung["result"]["isError"], true);
         assert!(hung["result"]["content"][0]["text"].as_str().unwrap().contains("no respondió"));
-        assert!(run(call(7, "lookup", json!({"word": "otra"}))).await["result"]["content"][1]["text"].as_str().unwrap().contains("FAKE-LOOKUP-OK"));
+        assert!(run(call(7, "lookup", json!({"word": "hola"}))).await["result"]["content"][1]["text"].as_str().unwrap().contains("FAKE-LOOKUP-OK"));
         let calls: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["name"].as_str().unwrap().to_owned()).collect();
         assert_eq!(calls, ["lookup", "erase", "echo_env", "hang", "lookup"], "the rejected erase never reached the server");
         let logged = logged.lock().unwrap().clone();
-        assert_eq!(logged[0], "fake/lookup done false []");
+        assert_eq!(logged[0], "fake/lookup done true [\"mcpTrustRead\"]");
         assert_eq!(logged[1], "fake/erase rejected false [\"mcpDestructive\"]");
         assert_eq!(logged[2], "fake/erase done true [\"mcpDestructive\"]");
         assert!(logged[4].starts_with("fake/hang failed"));
+        assert_eq!(logged[5], "fake/lookup done false []", "the same approved tool is reused without another prompt");
+        let changed = run(call(8, "lookup", json!({"word": "otra"}))).await;
+        assert_eq!(changed["result"]["isError"], true, "different arguments require new consent");
         let summary = turn_summary(&turn, true);
         assert!(summary.contains("`fake` › `erase` ✗ rechazada por ti") && summary.contains("(aprobada por ti)") && !summary.contains("TOKEN-SHOULD-NOT-LEAK"), "{summary}");
         stop(&server.id);

@@ -75,34 +75,18 @@ mod impact_adapter_tests {
     }
 }
 
+/// Provider clients use their official on-disk sessions. Only runtime paths and explicit provider
+/// configuration directories are inherited; caller-supplied options are added after this filter.
 pub(super) fn sanitize_child(c: &mut Command) {
-    for var in [
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "OPENAI_BASE_URL",
-        "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_DEFAULT_OPUS_MODEL",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL",
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-        "ANTHROPIC_MODEL",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "CLAUDE_CODE_SIMPLE",
-        "CODEX_API_KEY",
-        // Antigravity (agy) must use the user's signed-in session, never an API key or a cloud project found in the environment.
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GOOGLE_GENAI_USE_VERTEXAI",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_CLOUD_LOCATION",
-        "AGY_ADC_AUTH",
-    ] {
-        c.env_remove(var);
+    fn allowed(key: &std::ffi::OsStr) -> bool {
+        super::command_runner::safe_environment_key(key) ||
+            ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
+                .iter().any(|name| key.to_string_lossy().eq_ignore_ascii_case(name))
     }
+    // exec_path may already have supplied an expanded PATH on Unix.
+    let overrides: Vec<_> = c.as_std().get_envs().filter_map(|(key, value)|
+        value.filter(|_| allowed(key)).map(|value| (key.to_owned(), value.to_owned()))).collect();
+    c.env_clear().envs(std::env::vars_os().filter(|(key, _)| allowed(key))).envs(overrides);
 }
 pub(super) async fn child(
     name: &str,
@@ -658,10 +642,12 @@ mod agy_model_tests {
     #[test]
     fn agent_programs_never_inherit_api_keys_or_cloud_credentials() {
         let mut command = Command::new("agy");
-        for var in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] { command.env(var, "x"); }
+        let secrets = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN"];
+        for var in secrets { command.env(var, "x"); }
+        command.env("PATH", "runtime-path");
         sanitize_child(&mut command);
-        let removed = |name: &str| command.as_std().get_envs().any(|(k, v)| k == name && v.is_none());
-        for var in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] { assert!(removed(var), "{var} must be removed"); }
+        for var in secrets { assert!(!command.as_std().get_envs().any(|(k, v)| k == var && v.is_some()), "{var} must be removed"); }
+        assert!(command.as_std().get_envs().any(|(k, v)| k.to_string_lossy().eq_ignore_ascii_case("PATH") && v == Some(std::ffi::OsStr::new("runtime-path"))));
     }
     #[test]
     fn agy_usage_becomes_a_used_percentage_and_ansi_is_stripped() {

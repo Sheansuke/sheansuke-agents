@@ -203,7 +203,7 @@ mod engine {
             chat_storage::initialize()?;
             // Flows the closing interrupted continue after a short notice (cancellable from the chat).
             tauri::async_runtime::spawn(schedule_auto_resume());
-            tauri::async_runtime::spawn(engine::task_queue_run());
+            tauri::async_runtime::spawn(task_queue_run());
             app_mcp_store::harden_existing_file();
             exec_path::warm();
             // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).

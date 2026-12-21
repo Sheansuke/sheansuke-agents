@@ -34,7 +34,7 @@ const SAFE_ENV: &[&str] = &[
     "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME",
 ];
 
-fn safe_environment_key(key: &std::ffi::OsStr) -> bool {
+pub(super) fn safe_environment_key(key: &std::ffi::OsStr) -> bool {
     let key = key.to_string_lossy();
     SAFE_ENV.iter().any(|safe| key.eq_ignore_ascii_case(safe))
 }
