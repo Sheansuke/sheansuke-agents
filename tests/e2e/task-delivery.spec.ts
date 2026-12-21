@@ -73,20 +73,27 @@ test("a task keeps its starting worktree after the department switches checkout"
       await task.click();
     }
     await openTask();
+    for(const name of ["Summary","Execution","Changes"]){
+      await drawer.getByRole("tab",{name:new RegExp("^"+name)}).click();
+      const view=drawer.getByRole("tabpanel",{name:new RegExp("^"+name)});
+      await expect(view).toBeVisible();
+      expect(await view.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+      if(process.env.SHEANSUKE_EVIDENCE_DIR)await drawer.screenshot({path:join(process.env.SHEANSUKE_EVIDENCE_DIR,"task-"+name+".png")});
+    }
     await drawer.getByRole("tab",{name:"Delivery"}).click();
     const panel=drawer.getByRole("tabpanel",{name:"Delivery"});
     const card=panel.getByRole("region",{name:"Delivery context"});
     await expect(panel.getByRole("heading",{name:"Delivery context"})).toBeVisible();
     await expect(card.getByText("feature/one",{exact:true})).toBeVisible();
-    await expect(panel.getByText(treeHead.slice(0,12),{exact:true})).toBeVisible();
+    await expect(card.getByText(treeHead.slice(0,12),{exact:true})).toBeVisible();
     await panel.getByText("View full details").click();
-    await expect(panel.getByText(treeHead,{exact:true})).toBeVisible();
-    await expect(panel.getByText(tree.path,{exact:true})).toBeVisible();
+    await expect(card.getByText(treeHead,{exact:true})).toBeVisible();
+    await expect(card.getByText(tree.path,{exact:true})).toBeVisible();
     await panel.getByText("View full details").click();
     const evidence=process.env.SHEANSUKE_EVIDENCE_DIR;
     if(evidence){
       await mkdir(evidence,{recursive:true});
-      await card.screenshot({path:join(evidence,"task-delivery-light.png")});
+      await drawer.screenshot({path:join(evidence,"task-delivery-light.png")});
     }
     await page.setViewportSize({width:420,height:900});
     await expect(card.getByText("feature/one",{exact:true})).toBeVisible();

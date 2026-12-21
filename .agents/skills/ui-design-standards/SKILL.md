@@ -23,6 +23,25 @@ For significant UI work, design the experience around the user's decisions and w
 - For a substantial redesign, show a visual proposal grounded in the app's actual components, colors, typography and available space. Label conceptual elements and explain the key trade-offs. Treat generated images as design references, then check feasibility in the real layout.
 - Check realistic states, including empty, loading, error, long labels, selection and keyboard navigation. Review the result at wide and narrow sizes in both themes when practical. Use Playwright screenshots of the actual UI to refine hierarchy, spacing and interactions.
 - Keep the effort proportional. Small fixes can follow existing patterns directly. For larger changes, agree on the direction when a material design decision is still open, and reuse the chosen patterns consistently.
+
+## Visual hierarchy for dashboards and dense panels
+
+Use **Recorded activity** in `modules/dashboard/ui/Dashboard.tsx` as the reference for section headings, filters and selectable summaries. See `Outcomes.tsx`, `OutcomeMetrics.tsx` and `Outcomes.module.css` beside it for responsive metrics, provider comparisons and task lists. Follow the reading order and adapt the layout to the content.
+
+- Decide what the user should notice first, what explains it and what they can do next. Make the answer visible before the explanation. For dashboard sections, place a recognizable accent icon and heading above the panel, aligned with neighboring sections.
+- Group scope controls together. Give selects a visible boundary, contrasting surface and arrow at rest. Make navigation look selectable and distinguish the active view from hover and keyboard focus.
+- Lead with a small set of decision-making metrics. Give each a short label, dominant value and quieter unit, denominator or coverage hint. Use meaningful icons consistently. Preserve the difference between zero, unavailable and partial data.
+- Keep labels close to values. If the eye must cross a wide empty row, use compact columns or a grid. Align equivalent metrics across providers. Keep a table when users need to scan many comparable rows.
+- Use more space between groups than within them. Separate related sections with surface changes, restrained elevation and padding. Reserve individual cards for meaningful groups or actions. Avoid nesting a card around every field.
+- Put secondary definitions and methodology in accessible disclosures. Keep material limitations visible near the affected value. Give empty states a reason and a useful action when one exists.
+- Let actionable indicators open the records behind them. Preserve filters and selection, provide a clear return action and restore focus. Keep static metrics visually distinct from buttons.
+
+### Visual acceptance check
+
+Inspect real Playwright captures with representative data, including sparse or incomplete records. At desktop, medium and 420 px widths, check whether the primary result, current scope and next action are easy to locate. Look for stranded tiles, distant values, clipped labels and oversized empty cards. Reflow the grid before shrinking text.
+
+In light and dark themes, inspect resting, selected, hovered, disabled and keyboard-focused controls. Check computed foreground and background colors, including nested labels and hints. The shared `button:not(:disabled):hover` rule can darken a card while its text stays dark. Set both colors in the owning module and verify the rendered state. After corrections, capture and inspect the affected states again.
+
 ## Style boundaries
 
 - Put feature styles next to the component in Component.module.css. Import the class map into React. Anchor every selector in a local class. Scope shared component variants to their host. A portal needs a local class on its rendered root.

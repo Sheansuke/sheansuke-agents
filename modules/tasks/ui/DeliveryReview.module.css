@@ -2,12 +2,11 @@
   container-type: inline-size;
   display: grid;
   gap: 14px;
-  max-width: 900px;
-  margin-top: 16px;
+  min-width:0; box-shadow:var(--ui-elevation);
+  margin-top:0;
   padding: clamp(14px, 2vw, 22px);
-  border: 1px solid var(--hybrid-line);
   border-radius: var(--ui-radius, 12px);
-  background: var(--surface);
+  background: var(--ui-card);
   color: var(--text);
   line-height: 1.5;
   min-width: 0;
@@ -71,3 +70,6 @@
   .fields { grid-template-columns: 1fr; }
   .panel form, .actions { display: grid; grid-template-columns: minmax(0,1fr); }
 }
+
+.panel [role=alert] { padding:12px; background:var(--surface); border-left:4px solid var(--muted); border-radius:8px; color:var(--text); }
+.panel h3 { font-size:var(--ui-heading); }

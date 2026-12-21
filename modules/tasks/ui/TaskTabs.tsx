@@ -1,3 +1,4 @@
+import {TabIcon,tabStrip} from "../../../web/SectionTabs";
 import React,{useId,useRef} from "react";
 import {tabAfterKey} from "./taskTabNavigation";
 import styles from "./TaskTabs.module.css";
@@ -24,9 +25,9 @@ export function TaskTabs<T extends string>({tabs,active,onChange,label,panels,fo
   return <div className={styles.tabs}>
     <div className={styles.sticky}>
     {header}
-    <div className={styles.list} role="tablist" aria-label={label} onKeyDown={move}>
+    <div className={styles.list+" "+tabStrip} role="tablist" aria-label={label} onKeyDown={move}>
       {tabs.map(tab=><button key={tab.id} ref={node=>{if(node)refs.current.set(tab.id,node);else refs.current.delete(tab.id)}} type="button" role="tab" id={`${base}-tab-${tab.id}`} aria-selected={active===tab.id} aria-controls={`${base}-panel-${tab.id}`}
-        tabIndex={active===tab.id?0:-1} className={styles.tab+(active===tab.id?" "+styles.on:"")} onClick={()=>onChange(tab.id)}>{tab.label}{tab.badge&&<span className={styles.badge}>{tab.badge}</span>}</button>)}
+        tabIndex={active===tab.id?0:-1} className={active===tab.id?styles.on:undefined} onClick={()=>onChange(tab.id)}><TabIcon name={tab.id}/>{tab.label}{tab.badge&&<span className={styles.badge}>{tab.badge}</span>}</button>)}
     </div>
     </div>
     {tabs.map(tab=><div key={tab.id} role="tabpanel" id={`${base}-panel-${tab.id}`} aria-labelledby={`${base}-tab-${tab.id}`} hidden={active!==tab.id} data-tab={tab.id} className={styles.panel}>{panels[tab.id]}</div>)}

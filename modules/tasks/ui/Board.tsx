@@ -1,3 +1,4 @@
+import {TabIcon,tabStrip} from "../../../web/SectionTabs";
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
 import {modelDisplay,providerLabel} from "../../../web/types";
 import type {Language} from "../../../web/types";
@@ -218,7 +219,7 @@ export function Board(props:BoardProps){
     <p className="tk-hint">{c.hint}</p>
     {stale&&<p className="tk-note" role="status">{c.stale}</p>}
     {empty&&<p className="tk-empty">{c.emptyAll}</p>}
-    {narrow&&<div className="tkb-tabs" role="tablist" aria-label={c.columnsLabel}>{tabs.map(t=><button key={t} type="button" role="tab" id={`tkb-tab-${t}`} aria-selected={t===current} aria-controls={`tkb-col-${t}`} className={"tkb-tab"+(t===current?" is-on":"")} onClick={()=>setTab(t)}>{c.columns[t]} <span className="tkb-count">{count(t)}</span></button>)}</div>}
+    {narrow&&<div className={"tkb-tabs "+tabStrip} role="tablist" aria-label={c.columnsLabel}>{tabs.map(t=><button key={t} type="button" role="tab" id={`tkb-tab-${t}`} aria-selected={t===current} aria-controls={`tkb-col-${t}`} className="tkb-tab" onClick={()=>setTab(t)}><TabIcon name={t==="approve"?"acceptance":t==="running"?"execution":t}/>{c.columns[t]} <span className="tkb-count">{count(t)}</span></button>)}</div>}
     <div className="tkb-columns" style={{gridTemplateColumns:template}}>
       {shown.map(t=>{
         const column=t==="inbox"?null:byId.get(t);
