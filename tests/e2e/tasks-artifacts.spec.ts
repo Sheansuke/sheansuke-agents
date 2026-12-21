@@ -106,7 +106,9 @@ test.describe.serial("Tasks: screenshots linked to acceptance criteria",()=>{
     await attachInto(inspector,"C:\\Users\\dev\\login-dark.png",png(24,16,40));
     await expect(inspector.getByRole("button",{name:"Enlarge the screenshot login-dark.png"})).toBeVisible();
     await expect(inspector.getByText("Attached by you from the app")).toBeVisible();
-    await expect(inspector.getByText("Validity unknown: the app cannot check that the screenshot matches the current state of the work.")).toBeVisible();
+    await expect(inspector.getByText("Validity unknown", {exact:true})).toBeVisible();
+    await expect(list.getByRole("button").nth(0)).toContainText("1 recorded evidence item");
+    await expect(panel.getByRole("group",{name:"Filter criteria"}).getByRole("button",{name:"No evidence (2)"})).toBeVisible();
     await expect(inspector.getByText("An image never proves")).toHaveCount(0);
     await expect(inspector.getByText("does not prove on its own that the criterion is met")).toBeVisible();
     // Linking evidence made the earlier review outdated: the criterion is pending again, and the old verdict is shown as outdated, never as current.
@@ -166,18 +168,18 @@ test.describe.serial("Tasks: screenshots linked to acceptance criteria",()=>{
     await expect(tasksPanel.getByRole("alert")).toContainText("Unsupported format");
     await attachInto(tasksPanel,"huge.png",Buffer.alloc(9*1024*1024,1),"image/png");
     await expect(tasksPanel.getByRole("alert")).toContainText("over 8 MB");
-    await expect(tasksPanel.locator("summary")).toContainText("Task artifacts (1)");
+    await expect(tasksPanel.locator("summary")).toContainText("Task artifacts (0)");
     // A second, loose image; removing needs a confirmation and deletes its files.
     await attachInto(tasksPanel,"settings-narrow.png",png(30,20,90));
     await expect(tasksPanel.getByRole("button",{name:"Enlarge the screenshot settings-narrow.png"})).toBeVisible();
-    await expect(tasksPanel.locator("summary")).toContainText("Task artifacts (2)");
+    await expect(tasksPanel.locator("summary")).toContainText("Task artifacts (1)");
     const item=tasksPanel.locator("li",{hasText:"settings-narrow.png"});
     await item.getByRole("button",{name:"Remove from the task"}).click();
     await item.getByRole("button",{name:"Cancel"}).click();
     await expect(item).toBeVisible();
     await item.getByRole("button",{name:"Remove from the task"}).click();
     await item.getByRole("button",{name:"Confirm: remove"}).click();
-    await expect(tasksPanel.locator("summary")).toContainText("Task artifacts (1)");
+    await expect(tasksPanel.locator("summary")).toContainText("Task artifacts (0)");
   });
 
   test("the screenshots survive a reload; dark theme and a 420 px window keep thumbnails, actions and the viewer usable",async({page})=>{

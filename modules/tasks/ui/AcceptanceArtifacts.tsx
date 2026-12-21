@@ -13,7 +13,7 @@ const text={
     provenance:"Procedencia",verified:"Verificado por la app",declared:"Declarado",name:"Nombre",origin:"Origen",added:"Incorporada",format:"Formato",size:"Tamaño",dimensions:"Dimensiones",
     hash:"Huella SHA-256",step:"Paso",source:"Archivo de origen",validity:"Vigencia",linked:"Vinculada",
     origins:{manualUpload:"Adjuntada por ti desde la app",taskFile:"Archivo registrado de la tarea"},
-    unknown:"Vigencia desconocida: la app no puede comprobar que la captura corresponda al estado actual del trabajo.",
+    unknownLabel:"Vigencia desconocida",unknown:"La app no puede comprobar que la captura corresponda al estado actual del trabajo.",
     staleLabel:"Desactualizada",stale:{removed:"la imagen se quitó de la tarea",criterionChanged:"el criterio cambió después de vincularla",retried:"el paso se reintentó después",fileUndone:"el cambio del archivo de origen se deshizo",fileGone:"el cambio de origen ya no está registrado"} as Record<ArtifactStaleReason,string>,
     removedRecord:"Imagen quitada: queda solo su registro.",
     task:"Artefactos de la tarea",taskHelp:"Imágenes de la tarea que aún no usa ningún criterio. Adjuntar o incorporar es opcional y no ejecuta nada.",
@@ -30,7 +30,7 @@ const text={
     provenance:"Provenance",verified:"Verified by the app",declared:"Declared",name:"Name",origin:"Origin",added:"Added",format:"Format",size:"Size",dimensions:"Dimensions",
     hash:"SHA-256",step:"Step",source:"Source file",validity:"Validity",linked:"Linked",
     origins:{manualUpload:"Attached by you from the app",taskFile:"Recorded file of the task"},
-    unknown:"Validity unknown: the app cannot check that the screenshot matches the current state of the work.",
+    unknownLabel:"Validity unknown",unknown:"The app cannot check that the screenshot matches the current state of the work.",
     staleLabel:"Outdated",stale:{removed:"the image was removed from the task",criterionChanged:"the criterion changed after it was linked",retried:"the step was retried afterwards",fileUndone:"the source file change was undone",fileGone:"the source change is no longer recorded"} as Record<ArtifactStaleReason,string>,
     removedRecord:"Image removed: only its record is kept.",
     task:"Task artifacts",taskHelp:"Images of the task that no criterion uses yet. Attaching or importing is optional and runs nothing.",
@@ -76,7 +76,7 @@ function Thumb({artifact,ctx,c,onOpen}:{artifact:TaskArtifact;ctx:ArtifactContex
 function Validity({artifact,c}:{artifact:TaskArtifact;c:Copy}){
   return artifact.validity==="stale"&&artifact.staleReason
     ?<span className={styles.chip} data-tone="stale">{c.staleLabel}: {c.stale[artifact.staleReason]}</span>
-    :<span className={styles.chip} data-tone="unknown">{c.unknown}</span>;
+    :<span className={styles.chip} data-tone="unknown" title={c.unknown}>{c.unknownLabel}</span>;
 }
 
 function Facts({artifact,c,full}:{artifact:TaskArtifact;c:Copy;full?:boolean}){
@@ -126,6 +126,7 @@ function Viewer({artifact,ctx,c,onClose}:{artifact:TaskArtifact;ctx:ArtifactCont
         <Facts artifact={artifact} c={c} full/>
         <p className={styles.note}>{c.declared}: {c.name} — {artifact.declared.name}</p>
         <p><Validity artifact={artifact} c={c}/></p>
+        {artifact.validity==="unknown"&&<p className={styles.note}>{c.unknown}</p>}
         <p className={styles.note}>{c.help}</p>
       </section>
     </div>
@@ -198,7 +199,7 @@ export function TaskArtifactsPanel({data,ctx,onData}:{data:TaskAcceptance;ctx:Ar
   if(!info)return null;
   const count=info.unlinked.length;
   return <details className={styles.panel}>
-    <summary>{c.task} ({info.total})</summary>
+    <summary>{c.task} ({count + info.candidates.length})</summary>
     <p className={styles.note}>{c.taskHelp}</p>
     {count>0&&<ul className={styles.list}>{info.unlinked.map(a=><li key={a.id} className={styles.item} data-stale={a.validity==="stale"}>
       <Thumb artifact={a} ctx={ctx} c={c} onOpen={()=>setViewing(a)}/>

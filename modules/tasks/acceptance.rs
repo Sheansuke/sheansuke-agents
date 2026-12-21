@@ -308,6 +308,9 @@ fn evidence_in(db: &Connection, c: &Criterion, seen: &Observed, attempts: &HashM
     // Images the user linked to this criterion (task_artifacts.rs): the current ones are evidence like a fact, so linking, unlinking,
     // removing or replacing one changes the fingerprint. Without links nothing is added and the fingerprint is what it always was.
     let (artifacts, artifact_parts) = super::task_artifacts::linked_in(db, &c.id, c.version, seen, attempts)?;
+    // Linked, non-stale screenshots count as recorded evidence. They still
+    // require a human verdict and do not establish that the criterion is met.
+    valid_facts += artifacts.iter().filter(|a| a["validity"] == "unknown").count() as i64;
     parts.extend(artifact_parts);
     parts.sort();
     let digest = Sha256::digest(parts.join("|").as_bytes());

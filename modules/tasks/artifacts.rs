@@ -593,7 +593,8 @@ mod tests {
         assert_eq!((v["criteria"][0]["artifacts"].as_array().unwrap().len(), v["criteria"][1]["artifacts"].as_array().unwrap().len()), (1, 0));
         assert_eq!(v["criteria"][0]["artifacts"][0]["id"], id);
         assert_eq!((v["criteria"][0]["status"].as_str(), v["summary"]["met"].as_i64()), (Some("pending"), Some(0)), "an image never proves a criterion");
-        assert_eq!(v["criteria"][0]["evidenceCount"], 0, "the recorded facts are counted apart from the images");
+        assert_eq!(v["criteria"][0]["evidenceCount"], 1, "a linked image is recorded evidence");
+        assert_eq!(v["summary"]["withoutEvidence"], 1, "only the other criterion has no evidence");
         assert!(task_view_in(&db, &T1, &Observed::default(), &attempts()).unwrap()["unlinked"].as_array().unwrap().is_empty(), "a linked image is not in the loose list");
         // One image may support two criteria.
         link_in(&mut db, &T1, &id, &c[1].id, true).unwrap();
