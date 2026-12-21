@@ -35,7 +35,7 @@ pub(super) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// What the CLIs are told to wait for one tool call (longer than an approval).
 pub(super) const TOOL_TIMEOUT_SECS: u64 = 15 * 60;
 /// Characters of each side shown in an approval preview.
-const PREVIEW_CHARS: usize = 6_000;
+pub(super) const PREVIEW_CHARS: usize = 6_000;
 /// Name of the MCP server as the agents see it: tools are `mcp__files__<tool>`.
 pub(super) const SERVER_NAME: &str = "files";
 

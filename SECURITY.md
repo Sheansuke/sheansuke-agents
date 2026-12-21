@@ -77,11 +77,27 @@ shows. Windows is the most tested platform; macOS and Linux have had less testin
 
 ## Known limits
 
+### MCP process and approval boundaries
+
+Stdio MCP servers receive a small runtime environment and the variables explicitly configured for that server. This is environment filtering, not an OS sandbox. A server can still access resources available to the current user.
+
+Provider clients also inherit only runtime paths and selected provider configuration directories. Explicit client options are added afterward. This filtering does not restrict access to files in the user's home directory.
+
+New MCP servers default to asking for every tool call. In Automatic mode, a tool marked read-only asks for consent on its first call. Consent is reused only for the same running server, tool description and arguments; restarting the server or changing its configuration requires consent again. The read-only annotation is supplied by the server and is not proof of safety. Always allow explicitly trusts the entire server.
+
+MCP HTTP URLs must not contain credentials, query parameters or fragments. Put tokens in protected headers. Existing URLs that violate this rule must be reconfigured before use. Remove any old secrets from the configuration file and rotate them if they may have been exposed.
+
+Dependency checks run in the `Dependency security audit` workflow for the engine, desktop and JavaScript lockfiles. A clean audit does not establish that dependencies are free of vulnerabilities.
+
 - **MCP secrets on macOS and Linux.** Environment values and header values of MCP servers are sealed with the Windows DPAPI on
   Windows. On macOS and Linux they are stored as text in `~/.sheansukeagents/mcp-servers.json`, protected only by file
   permissions (mode 0600, set when the file is created and tightened at startup if an older version left it wider). Anything
   that can read your user's files (a backup, another program you run, an administrator) can read them. Using the system keychain
   is being considered.
+  The recommended next step is a platform credential-store adapter (macOS Keychain and Linux Secret Service), with
+  verified migration of existing values before removing plaintext copies. Linux may lack an unlocked Secret Service
+  in headless sessions. In that case, keep existing data intact and report the unavailable store; do not silently
+  downgrade new secrets to plaintext. This platform migration requires testing on both operating systems.
 - **Codex and Antigravity are not sandboxed by the app.** The app asks Codex for a read-only sandbox, no approvals and no
   built-in tools, and gives it its file tools through the app; Claude Code is started with a restricted tool list. Those
   restrictions are flags that the provider programs are expected to honor. The app does not add an operating-system sandbox, so
@@ -89,4 +105,4 @@ shows. Windows is the most tested platform; macOS and Linux have had less testin
   app's trash and activity log.
 - **Prompt injection.** A file or web page an agent reads can contain instructions. The approval cards and the file gate limit
   what an agent can do, but they cannot decide for you what is safe.
-- **No audit, no certification.** Treat the app as a test version, and keep backups of the folders you give to agents.
+- **No certification.** Automated checks do not certify the app. Keep backups of the folders you give to agents.

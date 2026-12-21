@@ -51,17 +51,20 @@ async function department(name:string,worker:string){
   return {id:created.id,chat:chat.id};
 }
 const drawerOf=(page:Page)=>page.getByRole("complementary",{name:"Tasks"});
-async function openTasks(page:Page,theme?:"dark"){
+async function openTasks(page:Page,theme?:"dark",list=false){
+  await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:made.id}});
   page.on("pageerror",e=>console.log("PAGEERROR",e.message));
   await isolateProviders(page);
-  await page.addInitScript(()=>localStorage.setItem("tasks-view","board"));
+  await page.addInitScript(view=>localStorage.setItem("tasks-view",view),list?"list":"board");
   if(theme)await page.addInitScript(()=>localStorage.setItem("department-theme","dark"));
   await page.goto("/?token="+uiToken);
   await page.getByRole("button",{name:"Open the department's tasks"}).click();
 }
-async function openAcceptance(page:Page){
+async function openAcceptance(page:Page,list=false){
   const drawer=drawerOf(page);
-  await drawer.locator(".tkb-card",{hasText:TITLE}).locator(".tkb-card-main").click();
+  // The board caps each column across all departments. The list is scoped to this department.
+  if(list)await drawer.getByRole("button",{name:new RegExp(TITLE)}).click();
+  else await drawer.locator(".tkb-card",{hasText:TITLE}).locator(".tkb-card-main").click();
   await drawer.getByRole("tab",{name:/Acceptance/}).click();
   return drawer.getByRole("tabpanel",{name:/Acceptance/});
 }
@@ -184,8 +187,8 @@ test.describe.serial("Tasks: screenshots linked to acceptance criteria",()=>{
 
   test("the screenshots survive a reload; dark theme and a 420 px window keep thumbnails, actions and the viewer usable",async({page})=>{
     await page.setViewportSize({width:420,height:900});
-    await openTasks(page,"dark");
-    const panel=await openAcceptance(page);
+    await openTasks(page,"dark",true);
+    const panel=await openAcceptance(page,true);
     const list=panel.getByRole("list",{name:"Acceptance criteria"});
     await list.getByRole("button").nth(1).click();
     const inspector=panel.getByRole("complementary",{name:"Criterion details"});

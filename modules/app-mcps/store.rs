@@ -27,12 +27,12 @@ const RESERVED: [&str; 3] = ["files", "sheansuke", "app"];
 pub(super) enum Transport { #[default] Stdio, Http }
 
 /// When a tool call needs the user's approval.
-/// - auto: tools the server marks read-only (annotation readOnlyHint) run freely; any other tool asks.
+/// - auto: a read-only hint requires the user's first approval each session; other tools always ask.
 /// - ask: every call asks.
 /// - allow: no call asks (the user trusts this server fully).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Policy { #[default] Auto, Ask, Allow }
+pub(super) enum Policy { Auto, #[default] Ask, Allow }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SealedPair { key: String, value: String }
@@ -250,6 +250,8 @@ fn valid_env_key(key: &str) -> bool { (1..=128).contains(&key.len()) && key.char
 fn valid_header_key(key: &str) -> bool { (1..=128).contains(&key.len()) && key.chars().all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)) }
 fn valid_http_endpoint(raw: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(raw) else { return false };
+    // URLs are displayed and stored as text. Put credentials in sealed headers instead.
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() { return false; }
     match url.scheme() {
         "https" => url.host_str().is_some(),
         "http" => url.host_str().is_some_and(|host| {
@@ -324,7 +326,7 @@ fn build(input: &ServerInput, id: String, enabled: bool, created_at: u64, old: O
 
 fn view(s: &StoredServer) -> ServerView {
     let mask = |pairs: &[SealedPair]| pairs.iter().map(|p| MaskedPair { key: p.key.clone(), has_value: !p.value.is_empty() }).collect();
-    ServerView { id: s.id.clone(), name: s.name.clone(), enabled: s.enabled, transport: s.transport, command: s.command.clone(), args: s.args.clone(), env: mask(&s.env), cwd: s.cwd.clone(), url: s.url.clone(), headers: mask(&s.headers), policy: s.policy, created_at: s.created_at, updated_at: s.updated_at }
+    ServerView { id: s.id.clone(), name: s.name.clone(), enabled: s.enabled, transport: s.transport, command: s.command.clone(), args: s.args.clone(), env: mask(&s.env), cwd: s.cwd.clone(), url: if valid_http_endpoint(&s.url) { s.url.clone() } else { String::new() }, headers: mask(&s.headers), policy: s.policy, created_at: s.created_at, updated_at: s.updated_at }
 }
 fn overview_of(root: &Path, stored: &Stored) -> Overview {
     Overview { allow_agents: stored.allow_agents, protection: seal::kind(), file: file_in(root).display().to_string(), servers: stored.servers.iter().map(view).collect() }
@@ -473,7 +475,7 @@ pub(super) fn parse_import(text: &str, existing: &[String]) -> Result<Vec<Import
             let headers = pairs(entry.get("headers")).ok_or("mcp.headerInvalid")?;
             let command = entry.get("command").and_then(Value::as_str).unwrap_or("").to_owned();
             let cwd = entry.get("cwd").and_then(Value::as_str).map(str::to_owned);
-            Ok(ServerInput { name: name.clone(), transport, command, args, env, cwd, url: url.clone(), headers, policy: Policy::Auto })
+            Ok(ServerInput { name: name.clone(), transport, command, args, env, cwd, url: url.clone(), headers, policy: Policy::Ask })
         })();
         let (input, error) = match parsed {
             Ok(input) => {
@@ -488,7 +490,7 @@ pub(super) fn parse_import(text: &str, existing: &[String]) -> Result<Vec<Import
         seen.push(name.clone());
         ImportItem {
             name: name.clone(), transport, command: input.as_ref().map(|i| i.command.clone()).unwrap_or_default(), args: input.as_ref().map(|i| i.args.clone()).unwrap_or_default(),
-            env_keys: input.as_ref().map(|i| i.env.iter().map(|p| p.key.clone()).collect()).unwrap_or_default(), url, header_keys: input.as_ref().map(|i| i.headers.iter().map(|p| p.key.clone()).collect()).unwrap_or_default(),
+            env_keys: input.as_ref().map(|i| i.env.iter().map(|p| p.key.clone()).collect()).unwrap_or_default(), url: if valid_http_endpoint(&url) { url } else { String::new() }, header_keys: input.as_ref().map(|i| i.headers.iter().map(|p| p.key.clone()).collect()).unwrap_or_default(),
             error, warnings, input,
         }
     }).collect())
@@ -597,6 +599,9 @@ mod tests {
         assert_eq!(create_in(&root, &http("ftp://x")).unwrap_err(), "mcp.urlInvalid");
         assert_eq!(create_in(&root, &http("https://")).unwrap_err(), "mcp.urlInvalid");
         assert_eq!(create_in(&root, &http("http://example.com/mcp")).unwrap_err(), "mcp.urlInvalid", "credentials must not be sent over cleartext to remote hosts");
+        for url in ["https://user:password@example.com/mcp", "https://example.com/mcp?token=secret", "https://example.com/mcp#secret"] {
+            assert_eq!(create_in(&root, &http(url)).unwrap_err(), "mcp.urlInvalid");
+        }
         assert!(check(&http("http://127.0.0.1:3000/mcp"), false).is_ok());
         assert!(check(&http("http://[::1]:3000/mcp"), false).is_ok());
         assert!(check(&http("http://localhost:3000/mcp"), false).is_ok());

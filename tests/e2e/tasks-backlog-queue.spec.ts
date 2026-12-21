@@ -100,9 +100,10 @@ const shot=(page:Page,name:string)=>page.screenshot({path:join(evidence,name)});
 test.describe.serial("Task backlog and queue (simulated)",()=>{
   test.beforeAll(async()=>{
     api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken}});
-    const main=await department("Backlog Lab",lab.worker);
+    const suffix=test.info().workerIndex;
+    const main=await department(`Backlog Lab ${suffix}`,lab.worker);
     lab.id=main.id;lab.chat=main.chat;
-    const other=await department("Other Studio","Omar");
+    const other=await department(`Other Studio ${suffix}`,"Omar");
     lab.other=other.id;lab.otherChat=other.chat;
     await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:lab.id}});
   });
@@ -465,7 +466,9 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     const entryId=queued[0].answer.entryId as string;
     const again=await call(mine,"enqueue_task",{id:draftId,requestId:"another-id"});
     expect(again.answer).toMatchObject({entryId,duplicate:true});
-    expect((await queue()).pending.length+((await queue()).running?1:0)).toBe(1);
+    // Read one snapshot: the entry can move from pending to running between requests.
+    const queueSnapshot=await queue();
+    expect(queueSnapshot.pending.length+(queueSnapshot.running?1:0)).toBe(1);
     // The queue runs it through the coordinator, simulated; the plan still waits for the PERSON.
     await expectStage("Spawn waves v2","planDraft");
     const status=await call(mine,"get_queue_status");

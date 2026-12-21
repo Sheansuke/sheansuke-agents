@@ -835,7 +835,8 @@ pub(super) fn own_proposal_in(db: &Connection, who: &Principal, id: &str) -> io:
 }
 /// Read-only tray poll. Leave expiration writes and caller details to the Inbox.
 pub(super) fn pending_proposal_count_in(db: &Connection) -> rusqlite::Result<usize> {
-    db.query_row(&format!("SELECT COUNT(*) FROM inbound_proposals WHERE status='pending' AND created_at >= datetime('now','-{EXPIRE_DAYS} days')"), [], |row| row.get(0))
+    let count: i64 = db.query_row(&format!("SELECT COUNT(*) FROM inbound_proposals WHERE status='pending' AND created_at >= datetime('now','-{EXPIRE_DAYS} days')"), [], |row| row.get(0))?;
+    usize::try_from(count).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Integer, Box::new(error)))
 }
 
 /// Pending proposals per department with the callers' names, for the badge and the notification.

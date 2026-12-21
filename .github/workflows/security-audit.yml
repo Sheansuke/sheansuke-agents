@@ -1,0 +1,33 @@
+name: Dependency security audit
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 7 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup default stable
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit engine dependencies
+        run: cargo audit --file Cargo.lock
+      - name: Audit desktop dependencies
+        if: always()
+        run: cargo audit --file src-tauri/Cargo.lock
+  javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Audit locked JavaScript dependencies
+        run: npm audit --audit-level=high
