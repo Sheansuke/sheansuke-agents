@@ -259,6 +259,8 @@ pub(super) fn update_in(db: &mut Connection, department: &str, id: &str, fields:
 /// auto-approves its plan), whoever wrote it first. Ownership (`token_id`) is not changed.
 pub(super) fn mark_outside_edit_in(db: &Connection, id: &str, token_name: &str) -> io::Result<()> {
     db.execute("UPDATE backlog_tasks SET origin='mcp', token_name=?2 WHERE id=?1", params![id, token_name]).map_err(db_err)?;
+    // A waiting or running entry of this draft carries the mark too, so an entry made before the edit cannot auto-approve either.
+    db.execute("UPDATE task_queue SET origin='mcp', token_name=COALESCE(token_name, ?2) WHERE backlog_id=?1 AND state IN ('pending','active')", params![id, token_name]).map_err(db_err)?;
     Ok(())
 }
 
