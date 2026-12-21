@@ -148,6 +148,7 @@ mod engine {
     pub async fn claude_login(action:String) -> Result<serde_json::Value,String> { claude_login::action(&action).await }
     pub async fn agy_login(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { agy_login::action(&action,&body).await }
     /// Ordered flows (phase D.1): same actions as POST /api/flow/{action} (state, setOrder, start, stop, retry, skip, openReference).
+    pub async fn task_queue_run() { task_queue::run().await }
     pub async fn agent_flow(action:String,body:serde_json::Value) -> Result<serde_json::Value,String> { flow_action(&action,body).await.map_err(|(_,m)|m) }
     pub fn file_approvals(department_id:String) -> Result<serde_json::Value,String> { serde_json::to_value(file_gate::pending(&department_id)).map_err(|e|e.to_string()) }
     pub fn decide_file_approval(id:String,approve:bool) -> Result<(),String> { file_gate::decide(&id,approve) }
@@ -202,6 +203,7 @@ mod engine {
             chat_storage::initialize()?;
             // Flows the closing interrupted continue after a short notice (cancellable from the chat).
             tauri::async_runtime::spawn(schedule_auto_resume());
+            tauri::async_runtime::spawn(engine::task_queue_run());
             app_mcp_store::harden_existing_file();
             exec_path::warm();
             // The inbound coordinator MCP is off unless the user left it on (see inbound_mcp).

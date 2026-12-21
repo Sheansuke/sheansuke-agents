@@ -97,7 +97,7 @@ export type TaskDetail={task:TaskItem;request:string;references:string[];convers
 
 /** The board (Kanban view): the same tasks of EVERY department, grouped by their derived status (engine: task_store::board_in).
  *  A column is never stored and a card is never moved by hand: it moves when the task's own status changes. */
-export type TasksView="list"|"board"|"proposals";
+export type TasksView="list"|"board"|"proposals"|"backlog"|"queue";
 export type BoardColumnId="approve"|"running"|"attention"|"done"|"closed";
 /** One step as a card shows it (no instruction, result or error text). */
 export type Lane={position:number;stage:number;agentName:string;provider:string;runtime?:string|null;model:string|null;status:TaskStepStatus};

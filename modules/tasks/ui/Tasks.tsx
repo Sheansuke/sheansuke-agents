@@ -10,6 +10,10 @@ import {RunDetails} from "../../run-details";
 import {listTasks,taskDetail} from "./api";
 import {PanelResizeHandle} from "../../../web/PanelResizeHandle";
 import {Board} from "./Board";
+import {Backlog} from "./Backlog";
+import {Queue} from "./Queue";
+import {useQueueCounts} from "./useQueueCounts";
+import backlogStyles from "./Backlog.module.css";
 import {TaskReview,reviewable} from "./TaskReview";
 import {TaskEvidence} from "./TaskEvidence";
 import {TaskFile} from "./TaskFile";
@@ -28,7 +32,7 @@ import type {BoardItem,FileChange,InboxCard,StepAction,SubtaskState,TaskDetail,T
 const copy={
   es:{
     open:"Abrir las tareas del departamento",title:"Tareas",close:"Cerrar tareas",refresh:"Actualizar",resizePanel:"Cambiar ancho del panel de tareas",back:"Volver a la lista",backBoard:"Volver al tablero",
-    view:{label:"Vista de las tareas",list:"Tareas",board:"Tablero",proposals:"Cambios propuestos"},allDepartments:"Todos los departamentos",
+    view:{label:"Vista de las tareas",list:"Tareas",board:"Tablero",backlog:"Backlog",queue:"Cola",proposals:"Cambios propuestos"},allDepartments:"Todos los departamentos",
     hint:"Consulta los planes, pasos y archivos modificados de cada tarea.",
     filters:"Filtrar tareas",filter:{all:"Todas",attention:"Necesitan atención",running:"En curso",done:"Hechas"} as Record<TaskFilter,string>,
     loading:"Cargando…",failed:"No se pudieron cargar las tareas.",retryLoad:"Reintentar",refreshFailed:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
@@ -69,7 +73,7 @@ const copy={
   },
   en:{
     open:"Open the department's tasks",title:"Tasks",close:"Close tasks",refresh:"Refresh",resizePanel:"Resize tasks panel",back:"Back to the list",backBoard:"Back to the board",
-    view:{label:"Tasks view",list:"Tasks",board:"Board",proposals:"Proposed changes"},allDepartments:"All departments",
+    view:{label:"Tasks view",list:"Tasks",board:"Board",backlog:"Backlog",queue:"Queue",proposals:"Proposed changes"},allDepartments:"All departments",
     hint:"Review each task’s plan, steps and changed files.",
     filters:"Filter tasks",filter:{all:"All",attention:"Needs attention",running:"Running",done:"Done"} as Record<TaskFilter,string>,
     loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",
@@ -407,7 +411,11 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
   useEffect(()=>{if(tourBoard){if(viewBeforeTour.current===null){viewBeforeTour.current=view;selectedBeforeTour.current=selected}setSelected(null);setViewState("board")}else if(viewBeforeTour.current!==null){setViewState(viewBeforeTour.current);setSelected(selectedBeforeTour.current);viewBeforeTour.current=null;selectedBeforeTour.current=null}},[tourBoard]);
   /** The user's own choice is saved; a view opened for them (the Inbox after a switch) is not. */
   const chooseView=(next:TasksView)=>{setViewState(next);saveView(typeof localStorage==="undefined"?null:localStorage,next)};
+  const [draftId,setDraftId]=useState<string|null>(null);
   const [refreshSignal,setRefreshSignal]=useState(0);
+  const counts=useQueueCounts(departmentId,open);
+  const draftBadge=counts?counts.backlog.draft:0;
+  const queueBadge=counts?counts.queue.pending+counts.queue.running:0;
   const [busy,setBusy]=useState(false);
   const [note,setNote]=useState("");
   const [now,setNow]=useState(()=>Date.now());
@@ -464,17 +472,17 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     if(card.departmentId!==departmentId){onReveal(card.departmentId,"inbox");return}
     setViewState("list");setNote("");
   };
-  return <aside ref={panelRef} id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")+(board?" is-board":"")+(selected?" "+taskDetailStyles.workspace:"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
+  return <aside ref={panelRef} id="tasks-drawer" className={"tk-drawer"+(open?" is-open":"")+(board?" is-board":"")+(view==="backlog"&&!selected?" is-board "+backlogStyles.drawerWide:"")+(selected?" "+taskDetailStyles.workspace:"")} aria-label={c.title} aria-hidden={!open} hidden={!open}>
     <header className="tk-header">
       {selected&&<button type="button" className="tk-icon-button" aria-label={board?c.backBoard:c.back} title={board?c.backBoard:c.back} onClick={back}><Icon d="M15 5l-7 7 7 7"/></button>}
       <div className="tk-heading"><h2 ref={title} tabIndex={-1}>{c.title}</h2><small title={board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}>{board&&!selected?c.allDepartments:departmentLabel(selected?.departmentId??departmentId)||departmentName}</small></div>
       <button type="button" className="tk-icon-button" aria-label={c.refresh} title={c.refresh} onClick={()=>{list.reset();setRefreshSignal(n=>n+1)}}><Icon d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></button>
       <button type="button" className="tk-icon-button" aria-label={c.close} title={c.close} onClick={()=>{onClose();returnFocus.current?.focus()}}><Icon d="M6 6l12 12M18 6L6 18"/></button>
     </header>
-    {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board","proposals"] as const).map(v=><button key={v} type="button" data-tour={v==="board"?"tasks-board":undefined} className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="proposals"?"M5 4h14v16H5zM8 9h8M8 14h5":v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}{v==="proposals"&&view!==v&&proposalCount>0&&<span className="ib-count">{proposalCount}</span>}</button>)}</div>}
+    {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board","backlog","queue","proposals"] as const).map(v=><button key={v} type="button" data-tour={v==="board"?"tasks-board":undefined} className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="proposals"?"M5 4h14v16H5zM8 9h8M8 14h5":v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":v==="backlog"?"M5 3h14v18H5zM8 8h8M8 12h8M8 16h4":v==="queue"?"M4 6h16M4 12h16M4 18h9M17 15l4 3-4 3z":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}{v==="proposals"&&view!==v&&proposalCount>0&&<span className="ib-count">{proposalCount}</span>}{v==="backlog"&&draftBadge>0&&<span className="ib-count">{draftBadge}</span>}{v==="queue"&&queueBadge>0&&<span className="ib-count">{queueBadge}{counts?.paused?" ⏸":""}</span>}</button>)}</div>}
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
-      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges} onRequestCorrection={onRequestCorrection}/>:view==="proposals"?<Proposals key={departmentId} departmentId={departmentId} language={language} open={open} pending={proposalCount} refreshSignal={refreshSignal} onApplied={onChanged}/>:board?<>
+      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges} onRequestCorrection={onRequestCorrection}/>:view==="proposals"?<Proposals key={departmentId} departmentId={departmentId} language={language} open={open} pending={proposalCount} refreshSignal={refreshSignal} onApplied={onChanged}/>:view==="backlog"?<Backlog key={departmentId} departmentId={departmentId} language={language} open={open} coordinatorOn={coordinatorOn} selectedId={draftId} onSelect={setDraftId} onOpenQueue={()=>chooseView("queue")} onChanged={()=>{void counts?.refresh();onChanged()}}/>:view==="queue"?<Queue key={departmentId} departmentId={departmentId} departmentName={departmentLabel(departmentId)||departmentName} language={language} open={open} onOpenTask={id=>{setNote("");setSelected({id,departmentId})}} onOpenPlan={onOpenPlan} onOpenBacklog={()=>chooseView("backlog")} onChanged={()=>{void counts?.refresh();onChanged()}}/>:board?<>
         <Board language={language} open={open} now={now} busy={busy} activeDepartment={departmentId} departmentLabel={departmentLabel}
           chip={task=><StatusChip task={task} c={c}/>} statusLabel={task=>c.status[statusKey(task)]} reason={task=>reasonText(task,c,language)}
           onOpen={(item:BoardItem)=>{setNote("");setSelected({id:item.id,departmentId:item.departmentId})}} onReview={review} onRun={(command,flowId,position)=>run(command,flowId,position)}

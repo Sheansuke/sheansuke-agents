@@ -1,0 +1,10 @@
+.box { display: grid; gap: var(--ui-space-2, 8px); min-width: 0; }
+.levels { display: grid; gap: var(--ui-space-2, 8px); margin: 0; padding: 0; border: 0; min-width: 0; }
+.levels legend { font-weight: 650; padding: 0; margin-bottom: 4px; }
+.level { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--ui-space-2, 8px); align-items: start; line-height: 1.4; }
+.level small { grid-column: 2; color: var(--muted); font-size: var(--ui-caption, .857rem); }
+.warn { margin: 0; padding: var(--ui-space-2, 8px) var(--ui-space-3, 12px); border: 1px solid var(--hybrid-line); border-inline-start: 4px solid #b86e00; border-radius: var(--ui-radius, 10px); line-height: 1.45; }
+:global(:root[data-theme="dark"]) .warn { border-inline-start-color: #ffc15a; }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-space-2, 8px); }
+.pick select { min-width: 0; max-width: 100%; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-2, 8px); }

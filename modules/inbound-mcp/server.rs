@@ -132,7 +132,14 @@ async fn mcp(State(ctx): State<Arc<Ctx>>, headers: HeaderMap, body: axum::body::
                 "instructions": instructions_for(&who)}))
         }
         "ping" => rpc_result(id, json!({})),
-        "tools/list" => rpc_result(id, json!({"tools": tool_list_for(&who)})),
+        "tools/list" => {
+            // The backlog and queue tools exist only for a token the person gave that access (Settings > MCP).
+            let (open, principal) = (ctx.open.clone(), who.clone());
+            let extra = tokio::task::spawn_blocking(move || open().and_then(|db| super::inbound_backlog::tools_in(&db, &principal))).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+            let mut tools = tool_list_for(&who);
+            tools.extend(extra);
+            rpc_result(id, json!({"tools": tools}))
+        }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -310,6 +317,19 @@ fn explain(error: &str) -> String {
         "inbound.invalidAgent" => "The agent name or provider is invalid, or the name is already used in that department.",
         "inbound.providerDisabled" => "That provider is turned off in the app.",
         "inbound.unknownTool" => "There is no such tool.",
+        "inbound.backlogNotAllowed" => "This token has no access to that backlog or queue tool. The user can allow it per token in Settings > MCP.",
+        "backlog.stale" => "The draft changed since you read it. Call list_backlog again and send the new revision.",
+        "backlog.notFound" => "No draft with that id that this token can reach in this department.",
+        "backlog.queued" => "That draft is in the queue. Take it out of the queue first.",
+        "backlog.completed" => "That draft already ran and cannot be edited.",
+        "backlog.requestTooLong" => "Title, description and criteria together are too long for one request (about 4000 characters). Shorten them.",
+        "backlog.imageLimit" => "Too many reference images (at most 3 per call and 10 per draft).",
+        "queue.coordinatorOff" => "The coordinator is off in this department, so nothing can be queued. The user must turn it on in the app.",
+        "queue.notPending" => "Only an entry that is still waiting can be taken out. A running one is stopped by the user in the app.",
+        "queue.notFound" => "No queue entry with that id that this token can reach.",
+        "queue.keyInUse" => "That requestId was already used for another draft. Use a new one.",
+        "queue.full" => "The queue already holds 50 waiting entries.",
+        "queue.alreadyDone" => "That draft already ran.",
         "task.notFound" => "No task, plan or Inbox item with that id in this token's department.",
         "task.noPlan" => "That task has no plan.",
         // A migration refusal lists up to 25 issues (each "migration.<code> (<path>): <detail>"); the caller needs all of them to fix the manifest.
@@ -420,6 +440,7 @@ fn run_tool(ctx: &Ctx, who: &Principal, name: &str, args: &Value) -> Result<Stri
         "get_coordinator" => config::get_coordinator(&db, who, args),
         "get_proposal_status" => config::get_proposal_status(&db, who, args),
         "list_providers" => config::list_providers(&db, who),
+        "list_backlog" | "get_queue_status" | "create_backlog_task" | "update_backlog_task" | "enqueue_task" | "cancel_queued_task" => super::inbound_backlog::run(&mut db, who, name, args),
         "migration_guide" if who.config.can_read() => Ok(super::inbound_migration::guide()),
         "migration_begin" | "migration_put_part" | "migration_commit" if who.config.can_read() => {
             if !store::limiter().lock().unwrap_or_else(|e| e.into_inner()).allow(&who.token_id, Instant::now(), who.limits.calls_per_min.max(120)) { Err("inbound.rateLimited".into()) } else {
@@ -745,7 +766,7 @@ fn overview_in(db: &Connection) -> io::Result<Value> {
     let port = live.unwrap_or(settings.port);
     Ok(json!({"enabled": settings.enabled, "running": live.is_some(), "port": settings.port, "defaultPort": store::DEFAULT_PORT, "url": format!("http://127.0.0.1:{port}/mcp"), "error": *lock(last_error()),
         "tokens": store::list_tokens_in(db)?, "pending": store::pending_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
-        "configRevision": store::config_revision_in(db)?, "dataFingerprint": store::data_fingerprint_in(db)?, "proposalsPending": store::pending_proposals_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
+        "backlogAccess": super::inbound_backlog::all_in(db)?, "configRevision": store::config_revision_in(db)?, "dataFingerprint": store::data_fingerprint_in(db)?, "proposalsPending": store::pending_proposals_in(db)?.into_iter().map(|(department, count, callers)| json!({"departmentId": department, "count": count, "callers": callers})).collect::<Vec<_>>(),
         "defaults": {"cooldownSecs": store::DEFAULT_COOLDOWN_SECS, "burstDepartments": store::DEFAULT_BURST_DEPARTMENTS, "burstAgents": store::DEFAULT_BURST_AGENTS, "callsPerMin": 0, "maxProposals": 0},
         "log": store::log_list_in(db, 40)?}))
 }
@@ -808,6 +829,17 @@ pub(super) async fn action(action: &str, body: Value) -> Result<Value, String> {
             let current = { let i = id.clone(); blocking(move |db| store::list_tokens_in(db).map(|t| t.into_iter().find(|t| t.id == i))).await?.ok_or("inbound.tokenNotFound")? };
             let (config, limits) = config_fields(&body, store::Config::parse(&current.config).unwrap_or(store::Config::None), store::Limits { cooldown_secs: current.cooldown_secs, burst_departments: current.burst_departments, burst_agents: current.burst_agents, calls_per_min: current.calls_per_min, max_proposals: current.max_proposals })?;
             blocking(move |db| store::set_token_config_in(db, &id, config, limits)).await?;
+            overview().await
+        }
+        // The person's choice of what a token may do with the backlog and the queue: "none" | "read" | "edit" | "queue", and, for "queue", the mode and
+        // language its queued work uses (simulated unless the person says live). Takes effect on the token's next request.
+        "setTokenBacklog" => {
+            let id = text(&body, "tokenId")?.to_owned();
+            let level = text(&body, "level")?.to_owned();
+            let mode = body.get("mode").and_then(Value::as_str).unwrap_or("simulated").to_owned();
+            let language = if body.get("language").and_then(Value::as_str) == Some("es") { "es" } else { "en" }.to_owned();
+            let named = { let (i, l) = (id.clone(), level.clone()); blocking(move |db| { let name = store::list_tokens_in(db)?.into_iter().find(|t| t.id == i).map(|t| t.name); super::inbound_backlog::set_access_in(db, &i, &l, &mode, &language)?; Ok(name) }).await? };
+            agent_output::push(agent_output::Event::new("inbound", "inbound.backlogAccess", if level == "queue" { "warning" } else { "info" }).detail(format!("{} · {level}", named.unwrap_or_default())));
             overview().await
         }
         "setTokenAuto" => {

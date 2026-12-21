@@ -78,6 +78,9 @@ fn end(department: &str, error: Option<String>) {
     let mut all = all().lock().unwrap_or_else(|e| e.into_inner());
     let entry = all.entry(department.to_owned()).or_default();
     entry.busy = false; entry.error = error; entry.turns += 1; entry.step = None; entry.started = None;
+    drop(all);
+    // A turn ended (a plan may exist now, or the coordinator only answered): the task queue looks again.
+    super::task_queue::kick(department);
 }
 
 /// For the status of every department: the coordinator's name and how its planning turns went (turns finished since the
@@ -391,7 +394,12 @@ struct Turn { department: String, conversation: String, request: String, referen
     /// The message was typed by the user in the chat (not an inbound MCP item accepted into it): Skill changes may be proposed.
     user_asked: bool,
     /// The Inbox item this turn answers (an accepted MCP request or follow-up): the engine links the draft it leaves and stores the reply on it.
-    inbound_item: Option<String> }
+    inbound_item: Option<String>,
+    /// The request came from the task queue on an outside tool's say-so (an MCP token queued it): the plan it leaves stays a draft for the person
+    /// even in a department with auto-run on. Auto-run was the person's choice for what THEY send, not a license for outside tools.
+    hold_plan: bool,
+    /// The task-queue entry this turn works for: the draft it leaves is linked to the entry by id (never by comparing the request text, which the model may rewrite).
+    queue_entry: Option<String> }
 
 /// Read-only, text-only synthesis after the last stage when it ran in parallel. The flow driver owns retry and
 /// persistence; this function only calls the department's existing coordinator agent.
@@ -470,7 +478,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     let refs = t.references.clone();
     let attachments = if refs.is_empty() { Vec::new() } else {
         let department = t.department.clone();
-        tokio::task::spawn_blocking(move || chat_refs::department_roots(&department).map_err(|_| "refs.departmentNotFound").and_then(|roots| chat_refs::attach(&roots, &refs)))
+        tokio::task::spawn_blocking(move || super::task_queue::attach_guarded(&department, &refs))
             .await.map_err(|e| e.to_string())?.map_err(str::to_owned)?
     };
     let last = fitted.turns.len() - 1;
@@ -514,6 +522,17 @@ async fn planning_task(t: Turn) {
             Ok(())
         }).await;
     }
+    // For a task-queue entry the engine links the draft THIS turn left, by id, before the turn counts as ended.
+    if let (Some(entry), Ok(_)) = (t.queue_entry.clone(), &outcome) {
+        let (department, conversation, before) = (t.department.clone(), t.conversation.clone(), before.clone());
+        let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let db = flow_store::db()?;
+            if let Some(plan) = plan_store::current_in(&db, &department)? {
+                if plan.status == "draft" && plan.conversation_id == conversation && before != Some((plan.id.clone(), plan.revision)) { super::task_queue::link_plan_in(&db, &entry, &plan.id)?; }
+            }
+            Ok(())
+        }).await;
+    }
     let saved = match &outcome {
         Ok((text, _)) => {
             report_chat("chat.done", "success", &t.agent.provider);
@@ -528,7 +547,7 @@ async fn planning_task(t: Turn) {
     };
     let ok = outcome.is_ok();
     end(&t.department, outcome.err().or(saved));
-    if ok { auto_approve(&t.department, &t.conversation, before).await; }
+    if ok && !t.hold_plan { auto_approve(&t.department, &t.conversation, before).await; }
     super::inbound_mcp::drain_auto(&t.department);
 }
 
@@ -676,6 +695,7 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
             let plan = blocking(move || { let db = flow_store::db()?; let plan = plan_store::discard_in(&db, &id)?; plan_store::write_file(&db, &plan, None); Ok(plan) }).await?;
             report(&plan, "plan.discarded", "info");
             super::inbound_mcp::drain_auto(&plan.department_id);
+            super::task_queue::kick(&plan.department_id);
             Ok(json!({"plan": plan}))
         }
         _ => Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")),
@@ -838,7 +858,16 @@ async fn config_action(action: &str, body: Value) -> Api<Value> {
     }
 }
 
-async fn message(body: Value) -> Api<Value> {
+async fn message(body: Value) -> Api<Value> { message_with(body, None, false, None).await }
+
+/// The task queue's own way in: the same planning turn as a message typed in the chat, with a fixed message id (`queue-<entry>`), so a repeat
+/// of the same entry can never write the chat message twice. The body is built by the queue from its frozen copy of the draft.
+pub(super) async fn start_queued(body: Value, message_id: String, entry: String, hold_plan: bool) -> Api<Value> { message_with(body, Some(message_id), hold_plan, Some(entry)).await }
+/// The last error of the department's planning turn, if it ended in one (for the queue's pause reason).
+#[allow(dead_code)]
+pub(super) fn planning_error(department: &str) -> Option<String> { status(department).error }
+
+async fn message_with(body: Value, fixed_id: Option<String>, hold_plan: bool, queue_entry: Option<String>) -> Api<Value> {
     let department = text(&body, "departmentId")?.to_owned();
     let conversation = text(&body, "conversationId")?.to_owned();
     let request = text(&body, "text")?.trim().to_owned();
@@ -851,9 +880,9 @@ async fn message(body: Value) -> Api<Value> {
     let user_asked = body.get("origin").and_then(Value::as_str) != Some("inbound");
     let inbound_item = body.get("inboundItem").and_then(Value::as_str).filter(|_| !user_asked).map(str::to_owned);
     // Only the internal follow-up acceptance path supplies this marker.
-    let delivery_id = body.get("followupDelivery").and_then(Value::as_str)
+    let delivery_id = fixed_id.or_else(|| body.get("followupDelivery").and_then(Value::as_str)
         .filter(|id| inbound_item.as_deref() == Some(*id))
-        .map(super::inbound_followup::delivery_message_id);
+        .map(super::inbound_followup::delivery_message_id));
     if request.is_empty() || request.len() > flow_store::MAX_REQUEST_BYTES || !matches!(mode.as_str(), "simulated" | "live") { return Err(failure(StatusCode::BAD_REQUEST, "flow.invalidRequest")); }
     if references.len() > chat_refs::MAX_CHECKS || references.iter().any(|r| r.chars().count() > chat_refs::MAX_REF_CHARS) { return Err(failure(StatusCode::BAD_REQUEST, "refs.tooMany")); }
     if !references.is_empty() {
@@ -878,7 +907,7 @@ async fn message(body: Value) -> Api<Value> {
         end(&department, Some(format!("flow.providerDisabled: {}", agent.provider)));
         return Ok(json!({"planning": false}));
     }
-    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked, inbound_item }));
+    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked, inbound_item, hold_plan, queue_entry }));
     Ok(json!({"planning": true}))
 }
 
@@ -919,6 +948,16 @@ fn prepare_checkout(db: &Connection, plan: &plan_store::Plan, request: CheckoutR
 /// `human`: the user pressed Approve (the automatic mode passes false). A human approval is journalled once per plan, right after the flow
 /// exists and BEFORE the driver starts, so nothing of the task can run before it is recorded.
 async fn approve(id: String, checkout: Option<CheckoutRequest>, human: bool) -> Api<Value> {
+    // A queued task's reference images are checked again before the flow that will hand them to the agents exists.
+    {
+        let id0 = id.clone();
+        blocking(move || {
+            let db = flow_store::db()?;
+            // An unknown plan is approve_in's own error to report.
+            let Ok(plan) = plan_store::load_in(&db, &id0) else { return Ok(()) };
+            super::task_queue::guard_references(&db, &chat_storage::app_root()?, &plan.department_id, &plan.references).map_err(|e| if e.to_string() == "queue.imageAltered" { e } else { io::Error::other("queue.verifyFailed") })
+        }).await.map_err(|(_, m)| failure(StatusCode::CONFLICT, if m.contains("imageAltered") { "queue.imageAltered" } else { "queue.verifyFailed" }))?;
+    }
     let id2 = id.clone();
     let (plan, mut start) = blocking(move || plan_store::approve_in(&flow_store::db()?, &id2)).await?;
     let (department, conversation, mode, language, request, references) = (plan.department_id.clone(), plan.conversation_id.clone(), plan.mode.clone(), plan.language.clone(), plan.request.clone(), plan.references.clone());
@@ -956,7 +995,7 @@ async fn approve(id: String, checkout: Option<CheckoutRequest>, human: bool) -> 
 /// The flow of a plan ended or was stopped: the plan is done and its file gets the "Result" section.
 pub(super) fn flow_ended(flow_id: &str) {
     let Ok(db) = flow_store::db() else { return };
-    if let Ok(flow) = flow_store::load_in(&db, flow_id) { plan_store::flow_ended_in(&db, &flow); super::inbound_mcp::drain_auto(&flow.department_id); }
+    if let Ok(flow) = flow_store::load_in(&db, flow_id) { plan_store::flow_ended_in(&db, &flow); super::inbound_mcp::drain_auto(&flow.department_id); super::task_queue::kick(&flow.department_id); }
 }
 
 #[cfg(test)]
