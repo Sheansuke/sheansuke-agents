@@ -47,7 +47,11 @@ export type ImpactState="analyzed"|"unsupported"|"missing"|"outside"|"sensitive"
 export type ImpactResolution="resolved"|"notFound"|"blocked";
 /** OBSERVED: a changed file contains this import (text found at `line`). */
 export type ImpactDependency={specifier:string;resolution:ImpactResolution;target?:string;line:number;text:string;alsoChanged:boolean};
-export type ImpactFile={path:string;state:ImpactState;dependencies:ImpactDependency[];dependenciesTruncated:boolean};
+/** What the task's file log says it did to the file, and whether the file still matches the last write the log fingerprinted:
+ *  "changedAfter" means someone changed it afterwards (evidence of that moment may be outdated); "unknown" means nothing can be said. */
+export type ImpactChange="created"|"edited"|"deleted"|"moved";
+export type ImpactFreshness="current"|"changedAfter"|"unknown";
+export type ImpactFile={path:string;state:ImpactState;dependencies:ImpactDependency[];dependenciesTruncated:boolean;change?:ImpactChange;freshness?:ImpactFreshness};
 /** POSSIBLE IMPACT: a file the task did not change imports `imports` (a changed file). The import is observed; its effect is not. */
 export type ImpactDependent={path:string;specifier:string;line:number;text:string;imports:string};
 export type ImpactScanReason="time"|"visited"|"reads"|"results"|"depth"|"unreadable"|"textLimit";
@@ -104,3 +108,11 @@ export type BoardColumn={id:BoardColumnId;total:number;items:BoardItem[];hasMore
 /** A request an outside tool left in a department's Inbox: not a task yet (accepting it sends it to the coordinator). */
 export type InboxCard={id:string;departmentId:string;departmentName:string;title:string;excerpt:string;tokenName:string;createdAt:string};
 export type Board={columns:BoardColumn[];departments:number;inbox:InboxCard[]};
+
+/** Same shapes as modules/tasks/impact_ai.rs (camelCase JSON). The preview is what an analysis WOULD send; reading it uses no provider. */
+export type AiProvider={id:string;models:string[]|null;efforts:string[]};
+export type AiContext={text:string;instructions:string;sections:{id:"criteria"|"files"|"commands";found:number;included:number}[];chars:number;truncated:boolean;redactions:number;withheldFiles:number;hash:string};
+export type AiFinding={title:string;detail:string;certainty:"observed"|"possible"|"unknown";references:{type:"file"|"criterion"|"command";id:string}[];downgraded:boolean};
+export type AiAnalysis={summary:string;findings:AiFinding[];limits:string[];rejectedReferences:number;droppedFindings:number};
+export type AiLatest={provider:string;model:string|null;effort:string|null;simulated:boolean;createdAt:string;contextHash:string;validity:"current"|"outdated"|"unknown";analysis:AiAnalysis|null};
+export type AiPreview={context:AiContext;providers:AiProvider[];latest:AiLatest|null;simulated:boolean;running:boolean;canRun:boolean};

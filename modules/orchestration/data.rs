@@ -1,5 +1,80 @@
 use super::*;
 
+/// Only providers with an isolated, tool-free analysis adapter can be used here.
+pub(super) fn supports_impact_analysis(provider: &str) -> bool {
+    matches!(provider, "codex" | "claude" | "antigravity")
+}
+
+/// A fresh empty workspace keeps the analysis away from the user's checkout.
+struct AnalysisWorkspace(std::path::PathBuf);
+impl AnalysisWorkspace {
+    fn create() -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("sheansuke-impact-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).map_err(|_| "impactAi.providerFailed".to_owned())?;
+        Ok(Self(path))
+    }
+}
+impl Drop for AnalysisWorkspace {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+/// One consented turn, with no department agent, project folders or app MCP tools.
+/// Errors deliberately exclude CLI output, which can contain the submitted context.
+pub(super) async fn impact_analysis(provider: &str, model: Option<&str>, effort: Option<&str>, prompt: &str) -> Result<String, String> {
+    let failed = || "impactAi.providerFailed".to_owned();
+    if !supports_impact_analysis(provider) || model.is_some_and(|m| !valid_model(m))
+        || effort.is_some_and(|e| model.is_none() || !valid_effort(provider, e))
+        || (provider == "antigravity" && effort.is_some()) { return Err(failed()); }
+    let workspace = AnalysisWorkspace::create()?;
+    let cwd = &workspace.0;
+    match provider {
+        "codex" => {
+            let home = codex_home::prepare(false).map_err(|_| failed())?.ok_or_else(failed)?;
+            let options = ChildOptions { env: vec![("CODEX_HOME".into(), home.to_string_lossy().into_owned())], ..ChildOptions::default() };
+            let status = child_with("codex", &["login", "status"], cwd, None, &options).await.map_err(|_| failed())?;
+            if !status.contains("Logged in using ChatGPT") { return Err(failed()); }
+            let args = codex_exec_args(model, effort, None).map_err(|_| failed())?;
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let output = child_with("codex", &refs, cwd, Some(prompt), &options).await.map_err(|_| failed())?;
+            let events: Vec<Value> = output.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+            if !events.iter().any(|v| v["type"] == "turn.completed") { return Err(failed()); }
+            events.iter().rev().find(|v| v["type"] == "item.completed" && v["item"]["type"] == "agent_message")
+                .and_then(|v| v["item"]["text"].as_str()).map(str::to_owned).ok_or_else(failed)
+        }
+        "claude" => {
+            check_claude_auth(cwd).await.map_err(|_| failed())?;
+            let mut args = vec!["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "", "--settings", r#"{"disableAllHooks":true}"#, "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--tools", "", "--max-turns", "1"];
+            if let Some(m) = model { args.extend(["--model", m]); }
+            if let Some(e) = effort { args.extend(["--effort", e]); }
+            let output = child("claude", &args, cwd, Some(prompt)).await.map_err(|_| failed())?;
+            output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|v| v["type"] == "result" && v["is_error"] == false)
+                .and_then(|v| v["result"].as_str().map(str::to_owned)).ok_or_else(failed)
+        }
+        "antigravity" => {
+            // ACP rejects all permission requests without a guard. The empty workspace has no project files.
+            let turn = agy_acp::AcpTurn { cwd, add_dirs: &[], prompt: prompt.to_owned(), resume: None,
+                images: vec![], model, servers: vec![], guard: None, watch: None, personal: false };
+            agy_acp::turn(turn).await.map(|r| r.text).map_err(|_| failed())
+        }
+        _ => Err(failed()),
+    }
+}
+
+#[cfg(test)]
+mod impact_adapter_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unsupported_choices_are_rejected_before_starting_a_client() {
+        assert!(supports_impact_analysis("codex") && supports_impact_analysis("claude") && supports_impact_analysis("antigravity"));
+        assert!(!supports_impact_analysis("cursor"));
+        assert!(impact_analysis("antigravity", Some("gemini-low"), Some("high"), "test").await.is_err());
+        assert!(impact_analysis("codex", Some("--unsafe"), None, "test").await.is_err());
+        assert!(impact_analysis("cursor", None, None, "test").await.is_err());
+    }
+}
+
 pub(super) fn sanitize_child(c: &mut Command) {
     for var in [
         "OPENAI_API_KEY",

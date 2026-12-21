@@ -279,6 +279,8 @@ pub(super) struct FlowChange {
     #[serde(skip_serializing_if = "Option::is_none")] pub to: Option<String>,
     /// A previous Undo already took it back.
     pub undone: bool,
+    /// Size and hash of the file as the agent left it (not sent to the UI): lets the impact view tell a later outside edit.
+    #[serde(skip)] pub after: Option<(u64, u64)>,
 }
 /// Most changes listed for one task.
 pub(super) const MAX_FLOW_CHANGES: usize = 300;
@@ -289,7 +291,7 @@ pub(super) fn flow_changes_in(scope: &Scope, flow_id: &str) -> Vec<FlowChange> {
     let all = access::read_log_all(scope);
     let undone: HashSet<&str> = all.iter().filter_map(|e| e.meta.undid.as_deref()).collect();
     all.iter().filter(|e| e.outcome == Outcome::Done && is_change(e.op) && e.meta.flow_id.as_deref() == Some(flow_id)).take(MAX_FLOW_CHANGES).map(|e| FlowChange {
-        entry_id: e.id.clone(), step: e.meta.flow_step, path: e.path.clone(), to: e.to.clone(), undone: undone.contains(e.id.as_str()),
+        entry_id: e.id.clone(), step: e.meta.flow_step, path: e.path.clone(), to: e.to.clone(), undone: undone.contains(e.id.as_str()), after: e.meta.after_size.zip(e.meta.after_hash),
         kind: match e.op { Op::Write if e.meta.created => "created", Op::Write | Op::Edit => "edited", Op::CreateFolder => "folder", Op::Move => "moved", _ => "deleted" },
     }).collect()
 }

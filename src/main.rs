@@ -41,6 +41,7 @@ use uuid::Uuid;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;
 #[path = "../modules/tasks/acceptance.rs"] mod task_acceptance;
 #[path = "../modules/tasks/artifacts.rs"] mod task_artifacts;
+#[path = "../modules/tasks/impact_ai.rs"] mod task_impact_ai;
 #[path = "../modules/tasks/interventions.rs"] mod task_interventions;
 #[path = "../modules/orchestration/subtasks.rs"] mod subtasks;
 #[path = "../modules/orchestration/coordinator.rs"] mod coordinator;
