@@ -9,7 +9,7 @@ export type InboundToken={id:string;scope:InboundScope;departmentId:string|null;
   autoAccept:boolean;autoMode:InboundMode;autoLanguage:"es"|"en"};
 export type InboundLogRow={id:number;at:string;tokenName:string;departmentId:string;tool:string;outcome:string;detail:string};
 export type InboundPending={departmentId:string;count:number;callers:string[]};
-export type InboundOverview={enabled:boolean;running:boolean;port:number;defaultPort:number;url:string;error:string|null;tokens:InboundToken[];pending:InboundPending[];configRevision:number;dataFingerprint:string;proposalsPending:InboundPending[];defaults:InboundLimits;log:InboundLogRow[]};
+export type InboundOverview={enabled:boolean;running:boolean;port:number;defaultPort:number;url:string;error:string|null;tokens:InboundToken[];backlogAccess?:Record<string,{level:"none"|"read"|"edit"|"queue";mode:InboundMode;language:"es"|"en"}>;pending:InboundPending[];configRevision:number;dataFingerprint:string;proposalsPending:InboundPending[];defaults:InboundLimits;log:InboundLogRow[]};
 export type InboundStatus="pending"|"accepted"|"rejected"|"expired";
 export type InboundItem={id:string;departmentId:string;tokenId:string;tokenName:string;title:string;text:string;references:string[];status:InboundStatus;createdAt:string;decidedAt:string|null;planId:string|null;conversationId:string|null;
   /** "followup": a message about an existing task; accepting it delivers it where `target` says, after the engine checks the task again. */

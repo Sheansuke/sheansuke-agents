@@ -18,6 +18,7 @@ export const setInboundPort=(port:number)=>action<InboundOverview>("setPort",{po
 export const createInboundToken=(scope:InboundScope,departmentId:string,name:string,access?:{config:InboundConfig}&Partial<InboundLimits>)=>action<InboundSecret>("createToken",{...(scope==="all"?{scope,name}:{scope,departmentId,name}),...(access??{})});
 export const setInboundTokenConfig=(tokenId:string,config:InboundConfig,limits:InboundLimits)=>action<InboundOverview>("setTokenConfig",{tokenId,config,...limits});
 export const setInboundTokenAuto=(tokenId:string,enabled:boolean,mode:InboundMode,language:Language)=>action<InboundOverview>("setTokenAuto",{tokenId,enabled,mode,language});
+export const setInboundTokenBacklog=(tokenId:string,level:string,mode:InboundMode,language:Language)=>action<InboundOverview>("setTokenBacklog",{tokenId,level,mode,language});
 export const inboundProposals=(departmentId:string)=>action<{proposals:InboundProposal[];created:InboundCreated[];folders:string[];autoIds?:string[]}>("proposals",{departmentId});
 export const applyInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("applyProposal",{proposalId});
 export const rejectInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("rejectProposal",{proposalId});

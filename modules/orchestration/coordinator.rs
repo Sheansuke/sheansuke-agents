@@ -394,7 +394,12 @@ struct Turn { department: String, conversation: String, request: String, referen
     /// The message was typed by the user in the chat (not an inbound MCP item accepted into it): Skill changes may be proposed.
     user_asked: bool,
     /// The Inbox item this turn answers (an accepted MCP request or follow-up): the engine links the draft it leaves and stores the reply on it.
-    inbound_item: Option<String> }
+    inbound_item: Option<String>,
+    /// The request came from the task queue on an outside tool's say-so (an MCP token queued it): the plan it leaves stays a draft for the person
+    /// even in a department with auto-run on. Auto-run was the person's choice for what THEY send, not a license for outside tools.
+    hold_plan: bool,
+    /// The task-queue entry this turn works for: the draft it leaves is linked to the entry by id (never by comparing the request text, which the model may rewrite).
+    queue_entry: Option<String> }
 
 /// Read-only, text-only synthesis after the last stage when it ran in parallel. The flow driver owns retry and
 /// persistence; this function only calls the department's existing coordinator agent.
@@ -517,6 +522,17 @@ async fn planning_task(t: Turn) {
             Ok(())
         }).await;
     }
+    // For a task-queue entry the engine links the draft THIS turn left, by id, before the turn counts as ended.
+    if let (Some(entry), Ok(_)) = (t.queue_entry.clone(), &outcome) {
+        let (department, conversation, before) = (t.department.clone(), t.conversation.clone(), before.clone());
+        let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let db = flow_store::db()?;
+            if let Some(plan) = plan_store::current_in(&db, &department)? {
+                if plan.status == "draft" && plan.conversation_id == conversation && before != Some((plan.id.clone(), plan.revision)) { super::task_queue::link_plan_in(&db, &entry, &plan.id)?; }
+            }
+            Ok(())
+        }).await;
+    }
     let saved = match &outcome {
         Ok((text, _)) => {
             report_chat("chat.done", "success", &t.agent.provider);
@@ -531,7 +547,7 @@ async fn planning_task(t: Turn) {
     };
     let ok = outcome.is_ok();
     end(&t.department, outcome.err().or(saved));
-    if ok { auto_approve(&t.department, &t.conversation, before).await; }
+    if ok && !t.hold_plan { auto_approve(&t.department, &t.conversation, before).await; }
     super::inbound_mcp::drain_auto(&t.department);
 }
 
@@ -842,16 +858,16 @@ async fn config_action(action: &str, body: Value) -> Api<Value> {
     }
 }
 
-async fn message(body: Value) -> Api<Value> { message_with(body, None).await }
+async fn message(body: Value) -> Api<Value> { message_with(body, None, false, None).await }
 
 /// The task queue's own way in: the same planning turn as a message typed in the chat, with a fixed message id (`queue-<entry>`), so a repeat
 /// of the same entry can never write the chat message twice. The body is built by the queue from its frozen copy of the draft.
-pub(super) async fn start_queued(body: Value, message_id: String) -> Api<Value> { message_with(body, Some(message_id)).await }
+pub(super) async fn start_queued(body: Value, message_id: String, entry: String, hold_plan: bool) -> Api<Value> { message_with(body, Some(message_id), hold_plan, Some(entry)).await }
 /// The last error of the department's planning turn, if it ended in one (for the queue's pause reason).
 #[allow(dead_code)]
 pub(super) fn planning_error(department: &str) -> Option<String> { status(department).error }
 
-async fn message_with(body: Value, fixed_id: Option<String>) -> Api<Value> {
+async fn message_with(body: Value, fixed_id: Option<String>, hold_plan: bool, queue_entry: Option<String>) -> Api<Value> {
     let department = text(&body, "departmentId")?.to_owned();
     let conversation = text(&body, "conversationId")?.to_owned();
     let request = text(&body, "text")?.trim().to_owned();
@@ -891,7 +907,7 @@ async fn message_with(body: Value, fixed_id: Option<String>) -> Api<Value> {
         end(&department, Some(format!("flow.providerDisabled: {}", agent.provider)));
         return Ok(json!({"planning": false}));
     }
-    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked, inbound_item }));
+    tokio::spawn(planning_task(Turn { department, conversation, request, references, mode, language, ui, detected, agent, user_asked, inbound_item, hold_plan, queue_entry }));
     Ok(json!({"planning": true}))
 }
 

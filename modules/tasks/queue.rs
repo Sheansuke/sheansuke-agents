@@ -295,15 +295,8 @@ fn review_counts_in(db: &Connection, plan: &str) -> io::Result<(i64, i64)> {
 /// Safe to call any number of times, at any moment, from any entry point.
 pub(super) fn reconcile_in(db: &mut Connection, department: &str, env: &Env) -> io::Result<Next> {
     if let Some(entry) = active_in(db, department)? {
-        // 1. The plan the coordinator drafted for this request.
-        let mut plan_id = entry.plan_id.clone();
-        if plan_id.is_none() {
-            if let Some(conversation) = entry.conversation_id.as_deref() {
-                plan_id = db.query_row("SELECT id FROM plans WHERE department_id=?1 AND conversation_id=?2 AND request=?3 ORDER BY created_at DESC, rowid DESC LIMIT 1", params![department, conversation, entry.request], |r| r.get(0)).optional().map_err(db_err)?;
-                if let Some(p) = &plan_id { db.execute("UPDATE task_queue SET plan_id=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![entry.id, p]).map_err(db_err)?; event_in(db, department, Some(&entry.id), "planned", ""); }
-            }
-        }
-        let Some(plan_id) = plan_id else {
+        // 1. The plan the coordinator drafted for this request: linked by the engine, by id, when the planning turn ended (`link_plan_in`).
+        let Some(mut plan_id) = entry.plan_id.clone() else {
             // No plan yet. Was the request ever written to the chat?
             let delivered: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)", [message_id(&entry.id)], |r| r.get(0)).map_err(db_err)?;
             if env.planning_busy { return Ok(Next::Nothing); }
@@ -324,11 +317,21 @@ pub(super) fn reconcile_in(db: &mut Connection, department: &str, env: &Env) -> 
             return Ok(Next::Nothing);
         };
         let plan: Option<(String, Option<String>)> = db.query_row("SELECT status, flow_id FROM plans WHERE id=?1", [&plan_id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db_err)?;
-        let Some((plan_status, flow_id)) = plan else {
+        let Some((mut plan_status, mut flow_id)) = plan else {
             finish_in(db, department, &entry, "cancelled", Some("planDiscarded"))?;
             pause_in(db, department, "planDiscarded")?;
             return Ok(Next::Nothing);
         };
+        // The person asked the coordinator for changes: its new draft replaced this one. The entry follows the plan that took its place.
+        if plan_status == "superseded" {
+            let newer: Option<(String, String, Option<String>)> = db.query_row("SELECT id, status, flow_id FROM plans WHERE department_id=?1 AND conversation_id=?2 AND rowid > (SELECT rowid FROM plans WHERE id=?3) AND status IN ('draft','approved','running','done') ORDER BY rowid DESC LIMIT 1",
+                params![department, entry.conversation_id, plan_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(db_err)?;
+            if let Some((id, status, flow)) = newer {
+                db.execute("UPDATE task_queue SET plan_id=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![entry.id, id]).map_err(db_err)?;
+                event_in(db, department, Some(&entry.id), "replanned", "");
+                plan_id = id; plan_status = status; flow_id = flow;
+            }
+        }
         match plan_status.as_str() {
             "draft" => {
                 // The person's criteria replace the ones the coordinator proposed, once; they can still edit the draft.
@@ -390,6 +393,15 @@ pub(super) fn reconcile_in(db: &mut Connection, department: &str, env: &Env) -> 
     let entry = entry_in(&tx, department, &next.id)?;
     tx.commit().map_err(db_err)?;
     Ok(Next::Start(entry))
+}
+/// The planning turn of a claimed entry left this draft: the entry follows it from now on. Only the first link counts.
+pub(super) fn link_plan_in(db: &Connection, entry: &str, plan: &str) -> io::Result<()> {
+    let department: Option<String> = db.query_row("SELECT department_id FROM task_queue WHERE id=?1 AND state='active' AND plan_id IS NULL", [entry], |r| r.get(0)).optional().map_err(db_err)?;
+    if let Some(department) = department {
+        db.execute("UPDATE task_queue SET plan_id=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND plan_id IS NULL", params![entry, plan]).map_err(db_err)?;
+        event_in(db, &department, Some(entry), "planned", "");
+    }
+    Ok(())
 }
 /// A released claim keeps its turn: it goes back to the front of the waiting ones.
 fn renumber_front_in(db: &Connection, department: &str, entry: &str) -> io::Result<()> {
@@ -496,7 +508,8 @@ pub(super) async fn advance(department: &str, recovering: bool) {
     };
     let body = json!({"departmentId": entry.department_id, "conversationId": entry.conversation_id, "text": entry.request, "references": entry.refs, "mode": entry.mode, "language": entry.language,
         "origin": if entry.origin == "app" { "user" } else { "inbound" }});
-    let started = coordinator::start_queued(body, message_id(&entry.id)).await;
+    // An entry an outside tool queued never auto-approves its plan: the person still presses Approve (see Turn::hold_plan).
+    let started = coordinator::start_queued(body, message_id(&entry.id), entry.id.clone(), entry.origin != "app").await;
     if let Err((_, message)) = started {
         let code = message.split(':').next().unwrap_or_default().to_owned();
         let transient = matches!(code.as_str(), "plan.busy");
@@ -562,7 +575,11 @@ pub(super) fn check_refs(department: &str, refs: &[String]) -> io::Result<()> {
     let refs = backlog::clean_refs(refs)?;
     if refs.is_empty() { return Ok(()); }
     let roots = super::chat_refs::department_roots(department).map_err(|_| io::Error::other("refs.departmentNotFound"))?;
-    super::chat_refs::attach(&roots, &refs).map(|_| ()).map_err(|c| io::Error::other(c.to_string()))
+    super::chat_refs::attach(&roots, &refs).map_err(|c| io::Error::other(c.to_string()))?;
+    // The chat leaves a reference that does not resolve as plain text; a draft is stricter: every reference must be a real file or folder inside
+    // the department's own roots (`resolve` never leaves them), so a path of someone else's choosing cannot be kept in a draft.
+    if refs.iter().any(|r| !matches!(super::chat_refs::resolve(&roots, r).status, super::chat_refs::Status::File | super::chat_refs::Status::Dir)) { return Err(io::Error::other("refs.invalid")); }
+    Ok(())
 }
 
 /// The flow actions of the backlog and the queue (both transports reach them through `flow_action`). Every one answers with the data its
@@ -704,7 +721,8 @@ mod tests {
     /// The coordinator part, simulated: the chat message is written and the plan is drafted for the entry's exact request.
     fn drafted(db: &Connection, entry: &Entry, plan: &str) {
         db.execute("INSERT INTO messages(id, conversation_id, body) VALUES(?1,?2,?3)", params![message_id(&entry.id), entry.conversation_id, entry.request]).unwrap();
-        db.execute("INSERT INTO plans(id, department_id, conversation_id, status, request) VALUES(?1,?2,?3,'draft',?4)", params![plan, entry.department_id, entry.conversation_id, entry.request]).unwrap();
+        db.execute("INSERT INTO plans(id, department_id, conversation_id, status, request) VALUES(?1,?2,?3,'draft',?4)", params![plan, entry.department_id, entry.conversation_id, "the model may reword the request"]).unwrap();
+        link_plan_in(db, &entry.id, plan).unwrap();
     }
     fn approve(db: &Connection, plan: &str, flow: &str) {
         db.execute("INSERT INTO flows(id, department_id, status, plan_id) SELECT ?2, department_id, 'running', id FROM plans WHERE id=?1", params![plan, flow]).unwrap();
@@ -983,6 +1001,45 @@ mod tests {
         db.execute("INSERT INTO messages(id, conversation_id, body) VALUES(?1,'c1','x')", [message_id(&third.id)]).unwrap();
         release_in(&db, &third, "busy", false).unwrap();
         assert_eq!(state_of(&db, &third.id), "active");
+    }
+
+    #[test]
+    fn the_entry_follows_the_plan_that_replaces_its_draft_and_a_plan_nobody_replaced_cancels_it() {
+        let mut db = database();
+        let d = draft(&mut db, "d1", "A", &[]);
+        enqueue_in(&mut db, "d1", &d.id, &how()).unwrap();
+        let entry = started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
+        drafted(&db, &entry, "p1");
+        // The person asked the coordinator for changes: p1 is superseded by p2 (the model rewrote the request, so the text never matches).
+        db.execute("UPDATE plans SET status='superseded' WHERE id='p1'", []).unwrap();
+        db.execute("INSERT INTO plans(id, department_id, conversation_id, status, request) VALUES('p2','d1','c1','draft','rewritten again')", []).unwrap();
+        reconcile_in(&mut db, "d1", &idle(2)).unwrap();
+        assert_eq!(entry_in(&db, "d1", &entry.id).unwrap().plan_id.as_deref(), Some("p2"));
+        assert_eq!(state_of(&db, &entry.id), "active");
+        approve(&db, "p2", "f1"); end_flow(&db, "f1", "done");
+        reconcile_in(&mut db, "d1", &idle(3)).unwrap();
+        assert_eq!(state_of(&db, &entry.id), "done");
+        // A plan that was superseded with nothing after it ends the entry and pauses.
+        let e = draft(&mut db, "d1", "B", &[]);
+        enqueue_in(&mut db, "d1", &e.id, &how()).unwrap();
+        let second = started(reconcile_in(&mut db, "d1", &idle(4)).unwrap());
+        drafted(&db, &second, "p3");
+        db.execute("UPDATE plans SET status='superseded' WHERE id='p3'", []).unwrap();
+        reconcile_in(&mut db, "d1", &idle(5)).unwrap();
+        assert_eq!((state_of(&db, &second.id).as_str(), control_in(&db, "d1").unwrap().reason.as_deref()), ("cancelled", Some("planReplaced")));
+    }
+
+    #[test]
+    fn a_link_is_made_once_and_only_for_an_active_entry() {
+        let mut db = database();
+        let d = draft(&mut db, "d1", "A", &[]);
+        let (entry, _) = enqueue_in(&mut db, "d1", &d.id, &how()).unwrap();
+        link_plan_in(&db, &entry.id, "early").unwrap();
+        assert!(entry_in(&db, "d1", &entry.id).unwrap().plan_id.is_none(), "a waiting entry has no plan to link");
+        let claimed = started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
+        link_plan_in(&db, &claimed.id, "first").unwrap();
+        link_plan_in(&db, &claimed.id, "second").unwrap();
+        assert_eq!(entry_in(&db, "d1", &claimed.id).unwrap().plan_id.as_deref(), Some("first"));
     }
 
     #[test]

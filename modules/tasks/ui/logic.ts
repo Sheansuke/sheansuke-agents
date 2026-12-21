@@ -108,7 +108,7 @@ export function subtaskSummary(subtasks:{state:string}[]){
 export const VIEW_KEY="tasks-view";
 /** The saved choice between the list and the board (app-wide, not per department). */
 export function loadView(storage:Pick<Storage,"getItem">|null|undefined):TasksView{
-  try{const view=storage?.getItem(VIEW_KEY);return view==="list"||view==="proposals"?view:"board"}catch{return "board"}
+  try{const view=storage?.getItem(VIEW_KEY);return view==="list"||view==="proposals"||view==="backlog"||view==="queue"?view:"board"}catch{return "board"}
 }
 export function saveView(storage:Pick<Storage,"setItem">|null|undefined,view:TasksView){try{storage?.setItem(VIEW_KEY,view)}catch{/* private mode: the choice lasts this session */}}
 

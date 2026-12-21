@@ -2,12 +2,14 @@ import React,{useEffect,useRef,useState} from "react";
 import type {DepartmentInfo,Language} from "../../../web/types";
 import {simulationAvailable} from "../../../web/simulation";
 import {departmentDisplayName} from "../../../web/i18n";
-import {createInboundToken,inboundOverview,setInboundTokenConfig,setInboundTokenAuto,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
+import {createInboundToken,inboundOverview,setInboundTokenConfig,setInboundTokenAuto,setInboundTokenBacklog,testInbound,revokeInboundToken,rotateInboundToken,setInboundEnabled,setInboundPort} from "./api";
 import {inboundErrorText} from "./errors";
 import {CONFIG_TOOLS,COOLDOWN_CHOICES,MCP_TOOLS,cooldownLabel,errorCode,parsePort,timeLabel,tokenReach} from "./logic";
 import type {InboundConfig,InboundLimits,InboundMode,InboundOverview,InboundScope,InboundSecret,InboundToken} from "./types";
 import {inboundChanged} from "./useInbound";
 import {ClientConfigs} from "./ClientConfigs";
+import {TokenBacklog,backlogBadge} from "./TokenBacklog";
+import type {BacklogAccess,BacklogLevel} from "./TokenBacklog";
 
 const copy={
   es:{
@@ -203,7 +205,7 @@ function AutoAccept({token,c,busy,onSet}:{token:InboundToken;c:typeof copy.es;bu
   </div>;
 }
 
-function TokenRow({token,url,c,language,busy,onRevoke,onRotate,onConfig,onAuto}:{token:InboundToken;url:string;c:typeof copy.es;language:Language;busy:boolean;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void;onAuto:(enabled:boolean,mode:InboundMode)=>void}){
+function TokenRow({token,url,c,language,busy,backlog,onBacklog,onRevoke,onRotate,onConfig,onAuto}:{token:InboundToken;url:string;c:typeof copy.es;language:Language;busy:boolean;backlog:BacklogAccess|undefined;onBacklog:(level:BacklogLevel,mode:InboundMode)=>void;onRevoke:()=>void;onRotate:()=>void;onConfig:(config:InboundConfig,limits:InboundLimits)=>void;onAuto:(enabled:boolean,mode:InboundMode)=>void}){
   const [cfg,setCfg]=useState<InboundConfig>(token.config);
   const [lim,setLim]=useState<InboundLimits>({cooldownSecs:token.cooldownSecs,burstDepartments:token.burstDepartments,burstAgents:token.burstAgents,callsPerMin:token.callsPerMin,maxProposals:token.maxProposals});
   const changed=cfg!==token.config||lim.cooldownSecs!==token.cooldownSecs||lim.burstDepartments!==token.burstDepartments||lim.burstAgents!==token.burstAgents||lim.callsPerMin!==token.callsPerMin||lim.maxProposals!==token.maxProposals;
@@ -213,8 +215,9 @@ function TokenRow({token,url,c,language,busy,onRevoke,onRotate,onConfig,onAuto}:
   const revoked=token.revokedAt!==null;
   const reach=tokenReach(token);
   return <li className={"ib-token"+(revoked?" is-revoked":"")}>
-    <div className="ib-token-head"><b>{token.name}</b><span className="mcp-badge" title={reach===null?c.scopeAllNote:c.scopeOneNote}>{reach===null?`🌐 ${c.allBadge}`:`${c.oneBadge}: ${reach}`}</span><span className="mcp-badge">{c.configBadge[token.config]??token.config}</span>{token.autoAccept&&!revoked&&<span className="mcp-badge is-auto" title={c.autoBadgeTitle(token.autoMode)}>{c.autoBadge}</span>}{revoked&&<span className="mcp-badge is-off">{c.revoked}</span>}</div>
+    <div className="ib-token-head"><b>{token.name}</b><span className="mcp-badge" title={reach===null?c.scopeAllNote:c.scopeOneNote}>{reach===null?`🌐 ${c.allBadge}`:`${c.oneBadge}: ${reach}`}</span><span className="mcp-badge">{c.configBadge[token.config]??token.config}</span>{backlog&&backlog.level!=="none"&&<span className="mcp-badge">{backlogBadge(language,backlog)}</span>}{token.autoAccept&&!revoked&&<span className="mcp-badge is-auto" title={c.autoBadgeTitle(token.autoMode)}>{c.autoBadge}</span>}{revoked&&<span className="mcp-badge is-off">{c.revoked}</span>}</div>
     {!revoked&&<AutoAccept token={token} c={c} busy={busy} onSet={onAuto}/>}
+    {!revoked&&<TokenBacklog key={`${token.id}-${backlog?.level??"none"}-${backlog?.mode??""}`} token={token} access={backlog} language={language} busy={busy} onSet={onBacklog}/>}
     {!revoked&&<details className="ib-examples"><summary>{c.configLabel}</summary><ConfigFields c={c} language={language} idPrefix={`ib-t-${token.id}`} config={cfg} limits={lim} onConfig={setCfg} onLimits={setLim}/><span className="inline-actions"><button type="button" className="compact" disabled={busy||!changed} onClick={()=>onConfig(cfg,lim)}>{c.saveConfig}</button></span></details>}
     {!revoked&&<details className="ib-examples"><summary>{c.connect}</summary><ClientConfigs language={language} url={url} secret={null} config={token.config}/></details>}
     <small>{revoked?c.created(timeLabel(token.createdAt,language)):`${c.created(timeLabel(token.createdAt,language))} · ${c.lastUsed(timeLabel(token.lastUsedAt,language))}`}</small>
@@ -247,7 +250,7 @@ export function InboundSettings({language,departments}:{language:Language;depart
   useEffect(()=>{if(!department&&departments.length)setDepartment(departments[0].id)},[departments,department]);
   async function run<T>(task:()=>Promise<T>,then:(r:T)=>void){setBusy(true);setError("");try{then(await task())}catch(e){if(alive.current){setError(inboundErrorText(e,language));if(errorCode(e)==="inbound.portBusy")void inboundOverview().then(apply).catch(()=>{})}}finally{if(alive.current)setBusy(false)}}
   const port=parsePort(portText);
-  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} url={data?.url??""} c={c} language={language} busy={busy} onConfig={(config,limits)=>void run(()=>setInboundTokenConfig(token.id,config,limits),apply)} onAuto={(enabled,mode)=>void run(()=>setInboundTokenAuto(token.id,enabled,mode,language),apply)} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
+  const keyed=(token:InboundToken)=><TokenRow key={token.id} token={token} url={data?.url??""} c={c} language={language} busy={busy} backlog={data?.backlogAccess?.[token.id]} onBacklog={(level,mode)=>void run(()=>setInboundTokenBacklog(token.id,level,mode,language),apply)} onConfig={(config,limits)=>void run(()=>setInboundTokenConfig(token.id,config,limits),apply)} onAuto={(enabled,mode)=>void run(()=>setInboundTokenAuto(token.id,enabled,mode,language),apply)} onRevoke={()=>void run(()=>revokeInboundToken(token.id),apply)} onRotate={()=>void run(()=>rotateInboundToken(token.id),r=>{setSecret(r);void inboundOverview().then(apply).catch(()=>{})})}/>;
   return <section className="ib-settings" aria-labelledby="ib-title">
     <h3 id="ib-title">{c.title}</h3>
     <p className="mcp-intro">{c.intro}</p>
