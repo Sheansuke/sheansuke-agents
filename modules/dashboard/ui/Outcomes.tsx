@@ -1,3 +1,4 @@
+import {TabIcon,tabStrip} from "../../../web/SectionTabs";
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {PROVIDER_LABELS} from "../../../web/types";
@@ -193,8 +194,8 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
     {failed&&<p role="alert" className={styles.warning}>{c.error} {data&&c.stale} <button type="button" className="link-button" onClick={load}>{c.retry}</button></p>}
     {data&&r&&(r.empty?<p className={styles.note}>{c.empty}</p>:<>
       <div hidden={!!filter}>
-      <div className={styles.nav} role="group" aria-label={c.title}>
-        {views.map((name,i)=><button type="button" key={name} aria-pressed={view===i} onClick={()=>setView(i)}>{name}</button>)}
+      <div className={styles.nav+" "+tabStrip} role="group" aria-label={c.title}>
+        {views.map((name,i)=><button type="button" key={name} aria-pressed={view===i} onClick={()=>setView(i)}><TabIcon name={["overview","acceptance","execution","providers"][i]}/>{name}</button>)}
       </div>
       {view===0&&<>
         <h4 className={styles.sub}>{c.summary} · {c.started} {fmt(data.tasks.started)}</h4>
