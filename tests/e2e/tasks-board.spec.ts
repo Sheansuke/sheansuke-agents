@@ -151,6 +151,9 @@ test.describe.serial("Tasks board",()=>{
     await drawer.getByRole("button",{name:"Check commands"}).click();
     await expect(drawer.getByText(/Script Editor · Completed · exit 0/)).toBeVisible();
     await tabs.getByRole("tab",{name:"Impact"}).click();
+    // The functional view comes first; the direct-import graph is one click away (covered in tasks-impact.spec.ts).
+    await expect(drawer.getByRole("heading",{name:"Functional impact"})).toBeVisible();
+    await drawer.getByRole("button",{name:"View technical graph"}).click();
     await expect(drawer.getByRole("button",{name:"Refresh impact"})).toBeVisible();
     const impact=drawer.getByRole("tabpanel",{name:"Impact"});
     await expect(impact.getByRole("heading",{name:"Change impact"})).toBeVisible();
@@ -189,6 +192,7 @@ test.describe.serial("Tasks board",()=>{
     await card(page,"attention","Review the Daymark launch script").locator(".tkb-card-main").click();
     const drawer=page.getByRole("complementary",{name:"Tasks"});
     await drawer.getByRole("tab",{name:"Impact"}).click();
+    await drawer.getByRole("button",{name:"View technical graph"}).click();
     await expect(drawer.getByRole("button",{name:"Refresh impact"})).toBeVisible();
     await drawer.getByRole("button",{name:/consumer.ts/}).click();
     await expect(drawer.getByRole("complementary",{name:"File inspector"})).toContainText('import {example} from "./example";');
@@ -202,6 +206,7 @@ test.describe.serial("Tasks board",()=>{
     await expect(drawer.getByRole("tab",{name:/Changes/})).toHaveAttribute("aria-selected","true");
     await page.keyboard.press("ArrowRight");
     await expect(drawer.getByRole("tab",{name:"Impact"})).toHaveAttribute("aria-selected","true");
+    // The panel stays mounted, so the technical graph chosen above is still the one shown.
     await expect(drawer.getByRole("button",{name:"Refresh impact"})).toBeVisible();
     const impact=drawer.getByRole("tabpanel",{name:"Impact"});
     await expect(impact.getByRole("status")).toContainText("Search incomplete");

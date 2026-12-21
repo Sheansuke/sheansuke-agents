@@ -46,6 +46,8 @@ pub struct Recorded {
     pub to: Option<String>,
     pub kind: String,
     pub undone: bool,
+    /// Size and hash of the file as the agent left it, when the file log kept them.
+    pub after: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -71,6 +73,11 @@ pub struct FileImpact {
     pub state: &'static str,
     pub dependencies: Vec<Dependency>,
     pub dependencies_truncated: bool,
+    /// What the task's log says it did to the file: `created`, `edited`, `deleted` or `moved`.
+    pub change: &'static str,
+    /// `current` (still as the agent left it), `changedAfter` (someone changed it after the task's last write: evidence of that moment
+    /// may be outdated) or `unknown` (no fingerprint was recorded, or the file cannot be read).
+    pub freshness: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -230,7 +237,7 @@ fn resolve(roots: &[Root], from_dir: &Path, specifier: &str) -> Resolved {
 
 struct Prepared { real: PathBuf, root: usize }
 
-fn blank(path: String, state: &'static str) -> FileImpact { FileImpact { path, state, dependencies: Vec::new(), dependencies_truncated: false } }
+fn blank(path: String, state: &'static str) -> FileImpact { FileImpact { path, state, dependencies: Vec::new(), dependencies_truncated: false, change: "edited", freshness: "unknown" } }
 
 /// Where a recorded file stands now, before anything is read.
 fn inspect(roots: &[Root], raw: &str) -> (FileImpact, Option<Prepared>) {
@@ -247,18 +254,26 @@ fn inspect(roots: &[Root], raw: &str) -> (FileImpact, Option<Prepared>) {
     (blank(display, state), Some(Prepared { real, root }))
 }
 
-/// The files to analyse: what the task changed and still exists in the log (a move counts at its destination).
-fn targets(recorded: &[Recorded]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
+/// A file the task changed, with what its log says: the kind of change and the fingerprint of its last write.
+struct Target { path: String, change: &'static str, after: Option<(u64, u64)> }
+
+fn change_kind(kind: &str) -> &'static str { match kind { "created" => "created", "deleted" => "deleted", "moved" => "moved", _ => "edited" } }
+
+/// The files to analyse: what the task changed and still exists in the log (a move counts at its destination). A file created and then
+/// edited stays `created`; the fingerprint is the one of the newest entry.
+fn targets(recorded: &[Recorded]) -> Vec<Target> {
+    let mut out: Vec<Target> = Vec::new();
     for entry in recorded {
         if entry.undone || entry.kind == "folder" { continue; }
         let path = if entry.kind == "moved" { entry.to.as_deref().unwrap_or(&entry.path) } else { entry.path.as_str() };
-        if seen.insert(norm(Path::new(path))) { out.push(path.to_owned()); }
+        let kind = change_kind(&entry.kind);
+        match out.iter_mut().find(|t| norm(Path::new(&t.path)) == norm(Path::new(path))) {
+            Some(t) => { if t.change != "created" || kind == "deleted" { t.change = kind; } t.after = entry.after; }
+            None => out.push(Target { path: path.to_owned(), change: kind, after: entry.after }),
+        }
     }
     out
 }
-
 
 /// Accept only recorded files or importers shown by the task inspector. Re-check the live roots on every action.
 pub(super) fn file_action(roots: &[Root], recorded: &[Recorded], raw: &str, operation: &str) -> std::io::Result<serde_json::Value> {
@@ -267,7 +282,7 @@ pub(super) fn file_action(roots: &[Root], recorded: &[Recorded], raw: &str, oper
     let denied = || Error::other("task.fileUnavailable");
     let path = inspect(roots, raw).1.ok_or_else(denied)?.real;
     let matches = |s: &str| Path::new(s) == path || s == raw;
-    if !targets(recorded).iter().any(|s| matches(s)) &&
+    if !targets(recorded).iter().any(|t| matches(&t.path)) &&
         (operation == "preview" || !analyze(roots, recorded).dependents.iter().any(|d| matches(&d.path))) {
         return Err(denied());
     }
@@ -329,8 +344,13 @@ pub fn analyze(roots: &[Root], recorded: &[Recorded]) -> Impact {
     let omitted_files = all.len().saturating_sub(MAX_FILES);
     let mut files: Vec<FileImpact> = Vec::new();
     let mut prepared: Vec<Option<Prepared>> = Vec::new();
-    for raw in all.iter().take(MAX_FILES) {
-        let (file, prep) = inspect(roots, raw);
+    for target in all.iter().take(MAX_FILES) {
+        let (mut file, prep) = inspect(roots, &target.path);
+        file.change = target.change;
+        file.freshness = match (&prep, target.after) {
+            (Some(p), Some((size, hash))) if target.change != "deleted" => if file_access::file_matches(&p.real, size, hash) { "current" } else { "changedAfter" },
+            _ => "unknown",
+        };
         files.push(file);
         prepared.push(prep);
     }
@@ -441,7 +461,7 @@ mod tests {
         fs::write(&path, content).unwrap();
         path
     }
-    fn change(path: &Path) -> Recorded { Recorded { path: shown(path), to: None, kind: "edited".into(), undone: false } }
+    fn change(path: &Path) -> Recorded { Recorded { path: shown(path), to: None, kind: "edited".into(), undone: false, after: None } }
     fn file<'a>(impact: &'a Impact, name: &str) -> &'a FileImpact { impact.files.iter().find(|f| f.path.replace('\\', "/").ends_with(name)).unwrap_or_else(|| panic!("no file {name}")) }
 
     #[test]
@@ -517,8 +537,8 @@ mod tests {
         deleted.kind = "deleted".into();
         let mut undone = change(&write(&root, "undone.ts", "export {}"));
         undone.undone = true;
-        let folder = Recorded { path: shown(&root.join("src")), to: None, kind: "folder".into(), undone: false };
-        let relative = Recorded { path: "src/rel.ts".into(), to: None, kind: "edited".into(), undone: false };
+        let folder = Recorded { path: shown(&root.join("src")), to: None, kind: "folder".into(), undone: false, after: None };
+        let relative = Recorded { path: "src/rel.ts".into(), to: None, kind: "edited".into(), undone: false, after: None };
         let impact = analyze(&roots, &[change(&py), change(&env), change(&outside), deleted, undone, folder, relative]);
         let states: Vec<(&str, &str)> = impact.files.iter().map(|f| (f.path.rsplit(['/', '\\']).next().unwrap(), f.state)).collect();
         assert_eq!(states, vec![("tool.py", "unsupported"), (".env", "sensitive"), ("o.ts", "outside"), ("deleted.ts", "missing"), ("rel.ts", "outside")]);
@@ -528,12 +548,50 @@ mod tests {
         assert!(none.files.is_empty() && none.dependents.is_empty() && none.scan.complete && none.scan.roots == 0);
     }
 
+    fn stamped(path: &Path, kind: &str) -> Recorded {
+        let stamp = file_access::stamp_bytes(&fs::read(path).unwrap());
+        Recorded { path: shown(path), to: None, kind: kind.into(), undone: false, after: Some((stamp.size, stamp.hash)) }
+    }
+
+    #[test]
+    fn a_file_changed_after_the_task_is_flagged_and_one_still_as_left_is_current() {
+        let (_tmp, roots, root) = setup();
+        let kept = write(&root, "kept.ts", "export const a = 1;");
+        let moved_on = write(&root, "moved-on.ts", "export const b = 1;");
+        let unstamped = write(&root, "plain.ts", "export const c = 1;");
+        let records = [stamped(&kept, "created"), stamped(&moved_on, "edited"), change(&unstamped)];
+        fs::write(&moved_on, "export const b = 2; // someone else").unwrap();
+        let impact = analyze(&roots, &records);
+        assert_eq!((file(&impact, "kept.ts").freshness, file(&impact, "kept.ts").change), ("current", "created"));
+        assert_eq!(file(&impact, "moved-on.ts").freshness, "changedAfter", "an outside edit after the agent's last write is reported, not hidden");
+        assert_eq!(file(&impact, "plain.ts").freshness, "unknown", "without a recorded fingerprint nothing is claimed");
+    }
+
+    #[test]
+    fn the_newest_entry_sets_the_fingerprint_and_a_created_file_stays_created_unless_deleted_later() {
+        let (_tmp, roots, root) = setup();
+        let path = write(&root, "a.ts", "v1");
+        let first = stamped(&path, "created");
+        fs::write(&path, "v2").unwrap();
+        let second = stamped(&path, "edited");
+        let impact = analyze(&roots, &[first.clone(), second]);
+        assert_eq!((file(&impact, "a.ts").change, file(&impact, "a.ts").freshness), ("created", "current"), "the second write is the one the file matches");
+        let impact = analyze(&roots, &[first]);
+        assert_eq!(file(&impact, "a.ts").freshness, "changedAfter", "only the first write was recorded and the file moved on");
+        let created = stamped(&path, "created");
+        let mut gone = change(&path);
+        gone.kind = "deleted".into();
+        fs::remove_file(&path).unwrap();
+        let impact = analyze(&roots, &[created, gone]);
+        assert_eq!((file(&impact, "a.ts").change, file(&impact, "a.ts").state), ("deleted", "missing"));
+    }
+
     #[test]
     fn a_moved_file_is_analysed_at_its_destination() {
         let (_tmp, roots, root) = setup();
         write(&root, "x.ts", "export {}");
         let new = write(&root, "moved/y.ts", "import x from '../x';\n");
-        let moved = Recorded { path: shown(&root.join("old/y.ts")), to: Some(shown(&new)), kind: "moved".into(), undone: false };
+        let moved = Recorded { path: shown(&root.join("old/y.ts")), to: Some(shown(&new)), kind: "moved".into(), undone: false, after: None };
         let impact = analyze(&roots, &[moved]);
         assert_eq!(impact.files.len(), 1);
         assert_eq!(impact.files[0].dependencies[0].resolution, "resolved");

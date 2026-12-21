@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Attach screenshots to a task, or import image files the task already recorded, and link them to acceptance criteria. Thumbnails, an enlarged viewer and provenance show in Acceptance; an image never marks a criterion as met, and linking or removing one makes an earlier review outdated. Optional: nothing runs a browser or a model.
+
 - Keep task headings clear while scrolling, resize the chat panel with its messages, and fit office notices below the controls. Associate Windows folder requests with the active app window when available.
 
 - Manage coordinator switches and command access together for the active department in Settings → Permissions. Coordinator controls remain available in chat and the office.

@@ -1,9 +1,16 @@
 import React,{useEffect,useMemo,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {FileActions,type FileContext} from "./TaskFile";
-import {taskImpact} from "./api";
+import {gitDiff,gitOverview,gitStatus} from "../../git";
+import {commandRuns,type CommandRun} from "../../agent-commands";
+import {taskAcceptance,taskImpact} from "./api";
+import {analyzeContracts,type ContractAnalysis} from "./contractEvidence.ts";
+import {buildInsight,type AcceptanceInput} from "./impactInsight.ts";
+import {FunctionalImpact,type OpenTab} from "./FunctionalImpact";
+import {ImpactAi} from "./ImpactAi";
+import {impactCopy} from "./impactCopy.ts";
 import {pathKey,impactEligible,impactNodes,impactSummary,resolveSelection,shortPath,type ImpactNode,type ImpactSelection} from "./impactView";
-import type {FileChange,ImpactFile,ImpactScanReason,TaskImpact as Impact} from "./types";
+import type {FileChange,ImpactFile,ImpactScanReason,TaskAcceptance,TaskImpact as Impact} from "./types";
 import styles from "./TaskImpact.module.css";
 
 const text={
@@ -159,6 +166,33 @@ function Relations({node,lookup,selection,c,choose}:{node:ImpactNode;lookup:Map<
   </>;
 }
 
+/** Compact view of the same observed imports as the technical graph. Selecting a node opens its inspector. */
+function ImpactQuickGraph({data,c,es,onOpen}:{data:Impact;c:Copy;es:boolean;onOpen:(selection:ImpactSelection)=>void}){
+  const nodes=useMemo(()=>impactNodes(data),[data]);
+  const [picked,setPicked]=useState<string|null>(null);
+  const node=nodes.find(n=>n.key===picked)??[...nodes].sort((a,b)=>(b.imports.length+b.importers.length)-(a.imports.length+a.importers.length))[0];
+  if(!node)return null;
+  const open=(relation:ImpactSelection["relation"])=>onOpen({node:node.key,relation});
+  const incoming=node.importers.slice(0,2),outgoing=node.imports.slice(0,2);
+  return <section className={styles.quick} aria-label={es?"Diagrama rápido":"Quick diagram"}>
+    <div className={styles.quickHead}><div><h4>{es?"Diagrama rápido":"Quick diagram"}</h4><p>{es?"Imports directos observados; el impacto funcional sigue por verificar.":"Observed direct imports; functional impact remains unverified."}</p></div>
+      {nodes.length>1&&<select aria-label={c.files} value={node.key} onChange={e=>setPicked(e.target.value)}>{nodes.map(n=><option key={n.key} value={n.key}>{shortPath(n.path)}</option>)}</select>}
+    </div>
+    <div className={styles.quickCanvas} data-incoming={incoming.length>0||undefined} data-outgoing={outgoing.length>0||undefined}>
+      <div className={styles.quickSide}>{incoming.map((item,index)=><div className={styles.quickEdge} key={item.path+item.line}>
+        <button type="button" title={item.path} onClick={()=>open({kind:"importer",index})}><strong>{fileName(item.path)}</strong><small>{c.possibleImpact}</small></button><span aria-hidden="true">→</span>
+      </div>)}</div>
+      <button type="button" className={styles.quickCenter} title={node.path} onClick={()=>open(null)}><strong>{fileName(node.path)}</strong><small>{c.thisFile}</small></button>
+      <div className={styles.quickSide}>{outgoing.map((item,index)=><div className={styles.quickEdge} key={item.specifier+item.line}>
+        <span aria-hidden="true">→</span><button type="button" title={item.target??item.specifier} onClick={()=>open({kind:"import",index})}><strong>{fileName(item.target??item.specifier)}</strong><small>{item.resolution==="resolved"?c.importsTitle:c[item.resolution]}</small></button>
+      </div>)}</div>
+      {!incoming.length&&!outgoing.length&&<p className={styles.quickEmpty}>{node.state==="analyzed"?c.noRelations:c.notAnalyzed}</p>}
+    </div>
+    {(node.importers.length>2||node.imports.length>2||node.importsTruncated)&&<p>{c.truncated}</p>}
+    <button type="button" className="alt compact" onClick={()=>open(null)}>{es?"Inspeccionar relaciones":"Inspect relationships"}</button>
+  </section>;
+}
+
 function Field({label,children}:{label:string;children:React.ReactNode}){return <div className={styles.field}><dt>{label}</dt><dd>{children}</dd></div>}
 
 /** What is known about the selected file or relationship, taken only from the engine's answer. */
@@ -193,12 +227,12 @@ function Inspector({node,selection,c,context}:{context:FileContext;node:ImpactNo
 }
 
 /** The result as a list of files, a small relationship view for the selected one and an inspector. On a narrow container the inspector takes the whole width. */
-function ImpactExplorer({data,c,context}:{context:FileContext;data:Impact;c:Copy}){
+function ImpactExplorer({data,c,context,initial,initialSelection}:{context:FileContext;data:Impact;c:Copy;initial?:string;initialSelection?:ImpactSelection}){
   const nodes=useMemo(()=>impactNodes(data),[data]);
   const lookup=useMemo(()=>new Map(nodes.map(n=>[n.key,n])),[nodes]);
-  const [rootKey,setRootKey]=useState(nodes.find(n=>n.imports.length||n.importers.length)?.key??nodes[0]?.key);
+  const [rootKey,setRootKey]=useState(initial&&nodes.some(n=>n.key===initial)?initial:nodes.find(n=>n.imports.length||n.importers.length)?.key??nodes[0]?.key);
   const graphRoot=lookup.get(rootKey);
-  const [picked,setPicked]=useState<ImpactSelection|null>(null);
+  const [picked,setPicked]=useState<ImpactSelection|null>(initialSelection??null);
   const [closed,setClosed]=useState(false);
   const [detail,setDetail]=useState(false);
   const root=useRef<HTMLDivElement>(null);
@@ -243,11 +277,20 @@ function ImpactExplorer({data,c,context}:{context:FileContext;data:Impact;c:Copy
 /** Signature of what the impact is about, to tell when the task's files changed after a check. */
 const filesSignature=(files:readonly FileChange[])=>files.filter(f=>!f.undone&&f.kind!=="folder").map(f=>`${f.kind}:${f.to??f.path}`).sort().join("|");
 
-/** Direct file dependencies of the files the task recorded, requested on demand. Observed imports and possible impact are kept apart. */
-export function TaskImpact({departmentId,taskId,files,language,active}:{active:boolean;departmentId:string;taskId:string;files:FileChange[];language:Language}){
+const gitReader={overview:gitOverview,status:gitStatus,diff:gitDiff};
+type Loaded={impact:Impact;contracts:ContractAnalysis|null;acceptance:AcceptanceInput;runs:CommandRun[]|null;signature:string;revision:number;checkedAt:number};
+
+/** What the task changed and what that could affect: the engine's direct-import analysis, a comparison of contracts with Git's own diff, and the
+ *  explicit links from Acceptance and Execution. Everything here reads local records and Git; nothing starts a model. The optional AI analysis
+ *  lives in its own section and runs only from its own button. */
+export function TaskImpact({departmentId,taskId,planId,flowId,files,language,active,onOpenTab}:{active:boolean;departmentId:string;taskId:string;planId:string|null;flowId:string|null;files:FileChange[];language:Language;onOpenTab:(tab:OpenTab)=>void}){
   const c=text[language==="es"?"es":"en"];
+  const f=impactCopy[language==="es"?"es":"en"];
   const [state,setState]=useState<"idle"|"loading"|"error"|"ready">("idle");
-  const [loaded,setLoaded]=useState<{data:Impact;signature:string;revision:number}|null>(null);
+  const [loaded,setLoaded]=useState<Loaded|null>(null);
+  const [view,setView]=useState<"findings"|"graph">("findings");
+  const [graphRoot,setGraphRoot]=useState<string|undefined>();
+  const [graphSelection,setGraphSelection]=useState<ImpactSelection|undefined>();
   const request=useRef(0);
   // A late answer for an earlier request, or for an unmounted task, is never shown.
   useEffect(()=>()=>{request.current+=1},[]);
@@ -255,8 +298,20 @@ export function TaskImpact({departmentId,taskId,files,language,active}:{active:b
   async function load(){
     const mine=++request.current;
     setState("loading");
-    try{const value=await taskImpact(departmentId,taskId);if(request.current===mine){setLoaded({data:value,signature,revision:mine});setState("ready")}}
-    catch{if(request.current===mine)setState("error")}
+    try{
+      const [impact,contracts,acceptance,runs]=await Promise.allSettled([
+        taskImpact(departmentId,taskId),
+        analyzeContracts(departmentId,files,gitReader),
+        planId?taskAcceptance(departmentId,taskId):Promise.resolve(null),
+        commandRuns(departmentId),
+      ]);
+      if(request.current!==mine)return;
+      // Without the engine's own analysis there is nothing to show; the other sources degrade into "missing information".
+      if(impact.status==="rejected"){setState("error");return}
+      const accept:AcceptanceInput=acceptance.status==="rejected"?{state:"error"}:acceptance.value===null||(acceptance.value.supported===false)?{state:"none"}:{state:"ok",data:acceptance.value as TaskAcceptance};
+      setLoaded({impact:impact.value,contracts:contracts.status==="fulfilled"?contracts.value:null,acceptance:accept,runs:runs.status==="fulfilled"?runs.value:null,signature,revision:mine,checkedAt:Date.now()});
+      setState("ready");
+    }catch{if(request.current===mine)setState("error")}
   }
   const eligible=impactEligible(files)>0;
   useEffect(()=>{
@@ -264,25 +319,38 @@ export function TaskImpact({departmentId,taskId,files,language,active}:{active:b
     const timer=window.setTimeout(()=>void load(),0);
     return ()=>window.clearTimeout(timer);
   },[active,eligible,state,signature]);
-  const data=loaded?.data??null;
+  const insight=useMemo(()=>loaded?buildInsight({files,impact:loaded.impact,contracts:loaded.contracts,acceptance:loaded.acceptance,runs:loaded.runs,flowId}):null,[loaded,files,flowId]);
+  const data=loaded?.impact??null;
   const summary=data?impactSummary(data):null;
   if(impactEligible(files)===0&&!data)return <p className={styles.note}>{c.noFiles}</p>;
+  const context={departmentId,taskId,es:language==="es"};
   return <div className={styles.impact} aria-busy={state==="loading"}>
-    {!data&&<><h3>{c.title}</h3><p>{c.intro}</p></>}
-    {(data||state==="error")&&<button className={data?styles.refresh:undefined} type="button" disabled={state==="loading"} onClick={()=>void load()}>{state==="loading"?c.loading:state==="error"?c.retry:data?c.refresh:c.check}</button>}
-    {state==="loading"&&<p role="status">{c.loading}</p>}
-    {state==="error"&&<p role="alert">{c.error}</p>}
-    {data&&loaded&&loaded.signature!==signature&&state!=="loading"&&<p role="status" className={styles.warning}>{c.outdated}</p>}
-    {data&&summary&&<>
-      {data.omittedFiles>0&&<p role="status">{c.omitted(data.omittedFiles)}</p>}
-      {summary.empty==="noFiles"&&<p>{c.noFiles}</p>}
-      {summary.empty==="nothingReadable"&&<p>{c.nothingReadable}</p>}
-      {summary.empty==="noRelations"&&<p>{c.noRelations}</p>}
-      {summary.empty!=="noFiles"&&<ImpactExplorer context={{departmentId,taskId,es:language==="es"}} key={loaded?.revision} data={data} c={c}/>}
-      {!summary.searchComplete&&<p role="status" className={styles.warning}><strong>{c.incomplete}</strong>{data.scan.reason?" ("+c.reasons[data.scan.reason]+")":""}</p>}
-      {summary.searchComplete&&summary.dependents===0&&data.scan.roots>0&&<p>{c.searchedNone}</p>}
-      <p>{c.scanned(data.scan.scanned,data.scan.roots)}{data.scan.skipped>0?" "+c.skipped(data.scan.skipped):""}</p>
-      <details className={styles.scope}><summary>{c.scope}</summary><p>{c.coverage(data.supported.map(e=>"."+e).join(", "))}</p></details>
+    {!data&&state!=="error"&&<><h3>{f.title}</h3><p role="status">{f.loading}</p></>}
+    {state==="error"&&<><p role="alert">{f.error}</p><button type="button" onClick={()=>void load()}>{f.retry}</button></>}
+    {data&&loaded&&insight&&summary&&<>
+      {view==="findings"?<FunctionalImpact insight={insight} impact={data} checkedAt={loaded.checkedAt} loading={state==="loading"} c={f} context={context} language={language==="es"?"es":"en"}
+        stale={loaded.signature!==signature&&state!=="loading"} onRefresh={()=>void load()} onOpenTab={onOpenTab}
+        graphPreview={<ImpactQuickGraph data={data} c={c} es={language==="es"} onOpen={selection=>{setGraphRoot(selection.node);setGraphSelection(selection);setView("graph")}}/>}
+        onGraph={key=>{setGraphRoot(key??undefined);setGraphSelection(undefined);setView("graph")}}>
+        <ImpactAi departmentId={departmentId} taskId={taskId} c={f.ai} language={language==="es"?"es":"en"} onReference={rel=>{
+          const target=insight.files.find(x=>x.path.replace(/\\/g,"/").toLowerCase().endsWith(rel.replace(/\\/g,"/").toLowerCase()));
+          if(target){setGraphRoot(target.key);setGraphSelection(undefined);setView("graph")}
+        }}/>
+      </FunctionalImpact>
+      :<>
+        <div className={styles.graphBar}><button type="button" className="alt compact" onClick={()=>setView("findings")}>← {f.graphBack}</button>
+          <button type="button" className={styles.refresh} disabled={state==="loading"} onClick={()=>void load()}>{state==="loading"?c.loading:c.refresh}</button></div>
+        {loaded.signature!==signature&&state!=="loading"&&<p role="status" className={styles.warning}>{c.outdated}</p>}
+        {data.omittedFiles>0&&<p role="status">{c.omitted(data.omittedFiles)}</p>}
+        {summary.empty==="noFiles"&&<p>{c.noFiles}</p>}
+        {summary.empty==="nothingReadable"&&<p>{c.nothingReadable}</p>}
+        {summary.empty==="noRelations"&&<p>{c.noRelations}</p>}
+        {summary.empty!=="noFiles"&&<ImpactExplorer context={context} key={loaded.revision+":"+(graphRoot??"")} initial={graphRoot} initialSelection={graphSelection} data={data} c={c}/>}
+        {!summary.searchComplete&&<p role="status" className={styles.warning}><strong>{c.incomplete}</strong>{data.scan.reason?" ("+c.reasons[data.scan.reason]+")":""}</p>}
+        {summary.searchComplete&&summary.dependents===0&&data.scan.roots>0&&<p>{c.searchedNone}</p>}
+        <p>{c.scanned(data.scan.scanned,data.scan.roots)}{data.scan.skipped>0?" "+c.skipped(data.scan.skipped):""}</p>
+        <details className={styles.scope}><summary>{c.scope}</summary><p>{c.coverage(data.supported.map(e=>"."+e).join(", "))}</p></details>
+      </>}
     </>}
   </div>;
 }
