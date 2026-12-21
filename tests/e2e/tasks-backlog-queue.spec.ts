@@ -100,9 +100,10 @@ const shot=(page:Page,name:string)=>page.screenshot({path:join(evidence,name)});
 test.describe.serial("Task backlog and queue (simulated)",()=>{
   test.beforeAll(async()=>{
     api=await playwrightRequest.newContext({baseURL:origin,extraHTTPHeaders:{"X-Sheansuke-UI":uiToken}});
-    const main=await department("Backlog Lab",lab.worker);
+    const suffix=test.info().workerIndex;
+    const main=await department(`Backlog Lab ${suffix}`,lab.worker);
     lab.id=main.id;lab.chat=main.chat;
-    const other=await department("Other Studio","Omar");
+    const other=await department(`Other Studio ${suffix}`,"Omar");
     lab.other=other.id;lab.otherChat=other.chat;
     await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:lab.id}});
   });

@@ -1,4 +1,4 @@
-import React,{useCallback,useEffect,useRef,useState} from "react";
+import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from "react";
 import type {Language} from "../../../web/types";
 import {backgroundPollAllowed} from "../../notifications";
 import {queueMove,queuePause,queuePolicy,queueRefresh,queueRemove,queueResume,queueState} from "./backlogApi";
@@ -80,9 +80,17 @@ export function Queue({departmentId,departmentName,language,open,onOpenTask,onOp
   const [error,setError]=useState("");
   const [note,setNote]=useState("");
   const view=q.view;
+  const root=useRef<HTMLDivElement>(null);
+  const pendingFocus=useRef<string|null>(null);
+  // Restore focus after React has rendered the reordered rows and enabled their buttons.
+  useLayoutEffect(()=>{
+    if(busy||!pendingFocus.current)return;
+    const target=root.current?.querySelector<HTMLButtonElement>(`[data-entry-action="${CSS.escape(pendingFocus.current)}"]`);
+    if(target&&!target.disabled){target.focus();pendingFocus.current=null}
+  },[busy,view]);
   async function act(work:()=>Promise<QueueView>,message?:string,focus?:string){
     setBusy(true);setError("");setNote("");
-    try{const next=await work();q.adopt(next);if(message)setNote(message);onChanged();if(focus)window.requestAnimationFrame(()=>document.querySelector<HTMLElement>(`[data-entry-action="${CSS.escape(focus)}"]`)?.focus())}
+    try{const next=await work();q.adopt(next);if(message)setNote(message);onChanged();if(focus)pendingFocus.current=focus}
     catch(err){const code=errorCode(err);setError(errorText(language,code));void q.reload()}
     finally{setBusy(false)}
   }
@@ -91,7 +99,7 @@ export function Queue({departmentId,departmentName,language,open,onOpenTask,onOp
   const empty=!view.running&&view.pending.length===0;
   const running=view.running;
   const attention=needsPerson(view);
-  return <div className={styles.root}>
+  return <div className={styles.root} ref={root}>
     <div className={styles.bar}>
       <h3>{c.title}<small>{departmentName}</small></h3>
       {view.paused
