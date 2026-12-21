@@ -196,15 +196,21 @@ fn resources_dir(root: &Path, department: &str) -> io::Result<std::path::PathBuf
     if !super::task_artifacts::safe_component(department) { return Err(code("noFolder")); }
     Ok(root.join("departments").join(department).join("resources"))
 }
-fn snapshot_name(entry: &str, revision: i64) -> String { format!("queue-{}-r{revision}", tag_of(entry)) }
+/// The folder name carries the WHOLE entry id (a UUID), never a shortened one: two entries cannot share a folder, and cleaning one entry's copies can
+/// only ever match that entry's own folders (the short tag is just the label in the request text).
+fn snapshot_name(entry: &str, revision: i64) -> String { format!("queue-{entry}-r{revision}") }
+fn snapshot_owner_ok(entry: &str) -> bool { super::task_artifacts::safe_component(entry) && entry.len() >= 32 }
 /// Removes every snapshot folder of the entry except `keep` (None: all of them).
 fn prune_snapshots(root: Option<&Path>, department: &str, entry: &str, keep: Option<&str>) {
     let Some(dir) = root.and_then(|r| resources_dir(r, department).ok()) else { return };
-    let prefix = format!("queue-{}-r", tag_of(entry));
+    if !snapshot_owner_ok(entry) { return; }
+    let prefix = format!("queue-{entry}-r");
     let Ok(list) = std::fs::read_dir(dir) else { return };
     for item in list.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&prefix) && Some(name.as_str()) != keep { let _ = std::fs::remove_dir_all(item.path()); }
+        // Exactly `queue-<this entry's id>-r<digits>`: nothing else is ever removed.
+        let mine = name.strip_prefix(&prefix).is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
+        if mine && Some(name.as_str()) != keep { let _ = std::fs::remove_dir_all(item.path()); }
     }
 }
 fn forget_snapshot(root: Option<&Path>, department: &str, entry: &str) { prune_snapshots(root, department, entry, None) }
@@ -217,6 +223,7 @@ fn snapshot_images(db: &Connection, root: Option<&Path>, department: &str, entry
     if draft.images.is_empty() { return Ok(Snapshot { refs: vec![], hashes: vec![] }); }
     let root = root.ok_or_else(|| code("noFolder"))?;
     if draft.refs.len() + draft.images.len() > super::chat_refs::MAX_REFERENCES { return Err(code("tooManyReferences")); }
+    if !snapshot_owner_ok(entry) { return Err(code("noFolder")); }
     let name = snapshot_name(entry, draft.revision);
     let dir = resources_dir(root, department)?.join(&name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -248,6 +255,38 @@ pub(super) fn verify_snapshot(root: &Path, entry: &Entry) -> io::Result<()> {
         if super::task_artifacts::sha256(&bytes) != *hash { return Err(code("imageAltered")); }
     }
     Ok(())
+}
+/// EVERY delivery of a queued image goes through here: when the coordinator's planning turn starts, when a plan is approved and when each step of
+/// the flow starts. Each reference that is one of a queue entry's frozen copies is checked against the SHA-256 recorded when it was copied.
+/// A copy that is missing or different pauses the queue ("imageAltered") and the delivery is refused ("queue.imageAltered"), so a change made while
+/// a plan waited for approval can never reach an agent. References that are not queue copies are not this function's business.
+pub(super) fn guard_references(db: &Connection, root: &Path, department: &str, refs: &[String]) -> io::Result<()> {
+    for reference in refs.iter().filter(|r| r.starts_with("resources/queue-")) {
+        let rows: Vec<(String, String)> = {
+            let mut q = db.prepare("SELECT image_refs, image_hashes FROM task_queue WHERE department_id=?1 AND image_refs LIKE ?2").map_err(db_err)?;
+            let found = q.query_map(params![department, format!("%\"{reference}\"%")], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?;
+            found.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        for (paths, hashes) in rows {
+            let (paths, hashes) = (list_of(paths), list_of(hashes));
+            let Some(at) = paths.iter().position(|p| p == reference) else { continue };
+            let good = !reference.contains("..") && super::task_artifacts::safe_component(department)
+                && super::task_artifacts::read_limited(&root.join("departments").join(department).join(reference), super::task_artifacts::MAX_BYTES as u64).ok()
+                    .is_some_and(|bytes| hashes.get(at).is_some_and(|h| super::task_artifacts::sha256(&bytes) == *h));
+            if !good { pause_in(db, department, "imageAltered")?; event_in(db, department, None, "imageAltered", reference); return Err(code("imageAltered")); }
+        }
+    }
+    Ok(())
+}
+/// The one way references become attachments for a coordinator turn or an agent step: the same attachments as before, after the guard above.
+pub(super) fn attach_guarded(department: &str, refs: &[String]) -> Result<Vec<super::chat_refs::Attachment>, &'static str> {
+    let roots = super::chat_refs::department_roots(department).map_err(|_| "refs.departmentNotFound")?;
+    if refs.iter().any(|r| r.starts_with("resources/queue-")) {
+        // Closed on failure: if the check cannot be made, nothing is delivered.
+        let checked = flow_store::db().and_then(|db| guard_references(&db, &chat_storage::app_root()?, department, refs));
+        if let Err(e) = checked { return Err(if e.to_string() == "queue.imageAltered" { "queue.imageAltered" } else { "queue.verifyFailed" }); }
+    }
+    super::chat_refs::attach(&roots, refs)
 }
 /// What the coordinator and the flow's agents receive as the request's references: the draft's file paths and its frozen image copies.
 pub(super) fn references_of(entry: &Entry) -> Vec<String> { entry.refs.iter().chain(entry.image_refs.iter()).cloned().collect() }
@@ -1322,6 +1361,59 @@ mod tests {
         let plain = draft(&mut db, "d1", "Plain", &[]);
         let (none, _) = enqueue_in(&mut db, "d1", &plain.id, &how()).unwrap();
         verify_snapshot(&root, &none).unwrap();
+    }
+
+    #[test]
+    fn an_image_changed_while_the_plan_waited_is_never_delivered_and_pauses_the_queue() {
+        let (mut db, root) = (database(), temp_root());
+        let d = draft(&mut db, "d1", "Waits for approval", &[]);
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "a.png", &png(1)).unwrap();
+        backlog::add_image_in(&mut db, &root, "d1", &d.id, "b.png", &png(2)).unwrap();
+        enqueue_in(&mut db, "d1", &d.id, &Enqueue { root: Some(&root), ..how() }).unwrap();
+        let entry = started(reconcile_in(&mut db, "d1", &idle(1)).unwrap());
+        let references = references_of(&entry);
+        // Delivery 1 (the planning turn starts), delivery 2 (the plan is approved) and delivery 3 (each step starts) all use the same guard.
+        guard_references(&db, &root, "d1", &references).unwrap();
+        drafted(&db, &entry, "p1");
+        assert!(!control_in(&db, "d1").unwrap().paused);
+        // While the plan waits for the person's approval, a copy is changed on disk.
+        let victim = root.join("departments").join("d1").join(&entry.image_refs[1]);
+        std::fs::write(&victim, png(99)).unwrap();
+        assert_eq!(err(guard_references(&db, &root, "d1", &references)), "queue.imageAltered", "approval and every later step are refused");
+        let control = control_in(&db, "d1").unwrap();
+        assert_eq!((control.paused, control.reason.as_deref()), (true, Some("imageAltered")));
+        // A deleted copy is the same.
+        std::fs::remove_file(&victim).unwrap();
+        assert_eq!(err(guard_references(&db, &root, "d1", &references[1..])), "queue.imageAltered");
+        // The untouched one and references that are not queue copies are not the guard's business.
+        guard_references(&db, &root, "d1", &references[..1]).unwrap();
+        guard_references(&db, &root, "d1", &["resources/brief.md".into(), "resources/queue-someone-elses-file.png".into()]).unwrap();
+        // Other departments' queue copies are not looked up.
+        guard_references(&db, &root, "d2", &references).unwrap();
+    }
+
+    #[test]
+    fn folders_carry_the_whole_entry_id_and_cleaning_one_entry_never_touches_another() {
+        let root = temp_root();
+        let resources = root.join("departments").join("d1").join("resources");
+        // Two entries whose ids start the same (the eight characters the request tag shows).
+        let (a, b) = ("aaaaaaaa-1111-4111-8111-111111111111", "aaaaaaaa-2222-4222-8222-222222222222");
+        assert_eq!(tag_of(a), tag_of(b));
+        assert_ne!(snapshot_name(a, 3), snapshot_name(b, 3));
+        for name in [snapshot_name(a, 1), snapshot_name(a, 2), snapshot_name(b, 1), "queue-aaaaaaaa-keep".to_owned(), "queue-notes".to_owned(), "other".to_owned()] {
+            std::fs::create_dir_all(resources.join(&name)).unwrap();
+        }
+        prune_snapshots(Some(&root), "d1", a, Some(&snapshot_name(a, 2)));
+        let left: std::collections::BTreeSet<String> = std::fs::read_dir(&resources).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.contains(&snapshot_name(a, 2)) && !left.contains(&snapshot_name(a, 1)), "its own old copy goes");
+        assert!(left.contains(&snapshot_name(b, 1)), "the other entry's copies are untouched");
+        assert!(left.contains("queue-aaaaaaaa-keep") && left.contains("queue-notes") && left.contains("other"), "nothing else is touched");
+        forget_snapshot(Some(&root), "d1", a);
+        assert!(!resources.join(snapshot_name(a, 2)).exists() && resources.join(snapshot_name(b, 1)).exists());
+        // An id that is too short to be a UUID owns nothing, so a short or empty id can never match a prefix.
+        prune_snapshots(Some(&root), "d1", "", None);
+        prune_snapshots(Some(&root), "d1", "aaaaaaaa", None);
+        assert!(resources.join(snapshot_name(b, 1)).exists());
     }
 
     #[test]

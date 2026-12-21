@@ -352,7 +352,7 @@ async fn execute(flow: &Flow, position: i64, attempt: i64, agent: &chat_storage:
     let refs = flow.references.clone();
     let department = flow.department_id.clone();
     let attachments = if refs.is_empty() { Vec::new() } else {
-        tokio::task::spawn_blocking(move || chat_refs::department_roots(&department).map_err(|_| "refs.departmentNotFound").and_then(|roots| chat_refs::attach(&roots, &refs)))
+        tokio::task::spawn_blocking(move || super::task_queue::attach_guarded(&department, &refs))
             .await.map_err(|e| e.to_string())?.map_err(str::to_owned)?
     };
     let cwd = chat_storage::app_root().map_err(|e| e.to_string())?.join("flows").join(&flow.id).join(format!("{position}-{attempt}"));

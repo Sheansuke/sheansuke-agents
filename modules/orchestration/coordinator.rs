@@ -478,7 +478,7 @@ async fn run_turn(t: &Turn) -> Result<(String, Option<TokenUsage>), String> {
     let refs = t.references.clone();
     let attachments = if refs.is_empty() { Vec::new() } else {
         let department = t.department.clone();
-        tokio::task::spawn_blocking(move || chat_refs::department_roots(&department).map_err(|_| "refs.departmentNotFound").and_then(|roots| chat_refs::attach(&roots, &refs)))
+        tokio::task::spawn_blocking(move || super::task_queue::attach_guarded(&department, &refs))
             .await.map_err(|e| e.to_string())?.map_err(str::to_owned)?
     };
     let last = fitted.turns.len() - 1;
@@ -948,6 +948,16 @@ fn prepare_checkout(db: &Connection, plan: &plan_store::Plan, request: CheckoutR
 /// `human`: the user pressed Approve (the automatic mode passes false). A human approval is journalled once per plan, right after the flow
 /// exists and BEFORE the driver starts, so nothing of the task can run before it is recorded.
 async fn approve(id: String, checkout: Option<CheckoutRequest>, human: bool) -> Api<Value> {
+    // A queued task's reference images are checked again before the flow that will hand them to the agents exists.
+    {
+        let id0 = id.clone();
+        blocking(move || {
+            let db = flow_store::db()?;
+            // An unknown plan is approve_in's own error to report.
+            let Ok(plan) = plan_store::load_in(&db, &id0) else { return Ok(()) };
+            super::task_queue::guard_references(&db, &chat_storage::app_root()?, &plan.department_id, &plan.references).map_err(|e| if e.to_string() == "queue.imageAltered" { e } else { io::Error::other("queue.verifyFailed") })
+        }).await.map_err(|(_, m)| failure(StatusCode::CONFLICT, if m.contains("imageAltered") { "queue.imageAltered" } else { "queue.verifyFailed" }))?;
+    }
     let id2 = id.clone();
     let (plan, mut start) = blocking(move || plan_store::approve_in(&flow_store::db()?, &id2)).await?;
     let (department, conversation, mode, language, request, references) = (plan.department_id.clone(), plan.conversation_id.clone(), plan.mode.clone(), plan.language.clone(), plan.request.clone(), plan.references.clone());

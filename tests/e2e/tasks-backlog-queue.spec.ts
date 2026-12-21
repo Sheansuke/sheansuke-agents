@@ -237,7 +237,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     expect(JSON.stringify(drafted.plan)).toContain("Alpha is done");
     // The reference image travels with the request as one of its references (a frozen copy inside the department's own folder), so the coordinator
     // and the flow's agents receive it through the same path as a "#" file.
-    expect(drafted.plan.references).toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}-r\d+\/01-alpha_ref\.png$/)]);
+    expect(drafted.plan.references).toEqual([expect.stringMatching(/^resources\/queue-[0-9a-f-]{36}-r\d+\/01-alpha_ref\.png$/)]);
     expect((await apiJson<any>(`/api/departments/${lab.id}/flow`)).flow).toBeNull();
     await tab(page,"Queue").click();
     await expect(drawer.getByRole("heading",{name:"Running"})).toBeVisible();
@@ -470,7 +470,7 @@ test.describe.serial("Task backlog and queue (simulated)",()=>{
     await expectStage("Spawn waves v2","planDraft");
     const status=await call(mine,"get_queue_status");
     expect(status.answer.queue.running).toMatchObject({title:"Spawn waves v2",stage:"planDraft"});
-    expect((await plans()).plan.references,"the MCP attachment is delivered too").toEqual([expect.stringMatching(/^resources\/queue-[a-z0-9]{8}-r\d+\/01-mock\.png$/)]);
+    expect((await plans()).plan.references,"the MCP attachment is delivered too").toEqual([expect.stringMatching(/^resources\/queue-[0-9a-f-]{36}-r\d+\/01-mock\.png$/)]);
     expect(JSON.stringify(status.answer)).not.toContain("from MCP");
     expect((await call(stranger,"get_queue_status")).answer.queue.running).toBeNull();
     expect((await plans()).plan.status).toBe("draft");
