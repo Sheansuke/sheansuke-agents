@@ -158,14 +158,33 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
       setList(prev=>({items:offset===0||!prev?result.items:[...prev.items,...result.items],total:result.total,hasMore:result.hasMore}));setListState("idle");
     }).catch(()=>{if(mine===listGeneration.current)setListState("failed")});
   },[days,department]);
-  const show=(next:OutcomeFilter)=>{if(!filter)origin.current=document.activeElement as HTMLButtonElement;setFilter(next);setList(null);fetchPage(next,0);window.setTimeout(()=>listHeading.current?.focus({preventScroll:false}),0)};
+  const show=(next:OutcomeFilter)=>{setFilter(next);setList(null);fetchPage(next,0)};
 
   const partialAttempts=data&&(data.attemptHistory.recorded!==data.attemptHistory.expected||
     data.attemptHistory.usage.some(u=>u.timed<u.attempts||u.input.samples<u.attempts||u.output.samples<u.attempts));
   const r=data?read(data):null;
   const fmt=(n:number)=>n.toLocaleString(language);
   const [view,setView]=useState(0);
-  const origin=useRef<HTMLButtonElement|null>(null);
+  const dialog=useRef<HTMLDialogElement>(null);
+  const listOpen=!!filter&&open&&!!data?.tasks.started;
+  const closeList=()=>{
+    dialog.current?.close();
+    listGeneration.current++;
+    setFilter(null);
+    setList(null);
+    setListState("idle");
+  };
+  React.useLayoutEffect(()=>{
+    const el=dialog.current;
+    if(!el||!listOpen)return;
+    const trigger=document.activeElement;
+    el.showModal();
+    listHeading.current?.focus({preventScroll:true});
+    return ()=>{
+      el.close();
+      if(trigger instanceof HTMLElement)trigger.focus({preventScroll:true});
+    };
+  },[listOpen]);
   const es=language==="es";
   const views=es?["Resumen","Calidad","Ejecución","Proveedores"]:["Overview","Quality","Execution","Providers"];
   const metric=(path:string,label:string,value:string,hint:string,key:OutcomeFilter,count:number)=>
@@ -193,7 +212,7 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
     {!data&&loading&&<p role="status" className={styles.note}>{c.loading}</p>}
     {failed&&<p role="alert" className={styles.warning}>{c.error} {data&&c.stale} <button type="button" className="link-button" onClick={load}>{c.retry}</button></p>}
     {data&&r&&(r.empty?<p className={styles.note}>{c.empty}</p>:<>
-      <div hidden={!!filter}>
+      <div>
       <div className={styles.nav+" "+tabStrip} role="group" aria-label={c.title}>
         {views.map((name,i)=><button type="button" key={name} aria-pressed={view===i} onClick={()=>setView(i)}><TabIcon name={["overview","acceptance","execution","providers"][i]}/>{name}</button>)}
       </div>
@@ -292,16 +311,19 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
         </ul>}
         <p className={styles.note}>{c.notCovered}</p></details>
       </section>
-      {filter&&<section aria-labelledby="dash-outcomes-list" className={styles.list}>
-        <div className={styles.listHead}><h4 id="dash-outcomes-list" ref={listHeading} tabIndex={-1}>{c.tasksTitle}</h4><button type="button" className="alt compact" onClick={()=>{requestAnimationFrame(()=>origin.current?.focus());setFilter(null);setList(null);listGeneration.current++;setListState("idle")}}>{c.close}</button></div>
-        <div className={styles.tabs} role="group" aria-label={c.tasksTitle}>{filters.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>show(f)}>{c.filterNames[f]}</button>)}</div>
+      {filter&&<dialog ref={dialog} onCancel={e=>{e.preventDefault();closeList()}} aria-labelledby="dash-outcomes-list" className={styles.list}>
+        <div className={styles.listHead}><h4 id="dash-outcomes-list" ref={listHeading} tabIndex={-1}>{c.tasksTitle}</h4><button type="button" className="alt compact" onClick={closeList}>{c.close}</button></div>
+        <small className={styles.scope}>{c.periods[periodKey(days)]} · {data.departments.find(d=>d.id===department)?.name??department??c.allDepartments}</small>
+        <div className={tabStrip+" "+styles.tabs} role="group" aria-label={c.tasksTitle}>{filters.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>show(f)}><TabIcon name={({all:"summary",retried:"execution",accepted:"done",awaiting:"inbox",interventions:"changes",withoutCriteria:"closed",partial:"attention"})[f]}/>{c.filterNames[f]}</button>)}</div>
+        <div className={styles.results} key={filter}>
         {listState==="failed"&&<p role="alert" className={styles.warning}>{c.loadError} <button type="button" className="link-button" onClick={()=>fetchPage(filter,list?.items.length??0)}>{c.retry}</button></p>}
         {!list&&listState==="loading"&&<p role="status" className={styles.note}>{c.load}</p>}
         {list&&list.total===0&&<p className={styles.note}>{c.tasksNone}</p>}
-        {list&&list.items.length>0&&<ul className={styles.items}>{list.items.map(t=><TaskRow key={t.flowId} task={t} language={language} onSaved={()=>{load();fetchPage(filter,0)}} onOpen={()=>onOpenTask(t.departmentId,{task:t.id})}/>)}</ul>}
+        {list&&list.items.length>0&&<ul className={styles.items}>{list.items.map(t=><TaskRow key={t.flowId} task={t} language={language} onSaved={()=>{load();fetchPage(filter,0)}} onOpen={()=>{closeList();onOpenTask(t.departmentId,{task:t.id})}}/>)}</ul>}
         {list&&list.total>0&&<p className={styles.note} role="status">{c.shown(list.items.length,list.total)}</p>}
         {list?.hasMore&&<button type="button" className="alt compact" disabled={listState==="loading"} onClick={()=>fetchPage(filter,list.items.length)}>{listState==="loading"?c.load:c.more}</button>}
-      </section>}
+        </div>
+      </dialog>}
       <details className={styles.details}>
         <summary>{c.how}</summary>
         <ul className={styles.caveats}>{c.howItems.map(item=><li key={item}>{item}</li>)}</ul>
@@ -318,7 +340,9 @@ function TaskRow({task,language,onOpen,onSaved}:{task:OutcomeTask;language:Langu
   const providers=task.providers.map(p=>PROVIDER_LABELS[p.provider]??p.provider).join(", ");
   return <li className={styles.item}>
     <div className={styles.itemMain}>
-      <div className={styles.meta}><span>{task.departmentName??task.departmentId}</span><span>{c.states[task.status]??task.status}</span><small>{when(task.createdAt,language)}</small></div>
+      <div className={styles.meta}><span>{task.departmentName??task.departmentId}</span><span>{c.states[task.status]??task.status}</span><small>{when(task.createdAt,language)}</small>
+        <button type="button" className="alt compact" onClick={onOpen}>{c.open}<span className="visually-hidden">: {task.title}</span></button>
+      </div>
       <strong>{task.title||"—"}</strong>
       <dl className={styles.facts}>
         {task.acceptedAt&&<div><dt>{c.row.elapsed}</dt><dd>{spanText(task.elapsedSeconds)}</dd></div>}
@@ -331,6 +355,5 @@ function TaskRow({task,language,onOpen,onSaved}:{task:OutcomeTask;language:Langu
       {providers&&<small>{language==="es"?"Proveedores":"Providers"} · {providers}</small>}
       <GroupEditor task={task} language={language} onSaved={onSaved}/>
     </div>
-    <button type="button" className="alt compact" onClick={onOpen}>{c.open}<span className="visually-hidden">: {task.title}</span></button>
   </li>;
 }

@@ -327,7 +327,7 @@ test("work outcomes list the tasks behind a figure on demand, page by page, and 
   const rows=section.getByRole("listitem").filter({hasText:/Task a/});
   await expect(rows).toHaveCount(2);
   await section.getByRole("button",{name:"With retries",exact:true}).hover();
-  await section.screenshot({path:"evidencias/outcomes-tasks.png",animations:"disabled"});
+  await section.getByRole("dialog").screenshot({path:"evidencias/outcomes-tasks.png",animations:"disabled"});
   await expect(rows.first()).toContainText("3 h 20 min");
   await expect(rows.first()).toContainText("1 approval, 1 correction");
   await expect(rows.first()).toContainText("1 of 2 steps with a duration");
@@ -394,7 +394,11 @@ test("work outcomes are usable by keyboard in a narrow dark Spanish dashboard",a
   await expect(section.getByRole("heading",{name:"Tareas detrás de la cifra"})).toBeFocused();
   await expect(section.getByRole("button",{name:"Aceptadas",exact:true})).toHaveAttribute("aria-pressed","true");
   expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
-  await section.screenshot({path:testInfo.outputPath("work-outcomes-es-dark-narrow.png")});
+  const dialog=section.getByRole("dialog");
+  await expect(dialog.getByRole("listitem")).toHaveCount(2);
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await dialog.screenshot({path:"evidencias/outcomes-detail-dark-420.png"});
+  await dialog.screenshot({path:testInfo.outputPath("work-outcomes-es-dark-narrow.png")});
 });
 
 test("partial and missing coverage stay understandable in a dark 420 px dashboard",async({page})=>{
@@ -440,10 +444,14 @@ test("outcomes keep context when exploring retries and comparable providers",asy
   const retry=panel.getByRole("button",{name:/With retries 1/});
   await retry.hover();
   await panel.screenshot({path:"evidencias/outcomes-hover.png",animations:"disabled"});
+  const position=()=>panel.evaluate(el=>el.getBoundingClientRect().top);
+  const before=await position();
   await retry.click();
   await expect(panel.locator("dt",{hasText:"Retries"}).locator("..")).toContainText("1");
-  await panel.getByRole("button",{name:"Close list"}).click();
+  expect(await position()).toBeCloseTo(before,0);
+  await page.keyboard.press("Escape");
   await expect(retry).toBeFocused();
+  expect(await position()).toBeCloseTo(before,0);
   await panel.getByRole("button",{name:"Providers",exact:true}).click();
   await expect(panel.getByText("Fix tests",{exact:true})).toBeVisible();
   await panel.screenshot({path:"evidencias/outcomes-providers.png"});
