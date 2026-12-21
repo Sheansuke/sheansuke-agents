@@ -152,3 +152,5 @@
 .flow .chain button { display:block; width:auto; padding:.4rem .55rem; font-size:.85rem; }
 .chain ul { list-style:none; margin:.4rem 0 0; padding-inline-start:.4rem; }
 .chain li + li { margin-top:.35rem; }
+
+.graphBar { display:flex; flex-wrap:wrap; gap:var(--ui-space-2, .5rem); justify-content:space-between; align-items:center; width:100%; }

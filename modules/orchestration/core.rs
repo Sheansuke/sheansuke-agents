@@ -667,11 +667,96 @@ pub(super) async fn flow_steering(agent: &chat_storage::DepartmentAgent, text: &
 fn flow_failure(e: io::Error) -> Failure {
     let message = e.to_string();
     if matches!(message.as_str(), "flow.notFound" | "flow.departmentNotFound" | "task.notFound" | "task.departmentNotFound" | "acceptance.planNotFound") { failure(StatusCode::NOT_FOUND, message) }
-    else if matches!(message.as_str(), "acceptance.notStarted" | "acceptance.locked" | "acceptance.planClosed" | "acceptance.evidenceChanged") { failure(StatusCode::CONFLICT, message) }
-    else if message.starts_with("acceptance.") { failure(StatusCode::BAD_REQUEST, message) }
+    else if matches!(message.as_str(), "acceptance.notStarted" | "acceptance.locked" | "acceptance.planClosed" | "acceptance.evidenceChanged" | "impactAi.contextChanged" | "impactAi.busy") { failure(StatusCode::CONFLICT, message) }
+    else if message.starts_with("acceptance.") || message.starts_with("impactAi.") { failure(StatusCode::BAD_REQUEST, message) }
     else if matches!(message.as_str(), "flow.locked" | "flow.busy" | "flow.notPaused") { failure(StatusCode::CONFLICT, message) }
     else if message.starts_with("flow.") || message.starts_with("task.") { failure(StatusCode::BAD_REQUEST, message) }
     else { eprintln!("[sheansuke] Error del flujo: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "flow.disk") }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Optional impact analysis with a provider (task_impact_ai.rs). Building the context only READS records the app already holds.
+
+fn impact_ai_running() -> &'static std::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>> {
+    static RUNNING: OnceLock<std::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>> = OnceLock::new();
+    RUNNING.get_or_init(Default::default)
+}
+/// One analysis per task at a time. The returned flag turns true when the user cancels.
+fn impact_ai_begin(flow: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+    let mut running = impact_ai_running().lock().unwrap_or_else(|e| e.into_inner());
+    if running.contains_key(flow) { return None; }
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    running.insert(flow.to_owned(), flag.clone());
+    Some(flag)
+}
+fn impact_ai_cancel(flow: &str) -> bool {
+    impact_ai_running().lock().unwrap_or_else(|e| e.into_inner()).get(flow).map(|f| f.store(true, std::sync::atomic::Ordering::SeqCst)).is_some()
+}
+struct ImpactAiGuard(String);
+impl Drop for ImpactAiGuard { fn drop(&mut self) { impact_ai_running().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0); } }
+
+/// The context a provider would receive for a task: (title, is simulated, flow id, context). Reads the file log, the impact, the acceptance
+/// view and the command records; never file contents, diffs or command output.
+fn impact_ai_context(department: &str, task: &str) -> io::Result<(String, bool, String, task_impact_ai::Context)> {
+    let mut db = flow_store::db()?;
+    let detail = task_store::detail_in(&db, department, task, &[], &[])?;
+    let flow = detail["task"]["flowId"].as_str().ok_or_else(|| io::Error::other("task.noFlow"))?.to_owned();
+    let scope = file_gate::department_scope(department).map_err(io::Error::other)?;
+    let recorded: Vec<task_impact::Recorded> = file_undo::flow_changes_in(&scope, &flow).into_iter()
+        .map(|c| task_impact::Recorded { path: c.path, to: c.to, kind: c.kind.to_owned(), undone: c.undone, after: c.after }).collect();
+    let impact = task_impact::analyze(&scope.roots, &recorded);
+    // Paths are given relative to the department folder that holds them, so no user directory name leaves the machine.
+    let rel = |path: &str| -> String {
+        let p = std::path::Path::new(path);
+        scope.roots.iter().filter(|r| chat_refs::within(p, &r.path)).max_by_key(|r| r.path.as_os_str().len())
+            .and_then(|r| p.strip_prefix(&r.path).ok()).map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    };
+    let seen = task_acceptance::observed(department, &flow);
+    let mut criteria = Vec::new();
+    if let Some(plan) = detail["task"]["planId"].as_str() {
+        let steps = detail["steps"].as_array().cloned().unwrap_or_default();
+        let attempts: HashMap<i64, i64> = steps.iter().filter_map(|s| Some((s["position"].as_i64()?, s["attempts"].as_i64()?))).collect();
+        let view = task_acceptance::view_in(&db, plan, &seen, &attempts, &HashMap::new())?;
+        for c in view["criteria"].as_array().cloned().unwrap_or_default() {
+            let (mut files, mut commands) = (Vec::new(), Vec::new());
+            for claim in c["claims"].as_array().into_iter().flatten().filter(|cl| cl["stale"] != true) {
+                for fact in claim["evidence"].as_array().into_iter().flatten().filter(|f| f["stale"] != true) {
+                    let subject = fact["subject"].as_str().unwrap_or_default();
+                    match fact["type"].as_str() {
+                        Some("file") => { let r = rel(subject); if !files.contains(&r) { files.push(r); } }
+                        Some("command") => if let Some(run) = seen.commands.iter().find(|r| r.command.trim() == subject.trim()) { if !commands.contains(&run.id) { commands.push(run.id.clone()); } },
+                        _ => {}
+                    }
+                }
+            }
+            criteria.push(task_impact_ai::CriterionIn { number: c["number"].as_i64().unwrap_or(0), text: c["text"].as_str().unwrap_or_default().to_owned(), status: c["status"].as_str().unwrap_or("pending").to_owned(),
+                claim: c["agentClaim"].as_str().map(str::to_owned), files, commands });
+        }
+    }
+    let files = impact.files.iter().map(|f| task_impact_ai::FileIn {
+        id: rel(&f.path), change: f.change.to_owned(), freshness: f.freshness.to_owned(), state: f.state.to_owned(),
+        consumers: impact.dependents.iter().filter(|d| d.imports == f.path).map(|d| rel(&d.path)).collect(),
+        imports: f.dependencies.iter().filter_map(|d| d.target.as_deref().map(&rel)).collect(),
+    }).collect();
+    let commands = seen.commands.iter().map(|c| task_impact_ai::CommandIn { id: c.id.clone(), command: c.command.clone(), status: c.status.clone(), exit_code: c.exit_code }).collect();
+    let context = task_impact_ai::build_context(&task_impact_ai::ContextInput {
+        title: detail["task"]["title"].as_str().unwrap_or_default().to_owned(), request: detail["request"].as_str().unwrap_or_default().to_owned(),
+        criteria, files, commands, scan_complete: impact.scan.complete, omitted_files: impact.omitted_files });
+    task_impact_ai::ensure(&db)?;
+    let _ = &mut db;
+    Ok((detail["task"]["title"].as_str().unwrap_or_default().to_owned(), detail["task"]["mode"] == "simulated", flow, context))
+}
+
+/// The answer of "taskImpactAiPreview": the context to review, the providers the user enabled and the latest stored analysis.
+fn impact_ai_view(department: &str, task: &str) -> io::Result<(Value, bool, String, String)> {
+    let (_, simulated, flow, context) = impact_ai_context(department, task)?;
+    let db = flow_store::db()?;
+    let providers = config_batch::providers_offered(&db)?;
+    let latest = task_impact_ai::latest_in(&db, &flow, Some(&context.hash))?;
+    let hash = context.hash.clone();
+    let running = impact_ai_running().lock().unwrap_or_else(|e| e.into_inner()).contains_key(&flow);
+    Ok((json!({"context": context, "providers": providers, "latest": latest, "simulated": simulated, "running": running, "canRun": simulated}), simulated, flow, hash))
 }
 
 /// A flow as the UI sees it: steps whose agent waits for an approval are shown as "waitingApproval".
@@ -818,10 +903,51 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
                 let flow = detail["task"]["flowId"].as_str().ok_or_else(|| io::Error::other("task.noFlow"))?.to_owned();
                 let scope = file_gate::department_scope(&department).map_err(io::Error::other)?;
                 let recorded: Vec<task_impact::Recorded> = file_undo::flow_changes_in(&scope, &flow).into_iter()
-                    .map(|c| task_impact::Recorded { path: c.path, to: c.to, kind: c.kind.to_owned(), undone: c.undone }).collect();
+                    .map(|c| task_impact::Recorded { path: c.path, to: c.to, kind: c.kind.to_owned(), undone: c.undone, after: c.after }).collect();
                 if let Some((path, operation)) = file { return task_impact::file_action(&scope.roots, &recorded, &path, &operation); }
                 Ok(serde_json::to_value(task_impact::analyze(&scope.roots, &recorded)).unwrap_or(Value::Null))
             }).await
+        }
+        // "taskImpactAiPreview" {departmentId, taskId}: what "Analyze with AI" WOULD send (context, instructions, sections, redactions), the providers
+        // the user enabled and the latest stored analysis with whether it still matches. It never calls a provider and uses no quota.
+        // "taskImpactAiRun" {departmentId, taskId, contextHash, consent: true, provider, model?, effort?}: runs the analysis after an explicit consent to
+        // exactly that context. Only simulated tasks run today (no provider is called); a live task answers "impactAi.providerNotAvailable".
+        // "taskImpactAiCancel" {departmentId, taskId}: asks a running analysis to stop; its answer is then not stored.
+        "taskImpactAiPreview" | "taskImpactAiRun" | "taskImpactAiCancel" => {
+            let department = text_field(&body, "departmentId")?.to_owned();
+            let id = text_field(&body, "taskId")?.to_owned();
+            if action == "taskImpactAiCancel" {
+                let flow = blocking_store(move || Ok(task_store::detail_in(&flow_store::db()?, &department, &id, &[], &[])?["task"]["flowId"].as_str().map(str::to_owned))).await?;
+                let cancelled = flow.is_some_and(|f| impact_ai_cancel(&f));
+                return Ok(json!({"cancelled": cancelled}));
+            }
+            let run = if action == "taskImpactAiRun" {
+                let choice = |k: &str| body.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
+                Some((text_field(&body, "contextHash")?.to_owned(), body.get("consent").and_then(Value::as_bool).unwrap_or(false), text_field(&body, "provider")?.to_owned(), choice("model"), choice("effort")))
+            } else { None };
+            let (d2, i2) = (department.clone(), id.clone());
+            let (mut view, simulated, flow, hash) = blocking_store(move || impact_ai_view(&d2, &i2)).await?;
+            let Some((expected, consent, provider, model, effort)) = run else { return Ok(view) };
+            // Order of refusals: consent first, then that the user saw THIS context, then the choice, then whether it can run.
+            if !consent { return Err(flow_failure(io::Error::other("impactAi.noConsent"))); }
+            if expected != hash { return Err(flow_failure(io::Error::other("impactAi.contextChanged"))); }
+            if let Some(problem) = task_impact_ai::choice_problem(view["providers"].as_array().map(Vec::as_slice).unwrap_or_default(), &provider, model.as_deref(), effort.as_deref()) { return Err(flow_failure(io::Error::other(problem))); }
+            if !simulated { return Err(flow_failure(io::Error::other("impactAi.providerNotAvailable"))); }
+            let Some(cancel) = impact_ai_begin(&flow) else { return Err(flow_failure(io::Error::other("impactAi.busy"))) };
+            // A simulated task answers after a short wait so the running and cancel states are real; no provider is called.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let _guard = ImpactAiGuard(flow.clone());
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) { return Err(flow_failure(io::Error::other("impactAi.cancelled"))); }
+            let (d3, i3) = (department.clone(), id.clone());
+            blocking_store(move || {
+                let (_, _, _, context) = impact_ai_context(&d3, &i3)?;
+                let analysis = task_impact_ai::validate_output(&task_impact_ai::simulated_output(&context), &context).map_err(|e| io::Error::other(e.code()))?;
+                let db = flow_store::db()?;
+                task_impact_ai::save_in(&db, &task_impact_ai::Saved { flow: &flow, provider: &provider, model: model.as_deref(), effort: effort.as_deref(), simulated: true, context_hash: &context.hash, analysis: &analysis })?;
+                Ok(())
+            }).await?;
+            view = blocking_store(move || impact_ai_view(&department, &id)).await?.0;
+            Ok(view)
         }
         // "taskAcceptance" {departmentId, taskId}: the task's acceptance criteria with their evidence and review (task_acceptance.rs). Read only.
         // "taskAcceptanceReview" {departmentId, taskId, criterionId, verdict: "met"|"not_met"|"pending", note?}: the user's own review, then the same view.

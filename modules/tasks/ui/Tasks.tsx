@@ -352,7 +352,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
             {reviewable(detail)&&<TaskEvidence part="changes" departmentId={task.departmentId} flowId={task.flowId} files={[selected]} language={language}/>}
           </div>}
         </div></div></Gutter>,
-        impact:<Gutter>{reviewable(detail)?<TaskImpact active={open&&tab==="impact"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} files={detail.files} language={language}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
+        impact:<Gutter>{reviewable(detail)?<TaskImpact active={open&&tab==="impact"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} planId={task.planId} flowId={task.flowId} files={detail.files} language={language} onOpenTab={next=>{setTab(next);window.requestAnimationFrame(()=>focusTab.current?.(next))}}/>:<p className="tk-note">{c.notYetReviewable}</p>}</Gutter>,
         delivery:<Gutter><TaskDelivery context={detail.gitContext} files={detail.files} language={language} onChanges={()=>{setTab("changes");focusTab.current?.("changes")}}/>
           <DeliveryReview key={departmentId+":"+task.id} department={departmentId} task={task.id} done={task.status==="done"} language={language} initialTitle={task.title}/></Gutter>,
         acceptance:<Gutter>{task.planId?<TaskAcceptance active={open&&tab==="acceptance"} key={task.departmentId+":"+task.id} departmentId={task.departmentId} taskId={task.id} taskTitle={task.title} language={language} onRequestCorrection={onRequestCorrection}/>:<p className="tk-note">{c.noPlanAcceptance}</p>}</Gutter>,
