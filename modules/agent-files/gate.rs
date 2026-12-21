@@ -746,8 +746,16 @@ async fn ask(gate: &Arc<Gate>, session: &Arc<Session>, op: Op, target: &Target, 
     };
     let (reply, answer) = oneshot::channel();
     wait_for_user(gate, id.clone(), Pending { view, token: session.token.clone(), reply });
+    let started = std::time::Instant::now();
     let decision = tokio::time::timeout(APPROVAL_TIMEOUT, answer).await;
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    if let (Some(link), Ok(Ok(choice @ (Decision::Approve | Decision::Reject)))) = (&session.flow, &decision) {
+        match super::chat_storage::open() {
+            Ok(db) => super::attempt_history::file_decision(&db, &link.flow_id, &id, *choice == Decision::Approve,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64, Some(link.position)),
+            Err(_) => super::task_interventions::note_lost(&link.flow_id),
+        }
+    }
     match decision { Ok(Ok(Decision::Approve)) => Approval::Approved, Ok(Ok(_)) | Ok(Err(_)) => Approval::Rejected, Err(_) => Approval::Expired }
 }
 

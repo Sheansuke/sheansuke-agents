@@ -36,6 +36,8 @@ pub(super) struct RunRecord {
     /// Measured: wall time of the turn, from start to reply or error.
     pub elapsed_ms: u64,
     pub ok: bool,
+    /// A clear rate/quota signal in a failed client's error. None also covers errors without a recognizable signal.
+    #[serde(skip_serializing_if = "Option::is_none")] pub limit_kind: Option<String>,
     /// Reported (or derived, see `UsageRecord::derived`). None: the provider reported no usage.
     pub usage: Option<UsageRecord>,
     /// Measured: characters of the agent's own instructions sent with the turn.
@@ -111,11 +113,20 @@ pub(super) async fn record<T, F: Future<Output = Result<(T, Option<TokenUsage>),
         // A local model is shown under the name the user picked, not the app's 32k copy of it.
         requested_model: model.map(|m| super::ollama::display_model(m).to_owned()), requested_effort: effort.map(str::to_owned),
         reported_model: facts.reported_model.map(|m| super::ollama::display_model(&m).to_owned()), elapsed_ms, ok: result.is_ok(), usage,
+        limit_kind: result.as_ref().err().and_then(|e| limit_signal(e)).map(str::to_owned),
         instructions_chars: profile.instructions.chars().count(), skills_budget: profile.skills_budget.chars(),
         skills: facts.skills.unwrap_or_else(|| skills_of(profile)),
         guardrails_department: profile.department_guardrails.len(), guardrails_agent: profile.agent_guardrails.len(), guardrails_chars: profile.guardrails_chars(),
     };
     (result, record)
+}
+
+/// Only explicit client signals count. Generic advice mentioning quota is not evidence of a limit.
+fn limit_signal(error: &str) -> Option<&'static str> {
+    let e=error.to_ascii_lowercase();
+    if ["insufficient_quota", "quota exceeded", "usage limit reached", "hit your usage limit"].iter().any(|s|e.contains(s)) { Some("quota") }
+    else if ["rate_limit_error", "rate limit exceeded", "too many requests", "http 429", "status 429"].iter().any(|s|e.contains(s)) { Some("rate") }
+    else { None }
 }
 
 fn usage_record(provider: &str, u: &TokenUsage, derived: bool) -> UsageRecord {
@@ -178,6 +189,13 @@ pub(super) fn from_json(text: Option<&str>) -> Option<RunRecord> { text.and_then
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_client_limit_errors_are_counted() {
+        assert_eq!(limit_signal("CLI: usage limit reached"),Some("quota"));
+        assert_eq!(limit_signal("HTTP 429: too many requests"),Some("rate"));
+        assert_eq!(limit_signal("Revisa el modelo, la red y el cupo"),None);
+    }
 
     #[tokio::test]
     async fn a_turn_records_time_reported_model_and_usage_without_inventing_values() {

@@ -158,6 +158,7 @@ pub(super) fn accept_in(db: &mut Connection, id: &str) -> io::Result<Applied> {
             let (flow, position) = (now.flow_id.clone().unwrap_or_default(), now.step.unwrap_or_default());
             let text = format!("[via {}] {}", item.token_name, item.text);
             super::flow_store::add_steering_in(&tx, &flow, position, &text).map_err(|e| if e.to_string() == "flow.steeringTooLong" { code("steeringTooLong") } else { e })?;
+            super::task_interventions::record_in(&tx, &flow, "externalFollowup", "human", Some(position), None, Some(&format!("inbound:{id}")));
             tx.execute("UPDATE inbound_items SET status='accepted', decided_at=CURRENT_TIMESTAMP, outcome=?2 WHERE id=?1 AND status='pending'", params![id, outcome(json!({"restart": if now.step_status.as_deref() == Some("running") { "pending" } else { "none" }}))]).map_err(db_err)?;
             tx.commit().map_err(db_err)?;
             Ok(Applied::Step { flow, position, restart: now.step_status.as_deref() == Some("running") })

@@ -34,6 +34,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/core.rs"] mod orchestration;
 #[path = "../modules/orchestration/data.rs"] mod agent_clients;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
+#[path = "../modules/orchestration/attempt_history.rs"] mod attempt_history;
 #[path = "../modules/orchestration/plan_store.rs"] mod plan_store;
 #[path = "../modules/orchestration/task_store.rs"] mod task_store;
 #[path = "../modules/tasks/delivery_store.rs"] mod delivery_store;
@@ -978,6 +979,15 @@ async fn dashboard_outcome_tasks_api(axum::extract::Query(q): axum::extract::Que
     tokio::task::spawn_blocking(move || dashboard_outcomes::tasks(q.days, q.department, q.filter.as_deref().unwrap_or("all"), q.offset.unwrap_or(0), q.limit.unwrap_or(20))).await
         .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "dashboard.failed"))?.map(Json).map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "dashboard.failed"))
 }
+#[derive(Deserialize)]
+struct OutcomeGroup { flow: String, label: Option<String> }
+async fn dashboard_outcome_group_api(headers:HeaderMap, Json(body):Json<OutcomeGroup>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || dashboard_outcomes::set_group(&body.flow,body.label.as_deref())).await
+        .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR,"dashboard.failed"))?
+        .map_err(|_| failure(StatusCode::BAD_REQUEST,"dashboard.invalidGroup"))?;
+    Ok(Json(json!({"ok":true})))
+}
 async fn task_delivery_api(UrlPath((department, task)): UrlPath<(String,String)>, headers:HeaderMap, Json(request):Json<delivery_store::Request>) -> Api<Json<Value>> {
     ui_write(&headers)?;
     tokio::task::spawn_blocking(move || delivery_store::run(&department,&task,request))
@@ -1094,6 +1104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/dashboard/activity", get(dashboard_activity_api))
         .route("/api/dashboard/outcomes", get(dashboard_outcomes_api))
         .route("/api/dashboard/outcomes/tasks", get(dashboard_outcome_tasks_api))
+        .route("/api/dashboard/outcomes/group", post(dashboard_outcome_group_api))
         .route("/api/departments/{id}/tasks", get(tasks_api))
         .route("/api/departments/{id}/tasks/{task}/delivery", post(task_delivery_api))
         .route("/api/departments/{id}/tasks/{task}", get(task_api))

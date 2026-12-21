@@ -49,3 +49,10 @@
 }
 .list li > div { min-width: 0; overflow-wrap: anywhere; }
 .list small { display: block; color: var(--muted); font-size: var(--ui-caption); }
+
+.panel .group[aria-pressed="true"], .panel .group:not(:disabled):hover {
+  color:var(--text);
+  background:var(--accent-soft);
+  box-shadow:inset 0 0 0 2px var(--accent),var(--ui-elevation);
+}
+.panel .group:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }

@@ -42,3 +42,10 @@ New record: `task_interventions` (`tasks/interventions.rs`): id, flow, kind, ori
 Not covered yet: file-access approvals (department file log, `approval: User`), follow-ups from outside MCP clients, earlier attempts of a step, waiting time other than command approvals, comparable-task keys (so no provider comparisons or rankings).
 
 Queries: the cohort is a CTE ordered by `flows_by_department` when a department is given, else a scan of `flows` (one row per task); decisions are read with `command_audit_flow`, `delivery_by_flow` and `acceptance_criteria_by_plan`. No index was added: see the measurements of the phase 2 delivery. Benchmark with `cargo test -- --ignored outcomes_benchmark --nocapture` (synthetic data, bundled SQLite); keep results in `benchmarks/`.
+
+## Extended outcomes
+
+- `flow_attempt_history` keeps content-free per-attempt facts in the same SQLite transaction as step changes. Retries retain earlier attempts; a crash leaves an interrupted attempt without an invented end time. Existing attempts are not backfilled. The original `agentMs` measure still describes the latest attempt of each step.
+- Usage is shown by provider, runtime, reported model and input counting convention. Each token field has its own coverage count. Cache may already be included in input. Explicit quota and rate-limit messages are counted as signals; unrecognized client errors are not counted. No prices or cost estimates are inferred.
+- File decisions and accepted external step follow-ups join the human intervention journal. File approval waits and existing command waits are measured separately. Plan wait is elapsed time from saved proposal to recorded approval, which can include edits. Review lag remains a separate measure. The extended journal start bounds complete intervention histories.
+- Optional task labels group comparable work. Comparisons include only closed tasks with all attempts recorded and exactly one provider; excluded tasks and sample sizes remain visible. Labels do not establish equal difficulty or provider quality. No models are called to calculate these metrics.

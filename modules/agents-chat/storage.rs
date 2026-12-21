@@ -240,6 +240,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     super::command_store::ensure_modes(db)?;
     super::delivery_store::ensure(db)?;
     super::task_interventions::ensure(db)?;
+    super::attempt_history::ensure(db)?;
     super::dashboard_activity::ensure_indexes(db)?;
     Ok(())
 }

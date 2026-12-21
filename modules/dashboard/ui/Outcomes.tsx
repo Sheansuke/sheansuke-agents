@@ -5,13 +5,14 @@ import {dashboardOutcomeTasks,dashboardOutcomes} from "./api";
 import type {OutcomeFilter,OutcomeTask,Outcomes as OutcomesData} from "./types";
 import {OUTCOME_PERIODS,average,interventionGroups,read,spanText} from "./readings";
 import type {OutcomePeriod} from "./readings";
+import {GroupEditor,OutcomeMetrics} from "./OutcomeMetrics";
 import styles from "./Outcomes.module.css";
 
 const PAGE=10;
-const filters:OutcomeFilter[]=["accepted","awaiting","interventions","withoutCriteria","partial"];
+const filters:OutcomeFilter[]=["all","retried","accepted","awaiting","interventions","withoutCriteria","partial"];
 const copy={
   es:{
-    title:"Resultados del trabajo",note:"Qué tareas se aceptaron, cuánto tardaron y cuánta intervención humana necesitaron. Se calcula con lo que Sheansuke ya registró, sin llamar a ningún modelo.",
+    title:"Resultados del trabajo",note:"Tareas iniciadas en el periodo seleccionado.",
     period:"Tareas iniciadas en",department:"Departamento de las tareas",allDepartments:"Todos los departamentos",refresh:"Actualizar resultados",refreshing:"Actualizando…",
     periods:{"7":"Últimos 7 días","30":"Últimos 30 días","90":"Últimos 90 días","all":"Todo el registro"} as Record<string,string>,
     loading:"Calculando resultados…",error:"No se pudieron calcular los resultados.",stale:"Se muestran los últimos datos disponibles.",retry:"Reintentar",
@@ -28,9 +29,9 @@ const copy={
     intTitle:"Intervenciones humanas",intNote:"Decisiones tuyas en tareas ya cerradas: aprobaciones, rechazos y correcciones.",
     perTask:"por tarea (media)",intMedian:(m:number,max:number)=>`Mediana ${m}, máximo ${max}`,intNone:(n:number,total:number)=>`${n} de ${total} tareas no necesitaron ninguna`,
     intOf:(n:number)=>`En ${n===1?"1 tarea cerrada":`${n} tareas cerradas`} con historial completo`,
-    intUnknown:"Aún no hay tareas cerradas con historial completo, así que no se puede promediar. Un cero aquí sería inventado.",
+    intUnknown:"Sin promedio de intervenciones. Falta el historial completo de tareas cerradas.",
     groups:{approvals:"Aprobaciones",rejections:"Rechazos",corrections:"Correcciones"} as Record<string,string>,
-    groupHint:{approvals:"plan, comandos, entregas",rejections:"comandos y criterios no cumplidos",corrections:"indicaciones, reintentos, omitir, continuar, detener"} as Record<string,string>,
+    groupHint:{approvals:"plan, comandos, archivos, entregas",rejections:"comandos, archivos y criterios no cumplidos",corrections:"indicaciones, seguimientos, reintentos, omitir, continuar, detener"} as Record<string,string>,
     seeInterventions:"Ver tareas con más intervenciones",commandWait:(ms:number,n:number)=>`Espera registrada en aprobaciones de comandos: ${spanText(ms/1000)} (${n===1?"1 tarea":`${n} tareas`})`,
     coverage:"Cobertura de los datos",coverageNote:"Qué parte de la realidad ven estas cifras.",coverageOk:"No se detectaron huecos en este periodo, dentro de lo que Sheansuke registra.",
     caveat:{
@@ -42,10 +43,10 @@ const copy={
       agentTime:(n:number)=>`${n===1?"En 1 tarea aceptada":`En ${n} tareas aceptadas`} algún paso no guardó su duración: no se muestra tiempo de agentes para ellas.`,
       inconsistent:(n:number)=>`${n===1?"1 aceptación tiene":`${n} aceptaciones tienen`} una fecha anterior al inicio de la tarea y se excluyó del tiempo.`,
     },
-    notCovered:"Todavía no se cuentan: las aprobaciones de acceso a archivos y las indicaciones enviadas por clientes MCP externos. Tampoco se guardan los intentos anteriores de un paso, solo el último.",
+    notCovered:"Los intentos y decisiones anteriores a su registro pueden estar incompletos. El consumo depende de los datos informados por el proveedor.",
     firstTitle:"Aceptación sin rechazos (experimental)",firstNote:"Solo cuenta tareas aceptadas. Una invalidación técnica no se considera un error del agente, por eso no se calcula un porcentaje.",
     first:"Aceptadas sin rechazo ni cambios",afterRejection:"Aceptadas tras un rechazo tuyo",afterRevalidation:"Aceptadas tras una invalidación o cambio",
-    providersTitle:"Participación por proveedor",providersNote:"Indica quién trabajó en las tareas, no quién tuvo éxito: la aceptación es de la tarea completa y no se atribuye al último proveedor.",
+    providersTitle:"Participación por proveedor",providersNote:"La aceptación corresponde a la tarea completa, incluso cuando participan varios proveedores.",
     pProvider:"Proveedor",pTasks:"Tareas",pAccepted:"De ellas aceptadas",pSteps:"Pasos",multi:(n:number)=>`${n===1?"1 tarea tuvo":`${n} tareas tuvieron`} más de un proveedor.`,
     how:"Cómo se calcula",howItems:[
       "Una tarea es un flujo. Cuenta como iniciada cuando empieza a ejecutarse, no cuando se planificó.",
@@ -54,14 +55,14 @@ const copy={
       "Una intervención es una decisión tuya registrada. No cuentan las acciones automáticas, los comandos permitidos por reglas guardadas, las solicitudes que caducaron ni las consultas técnicas.",
     ],
     tasksTitle:"Tareas detrás de la cifra",tasksNone:"No hay tareas en esta lista.",load:"Cargando tareas…",loadError:"No se pudo cargar la lista.",more:"Ver más",close:"Cerrar lista",
-    filterNames:{accepted:"Aceptadas",awaiting:"Esperando aceptación",interventions:"Con intervenciones",withoutCriteria:"Sin criterios",partial:"Historial incompleto"} as Record<OutcomeFilter,string>,
+    filterNames:{retried:"Con reintentos",all:"Todas las tareas",accepted:"Aceptadas",awaiting:"Esperando aceptación",interventions:"Con intervenciones",withoutCriteria:"Sin criterios",partial:"Historial incompleto"} as Record<OutcomeFilter,string>,
     shown:(n:number,total:number)=>`Mostrando ${n} de ${total}`,open:"Abrir tarea",
     row:{elapsed:"Hasta aceptar",lag:"Espera de revisión",agent:"Tiempo de agentes",interventions:"Intervenciones",reopened:"Reabierta: un veredicto anterior dejó de ser válido",incomplete:"historial incompleto, al menos",lost:"alguna decisión no se pudo registrar, al menos",unknown:"no se pudo comprobar, al menos",none:"Ninguna",steps:(ran:number,timed:number)=>`${timed} de ${ran} pasos con duración`},
     states:{running:"En ejecución",done:"Terminada",stopped:"Detenida",failed:"Con error",interrupted:"Interrumpida"} as Record<string,string>,
     count:{approvals:(n:number)=>n===1?"1 aprobación":`${n} aprobaciones`,rejections:(n:number)=>n===1?"1 rechazo":`${n} rechazos`,corrections:(n:number)=>n===1?"1 corrección":`${n} correcciones`},
   },
   en:{
-    title:"Work outcomes",note:"Which tasks were accepted, how long they took and how much human intervention they needed. Calculated from what Sheansuke already recorded, without calling any model.",
+    title:"Work outcomes",note:"Tasks started during the selected period.",
     period:"Tasks started in",department:"Tasks of department",allDepartments:"All departments",refresh:"Refresh outcomes",refreshing:"Refreshing…",
     periods:{"7":"Last 7 days","30":"Last 30 days","90":"Last 90 days","all":"Whole record"} as Record<string,string>,
     loading:"Calculating outcomes…",error:"The outcomes could not be calculated.",stale:"Showing the last available data.",retry:"Retry",
@@ -78,9 +79,9 @@ const copy={
     intTitle:"Human interventions",intNote:"Your decisions on tasks that already closed: approvals, rejections and corrections.",
     perTask:"per task (mean)",intMedian:(m:number,max:number)=>`Median ${m}, maximum ${max}`,intNone:(n:number,total:number)=>`${n} of ${total} tasks needed none`,
     intOf:(n:number)=>`Across ${n===1?"1 closed task":`${n} closed tasks`} with a complete history`,
-    intUnknown:"No closed task has a complete history yet, so there is nothing to average. A zero here would be invented.",
+    intUnknown:"Intervention average unavailable. No closed task has a complete history.",
     groups:{approvals:"Approvals",rejections:"Rejections",corrections:"Corrections"} as Record<string,string>,
-    groupHint:{approvals:"plan, commands, deliveries",rejections:"commands and criteria not met",corrections:"indications, retries, skip, continue, stop"} as Record<string,string>,
+    groupHint:{approvals:"plan, commands, files, deliveries",rejections:"commands, files and criteria not met",corrections:"indications, follow-ups, retries, skip, continue, stop"} as Record<string,string>,
     seeInterventions:"See tasks with the most interventions",commandWait:(ms:number,n:number)=>`Recorded wait on command approvals: ${spanText(ms/1000)} (${n===1?"1 task":`${n} tasks`})`,
     coverage:"Data coverage",coverageNote:"How much of reality these figures can see.",coverageOk:"No gaps were detected in this period, within what Sheansuke records.",
     caveat:{
@@ -92,10 +93,10 @@ const copy={
       agentTime:(n:number)=>`${n===1?"In 1 accepted task":`In ${n} accepted tasks`} a step did not keep its duration: no agent time is shown for ${n===1?"it":"them"}.`,
       inconsistent:(n:number)=>`${n===1?"1 acceptance is":`${n} acceptances are`} dated before the task started and left out of the time.`,
     },
-    notCovered:"Not counted yet: file access approvals and follow-ups sent by outside MCP clients. Earlier attempts of a step are not kept either, only the latest.",
+    notCovered:"Attempts and decisions from before recording began may be incomplete. Usage depends on what the provider reports.",
     firstTitle:"Acceptance without rejections (experimental)",firstNote:"Only accepted tasks. A technical invalidation is not an agent error, so no percentage is calculated.",
     first:"Accepted with no rejection or change",afterRejection:"Accepted after a rejection by you",afterRevalidation:"Accepted after an invalidation or change",
-    providersTitle:"Provider participation",providersNote:"Shows who worked on the tasks, not who succeeded: acceptance belongs to the whole task and is not credited to the last provider.",
+    providersTitle:"Provider participation",providersNote:"Acceptance applies to the whole task, including work shared by several providers.",
     pProvider:"Provider",pTasks:"Tasks",pAccepted:"Of them accepted",pSteps:"Steps",multi:(n:number)=>`${n===1?"1 task had":`${n} tasks had`} more than one provider.`,
     how:"How this is calculated",howItems:[
       "A task is a flow. It counts as started when it begins to run, not when it was planned.",
@@ -104,7 +105,7 @@ const copy={
       "An intervention is a decision of yours that was recorded. Automatic actions, commands allowed by saved rules, requests that expired and technical queries do not count.",
     ],
     tasksTitle:"Tasks behind the figure",tasksNone:"There are no tasks in this list.",load:"Loading tasks…",loadError:"The list could not be loaded.",more:"Show more",close:"Close list",
-    filterNames:{accepted:"Accepted",awaiting:"Awaiting acceptance",interventions:"With interventions",withoutCriteria:"Without criteria",partial:"Incomplete history"} as Record<OutcomeFilter,string>,
+    filterNames:{retried:"With retries",all:"All tasks",accepted:"Accepted",awaiting:"Awaiting acceptance",interventions:"With interventions",withoutCriteria:"Without criteria",partial:"Incomplete history"} as Record<OutcomeFilter,string>,
     shown:(n:number,total:number)=>`Showing ${n} of ${total}`,open:"Open task",
     row:{elapsed:"Until accepted",lag:"Review wait",agent:"Agent time",interventions:"Interventions",reopened:"Reopened: an earlier verdict is no longer valid",incomplete:"incomplete history, at least",lost:"a decision could not be recorded, at least",unknown:"could not be checked, at least",none:"None",steps:(ran:number,timed:number)=>`${timed} of ${ran} steps with a duration`},
     states:{running:"Running",done:"Finished",stopped:"Stopped",failed:"Failed",interrupted:"Interrupted"} as Record<string,string>,
@@ -120,7 +121,9 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
   const c=copy[language];
   const [days,setDays]=useState<OutcomePeriod>(30);
   const [department,setDepartment]=useState<string|null>(null);
-  const [data,setData]=useState<OutcomesData|null>(null);
+  const [resultData,setData]=useState<OutcomesData|null>(null);
+  const loadedScope=useRef("");
+  const data=loadedScope.current===days+"|"+department?resultData:null;
   const [failed,setFailed]=useState(false);
   const [loading,setLoading]=useState(false);
   const [filter,setFilter]=useState<OutcomeFilter|null>(null);
@@ -135,14 +138,14 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
   const load=useCallback(()=>{
     const mine=++generation.current;
     setLoading(true);
-    dashboardOutcomes(days,department).then(result=>{if(mine===generation.current){setData(result);setFailed(false);loadedAt.current=Date.now()}})
+    dashboardOutcomes(days,department).then(result=>{if(mine===generation.current){loadedScope.current=days+"|"+department;setData(result);setFailed(false);loadedAt.current=Date.now()}})
       .catch(()=>{if(mine===generation.current)setFailed(true)}).finally(()=>{if(mine===generation.current)setLoading(false)});
   },[days,department]);
   // A new scope (period or department) starts over; the same scope is refreshed at most once a minute when the dashboard opens.
   useEffect(()=>{
     if(!open)return;
     const key=`${days}|${department}`;
-    if(scope.current!==key){scope.current=key;loadedAt.current=0;listGeneration.current++;setFilter(null);setList(null);setListState("idle")}
+    if(scope.current!==key){setFailed(false);scope.current=key;loadedAt.current=0;listGeneration.current++;setFilter(null);setList(null);setListState("idle")}
     if(Date.now()-loadedAt.current>60000)load();
   },[open,days,department,load]);
 
@@ -154,35 +157,65 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
       setList(prev=>({items:offset===0||!prev?result.items:[...prev.items,...result.items],total:result.total,hasMore:result.hasMore}));setListState("idle");
     }).catch(()=>{if(mine===listGeneration.current)setListState("failed")});
   },[days,department]);
-  const show=(next:OutcomeFilter)=>{setFilter(next);setList(null);fetchPage(next,0);window.setTimeout(()=>listHeading.current?.focus({preventScroll:false}),0)};
+  const show=(next:OutcomeFilter)=>{if(!filter)origin.current=document.activeElement as HTMLButtonElement;setFilter(next);setList(null);fetchPage(next,0);window.setTimeout(()=>listHeading.current?.focus({preventScroll:false}),0)};
 
+  const partialAttempts=data&&(data.attemptHistory.recorded!==data.attemptHistory.expected||
+    data.attemptHistory.usage.some(u=>u.timed<u.attempts||u.input.samples<u.attempts||u.output.samples<u.attempts));
   const r=data?read(data):null;
   const fmt=(n:number)=>n.toLocaleString(language);
-  const stat=(label:string,value:string,hint?:string)=><div className={styles.stat}><dt>{label}</dt><dd>{value}</dd>{hint&&<small>{hint}</small>}</div>;
+  const [view,setView]=useState(0);
+  const origin=useRef<HTMLButtonElement|null>(null);
+  const es=language==="es";
+  const views=es?["Resumen","Calidad","Ejecución","Proveedores"]:["Overview","Quality","Execution","Providers"];
+  const metric=(path:string,label:string,value:string,hint:string,key:OutcomeFilter,count:number)=>
+    <button type="button" className={styles.stat} disabled={!count} onClick={()=>show(key)}>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={path}/></svg>
+      <span>{label}</span><strong>{value}</strong><small>{hint}</small>
+    </button>;
   const groups=data?interventionGroups(data.interventions.byKind):null;
-  const chosenDepartment=data&&department!==null&&!data.departments.some(d=>d.id===department)?department:null;
+  const chosenDepartment=resultData&&department!==null&&!resultData.departments.some(d=>d.id===department)?department:null;
 
-  return <section className={styles.panel} aria-labelledby="dash-outcomes-title" aria-busy={loading}>
+  return <section aria-labelledby="dash-outcomes-title" aria-busy={loading}>
+    <div className="dash-section-heading">
+      <h3 id="dash-outcomes-title" className="dash-section"><span className="dash-section-icon"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 10 3 3 5-5M8 17h8"/></svg></span>{c.title}</h3>
+      <p className="dash-activity-scope">{c.note}</p>
+    </div>
+    <div className={styles.panel}>
     <header className={styles.header}>
-      <div><h3 id="dash-outcomes-title">{c.title}</h3><p>{c.note}</p></div>
       <div className={styles.controls}>
         <label><span>{c.period}</span><select value={periodKey(days)} onChange={e=>setDays(e.target.value==="all"?null:Number(e.target.value) as OutcomePeriod)}>{OUTCOME_PERIODS.map(p=><option key={periodKey(p)} value={periodKey(p)}>{c.periods[periodKey(p)]}</option>)}</select></label>
         <label><span>{c.department}</span><select value={department??""} onChange={e=>setDepartment(e.target.value||null)}><option value="">{c.allDepartments}</option>
-          {data?.departments.map(d=><option key={d.id} value={d.id}>{d.name??d.id}</option>)}{chosenDepartment&&<option value={chosenDepartment}>{chosenDepartment}</option>}</select></label>
-        <button type="button" className="alt compact" disabled={loading} onClick={load}>{loading?c.refreshing:c.refresh}</button>
+          {resultData?.departments.map(d=><option key={d.id} value={d.id}>{d.name??d.id}</option>)}{chosenDepartment&&<option value={chosenDepartment}>{chosenDepartment}</option>}</select></label>
+        <button type="button" className="alt compact" disabled={loading} onClick={()=>{load();if(filter)fetchPage(filter,0)}}>{loading?c.refreshing:c.refresh}</button>
       </div>
     </header>
     {!data&&loading&&<p role="status" className={styles.note}>{c.loading}</p>}
     {failed&&<p role="alert" className={styles.warning}>{c.error} {data&&c.stale} <button type="button" className="link-button" onClick={load}>{c.retry}</button></p>}
     {data&&r&&(r.empty?<p className={styles.note}>{c.empty}</p>:<>
-      <h4 className={styles.sub}>{c.summary}</h4>
-      <p className={styles.note}>{c.summaryNote}</p>
-      <dl className={styles.tiles}>
-        {stat(c.started,fmt(data.tasks.started))}
-        {stat(c.accepted,fmt(data.tasks.accepted))}
-        {stat(c.awaiting,fmt(data.tasks.awaiting),c.awaitingHint(data.tasks.awaitingFinished))}
-        {stat(c.withoutCriteria,fmt(data.tasks.withoutCriteria),data.tasks.withoutCriteria?c.withoutHint:undefined)}
-      </dl>
+      <div hidden={!!filter}>
+      <div className={styles.nav} role="group" aria-label={c.title}>
+        {views.map((name,i)=><button type="button" key={name} aria-pressed={view===i} onClick={()=>setView(i)}>{name}</button>)}
+      </div>
+      {view===0&&<>
+        <h4 className={styles.sub}>{c.summary} · {c.started} {fmt(data.tasks.started)}</h4>
+        <div className={styles.tiles}>
+          {metric("M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M8 12l3 3 5-6",c.accepted,data.tasks.withCriteria?data.tasks.accepted+" / "+data.tasks.withCriteria:"—",es?"Con criterios":"With criteria","accepted",data.tasks.accepted)}
+          {metric("M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M12 7v5l3 2",c.median,spanText(data.acceptance.elapsedSeconds?.median),c.timeTitle+" · n="+(data.acceptance.elapsedSeconds?.n??0),"accepted",data.tasks.accepted)}
+          {metric("M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2",c.intTitle,data.interventions.perTask?average(data.interventions.perTask.mean,language):"—",data.interventions.counted?c.perTask+" · n="+data.interventions.counted:(es?"Sin historial completo":"No complete history"),"interventions",data.interventions.total)}
+          {metric("M4 5v6h6M4 11a8 8 0 1 1 2 7",c.filterNames.retried,fmt(data.attemptHistory.tasksRetried),(es?"Reintentos":"Retries")+" · "+fmt(data.attemptHistory.retries),"retried",data.attemptHistory.tasksRetried)}
+        </div>
+        <div className={styles.chart}>
+          <h4>{es?"Estado de aceptación":"Acceptance status"}</h4>
+          {(["accepted","awaiting","withoutCriteria"] as const).map(key=>
+            <button type="button" key={key} disabled={!data.tasks[key]} aria-label={key==="accepted"&&data.tasks.accepted?c.seeAccepted:undefined} onClick={()=>show(key)}>
+              <span>{c.filterNames[key]}</span><span className={styles.track}><span style={{width:100*data.tasks[key]/data.tasks.started+"%"}}/></span><strong>{fmt(data.tasks[key])}</strong>
+            </button>)}
+          <small>{c.awaitingHint(data.tasks.awaitingFinished)}</small>
+        </div>
+        {!data.acceptance.elapsedSeconds&&<p className={styles.note}>{c.timeNone}</p>}
+        {!data.interventions.perTask&&<p className={styles.empty}>{c.intUnknown}</p>}
+      </>}
+      {view===1&&<>
       <div className={styles.cards}>
         <article className={styles.card} aria-labelledby="dash-outcomes-time">
           <h4 id="dash-outcomes-time">{c.timeTitle}</h4><p className={styles.note}>{c.timeNote}</p>
@@ -211,39 +244,12 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
             {data.interventions.commandWait.tasks>0&&<p className={styles.note}>{c.commandWait(data.interventions.commandWait.ms,data.interventions.commandWait.tasks)}</p>}
           </>:<p className={styles.empty}>{c.intUnknown}</p>}
           <div className={styles.actions}>
+            {!data.interventions.perTask&&data.interventions.partialHistory>0&&<button type="button" className="alt compact" onClick={()=>show("partial")}>{c.filterNames.partial}</button>}
             {data.interventions.total>0&&<button type="button" className="alt compact" aria-pressed={filter==="interventions"} onClick={()=>show("interventions")}>{c.seeInterventions}</button>}
           </div>
         </article>
       </div>
-      <section aria-labelledby="dash-outcomes-cover" className={styles.coverage}>
-        <h4 id="dash-outcomes-cover" className={styles.sub}>{c.coverage}</h4>
-        <p className={styles.note}>{c.coverageNote}</p>
-        {r.caveats.length===0?<p className={styles.note}>{c.coverageOk}</p>:<ul className={styles.caveats}>
-          {r.caveats.map(k=><li key={k}>{k==="truncated"?c.caveat.truncated(data.limit):k==="unverifiable"?c.caveat.unverifiable(data.tasks.withoutCriteria):k==="partialHistory"?c.caveat.partialHistory(data.interventions.partialHistory-data.interventions.lostEvents-data.interventions.unverified,data.interventions.since?when(data.interventions.since,language):null):k==="lostEvents"?c.caveat.lostEvents(data.interventions.lostEvents):k==="unverified"?c.caveat.unverified(data.interventions.unverified):k==="agentTime"?c.caveat.agentTime(data.acceptance.agentTimeMissing):c.caveat.inconsistent(data.acceptance.excluded.inconsistentDates)}
-            {k==="unverifiable"&&<> <button type="button" className="link-button" onClick={()=>show("withoutCriteria")}>{c.filterNames.withoutCriteria}</button></>}
-            {(k==="partialHistory"||k==="lostEvents"||k==="unverified")&&<> <button type="button" className="link-button" onClick={()=>show("partial")}>{c.filterNames.partial}</button></>}</li>)}
-        </ul>}
-        <p className={styles.note}>{c.notCovered}</p>
-      </section>
-      {filter&&<section aria-labelledby="dash-outcomes-list" className={styles.list}>
-        <div className={styles.listHead}><h4 id="dash-outcomes-list" ref={listHeading} tabIndex={-1}>{c.tasksTitle}</h4><button type="button" className="alt compact" onClick={()=>{setFilter(null);setList(null);listGeneration.current++;setListState("idle")}}>{c.close}</button></div>
-        <div className={styles.tabs} role="group" aria-label={c.tasksTitle}>{filters.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>show(f)}>{c.filterNames[f]}</button>)}</div>
-        {listState==="failed"&&<p role="alert" className={styles.warning}>{c.loadError} <button type="button" className="link-button" onClick={()=>fetchPage(filter,list?.items.length??0)}>{c.retry}</button></p>}
-        {!list&&listState==="loading"&&<p role="status" className={styles.note}>{c.load}</p>}
-        {list&&list.total===0&&<p className={styles.note}>{c.tasksNone}</p>}
-        {list&&list.items.length>0&&<ul className={styles.items}>{list.items.map(t=><TaskRow key={t.flowId} task={t} language={language} onOpen={()=>onOpenTask(t.departmentId,{task:t.id})}/>)}</ul>}
-        {list&&list.total>0&&<p className={styles.note} role="status">{c.shown(list.items.length,list.total)}</p>}
-        {list?.hasMore&&<button type="button" className="alt compact" disabled={listState==="loading"} onClick={()=>fetchPage(filter,list.items.length)}>{listState==="loading"?c.load:c.more}</button>}
-      </section>}
-      <details className={styles.details}>
-        <summary>{c.providersTitle}</summary>
-        <p className={styles.note}>{c.providersNote}</p>
-        {data.providers.length===0?<p className={styles.note}>—</p>:<div className={styles.tableWrap}><table className={styles.table}><caption className="visually-hidden">{c.providersTitle}</caption>
-          <thead><tr><th scope="col">{c.pProvider}</th><th scope="col">{c.pTasks}</th><th scope="col">{c.pAccepted}</th><th scope="col">{c.pSteps}</th></tr></thead>
-          <tbody>{data.providers.map(p=><tr key={p.provider}><th scope="row">{PROVIDER_LABELS[p.provider]??p.provider}</th><td>{fmt(p.tasks)}</td><td>{fmt(p.accepted)}</td><td>{fmt(p.steps)}</td></tr>)}</tbody></table></div>}
-        {data.multiProvider>0&&<p className={styles.note}>{c.multi(data.multiProvider)}</p>}
-      </details>
-      <details className={styles.details}>
+      <details open className={styles.details}>
         <summary>{c.firstTitle}</summary>
         <p className={styles.note}>{c.firstNote}</p>
         <dl className={styles.rows}>
@@ -252,31 +258,77 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
           <div><dt>{c.afterRevalidation}</dt><dd>{fmt(data.firstReview.afterRevalidation)}</dd></div>
         </dl>
       </details>
+      </>}
+      {view===2&&<OutcomeMetrics data={data} language={language}/>}
+      {view===3&&<>
+      <details open className={styles.details}>
+        <summary>{c.providersTitle}</summary>
+        <p className={styles.note}>{c.providersNote}</p>
+        {data.providers.length===0?<p className={styles.note}>—</p>:<div className={styles.providers}>
+          {data.providers.map(p=><article key={p.provider} className={styles.provider}>
+            <h4>{PROVIDER_LABELS[p.provider]??p.provider}</h4>
+            <dl className={styles.rows}>
+              <div><dt>{c.pTasks}</dt><dd>{fmt(p.tasks)}</dd></div>
+              <div><dt>{c.pAccepted}</dt><dd>{fmt(p.accepted)}</dd></div>
+              <div><dt>{c.pSteps}</dt><dd>{fmt(p.steps)}</dd></div>
+            </dl>
+          </article>)}
+        </div>}
+        {data.multiProvider>0&&<p className={styles.note}>{c.multi(data.multiProvider)}</p>}
+      </details>
+        <OutcomeMetrics data={data} language={language} compare/>
+      </>}
+      <div className={styles.actions}><button type="button" className="compact" onClick={()=>show("all")}>{c.filterNames.all}</button></div>
+      </div>
+      <section aria-labelledby="dash-outcomes-cover" className={styles.coverage}>
+        <details className={styles.details}><summary id="dash-outcomes-cover">{c.coverage} · {r.caveats.length||partialAttempts?(es?"Parcial":"Partial"):(es?"Sin brechas detectadas":"No gaps detected")}</summary>
+        <p className={styles.note}>{c.coverageNote}</p>
+        {partialAttempts&&<p className={styles.note}>{es?"Faltan intentos, duraciones o datos de consumo. Consulta Ejecución.":"Some attempts, durations or usage data are missing. See Execution."}</p>}
+        {r.caveats.length===0?partialAttempts?null:<p className={styles.note}>{c.coverageOk}</p>:<ul className={styles.caveats}>
+          {r.caveats.map(k=><li key={k}>{k==="truncated"?c.caveat.truncated(data.limit):k==="unverifiable"?c.caveat.unverifiable(data.tasks.withoutCriteria):k==="partialHistory"?c.caveat.partialHistory(data.interventions.partialHistory-data.interventions.lostEvents-data.interventions.unverified,data.interventions.since?when(data.interventions.since,language):null):k==="lostEvents"?c.caveat.lostEvents(data.interventions.lostEvents):k==="unverified"?c.caveat.unverified(data.interventions.unverified):k==="agentTime"?c.caveat.agentTime(data.acceptance.agentTimeMissing):c.caveat.inconsistent(data.acceptance.excluded.inconsistentDates)}
+            {k==="unverifiable"&&<> <button type="button" className="link-button" onClick={()=>show("withoutCriteria")}>{c.filterNames.withoutCriteria}</button></>}
+            {(k==="partialHistory"||k==="lostEvents"||k==="unverified")&&<> <button type="button" className="link-button" onClick={()=>show("partial")}>{c.filterNames.partial}</button></>}</li>)}
+        </ul>}
+        <p className={styles.note}>{c.notCovered}</p></details>
+      </section>
+      {filter&&<section aria-labelledby="dash-outcomes-list" className={styles.list}>
+        <div className={styles.listHead}><h4 id="dash-outcomes-list" ref={listHeading} tabIndex={-1}>{c.tasksTitle}</h4><button type="button" className="alt compact" onClick={()=>{requestAnimationFrame(()=>origin.current?.focus());setFilter(null);setList(null);listGeneration.current++;setListState("idle")}}>{c.close}</button></div>
+        <div className={styles.tabs} role="group" aria-label={c.tasksTitle}>{filters.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>show(f)}>{c.filterNames[f]}</button>)}</div>
+        {listState==="failed"&&<p role="alert" className={styles.warning}>{c.loadError} <button type="button" className="link-button" onClick={()=>fetchPage(filter,list?.items.length??0)}>{c.retry}</button></p>}
+        {!list&&listState==="loading"&&<p role="status" className={styles.note}>{c.load}</p>}
+        {list&&list.total===0&&<p className={styles.note}>{c.tasksNone}</p>}
+        {list&&list.items.length>0&&<ul className={styles.items}>{list.items.map(t=><TaskRow key={t.flowId} task={t} language={language} onSaved={()=>{load();fetchPage(filter,0)}} onOpen={()=>onOpenTask(t.departmentId,{task:t.id})}/>)}</ul>}
+        {list&&list.total>0&&<p className={styles.note} role="status">{c.shown(list.items.length,list.total)}</p>}
+        {list?.hasMore&&<button type="button" className="alt compact" disabled={listState==="loading"} onClick={()=>fetchPage(filter,list.items.length)}>{listState==="loading"?c.load:c.more}</button>}
+      </section>}
       <details className={styles.details}>
         <summary>{c.how}</summary>
         <ul className={styles.caveats}>{c.howItems.map(item=><li key={item}>{item}</li>)}</ul>
       </details>
     </>)}
+    </div>
   </section>;
 }
 
-function TaskRow({task,language,onOpen}:{task:OutcomeTask;language:Language;onOpen:()=>void}){
+function TaskRow({task,language,onOpen,onSaved}:{task:OutcomeTask;language:Language;onOpen:()=>void;onSaved:()=>void}){
   const c=copy[language];
   const g=interventionGroups(task.interventions.byKind);
   const parts=[g.approvals&&c.count.approvals(g.approvals),g.rejections&&c.count.rejections(g.rejections),g.corrections&&c.count.corrections(g.corrections)].filter(Boolean) as string[];
   const providers=task.providers.map(p=>PROVIDER_LABELS[p.provider]??p.provider).join(", ");
   return <li className={styles.item}>
     <div className={styles.itemMain}>
+      <div className={styles.meta}><span>{task.departmentName??task.departmentId}</span><span>{c.states[task.status]??task.status}</span><small>{when(task.createdAt,language)}</small></div>
       <strong>{task.title||"—"}</strong>
-      <small>{[task.departmentName??task.departmentId,c.states[task.status]??task.status,when(task.createdAt,language)].filter(Boolean).join(" · ")}</small>
       <dl className={styles.facts}>
         {task.acceptedAt&&<div><dt>{c.row.elapsed}</dt><dd>{spanText(task.elapsedSeconds)}</dd></div>}
         {task.reviewLagSeconds!==null&&<div><dt>{c.row.lag}</dt><dd>{spanText(task.reviewLagSeconds)}</dd></div>}
         {task.acceptedAt&&<div><dt>{c.row.agent}</dt><dd>{task.agentMs===null?"—":spanText(task.agentMs/1000)}{task.agentMs===null&&<small>{c.row.steps(task.steps.ran,task.steps.timed)}</small>}</dd></div>}
         <div><dt>{c.row.interventions}</dt><dd>{task.interventions.complete?(parts.length?parts.join(", "):c.row.none):`${task.interventions.coverage==="lostEvents"?c.row.lost:task.interventions.coverage==="unknown"?c.row.unknown:c.row.incomplete} ${task.interventions.total}`}</dd></div>
+        {task.attempts&&<div><dt>{language==="es"?"Reintentos":"Retries"}</dt><dd>{task.attempts.retries}</dd></div>}
       </dl>
       {task.reopened&&<small className={styles.flag}>{c.row.reopened}</small>}
-      {providers&&<small>{providers}</small>}
+      {providers&&<small>{language==="es"?"Proveedores":"Providers"} · {providers}</small>}
+      <GroupEditor task={task} language={language} onSaved={onSaved}/>
     </div>
     <button type="button" className="alt compact" onClick={onOpen}>{c.open}<span className="visually-hidden">: {task.title}</span></button>
   </li>;

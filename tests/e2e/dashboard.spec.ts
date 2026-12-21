@@ -234,11 +234,14 @@ const outcomes={since:null,department:null,limit:5000,truncated:false,
   acceptance:{elapsedSeconds:{n:3,min:900,median:12000,p90:20000,max:20000},reviewLagSeconds:{n:2,min:60,median:3600,p90:3600,max:3600},agentMs:null,
     excluded:{withoutCriteria:2,awaiting:2,inconsistentDates:0},acceptedBeforeFlowEnd:1,agentTimeMissing:1},
   firstReview:{accepted:3,first:1,afterRejection:1,afterRevalidation:1,experimental:true},
+  attemptHistory:{expected:4,recorded:3,retries:1,tasksRetried:1,usage:[{provider:"codex",runtime:null,model:"example",inputCounts:"includesCache",attempts:3,timed:3,elapsedMs:1000,derived:0,quotaSignals:0,rateSignals:1,input:{samples:3,tokens:100},output:{samples:2,tokens:20},cacheRead:{samples:1,tokens:10},cacheWrite:{samples:0,tokens:null}}]},
+  planApprovalWaitSeconds:{n:1,min:60,median:60,p90:60,max:60},fileApprovalWait:{tasks:1,ms:2000},comparisons:{totalGroups:0,ungrouped:7,groups:[]},
   interventions:{since:"2026-12-01T00:00:00Z",closedTasks:6,counted:4,partialHistory:2,lostEvents:1,unverified:0,stillOpen:1,total:6,perTask:{mean:1.5,median:1,max:3,withNone:1},
     byKind:kinds({commandApproval:2,deliveryAction:1,commandRejection:1,steering:2}),excluded:{commandAutomatic:4,commandExpired:0,deliveryQuery:2,automaticNote:1},commandWait:{tasks:1,ms:95000}},
   providers:[{provider:"claude",tasks:5,accepted:3,steps:9},{provider:"codex",tasks:2,accepted:1,steps:3}],multiProvider:2,
   departments:[{id:"d1",name:"Dev",tasks:5},{id:"d2",name:"Ops",tasks:2}]};
 const outcomeTask=(id:string,over:Record<string,unknown>={})=>({id,flowId:"f-"+id,departmentId:"d1",departmentName:"Dev",title:"Task "+id,status:"done",createdAt:recent(30),finishedAt:recent(29),acceptedAt:recent(26),
+  attempts:{total:2,retries:1,recorded:2},planApprovalWaitSeconds:null,fileApprovalWaitMs:null,comparisonGroup:null,
   criteria:2,reopened:false,elapsedSeconds:12000,reviewLagSeconds:3600,agentMs:null,steps:{ran:2,timed:1},providers:[{provider:"claude",steps:1},{provider:"codex",steps:1}],
   interventions:{total:2,byKind:kinds({commandApproval:1,steering:1}),complete:true,coverage:"complete"},firstReview:"first",...over});
 
@@ -250,7 +253,7 @@ async function mockOutcomes(page:Page,options:{summary?:unknown;status?:number}=
     if(options.status)return route.fulfill({status:options.status,body:"boom"});
     if(url.pathname.endsWith("/tasks")){
       const filter=url.searchParams.get("filter");const offset=Number(url.searchParams.get("offset"));
-      const items=filter==="accepted"?[outcomeTask("a1"),outcomeTask("a2",{reopened:false,interventions:{total:0,byKind:kinds(),complete:true,coverage:"complete"}})]:filter==="partial"?[outcomeTask("old",{acceptedAt:null,interventions:{total:1,byKind:kinds({commandApproval:1}),complete:false,coverage:"lostEvents"}})]:[outcomeTask("w1",{acceptedAt:null,reopened:true,elapsedSeconds:null})];
+      const items=filter==="retried"?[outcomeTask("retry",{attempts:{total:2,recorded:2,retries:1}})]:filter==="accepted"?[outcomeTask("a1"),outcomeTask("a2",{reopened:false,interventions:{total:0,byKind:kinds(),complete:true,coverage:"complete"}})]:filter==="partial"?[outcomeTask("old",{acceptedAt:null,interventions:{total:1,byKind:kinds({commandApproval:1}),complete:false,coverage:"lostEvents"}})]:[outcomeTask("w1",{acceptedAt:null,reopened:true,elapsedSeconds:null})];
       return route.fulfill({contentType:"application/json",body:JSON.stringify({items:offset?[]:items,total:items.length,offset,limit:10,hasMore:false,truncated:false,filter})});
     }
     return route.fulfill({contentType:"application/json",body:JSON.stringify(options.summary??outcomes)});
@@ -261,8 +264,12 @@ async function mockOutcomes(page:Page,options:{summary?:unknown;status?:number}=
 test("work outcomes show the period's denominators, say what is partial, and never turn unknown into zero",async({page},testInfo)=>{
   await mock(page);const requests=await mockOutcomes(page);await open(page);
   const section=page.getByRole("region",{name:"Work outcomes"});
-  await expect(section.getByRole("heading",{name:"Period summary"})).toBeVisible();
-  await expect(section.locator("dl").first().locator("dd")).toHaveText(["7","3","2","2"]);
+  await expect(section.getByRole("heading",{name:/Period summary/})).toBeVisible();
+  await expect(section.getByRole("button",{name:/Accepted 3 \/ 5/})).toBeVisible();
+  await section.screenshot({path:"evidencias/outcomes-overview.png"});
+  await section.getByRole("button",{name:"Quality"}).click();
+  await page.setViewportSize({width:1440,height:1400});
+  await section.screenshot({path:"evidencias/outcomes-quality.png"});
   const time=section.getByRole("article").filter({hasText:"Time to acceptance"});
   await expect(time).toContainText("3 h 20 min");
   await expect(time).toContainText("3 of 5 tasks with criteria");
@@ -276,11 +283,12 @@ test("work outcomes show the period's denominators, say what is partial, and nev
   await expect(interventions.locator("dl > div").filter({hasText:"Rejections"})).toContainText("1");
   await expect(interventions.locator("dl > div").filter({hasText:"Corrections"})).toContainText("2");
   const coverage=section.getByRole("region",{name:"Data coverage"});
+  await coverage.locator("summary").click();
   await expect(coverage).toContainText("2 tasks have no acceptance criteria");
   await expect(coverage).toContainText("1 closed task started before interventions were recorded");
   await expect(coverage).toContainText("In 1 closed task the record of one of your decisions could not be saved");
   await expect(coverage).toContainText("In 1 accepted task a step did not keep its duration");
-  await expect(coverage).toContainText("file access approvals");
+  await expect(coverage).toContainText("before recording began");
   expect(requests[0]).toContain("days=30");
   await section.getByLabel("Tasks started in").selectOption("all");
   await expect.poll(()=>requests.some(r=>r==="/api/dashboard/outcomes")).toBe(true);
@@ -288,6 +296,25 @@ test("work outcomes show the period's denominators, say what is partial, and nev
   await expect.poll(()=>requests.some(r=>r.includes("department=d2"))).toBe(true);
   await section.scrollIntoViewIfNeeded();
   await page.screenshot({path:testInfo.outputPath("work-outcomes.png")});
+});
+
+test("outcome details show usage coverage and save an optional comparison label",async({page})=>{
+  await mock(page);await mockOutcomes(page);await open(page);
+  const section=page.getByRole("region",{name:"Work outcomes"});
+  await section.getByRole("button",{name:"Execution"}).click();
+  await expect(section.getByText("3 / 4",{exact:true})).toBeVisible();
+  await expect(section.getByText("Input includes cache.")).toBeVisible();
+  await expect(section.getByText("Rate signals",{exact:true})).toBeVisible();
+  await section.getByText("Approval waits",{exact:true}).click();
+  await expect(section.getByText("Plan proposal to approval")).toBeVisible();
+  await section.getByRole("button",{name:"All tasks"}).click();
+  const row=section.getByRole("listitem").filter({hasText:"Task w1"});
+  await row.getByText("Label for comparison").click();
+  await row.getByLabel("Comparable group (optional)").fill("Fix tests");
+  const posted=page.waitForRequest(r=>new URL(r.url()).pathname==="/api/dashboard/outcomes/group"&&r.method()==="POST");
+  await page.route("**/api/dashboard/outcomes/group",r=>r.fulfill({contentType:"application/json",body:'{"ok":true}'}));
+  await row.getByRole("button",{name:"Save",exact:true}).click();
+  expect((await posted).postDataJSON()).toMatchObject({label:"Fix tests"});
 });
 
 test("work outcomes list the tasks behind a figure on demand, page by page, and open one",async({page})=>{
@@ -299,6 +326,8 @@ test("work outcomes list the tasks behind a figure on demand, page by page, and 
   await expect(section.getByRole("heading",{name:"Tasks behind the figure"})).toBeFocused();
   const rows=section.getByRole("listitem").filter({hasText:/Task a/});
   await expect(rows).toHaveCount(2);
+  await section.getByRole("button",{name:"With retries",exact:true}).hover();
+  await section.screenshot({path:"evidencias/outcomes-tasks.png",animations:"disabled"});
   await expect(rows.first()).toContainText("3 h 20 min");
   await expect(rows.first()).toContainText("1 approval, 1 correction");
   await expect(rows.first()).toContainText("1 of 2 steps with a duration");
@@ -343,7 +372,7 @@ test("with nothing accepted and no complete history, work outcomes show no inven
   await mockOutcomes(page,{summary:bare});await open(page);
   const section=page.getByRole("region",{name:"Work outcomes"});
   await expect(section).toContainText("No task was accepted in this period yet");
-  await expect(section).toContainText("A zero here would be invented");
+  await expect(section).toContainText("Intervention average unavailable");
   await expect(section.getByRole("button",{name:"See accepted tasks"})).toHaveCount(0);
 });
 
@@ -356,6 +385,9 @@ test("work outcomes are usable by keyboard in a narrow dark Spanish dashboard",a
   const section=page.getByRole("region",{name:"Resultados del trabajo"});
   await expect(section).toContainText("3 h 20 min");
   await expect(section).toContainText("Mediana");
+  await page.setViewportSize({width:420,height:1250});
+  await section.screenshot({path:"evidencias/outcomes-narrow.png"});
+  await page.setViewportSize({width:420,height:900});
   expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
   await section.getByRole("button",{name:"Ver tareas aceptadas"}).focus();
   await page.keyboard.press("Enter");
@@ -382,17 +414,40 @@ test("partial and missing coverage stay understandable in a dark 420 px dashboar
   await open(page);
   const section=page.getByRole("region",{name:"Work outcomes"});
   const coverage=section.getByRole("region",{name:"Data coverage"});
+  await coverage.locator("summary").click();
   await expect(coverage).toContainText("the record of one of your decisions could not be saved");
   await coverage.getByRole("button",{name:"Incomplete history"}).first().click();
   await expect(section.getByText("a decision could not be recorded, at least 1")).toBeVisible();
   expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
-  await coverage.scrollIntoViewIfNeeded();
+  await section.getByRole("button",{name:"Close list"}).click();
   await section.screenshot({path:`${evidence}/work-outcomes-partial-dark-420.png`});
   summary=bare;
   await section.getByRole("button",{name:"Refresh outcomes"}).click();
-  await expect(section).toContainText("A zero here would be invented");
+  await expect(section).toContainText("Intervention average unavailable");
   await expect(section).toContainText("No task was accepted in this period yet");
   expect(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
   await expect(coverage).toContainText("Whether a decision of yours is missing could not be checked for 1 closed task");
   await section.screenshot({path:`${evidence}/work-outcomes-no-data-dark-420.png`});
+});
+
+test("outcomes keep context when exploring retries and comparable providers",async({page})=>{
+  await page.setViewportSize({width:900,height:1250});
+  await mock(page);
+  const providers=["codex","claude"].map(provider=>({provider,tasks:1,withCriteria:1,accepted:1,acceptanceSeconds:{n:1,median:180},retries:0,interventions:1,interventionTasks:1}));
+  await mockOutcomes(page,{summary:{...outcomes,comparisons:{ungrouped:5,totalGroups:1,groups:[{label:"Fix tests",tasks:2,excluded:0,providers}]}}});
+  await open(page);
+  const panel=page.getByRole("region",{name:"Work outcomes"});
+  const retry=panel.getByRole("button",{name:/With retries 1/});
+  await retry.hover();
+  await panel.screenshot({path:"evidencias/outcomes-hover.png",animations:"disabled"});
+  await retry.click();
+  await expect(panel.locator("dt",{hasText:"Retries"}).locator("..")).toContainText("1");
+  await panel.getByRole("button",{name:"Close list"}).click();
+  await expect(retry).toBeFocused();
+  await panel.getByRole("button",{name:"Providers",exact:true}).click();
+  await expect(panel.getByText("Fix tests",{exact:true})).toBeVisible();
+  await panel.screenshot({path:"evidencias/outcomes-providers.png"});
+  await panel.getByRole("button",{name:"Execution",exact:true}).click();
+  await expect(panel.getByText("Rate signals",{exact:true})).toBeVisible();
+  await panel.screenshot({path:"evidencias/outcomes-execution.png"});
 });

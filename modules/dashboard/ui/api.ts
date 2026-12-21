@@ -18,3 +18,8 @@ export async function dashboardOutcomeTasks(days:number|null,department:string|n
   const r=await fetch(`/api/dashboard/outcomes/tasks?${outcomeParams(days,department)}&filter=${filter}&offset=${offset}&limit=${limit}`);if(!r.ok)throw Error((await r.text()).trim()||"dashboard.failed");return r.json();
 }
 const outcomeParams=(days:number|null,department:string|null)=>new URLSearchParams({...(days===null?{}:{days:String(days)}),...(department===null?{}:{department})}).toString();
+export async function setOutcomeGroup(flow:string,label:string|null):Promise<void>{
+  if(isTauri())return invoke<void>("dashboard_outcome_group",{flow,label}).catch(e=>{throw Error(String(e))});
+  const r=await fetch("/api/dashboard/outcomes/group",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({flow,label})});
+  if(!r.ok)throw Error((await r.text()).trim()||"dashboard.failed");
+}

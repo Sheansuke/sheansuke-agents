@@ -165,13 +165,13 @@ export function DashboardView({language,open,providers,usage,ollama,ollamaLoadin
       <div><h2 id="dash-title" ref={heading} tabIndex={-1}>{c.title}</h2><p>{language==="es"?"Uso y actividad":"Usage and activity"}</p></div>
       <div className="dash-actions"><button type="button" className="alt" disabled={anyBusy} onClick={refreshAll}>{anyBusy?c.refreshing:c.refreshAll}</button><button type="button" onClick={onClose}>{c.back}</button></div>
     </header>
-    <Operations language={language} open={open} onOpenTask={onOpenTask}/>
-    <Outcomes language={language} open={open} onOpenTask={onOpenTask}/>
     <section aria-labelledby="dash-limits">
       <div className="dash-section-heading"><h3 id="dash-limits" className="dash-section"><span className="dash-section-icon"><DashboardIcon kind="layers"/></span>{c.limits}</h3><details className="dash-explainer"><summary aria-label={language==="es"?"Información sobre límites":"About provider limits"}>i</summary><p>{c.limitsNote(USAGE_REFRESH_MINUTES)}</p></details></div>
       {ordered.length?<div className="dash-grid" role="list">{ordered.map(card=><div role="listitem" key={card.id}><ProviderCard card={card} language={language} busy={card.id==="ollama"?ollamaLoading:!!usage[card.id as Provider]?.loading} onRefresh={()=>card.id==="ollama"?onRefreshOllama():onRefreshUsage(card.id as Provider)}/></div>)}</div>:<p className="dash-note">{c.noProviders}</p>}
     </section>
     <Activity language={language} open={open}/>
+    <Operations language={language} open={open} onOpenTask={onOpenTask}/>
+    <Outcomes language={language} open={open} onOpenTask={onOpenTask}/>
   </section>;
 }
 
