@@ -52,6 +52,7 @@ async function department(name:string,worker:string){
 }
 const drawerOf=(page:Page)=>page.getByRole("complementary",{name:"Tasks"});
 async function openTasks(page:Page,theme?:"dark"){
+  await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:made.id}});
   page.on("pageerror",e=>console.log("PAGEERROR",e.message));
   await isolateProviders(page);
   await page.addInitScript(()=>localStorage.setItem("tasks-view","board"));

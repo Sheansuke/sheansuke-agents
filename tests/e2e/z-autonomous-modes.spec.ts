@@ -112,7 +112,7 @@ test.describe.serial("Autonomous modes",()=>{
     await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await page.goto("/?token="+uiToken);
     await page.getByRole("button",{name:/Open the MCP settings/}).click();
-    const toggle=page.getByRole("switch",{name:/Auto-accept what this tool sends/});
+    const toggle=page.getByRole("listitem").filter({hasText:"auto-bot"}).getByRole("switch",{name:/Auto-accept what this tool sends/});
     await expect(toggle).toBeVisible({timeout:15_000});
     // For the end-to-end story, MCP acceptance and coordinator auto-run are both enabled.
     await apiJson("/api/flow/setAutoRun",{method:"POST",data:{departmentId:d.id,enabled:true}});
