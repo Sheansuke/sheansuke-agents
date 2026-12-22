@@ -1559,8 +1559,6 @@ fieldset.codex-login .provider-model{align-items:flex-start}
 .chat-resize::after { content: ""; position: absolute; left: 50%; top: 3px; width: 42px; height: 4px; margin-left: -21px; border-radius: 3px; background: var(--border-strong, #b7c4cb); opacity: .7; }
 .chat-resize:hover::after, .chat-resize:focus-visible::after { background: var(--accent); opacity: 1; }
 .chat-resize:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.dashboard-grid > .chat-panel.messages-sized { height: auto; }
-.chat-panel.messages-sized .chat-messages { flex: none; }
 /* Conversations drawer: rename (✎) beside each chat, inline form while renaming. */
 .conversation-rename { display: flex; flex-wrap: wrap; gap: 4px; }
 .conversation-rename input { flex: 1 1 140px; min-width: 0; padding: 5px 8px; font: inherit; font-size: .82rem; border: 1px solid var(--border, #d5dde3); border-radius: 7px; background: var(--surface); color: var(--text); }

@@ -151,3 +151,21 @@ test("resizing the message area moves the chat edge and resets on double click",
   await grip.dblclick();
   await expect.poll(async()=>(await chat.boundingBox())!.height).toBeCloseTo(initial,0);
 });
+
+test("a saved chat height cannot push the composer outside the workspace",async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem("chat-messages-height","1200"));
+  for(const [width,height] of [[1920,1080],[2560,1440]]){
+    await page.setViewportSize({width,height});
+    await page.goto("/?token="+token);
+    const chat=page.locator(".chat-panel");
+    const composer=chat.locator(".composer");
+    await expect(composer).toBeVisible();
+    const bounds=await chat.boundingBox();
+    const input=await composer.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(input).not.toBeNull();
+    expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(height+1);
+    expect(input!.y+input!.height).toBeLessThanOrEqual(bounds!.y+bounds!.height+1);
+    expect(await page.evaluate(()=>document.documentElement.scrollHeight)).toBeLessThanOrEqual(height+1);
+  }
+});
