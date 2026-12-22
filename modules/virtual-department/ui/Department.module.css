@@ -76,3 +76,6 @@
 @media(max-width:540px) {
   .office :global(.department-heading-side) { grid-row:auto; grid-column:1/-1; }
 }
+
+/* Quick info: only rendered while the office has room left over (see useQuickInfoRoom). */
+.quick { margin-top: var(--ui-space-3, 12px); flex-shrink: 0; min-width: 0; }
