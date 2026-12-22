@@ -47,8 +47,6 @@
   .dashboard-grid > .chat-panel > .plan-card.is-draft { flex:0 1 auto; min-height:min(240px,32dvh); }
   .dashboard-grid > .chat-panel > .plan-card[data-minimized=true] { flex:none; min-height:0; }
   .dashboard-grid > .chat-panel > .composer { flex:none; }
-  .dashboard-grid > .chat-panel.messages-sized { align-self: start; height: fit-content; max-height: none; }
-  .dashboard-grid > .chat-panel.messages-sized .chat-messages { flex:none; }
   .chat-panel .chat-resize { flex: none; }
   .chat-panel .flow-hint-slot:empty { min-height: 0; }
 }

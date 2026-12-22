@@ -1,0 +1,32 @@
+/* Quick info under the office. Surfaces over borders; the shared scale comes from web/design-tokens.css. */
+.root { container-type: inline-size; min-width: 0; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ui-space-3, 12px); min-width: 0; }
+.panel { display: grid; align-content: start; gap: var(--ui-space-2, 8px); min-width: 0; padding: var(--ui-space-3, 12px) var(--ui-space-4, 16px); border-radius: var(--ui-radius, 12px); background: var(--muted-surface); color: var(--text); }
+.heading { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--ui-caption, .857rem); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.heading svg { width: 14px; height: 14px; flex: none; color: var(--hybrid-active); }
+.title { margin: 0; font-size: var(--ui-body, 1rem); font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.meta, .label { margin: 0; font-size: var(--ui-caption, .857rem); color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.progress { display: grid; gap: 4px; }
+.progress progress { width: 100%; height: 6px; border: 0; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--hybrid-active) 18%, var(--surface)); accent-color: var(--hybrid-active); }
+.progress progress::-webkit-progress-bar { background: color-mix(in srgb, var(--hybrid-active) 18%, var(--surface)); }
+.progress progress::-webkit-progress-value { background: var(--hybrid-active); border-radius: 999px; }
+.progress progress::-moz-progress-bar { background: var(--hybrid-active); border-radius: 999px; }
+.queueLine { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ui-space-2, 8px); margin: 0; }
+.count { font-size: var(--ui-heading, 1.14rem); font-weight: 700; }
+.state { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: var(--ui-caption, .857rem); font-weight: 600; background: var(--surface); color: var(--text); }
+.state svg { width: 12px; height: 12px; }
+.state[data-state="active"] svg { color: #23804f; }
+.state[data-state="paused"] svg { color: #b86e00; }
+:global(:root[data-theme="dark"]) .state[data-state="active"] svg { color: #86e0ac; }
+:global(:root[data-theme="dark"]) .state[data-state="paused"] svg { color: #ffc15a; }
+.next { display: grid; gap: 2px; margin: 0; min-width: 0; }
+.next .title { font-size: var(--ui-secondary, .93rem); font-weight: 600; -webkit-line-clamp: 1; line-clamp: 1; }
+.empty { display: grid; gap: 2px; margin: 0; }
+.empty strong { font-size: var(--ui-body, 1rem); }
+.empty span { font-size: var(--ui-caption, .857rem); color: var(--muted); }
+.action { justify-self: start; min-height: 32px; margin: 0; padding: 4px var(--ui-space-3, 12px); border-radius: 8px; border: 1px solid var(--hybrid-line); background: var(--surface); color: var(--text); font-size: var(--ui-secondary, .93rem); font-weight: 600; }
+.action:not(:disabled):hover { background: var(--muted-surface); color: var(--text); border-color: var(--hybrid-active); }
+.action:focus-visible, .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.status { grid-column: 1 / -1; margin: 0; font-size: var(--ui-caption, .857rem); color: var(--muted); }
+.link { margin: 0; padding: 0 2px; border: 0; background: none; color: var(--hybrid-active); text-decoration: underline; font: inherit; }
+@container (max-width: 520px) { .grid { grid-template-columns: minmax(0, 1fr); } }

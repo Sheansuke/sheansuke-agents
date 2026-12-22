@@ -56,3 +56,14 @@
 @media(max-width:760px) {
   :global(.dashboard-grid) > .workspace:global(.chat-panel.messages-sized) { height:auto; min-height:0; }
 }
+
+/* Keep the composer visible when a saved message height exceeds the workspace. */
+@media (min-width:761px) {
+  :global(.dashboard-grid) > .workspace:global(.chat-panel.messages-sized) {
+    align-self:start;
+    height:auto;
+    max-height:calc(100dvh - 54px);
+    min-height:0;
+  }
+  .workspace:global(.messages-sized) > :global(.chat-messages) { flex:0 1 auto; }
+}

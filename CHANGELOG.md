@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- See the current task and queue beneath the office when space allows, with shortcuts to their full views. Keep the chat composer within the workspace when restoring a saved message height.
+
 ## [0.2.0-beta.7]
 
 - Prepare work ahead of time in Tasks → Backlog and run it from Tasks → Queue. A draft (title, description, optional acceptance criteria, reference files and images) starts nothing and uses no quota; **Send to queue** is the explicit step. Each department has one sequential queue that hands the next task to its coordinator when the department is free; the plan still waits for your approval, and any failure, stop or discarded plan pauses the queue until you resume. You can reorder or remove waiting tasks, pause and resume, and choose whether the queue continues when a task finishes or after you review its criteria. Authorized MCP tokens can optionally read, edit or queue drafts (off by default, set per token in Settings → MCP) with retry-safe requests.

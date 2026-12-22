@@ -31,6 +31,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Coordinator, flows, and Tasks
 
+- The office can show a quick summary of the current task and department queue when space permits. Open the existing task detail or Queue from the summary; the full views remain available from Tasks.
+
 - Review MCP configuration requests in Tasks → Proposed changes. Task requests stay in the Inbox on the Tasks list.
 
 - Select a file in Changes to read its current text (up to 128 KiB), including new files without a Git diff. Open Impact to load relationships automatically and follow imports between analyzed files. Both views offer Show in folder, VS Code, Cursor and Copy path.
