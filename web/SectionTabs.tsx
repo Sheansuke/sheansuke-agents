@@ -3,6 +3,8 @@ import styles from "./SectionTabs.module.css";
 
 export const tabStrip=styles.strip;
 const paths={
+  chat:"M3 4h18v13H9l-6 4zM7 9h10M7 13h6",
+  agent:"M8 8a4 4 0 1 0 8 0 4 4 0 1 0-8 0M4 21a8 7 0 0 1 16 0",
   summary:"M5 3h14v18H5zM8 8h8M8 12h8M8 16h5",
   changes:"M4 4h16v16H4zM7 9h6M10 6v6M11 16h6",
   impact:"M3 9h6v6H3zM15 3h6v6h-6zM15 15h6v6h-6zM9 12h3V6h3M12 12v6h3",

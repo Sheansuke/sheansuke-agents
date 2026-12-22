@@ -42,9 +42,13 @@
   .dashboard-grid { grid-template-columns: minmax(0, 1.12fr) minmax(380px, .98fr); column-gap: var(--ui-space-2); height: calc(100vh - 54px); height: calc(100dvh - 54px); min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
   .dashboard-grid > .department-column { min-height: 0; overflow-y: auto; }
   .dashboard-grid:not(.focus-chat) > .chat-panel { height: auto; min-height: 0; align-self: stretch; }
-  .dashboard-grid > .chat-panel .chat-messages { min-height: 0; }
-  .dashboard-grid > .chat-panel.messages-sized { align-self: start; height: fit-content; max-height: 100%; }
-  .dashboard-grid > .chat-panel.messages-sized .chat-messages { flex: 0 1 auto; }
+  .dashboard-grid > .chat-panel { overflow-y:auto; }
+  .dashboard-grid > .chat-panel .chat-messages { min-height:100px; }
+  .dashboard-grid > .chat-panel > .plan-card.is-draft { flex:0 1 auto; min-height:min(240px,32dvh); }
+  .dashboard-grid > .chat-panel > .plan-card[data-minimized=true] { flex:none; min-height:0; }
+  .dashboard-grid > .chat-panel > .composer { flex:none; }
+  .dashboard-grid > .chat-panel.messages-sized { align-self: start; height: fit-content; max-height: none; }
+  .dashboard-grid > .chat-panel.messages-sized .chat-messages { flex:none; }
   .chat-panel .chat-resize { flex: none; }
   .chat-panel .flow-hint-slot:empty { min-height: 0; }
 }

@@ -1,0 +1,58 @@
+.workspace :global(.chat-header-compact) { container-type:inline-size; }
+.workspace :global(.chat-header-top) {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,auto) minmax(0,1fr);
+  align-items:center;
+  gap:8px;
+}
+.workspace :global(.chat-current-title) {
+  grid-column:2;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  min-width:0;
+}
+.workspace :global(.chat-header-tools) { grid-column:3; margin:0; justify-content:flex-end; gap:5px; flex-wrap:nowrap; }
+.workspace :global(.conversation-browser > button) {
+  background:var(--accent-soft);
+  color:var(--hybrid-active);
+  font-weight:700;
+  padding-inline:10px;
+}
+.workspace :global(.model-bar .model-chip),
+.workspace :global(.model-bar .model-chip.is-set) {
+  color:var(--text);
+  background:var(--muted-surface);
+}
+.workspace :global(.model-bar .model-chip.is-set) { background:var(--accent-soft); }
+.workspace :global(.model-bar .model-chip:not(:disabled):hover),
+.workspace :global(.model-bar .model-chip[aria-expanded=true]) {
+  color:var(--on-accent,#fff);
+  background:var(--accent);
+}
+@container (max-width:600px) {
+  .workspace :global(.chat-header-top) { grid-template-columns:minmax(0,1fr); }
+  .workspace :global(.chat-current-title) { grid-column:1; }
+  .workspace :global(.chat-header-tools) { grid-column:1; justify-content:center; }
+}
+.workspace :global(.chat-current-title h2) { white-space:normal; overflow-wrap:anywhere; }
+.workspace :global(.chat-current-title .chat-mode-pill),
+.workspace :global(.chat-current-title .chat-info-button) { flex:none; }
+.workspace :global(.composer-send:not(.is-busy)):not(:disabled) {
+  box-shadow:var(--ui-elevation);
+  background:var(--accent);
+  color:var(--on-accent,#fff);
+}
+.workspace :global(.composer-send:not(.is-busy)):not(:disabled):hover { background:var(--accent-hover); }
+
+.workspace > :global(.chat-resize) { flex:none; height:16px; touch-action:none; }
+.workspace > :global(.chat-resize)::after { top:6px; width:58px; margin-left:-29px; }
+.workspace:global(.messages-sized) { overflow-anchor:none; }
+
+/* Leave room for the composer focus ring below the flow controls. */
+.workspace > :global(.flow-mode) + :global(.composer) { margin-block-start:8px; }
+
+@media(max-width:760px) {
+  :global(.dashboard-grid) > .workspace:global(.chat-panel.messages-sized) { height:auto; min-height:0; }
+}

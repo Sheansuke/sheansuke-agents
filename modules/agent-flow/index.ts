@@ -12,6 +12,7 @@ export {flowCommand,openReference,taskFile} from "./ui/api";
 export {needsAttention,type DepartmentSignal} from "./ui/departments";
 export type {CoordinatorState,Plan,PlanCriterion} from "./ui/types";
 export {StatusDock,dockText} from "./ui/StatusDock";
+export {DraftPlanDock} from "./ui/DraftPlanDock";
 export {dockSummary,dockItems} from "./ui/dock";
 export type {DockItem,DockSummary} from "./ui/dock";
 

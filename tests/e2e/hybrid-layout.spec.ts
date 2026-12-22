@@ -2,6 +2,33 @@ import {expect,test} from "@playwright/test";
 
 const token="playwright-fixture-token-not-a-secret";
 
+test("chat focus ring stays clear of flow controls",async({page,request})=>{
+  const headers={"X-Sheansuke-UI":token};
+  const department=await (await request.post("/api/departments",{headers,data:{name:"Focus fixture"}})).json() as {id:string};
+  let agent="";
+  try{
+    await request.put("/api/departments/active",{headers,data:{departmentId:department.id}});
+    agent=(await (await request.post("/api/agents",{headers,data:{name:"Focus lead",provider:"claude",departmentId:department.id}})).json() as {id:string}).id;
+    await request.post("/api/flow/setCoordinator",{headers,data:{departmentId:department.id,agentId:agent}});
+    await request.post("/api/flow/setCoordinatorEnabled",{headers,data:{departmentId:department.id,enabled:true}});
+    await page.goto("/?token="+token);
+    const composer=page.locator(".chat-panel .composer-input textarea");
+    const toolbar=page.locator(".chat-panel .flow-mode-chat");
+    await expect(toolbar).toBeVisible();
+    await composer.focus();
+    await expect(composer).toBeFocused();
+    const gap=await composer.evaluate(el=>{
+      const toolbar=el.closest(".chat-panel")?.querySelector(".flow-mode-chat");
+      return toolbar?el.getBoundingClientRect().top-toolbar.getBoundingClientRect().bottom:0;
+    });
+    expect(gap).toBeGreaterThan(6);
+  }finally{
+    await request.put("/api/departments/active",{headers,data:{departmentId:"default"}});
+    if(agent)await request.delete("/api/agents/"+agent,{headers});
+    await request.delete("/api/departments/"+department.id,{headers});
+  }
+});
+
 // The test server uses an isolated home and a test-mode UI build; never call real providers.
 test.beforeEach(async ({page}, testInfo)=>{
   await page.route("**/*",async route=>{
