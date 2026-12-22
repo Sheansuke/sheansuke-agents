@@ -176,6 +176,7 @@ pub(super) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 /// Removes what no row refers to: partial files and files of unknown ids, once they are older than the grace period. Returns how many.
+#[cfg(test)]
 pub(super) fn collect_in(db: &Connection, root: &Path, department: &str) -> io::Result<usize> {
     let _guard = lock();
     collect_locked(db, root, department)
@@ -816,7 +817,7 @@ mod tests {
             review(&mut db, "p1", &c[0].id, "met", &Observed::default()).unwrap();
             id
         };
-        let mut db = Connection::open(&db_path).unwrap();
+        let db = Connection::open(&db_path).unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         task_acceptance::ensure(&db).unwrap();
         let v = view(&db, "p1", &Observed::default());

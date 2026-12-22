@@ -64,7 +64,7 @@ test.describe.serial("Autonomous modes",()=>{
     await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await noProviders(page);
     await page.goto("/?token="+uiToken);
-    const automation=page.getByRole("region",{name:"General chat"}).getByRole("button",{name:/Automation \(/});
+    const automation=page.locator(".chat-panel").getByRole("button",{name:/Automation \(/});
     await automation.click();
     const toggle=page.getByRole("switch",{name:/Auto-start plans/}).first();
     await expect(toggle).toBeVisible({timeout:15_000});

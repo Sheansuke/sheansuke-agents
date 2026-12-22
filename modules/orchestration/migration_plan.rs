@@ -429,12 +429,6 @@ pub(super) fn snapshot_in(db: &Connection, root: &Path, m: &Manifest) -> io::Res
     Ok(Snapshot { department: None, name_match, providers })
 }
 
-/// What the plan says about the team right now, without the notes of the manifest: Apply compares it with the one the user reviewed
-/// and refuses (`migration.planChanged`) when the team changed in between.
-pub(super) fn fingerprint(p: &Plan) -> String {
-    config_batch::sha256_hex(&format!("{}|{}|{}", p.department_id.clone().unwrap_or_default(), p.will_create_department, serde_json::to_string(&p.items).unwrap_or_default()))
-}
-
 /// The changes of the ticked rows, in the order that does the least harm if it stops half way: agents (inactive, inert) with their
 /// instructions, then edits of existing agents, then Skills, then the coordinator, and the flow layout last. `items[i]` lists the plan
 /// rows change `i` stands for (a new agent and its instructions are one change). The ticked rows must already be checked

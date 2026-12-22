@@ -11,13 +11,16 @@
 //!   read at a time.
 //! - **With budgets.** A file over `MAX_DOC_BYTES` is not read; a zip document gets `MAX_ZIP_PARTS` XML parts and
 //!   `MAX_ZIP_BYTES` uncompressed bytes in total (each part is also capped), and the text stops at `MAX_TEXT_BYTES`.
-use std::{fs, io::{Read, Write}, path::Path, time::Duration};
+use std::{fs, io::{Read, Write}, path::Path};
+#[cfg(not(test))]
+use std::time::Duration;
 #[cfg(not(test))]
 use std::time::Instant;
 
 /// Documents bigger than this are not read.
 pub(super) const MAX_DOC_BYTES: u64 = 200 * 1024 * 1024;
 /// The longest a document may take to read; the child process is killed after it.
+#[cfg(not(test))]
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most bytes read from one XML part of a zip document.
 const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
@@ -27,6 +30,7 @@ const MAX_ZIP_PARTS: u32 = 2_000;
 /// The text of a document stops growing here (about 5 million characters).
 const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// The most text the app takes from the child process.
+#[cfg(not(test))]
 const MAX_CHILD_OUTPUT: usize = 24 * 1024 * 1024;
 /// First argument of the app when it is started only to read one document.
 pub(crate) const CHILD_FLAG: &str = "--extract-document";

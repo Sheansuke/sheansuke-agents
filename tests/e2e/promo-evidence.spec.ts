@@ -102,8 +102,10 @@ test.describe.serial("promotional feature evidence",()=>{
     await expect(page.locator(".chat-message.from-agent")).toContainText("test response; no agent was called");
     await page.screenshot({path:join(evidence,"promo-sequence-02-private-chat.png"),fullPage:true});
     await page.locator(".chat-info-button").click();
-    await page.getByRole("button",{name:"General chat",exact:true}).click();
-    const toggle=page.getByRole("region",{name:"General chat"}).getByRole("switch",{name:/Coordinator/});
+    await page.getByRole("button",{name:/Conversations/}).click();
+    await page.getByRole("searchbox",{name:"Search conversations"}).fill("Daymark launch planning");
+    await page.locator(".conversation-item").filter({hasText:"Daymark launch planning"}).click();
+    const toggle=page.locator(".coordinator-toggle-chat");
     await expect(toggle).toHaveAttribute("aria-checked","false");
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-checked","true");

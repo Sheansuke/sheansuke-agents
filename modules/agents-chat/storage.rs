@@ -88,8 +88,8 @@ pub(super) fn refresh_folder_labels_in(db:&Connection, root:&Path) {
     })();
     if let Err(e) = result { eprintln!("[sheansuke] No se pudieron actualizar las etiquetas de carpetas: {e}"); }
 }
-/// Called after any change to names, departments or agents.
-/// After a department was created through `create_department_in`: its folder and labels (best effort, like `create_department`).
+/// Finish a newly created department using the application's root.
+#[cfg(not(test))]
 pub(super) fn finish_department_created(db:&Connection, id:&str) { if let Ok(root)=app_root() { finish_department_created_in(db,&root,id); } }
 /// Same against a given app root (safe to repeat: used again when a stopped migration adopts the department it had created).
 pub(super) fn finish_department_created_in(db:&Connection, root:&Path, id:&str) { refresh_folder_labels_in(db,root); let _=ensure_department_folder_in(root,id); }
@@ -1313,6 +1313,7 @@ fn valid_destination(db:&Connection, department_id:Option<&str>) -> io::Result<b
     match department_id { None => Ok(true), Some(id) => department_exists(db,id) }
 }
 /// `department_id` None creates the agent in the lobby; an agent never falls into the default department implicitly.
+#[cfg(test)]
 pub(super) fn add_agent(name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let db = open()?; let a = add_agent_in(&db, name, provider, department_id)?; refresh_folder_labels(&db); Ok(a) }
 pub(super) fn add_agent_in(db:&Connection, name:&str, provider:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { add_agent_runtime_in(db,name,provider,None,None,department_id) }
 /// Local-model agents: `runtime` Some("ollama") needs a platform CLI that can run Ollama (`claude` or `codex`). `model` is the

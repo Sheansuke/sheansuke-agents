@@ -26,7 +26,6 @@ use std::{io, time::Instant};
 pub(super) enum Level { None, Read, Edit, Queue }
 impl Level {
     pub(super) fn parse(s: &str) -> Option<Self> { match s { "none" => Some(Self::None), "read" => Some(Self::Read), "edit" => Some(Self::Edit), "queue" => Some(Self::Queue), _ => None } }
-    pub(super) fn as_str(self) -> &'static str { match self { Self::None => "none", Self::Read => "read", Self::Edit => "edit", Self::Queue => "queue" } }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Access { pub level: Level, pub mode: String, pub language: String }

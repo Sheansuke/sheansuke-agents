@@ -650,6 +650,7 @@ fn a_slow_or_endless_git_is_stopped_and_the_command_line_is_the_expected_one() {
 // ---------------------------------------------------------------------------------------------------------------
 // Security: a repository's own settings must never make a read run a program
 
+#[cfg(unix)]
 fn script(t: &Tmp, name: &str, marker: &Path, tail: &str) -> PathBuf {
     let path = t.p(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -657,6 +658,7 @@ fn script(t: &Tmp, name: &str, marker: &Path, tail: &str) -> PathBuf {
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap(); }
     path
 }
+#[cfg(unix)]
 fn append(path: &Path, text: &str) { use std::io::Write; fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap(); }
 /// A committed repository where `a.txt` looks stat-dirty (same content, newer time: only a look inside shows it is unchanged, which
 /// is when a plain `git status` runs filters and rewrites its index) and `b.txt` really changed.

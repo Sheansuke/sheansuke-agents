@@ -102,7 +102,6 @@ pub(super) struct Query { pub since: Option<String>, pub department: Option<Stri
 const COUNTED: [&str; 12] = ["planApproval", "commandApproval", "fileApproval", "deliveryAction", "commandRejection", "fileRejection", "reviewRejection", "steering", "externalFollowup", "retry", "skip", "continue"];
 /// `stop` is a decision too; kept in its own constant so the list above stays the ones a paused step offers first.
 const ALSO_COUNTED: [&str; 1] = ["stop"];
-const EXCLUDED: [&str; 5] = ["commandAutomatic", "commandExpired", "deliveryQuery", "automaticNote", "commandWaitMs"];
 fn counts(kind: &str) -> bool { COUNTED.contains(&kind) || ALSO_COUNTED.contains(&kind) }
 
 #[derive(Debug, Clone)]
@@ -1025,7 +1024,7 @@ mod tests {
             tx.commit().unwrap();
         }
         db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); ANALYZE;").unwrap();
-        let mut time = |label: &str, q: Query| {
+        let time = |label: &str, q: Query| {
             let mut best = u128::MAX;
             for _ in 0..3 { let t = std::time::Instant::now(); let v = outcomes_in(&db, &q, &mut nothing).unwrap(); best = best.min(t.elapsed().as_millis()); std::hint::black_box(&v); }
             println!("BENCH flows={flows} summary[{label}] best-of-3 = {best} ms");
