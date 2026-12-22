@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.8]
+
 - See the current task and queue beneath the office when space allows, with shortcuts to their full views. Keep the chat composer within the workspace when restoring a saved message height.
 
 ## [0.2.0-beta.7]
