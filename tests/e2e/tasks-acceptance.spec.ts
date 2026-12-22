@@ -63,6 +63,10 @@ test.describe.serial("Tasks: acceptance criteria, evidence and human review",()=
     await page.setViewportSize({width:420,height:900});
     await openTasks(page);
     const drawer=drawerOf(page);
+    await expect(drawer.locator(".tkb")).toBeVisible();
+    // Narrow boards may initially select a different column when other tasks exist.
+    const approve=drawer.getByRole("tablist",{name:"Board columns"}).getByRole("tab",{name:/^To approve/});
+    if(await approve.count())await approve.click();
     await drawer.locator(".tkb-card",{hasText:TITLE}).getByRole("button",{name:"Review and approve"}).click();
     const plan=drawer.locator(".tk-detail .plan-card.is-tasks.is-draft");
     await plan.getByRole("button",{name:"Edit tasks",exact:true}).click();

@@ -8,7 +8,8 @@
   position:absolute;
   inset-inline:0;
   bottom:calc(100% + 22px);
-  z-index:31;
+  /* Keep the chat preview below task and settings drawers. */
+  z-index:19;
   max-height:min(60dvh,30rem);
   overflow:hidden;
   border-radius:var(--ui-radius);
