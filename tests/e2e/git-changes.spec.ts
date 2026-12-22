@@ -133,7 +133,7 @@ test("shows Git status and diff without exposing a sensitive untracked file",asy
 
   await page.getByRole("button",{name:/hola\.md/}).click();
   await expect(page.locator("#gx-panel .gx-l.is-add .gx-text")).toHaveText("hola");
-  await expect(page.locator(".coordinator-toggle-scene")).toHaveAttribute("aria-checked","true");
+  await expect(page.getByRole("group",{name:"Flow mode"}).getByRole("switch",{name:/Coordinator/})).toHaveAttribute("aria-checked","true");
   await page.screenshot({path:join(repo,"evidencias","git-changes.png"),fullPage:true});
   await page.getByRole("button",{name:/Back/}).click();
 

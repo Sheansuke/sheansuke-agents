@@ -312,7 +312,7 @@ export function Outcomes({language,open,onOpenTask}:{language:Language;open:bool
         <p className={styles.note}>{c.notCovered}</p></details>
       </section>
       {filter&&<dialog ref={dialog} onCancel={e=>{e.preventDefault();closeList()}} aria-labelledby="dash-outcomes-list" className={styles.list}>
-        <div className={styles.listHead}><h4 id="dash-outcomes-list" ref={listHeading} tabIndex={-1}>{c.tasksTitle}</h4><button type="button" className="alt compact" onClick={closeList}>{c.close}</button></div>
+        <div className={styles.listHead}><h4 id="dash-outcomes-list" ref={listHeading} tabIndex={-1}>{c.tasksTitle}</h4><button type="button" className={styles.closeList} onClick={closeList}><TabIcon name="closed"/>{c.close}</button></div>
         <small className={styles.scope}>{c.periods[periodKey(days)]} · {data.departments.find(d=>d.id===department)?.name??department??c.allDepartments}</small>
         <div className={tabStrip+" "+styles.tabs} role="group" aria-label={c.tasksTitle}>{filters.map(f=><button key={f} type="button" aria-pressed={filter===f} onClick={()=>show(f)}><TabIcon name={({all:"summary",retried:"execution",accepted:"done",awaiting:"inbox",interventions:"changes",withoutCriteria:"closed",partial:"attention"})[f]}/>{c.filterNames[f]}</button>)}</div>
         <div className={styles.results} key={filter}>
@@ -341,7 +341,7 @@ function TaskRow({task,language,onOpen,onSaved}:{task:OutcomeTask;language:Langu
   return <li className={styles.item}>
     <div className={styles.itemMain}>
       <div className={styles.meta}><span>{task.departmentName??task.departmentId}</span><span>{c.states[task.status]??task.status}</span><small>{when(task.createdAt,language)}</small>
-        <button type="button" className="alt compact" onClick={onOpen}>{c.open}<span className="visually-hidden">: {task.title}</span></button>
+        <button type="button" className={styles.openTask} onClick={onOpen}>{c.open}<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 12h16m-7-7 7 7-7 7"/></svg><span className="visually-hidden">: {task.title}</span></button>
       </div>
       <strong>{task.title||"—"}</strong>
       <dl className={styles.facts}>

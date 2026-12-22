@@ -6,7 +6,7 @@
 //! and they are deleted at commit or when the session expires.
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use std::{io, path::Path};
+use std::path::Path;
 use super::config_batch::sha256_hex;
 use super::inbound_migration as migration;
 use super::inbound_store::Principal;

@@ -654,7 +654,7 @@ pub(super) async fn flow_steering(agent: &chat_storage::DepartmentAgent, text: &
         flow_store::steer_in(&db, &flow, position, &text, || { if status == "running" { if let Some(ctl) = control(&flow) { ctl.steer(position); } } })?;
         Ok(Some((flow, position, status)))
     }).await.map_err(|_| disk())?.map_err(flow_failure)?;
-    let Some((flow, position, status)) = found else { return Ok(None) };
+    let Some((_flow, position, status)) = found else { return Ok(None) };
     let es = matches!(language, Language::Es);
     if status == "running" {
         Ok(Some(if es { format!("↪ Indicación añadida a mi paso {position} del flujo. Retomo el paso con ella; lo que ya hice en archivos se conserva.") } else { format!("↪ Indication added to my step {position} of the flow. I am resuming the step with it; what I already did in files is kept.") }))

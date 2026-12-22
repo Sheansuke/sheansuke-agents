@@ -125,9 +125,24 @@ test.describe.serial("virtual office interaction evidence",()=>{
     await page.screenshot({path:join(evidence,"office-usage-11-add-existing-agent.png"),fullPage:true});
     await addAgent.getByRole("button",{name:"Cancel"}).click();
 
+    await page.keyboard.press("Alt+1");
     const coordinator=page.getByRole("region",{name:"Agent department"}).getByRole("switch",{name:/Coordinator/});
     await coordinator.click();
     await expect(coordinator).toHaveAttribute("aria-checked","true");
+    await page.keyboard.press("Alt+0");
+    await expect(page.locator(".chat-panel .flow-mode-chat").getByRole("switch",{name:/Coordinator/})).toHaveAttribute("aria-checked","true");
     await page.screenshot({path:join(evidence,"office-usage-12-coordinator-in-office.png"),fullPage:true});
+    const mode=page.locator(".flow-mode-chat select");
+    await expect(mode).toHaveValue("allAtOnce");
+    await mode.selectOption("chain");
+    await expect(mode).toHaveValue("chain");
+    await mode.selectOption("allAtOnce");
+    await expect(mode).toHaveValue("allAtOnce");
+    await page.setViewportSize({width:420,height:900});
+    await page.keyboard.press("Alt+2");
+    const send=page.locator(".composer-send");
+    await send.scrollIntoViewIfNeeded();
+    await expect(send).toBeInViewport();
+    await page.screenshot({path:join(evidence,"workspace-chat-420.png")});
   });
 });

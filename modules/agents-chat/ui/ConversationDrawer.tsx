@@ -109,7 +109,7 @@ export function ConversationDrawer({language,categories,categoryLabel,conversati
   }
 
   return <div className="conversation-browser" ref={box} onKeyDown={e=>{if(e.key==="Escape"&&open&&!editing&&!confirming){e.preventDefault();setOpen(false);toggle.current?.focus()}}}>
-    <button ref={toggle} type="button" className="alt compact" aria-expanded={open} onClick={()=>setOpen(!open)}>{es?"☰ Conversaciones":"☰ Conversations"}</button>
+    <button ref={toggle} type="button" data-tour="chats" className="alt compact" aria-expanded={open} onClick={()=>setOpen(!open)}>{es?"☰ Conversaciones":"☰ Conversations"}</button>
     {open&&<div className="conversation-drawer">
       <input type="search" className="conversation-search" autoFocus value={query} onChange={e=>setQuery(e.target.value)} placeholder={es?"Buscar conversaciones…":"Search conversations…"} aria-label={es?"Buscar conversaciones":"Search conversations"}/>
       {entries.map(entryView)}

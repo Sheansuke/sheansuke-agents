@@ -64,6 +64,8 @@ test.describe.serial("Autonomous modes",()=>{
     await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
     await noProviders(page);
     await page.goto("/?token="+uiToken);
+    const automation=page.locator(".chat-panel").getByRole("button",{name:/Automation \(/});
+    await automation.click();
     const toggle=page.getByRole("switch",{name:/Auto-start plans/}).first();
     await expect(toggle).toBeVisible({timeout:15_000});
     expect((await flowOf(d.id)).coordinator?.autoRun).toBeFalsy();
@@ -85,6 +87,7 @@ test.describe.serial("Autonomous modes",()=>{
     await expect(page.getByRole("switch",{name:/Auto-start plans/}).first()).toHaveAttribute("aria-checked","true");
     await expect(page.locator(".inbound-indicator.is-auto")).toBeVisible();
     await capture(page,"02-coordinator-auto-run-enabled.png");
+    await page.getByRole("dialog",{name:"Automation"}).getByRole("button",{name:/Close/}).click();
     // The next draft starts by itself.
     await apiJson("/api/flow/planMessage",{method:"POST",data:{departmentId:d.id,conversationId:d.chat,text:"[sim:plan] second",references:[],mode:"simulated",language:"en"}});
     await expect.poll(async()=>(await flowOf(d.id)).coordinator?.planAuto,{timeout:20_000}).toBe(true);
@@ -94,7 +97,7 @@ test.describe.serial("Autonomous modes",()=>{
     await expect(tasks).toContainText("second");
     await tasks.screenshot({path:join(evidence,"03-coordinator-plan-in-tasks.png")});
     await tasks.getByRole("button",{name:"Close tasks"}).click();
-    // Turning it off is one press.
+    await automation.click();
     await page.getByRole("switch",{name:/Auto-start plans/}).first().click();
     await expect.poll(async()=>(await flowOf(d.id)).coordinator?.autoRun,{timeout:10_000}).toBeFalsy();
   });

@@ -16,7 +16,8 @@ span.checkout {
   overflow-wrap: anywhere;
   line-height: 1.4;
 }
-.branch { display: inline-block; max-width: 100%; }
+.branch { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--muted); }
+.branch svg { vertical-align:middle; }
 .checkout::after {
   content: "";
   width: 6px;

@@ -318,6 +318,7 @@ fn evidence_in(db: &Connection, c: &Criterion, seen: &Observed, attempts: &HashM
 }
 
 /// The fingerprint of a criterion's current evidence (what the screen sends back with a review).
+#[cfg(test)]
 pub(super) fn fingerprint_in(db: &Connection, plan: &str, criterion: &str, seen: &Observed) -> io::Result<String> {
     let c = criteria_in(db, plan)?.into_iter().find(|c| c.id == criterion).ok_or_else(|| code("unknownCriterion"))?;
     Ok(evidence_in(db, &c, seen, &attempts_in(db, plan)?, &HashMap::new())?.fingerprint)
@@ -425,7 +426,7 @@ mod tests {
 
     #[test]
     fn criteria_are_checked_stored_in_order_with_stable_ids_and_an_old_plan_has_none() {
-        let mut db = database();
+        let db = database();
         assert!(criteria_in(&db, "p1").unwrap().is_empty(), "a plan made before this feature has no criteria");
         assert_eq!(view(&db, "p1", &Observed::default())["summary"]["total"], 0);
         assert_eq!(clean_texts(&texts(&["  uno ", "", "uno", "dos"])).unwrap(), vec!["uno", "dos"], "blanks and repeats are dropped");

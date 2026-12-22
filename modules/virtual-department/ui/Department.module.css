@@ -23,17 +23,21 @@
   .scene > :global(.department-wall), .office > :not(.scene) { flex-shrink: 0; }
   .scene > .floor { flex: 1 0 auto; }
 }
+.floor > :global(.department-desks):not(:global(.coordinator-desks)) > :global(.workstation) {
+  flex: 0 1 145px;
+  min-width: 125px;
+}
 @media (max-width: 760px) {
   .sized > .floor { min-height: min(var(--preferred-floor-height), 55dvh); }
 }
 
 /* The coordinator gets a compact right-hand cubicle; the main floor stays available to the team. */
-.floor { display: grid; grid-template-columns: minmax(0, 1fr) clamp(210px, 24%, 280px); align-items: stretch; gap: 0; }
-.floor > :global(.department-desks):not(:global(.coordinator-desks)) { grid-column: 1; grid-row: 1; width: 100%; align-content: start; justify-content: center; column-gap: clamp(20px, 3vw, 52px); row-gap: clamp(16px, 2vh, 28px); padding: 6px clamp(10px, 2vw, 28px) 18px; }
+.floor { display: grid; grid-template-columns: minmax(0, 1fr) clamp(155px, 22%, 210px); align-items: stretch; gap: 0; }
+.floor > :global(.department-desks):not(:global(.coordinator-desks)) { grid-column: 1; grid-row: 1; width: 100%; align-content: start; justify-content: center; column-gap: clamp(16px, 2.4vw, 32px); row-gap: clamp(16px, 2vh, 28px); padding: 6px clamp(8px, 1vw, 16px) 18px; }
 .floor > :global(.department-desks):not(:global(.coordinator-desks)) > :global(.workstation) { padding-top: 30px; }
 .floor > :global(.department-desks):not(:global(.coordinator-desks)) :global(.usage-control) { top: 49px; }
 .floor > :global(.coordinator-desks) { grid-column: 2; grid-row: 1; align-content: start; align-self: stretch; justify-content: center; gap: 12px; margin: 0; padding: 18px 14px; border-left: 3px dotted rgba(255, 255, 255, .42); border-bottom: 0; }
-.floor > :global(.coordinator-desks) :global(.workstation):global(.is-coordinator) { flex: 0 1 220px; width: 100%; max-width: 220px; margin-inline: auto; }
+.floor > :global(.coordinator-desks) :global(.workstation):global(.is-coordinator) { flex: 0 1 145px; width: 100%; max-width: 145px; min-width: 0; margin-inline: auto; }
 .floor > :global(.coordinator-desks) :global(.coordinator-badge) { right: 2px; }
 .floor > :global(.coordinator-desks) :global(.coordinator-slot) { flex: 0 1 220px; width: 100%; min-width: 0; margin: auto; }
 @media (max-width: 680px) {
@@ -52,4 +56,23 @@
 .scene .floor :global(.scene-bubble-stack > .thought), .scene .floor :global(.thought.scene-bubble > *) { flex-shrink: 0; }
 
 .scene .floor :global(.workstation > .thought.scene-bubble)::before, .scene .floor :global(.workstation > .thought.scene-bubble)::after { display: none; }
-.scene > :global(.flow-mode-scene) { max-width: calc(100% - 128px); }
+
+.office :global(.department-heading) { align-items:center; margin-bottom:12px; }
+.office :global(.department-heading) > div:first-child,
+.office :global(.department-title) { display:contents; }
+.office :global(.department-heading-side) { grid-row:1; grid-column:2; }
+.office :global(.department-context-switchers:has(.department-scope)) {
+  grid-column:1/-1;
+  padding:8px;
+  border-radius:var(--ui-radius);
+  background:var(--muted-surface);
+}
+.office :global(.department-context-switchers:not(:has(.department-scope))) { grid-column:1/-1; }
+.office :global(.department-scope:not(.is-all)) { grid-template-columns:repeat(auto-fit,minmax(min(100%,248px),1fr)); }
+.office :global(.department-worktree-picker) { border:0; min-height:42px; font-size:var(--ui-caption); }
+.office :global(.agent-label) { padding:6px; line-height:1.4; }
+.office :global(.agent-label) strong { font-size:.85rem; }
+.office :global(.agent-label) span { font-size:.76rem; }
+@media(max-width:540px) {
+  .office :global(.department-heading-side) { grid-row:auto; grid-column:1/-1; }
+}

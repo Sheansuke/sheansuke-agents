@@ -137,7 +137,8 @@ export const CHAT_PLAN_CARD=".plan-card:not(.is-tasks)";
 export function scrollToPlan(){
   const card=document.querySelector<HTMLElement>(CHAT_PLAN_CARD);
   if(!card)return;
-  card.scrollIntoView({block:"nearest"});card.tabIndex=-1;card.focus({preventScroll:true});
+  card.dispatchEvent(new Event("reveal-plan",{bubbles:true}));
+  requestAnimationFrame(()=>{card.tabIndex=-1;card.focus({preventScroll:true})});
 }
 
 type SlotActions={
@@ -302,7 +303,7 @@ function SubtaskEditor({name,items,c,onChange}:{name:string;items:string[];c:typ
 
 /** The plan the coordinator proposed (or the one whose flow runs, or the latest that ended) above the chat composer,
  * plus the state of the planning turn. A draft can be approved, edited, discussed or discarded. */
-export function PlanCard({state,language,departmentId,view="draft",closedId,onClose,surface="chat",onAskChanges,onChanged}:{state:FlowState;language:Language;departmentId:string;
+export function PlanCard({state,language,departmentId,view="draft",closedId,onClose,surface="chat",onAskChanges,onChanged,onMinimize}:{state:FlowState;language:Language;departmentId:string;onMinimize?:()=>void;
   /** "tasks": the same card inside the Tasks detail (same state, same engine calls). `onAskChanges` replaces "focus the chat composer"
    *  (the Tasks drawer covers the chat); `onChanged` runs after approving, saving edits or discarding, so the caller reads again. */
   surface?:"chat"|"tasks";onAskChanges?:()=>void;onChanged?:()=>void;
@@ -334,6 +335,10 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const coordinatorError=isStaleAutoPlanConflict(co?.error,co)?"":co?.error;
   const localError=isStaleAutoPlanConflict(state.planError,co)?"":state.planError;
   const error=coordinatorError||(co?.plan?.status==="draft"?"":localError)||"";
+  const [folded,setFolded]=useState<string|null>(null);
+  const collapsible=surface!=="tasks"&&plan?.status==="draft";
+  const revision=plan?.id+":"+plan?.revision;
+  const minimized=collapsible&&folded===revision;
   const settled=view==="settled";
   if(!plan&&!(settled&&(co?.busy||error)))return null;
   const problem=editing?(draftProblem(drafts)??(criteriaProblem(criteriaDraft)?"tooManyCriteria":null)):null;
@@ -350,11 +355,15 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   function changes(){if(onAskChanges){onAskChanges();return}const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
   function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
   const patch=(agentId:string,change:Partial<TaskDraft>)=>setDrafts(current=>({...current,[agentId]:{...current[agentId],...change}}));
-  return <section className={`plan-card${plan?` is-${plan.status}`:""}${surface==="tasks"?" is-tasks":""}`} aria-label={c.plan} aria-live="polite">
+  return <section data-minimized={minimized} onFocus={e=>{if(e.target===e.currentTarget)setFolded(null)}} className={`plan-card ${worktreeStyles.review}${plan?` is-${plan.status}`:""}${surface==="tasks"?" is-tasks":""}`} aria-label={c.plan} aria-live="polite">
     {settled&&co?.busy&&<p className="plan-busy" role="status"><span aria-hidden="true">◐</span> {c.planning}</p>}
     {settled&&error&&!co?.busy&&<p className="plan-error" role="alert"><b>{c.planFailed}.</b> {planErrorText(error,language)} <button type="button" className="alt compact" onClick={()=>state.setPlanError("")}>{c.close}</button></p>}
     {plan&&<>
-      <div className="plan-head panel-head"><strong>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span></div>
+      <div className="plan-head panel-head">{collapsible&&<button type="button" className={worktreeStyles.fold} aria-expanded={!minimized}
+        onClick={()=>onMinimize?onMinimize():setFolded(minimized?null:revision)}>
+        <span aria-hidden="true">{minimized?"▸":"▾"}</span> {minimized?(es?"Ver plan":"Show plan"):(es?"Minimizar":"Minimize")}
+      </button>}<strong title={plan.goal}>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span></div>
+      <div className={onMinimize?worktreeStyles.dockContent:worktreeStyles.contents}>
       <Fold on={settled} title={c.planDetails}>
       {plan.summary&&<p className="plan-summary">{plan.summary}</p>}
       {!editing&&<ol className="plan-stages">{rows.map(row=><li key={row.stage} className={row.parallel?"is-parallel":undefined}>
@@ -378,7 +387,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
         <CriteriaEditor items={criteriaDraft} c={c} onChange={setCriteriaDraft}/>
         {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
       </div>}
-      {!editing&&criteriaOf(plan).length>0&&<details className="plan-notes" open={plan.status==="draft"}><summary>{c.criteria} <small>({criteriaOf(plan).length})</small></summary>{plan.status==="draft"&&<small>{c.criteriaNote}</small>}<ol>{criteriaOf(plan).map(item=><li key={item.id}>{item.text}</li>)}</ol></details>}
+      {!editing&&criteriaOf(plan).length>0&&<details className={"plan-notes "+worktreeStyles.criteria} open={plan.status==="draft"}><summary>{c.criteria} <small>({criteriaOf(plan).length})</small></summary>{plan.status==="draft"&&<small>{c.criteriaNote}</small>}<ol>{criteriaOf(plan).map(item=><li key={item.id}>{item.text}</li>)}</ol></details>}
       {!editing&&<><Notes title={c.assumptions} items={plan.assumptions}/>{surface!=="tasks"&&<Notes title={c.risks} items={plan.risks} note={c.riskHint}/>}<Notes title={c.suggestions} items={plan.suggestions} note={c.suggestionsNote}/></>}
       {!editing&&plan.status==="draft"&&!settled&&<AdviceNotices state={state} language={language} departmentId={departmentId}/>}
       {plan.file&&<small className="plan-file">{c.file}: <code>plans/{plan.file}</code> <button type="button" className="link-button" onClick={()=>openFile(plan)}>{c.showFile}</button></small>}
@@ -416,13 +425,14 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
           <button type="button" className={stale?"alt compact":"compact"} disabled={!approvable||busy} title={state.unfinished?c.approveBlocked:stale?c.stale:undefined} onClick={()=>void approve()}>{c.approve}</button>
           <button type="button" className="alt compact" disabled={busy} onClick={startEditing}>{c.edit}</button>
           <button type="button" className="alt compact" onClick={changes}>{c.changes}</button>
-          <button type="button" className="alt compact danger" disabled={busy} onClick={()=>setConfirmDiscard(true)}>{c.discard}</button>
+          <button type="button" className={worktreeStyles.discard} disabled={busy} onClick={()=>setConfirmDiscard(true)}>{c.discard}</button>
           {state.unfinished&&<small>{c.approveBlocked}</small>}
         </>}
         {editing&&<><button type="button" className="compact" disabled={!!problem||busy} onClick={()=>void save()}>{c.save}</button><button type="button" className="alt compact" onClick={()=>setEditing(false)}>{c.cancel}</button></>}
         {confirmDiscard&&<span role="alertdialog" aria-label={c.discardConfirm}>{c.discardConfirm} <button type="button" className="compact danger" disabled={busy} onClick={()=>void discard()}>{c.discardYes}</button> <button type="button" className="alt compact" onClick={()=>setConfirmDiscard(false)}>{c.cancel}</button></span>}
       </div>}
       {plan.status==="done"&&<div className="plan-actions"><button type="button" className="alt compact" onClick={()=>setClosed(plan.id)}>{c.close}</button></div>}
+      </div>
     </>}
   </section>;
 }

@@ -115,7 +115,7 @@ fn event_in(db: &Connection, department: &str, entry: Option<&str>, event: &str,
 #[derive(Debug, Clone)]
 pub(super) struct Entry {
     pub id: String, pub department_id: String, pub backlog_id: String, pub state: String, pub position: i64,
-    pub title: String, pub description: String, pub criteria: Vec<String>, pub refs: Vec<String>, pub request: String, pub content_revision: i64,
+    pub title: String, pub criteria: Vec<String>, pub refs: Vec<String>, pub request: String, pub content_revision: i64,
     pub mode: String, pub language: String, pub origin: String, pub token_name: Option<String>,
     pub conversation_id: Option<String>, pub plan_id: Option<String>, pub flow_id: Option<String>, pub reason: Option<String>,
     pub image_refs: Vec<String>, pub image_hashes: Vec<String>, pub criteria_applied: bool, pub started_unix: Option<i64>, pub created_at: String, pub updated_at: String, pub finished_at: Option<String>,
@@ -123,7 +123,7 @@ pub(super) struct Entry {
 const COLUMNS: &str = "id, department_id, backlog_id, state, position, title, description, criteria, refs, request, content_revision, mode, language, origin, token_name, conversation_id, plan_id, flow_id, reason, criteria_applied, started_unix, created_at, updated_at, finished_at, image_refs, image_hashes";
 fn list_of(text: String) -> Vec<String> { serde_json::from_str(&text).unwrap_or_default() }
 fn entry_row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
-    Ok(Entry { id: r.get(0)?, department_id: r.get(1)?, backlog_id: r.get(2)?, state: r.get(3)?, position: r.get(4)?, title: r.get(5)?, description: r.get(6)?, criteria: list_of(r.get(7)?), refs: list_of(r.get(8)?),
+    Ok(Entry { id: r.get(0)?, department_id: r.get(1)?, backlog_id: r.get(2)?, state: r.get(3)?, position: r.get(4)?, title: r.get(5)?, criteria: list_of(r.get(7)?), refs: list_of(r.get(8)?),
         request: r.get(9)?, content_revision: r.get(10)?, mode: r.get(11)?, language: r.get(12)?, origin: r.get(13)?, token_name: r.get(14)?, conversation_id: r.get(15)?, plan_id: r.get(16)?, flow_id: r.get(17)?,
         reason: r.get(18)?, criteria_applied: r.get::<_, i64>(19)? != 0, started_unix: r.get(20)?, created_at: r.get(21)?, updated_at: r.get(22)?, finished_at: r.get(23)?, image_refs: list_of(r.get(24)?), image_hashes: list_of(r.get(25)?) })
 }
@@ -191,6 +191,7 @@ pub(super) fn set_policy_in(db: &Connection, department: &str, policy: &str) -> 
 /// so the engine's ordinary references (the ones the chat's "#" uses) can carry them to the coordinator and to the agents of the flow, as real images.
 /// Every version of the draft gets its OWN folder: a refresh writes the new one completely before anything of the old one is touched, and the old
 /// one is deleted only after the entry points at the new one (so a failure at any step leaves the entry with files that exist).
+#[cfg(test)]
 fn tag_of(entry: &str) -> String { entry.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect() }
 fn resources_dir(root: &Path, department: &str) -> io::Result<std::path::PathBuf> {
     if !super::task_artifacts::safe_component(department) { return Err(code("noFolder")); }
@@ -827,7 +828,6 @@ pub(super) fn mcp_enqueue_in(db: &mut Connection, department: &str, backlog_id: 
     enqueue_in(db, department, backlog_id, &Enqueue { mode, language, key: Some(key), origin: "mcp", token_name: Some(token), coordinator_ready: ready, root: chat_storage::app_root().ok().as_deref() })
 }
 pub(super) fn mcp_status_in(db: &Connection, department: &str) -> io::Result<Value> { view_in(db, department, false, &env_now(department)) }
-pub(super) fn app_root_for_mcp() -> io::Result<std::path::PathBuf> { chat_storage::app_root() }
 #[allow(dead_code)]
 fn _unused(_: &Path) {}
 

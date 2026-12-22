@@ -56,7 +56,7 @@ export function WorkContextSelector({departmentId,language,locked=false}:{depart
     {project?.git&&<label className="department-worktree-picker">
       <span>{c.worktree}</span>
       <span className={styles.checkout} title={locked?checkout+" · "+c.locked:checkout}>
-        <span aria-hidden="true">{worktree?.branch?<>{worktree.name} <span className={styles.branch}>· {worktree.branch}</span></>:checkout}</span>
+        <span aria-hidden="true">{worktree?.branch?<>{worktree.name} <span className={styles.branch}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="6" cy="5" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><path d="M6 8v8m12-8q0 6-12 6"/></svg> {worktree.branch}</span></>:checkout}</span>
         <select aria-label={c.worktree} value={scope.worktreeId??""} disabled={disabled} title={locked?c.locked:undefined} onChange={event=>void change(scope.projectId,event.target.value||null)}>
           <option value="">{mainLabel}</option>
           {!!scope.worktreeId&&!worktree&&<option value={scope.worktreeId}>{c.stale}</option>}

@@ -111,6 +111,7 @@ export function Queue({departmentId,departmentName,language,open,onOpenTask,onOp
     {q.stale&&<p className={styles.sub} role="status">{c.stale}</p>}
     {error&&<p className={styles.notice} data-tone="danger" role="alert">{error}</p>}
     {note&&<p className={styles.notice} data-tone="info" role="status">{note}</p>}
+    <div className={styles.queueLayout}>
     {empty&&<div className={styles.empty}><p><strong>{c.emptyTitle}</strong></p><p>{c.emptyBody}</p><button type="button" className={styles.primary} onClick={onOpenBacklog}>{c.goBacklog}</button></div>}
     {!empty&&<div className={styles.stack}>
       <section className={styles.group} aria-labelledby="queue-running"><h4 id="queue-running">{c.running}</h4>
@@ -137,11 +138,14 @@ export function Queue({departmentId,departmentName,language,open,onOpenTask,onOp
         </li>)}</ol>:<p className={styles.sub}>{c.nothingNext}</p>}
       </section>
     </div>}
+    <aside className={styles.settings}>
     <div className={styles.policy}>
       <label htmlFor="queue-policy">{c.policy}</label>
       <select id="queue-policy" value={view.policy} disabled={busy} onChange={e=>void act(()=>queuePolicy(departmentId,e.target.value as QueuePolicy))}><option value="finish">{c.policyFinish}</option><option value="review">{c.policyReview}</option></select>
     </div>
     <p className={styles.sub}>{c.policyNote}</p>
+    </aside>
+    </div>
     {view.recent.length>0&&<details className={styles.details}><summary>{c.recent} ({view.recent.length})</summary>
       <ul className={styles.recent}>{view.recent.map(e=><li key={e.id}><StatusChip state={e.state==="done"?"done":e.state==="removed"?"removed":e.state==="cancelled"?"cancelled":"failed"} language={language}/><span>{e.title}</span><span className={styles.rowMeta}>{relative(language,e.finishedAt??e.updatedAt)}{e.reason?` · ${pauseText(language,e.reason)}`:""}</span></li>)}</ul>
     </details>}

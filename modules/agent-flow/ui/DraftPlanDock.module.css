@@ -1,0 +1,48 @@
+.dock {
+  position:relative;
+  flex:0 0 auto;
+  min-width:0;
+  margin:6px 0;
+}
+.panel {
+  position:absolute;
+  inset-inline:0;
+  bottom:calc(100% + 22px);
+  /* Keep the chat preview below task and settings drawers. */
+  z-index:19;
+  max-height:min(60dvh,30rem);
+  overflow:hidden;
+  border-radius:var(--ui-radius);
+  background:var(--surface);
+  box-shadow:0 10px 30px #0003;
+}
+.panel[hidden] { display:none; }
+.dock .panel > :global(.plan-card) {
+  margin:0;
+  max-height:min(60dvh,30rem);
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+}
+.dock .panel > :global(.plan-card) > :global(.plan-head) { position:static; flex:none; margin:0; padding:0; }
+.toggle {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  width:100%;
+  min-width:0;
+  margin:0;
+  padding:8px 12px;
+  background:var(--muted-surface);
+  color:var(--text);
+  border-radius:var(--ui-radius);
+  text-align:left;
+}
+.title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.action { flex:none; color:var(--accent); font-size:var(--ui-secondary); }
+:global(:root[data-theme="dark"]) .action { color:var(--hybrid-active); }
+.toggle:not(:disabled):hover, .toggle[aria-expanded=true] {
+  background:var(--accent);
+  color:var(--on-accent,#fff);
+}
+.toggle:not(:disabled):hover .action, .toggle[aria-expanded=true] .action { color:var(--on-accent,#fff); }

@@ -18,7 +18,8 @@ test("aligns department, project and worktree controls",async({page})=>{
   const centers=boxes.map(box=>box!.y+box!.height/2);
   expect(Math.max(...centers)-Math.min(...centers)).toBeLessThanOrEqual(2);
   const value=worktree.locator("..").locator("span[aria-hidden]");
-  await expect(value).toHaveText(tree.name+" · "+tree.branch);
+  await expect(value).toContainText(tree.name);
+  await expect(value).toContainText(tree.branch);
   for(const width of [1100,820,420]){
     if(width===820)await page.getByRole("button",{name:/Show department and chat/}).click();
     await page.setViewportSize({width,height:900});
