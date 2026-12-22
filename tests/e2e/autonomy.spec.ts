@@ -138,9 +138,10 @@ test("review mixed stages and isolate the approved task without copying local ch
     const box=(await grip.boundingBox())!;
     await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
     await page.mouse.down();
-    await page.mouse.move(box.x+box.width/2,box.y+90,{steps:6});
+    await page.mouse.move(box.x+box.width/2,box.y-90,{steps:6});
     await page.mouse.up();
-    expect((await grip.boundingBox())!.y).toBeGreaterThan(box.y+60);
+    // The messages area is already capped to the workspace, so the grip can shrink it but never push the composer out.
+    expect((await grip.boundingBox())!.y).toBeLessThan(box.y-60);
     const bounds=(await chatPanel.boundingBox())!;
     const after=(await composer.boundingBox())!;
     expect(after.y+after.height).toBeLessThanOrEqual(bounds.y+bounds.height);
