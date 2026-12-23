@@ -21,7 +21,7 @@ import {McpSceneSummary} from "../modules/app-mcps";
 import {GitChanges,WorkContextSelector,WorktreesManager,gitTabLabel,useSourceKinds,worktreesTabLabel} from "../modules/git";
 import {QuickInfo,TasksDrawer,TasksToggle,appendDraft} from "../modules/tasks";
 import {DashboardToggle,DashboardView} from "../modules/dashboard";
-import {useDesktopNotifications,notificationPrefs,onNotificationPrefs} from "../modules/notifications";
+import {useDesktopNotifications,notificationPrefs,onNotificationPrefs,enabledEventNames} from "../modules/notifications";
 import {announceDataChanged} from "./dataChanged";
 import {InboundIndicator,waitingIn,useInboundNotifications,useInboundOverview} from "../modules/inbound-mcp";
 import {BottomPanel} from "../modules/terminal";
@@ -45,6 +45,10 @@ function App(){
   useEffect(()=>{if(!isTauri())return;const send=()=>{void invoke("set_background_notify",{enabled:notificationPrefs().enabled}).catch(()=>{})};send();return onNotificationPrefs(send)},[]);
   // Same for the sound: the engine plays it with the toast it sends while the window is in the tray.
   useEffect(()=>{if(!isTauri())return;const send=()=>{void invoke("set_background_sound",{enabled:notificationPrefs().sound}).catch(()=>{})};send();return onNotificationPrefs(send)},[]);
+  // The kinds of notice the user left on: the engine's toasts follow the same switches as the page.
+  useEffect(()=>{if(!isTauri())return;const send=()=>{void invoke("set_background_events",{events:enabledEventNames(notificationPrefs())}).catch(()=>{})};send();return onNotificationPrefs(send)},[]);
+  // While the document is hidden the page stands down for every notice (notify.ts); the engine reads the same fact and takes over.
+  useEffect(()=>{if(!isTauri())return;const send=()=>{void invoke("set_background_page_hidden",{hidden:document.visibilityState==="hidden"}).catch(()=>{})};send();document.addEventListener("visibilitychange",send);return()=>document.removeEventListener("visibilitychange",send)},[]);
   const [problem,setProblem]=useState("");
   const settingsDialog=useRef<HTMLDialogElement>(null);
   const settingsToggle=useRef<HTMLButtonElement>(null);

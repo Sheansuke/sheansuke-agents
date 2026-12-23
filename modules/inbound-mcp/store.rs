@@ -528,8 +528,18 @@ pub(super) const AUTO_DETAIL: &str = "auto";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity { pub id: i64, pub token_name: String, pub tool: String }
 
-/// Newest log id (0 when empty): the starting point of a watcher.
-pub fn log_max_id_in(db: &Connection) -> i64 { db.query_row("SELECT COALESCE(MAX(id), 0) FROM inbound_log", [], |r| r.get(0)).unwrap_or(0) }
+/// Newest log id (0 when empty): the starting point of a watcher. A failed read is None, never 0: a watcher that started from
+/// a wrong 0 would announce the whole old log.
+pub fn try_log_max_id_in(db: &Connection) -> Option<i64> { db.query_row("SELECT COALESCE(MAX(id), 0) FROM inbound_log", [], |r| r.get(0)).ok() }
+
+/// Requests another tool filed in the Inbox after log id `after`: every successful follow-up, and every successful task of a token
+/// WITHOUT automatic accepting (those with it are told by the activity notice, and by the start notice when the plan runs).
+/// This is the record of "the server accepted the call", so it does not depend on how many items wait or whether the user
+/// decided one before the next look. Errors are an Err (the caller keeps its place and reads again).
+pub fn received_since_in(db: &Connection, after: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut q = db.prepare("SELECT id FROM inbound_log WHERE id > ?1 AND outcome = 'ok' AND (tool = 'send_followup' OR (tool = 'submit_task' AND detail <> ?2)) ORDER BY id LIMIT 200")?;
+    q.query_map(params![after, AUTO_DETAIL], |r| r.get(0))?.collect()
+}
 
 /// Successful state-changing calls after `after`. Creating a department or an agent always counts. A task or a proposal counts only
 /// when the token has automatic accepting on, because otherwise it waits in the user's Inbox, which already has its own notice.

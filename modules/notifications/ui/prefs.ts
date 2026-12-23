@@ -26,6 +26,9 @@ export function parsePrefs(raw:string|null|undefined,desktop:boolean):Notificati
   }catch{return base}
 }
 
+/** The kinds of notice the user left on, as the engine mirrors them for its own toasts while the window is hidden. */
+export function enabledEventNames(prefs:NotificationPrefs):NotificationEvent[]{return NOTIFICATION_EVENTS.filter(e=>prefs.events[e])}
+
 export type SoundKind="done"|"failed"|"approval";
 /** Only the end of a flow, a failure and an approval make a sound; replies and notices from other tools stay silent. */
 export function soundKindForEvent(event:NotificationEvent):SoundKind|null{

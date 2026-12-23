@@ -24,18 +24,21 @@ pub fn show_main(app: &AppHandle) {
 }
 
 fn toast(app: &AppHandle, title: &str, body: &str) { let _ = app.notification().builder().title(title).body(body).show(); }
-/// A toast with the distinct system sound of its kind (flow finished, failed, needs approval); the sound switch is read each time.
+/// A toast with the distinct system sound of its kind (flow finished, failed, needs approval; replies are silent); the sound
+/// switch is read each time. Only "requested": the plugin reports no later fact about whether the system showed it.
 fn toast_with_sound(app: &AppHandle, title: &str, body: &str, kind: rules::NoticeKind) {
     let mut builder = app.notification().builder().title(title).body(body);
-    if rules::sound_enabled() { builder = builder.sound(rules::notice_sound(kind, std::env::consts::OS)); }
+    if rules::notice_has_sound(kind) && rules::sound_enabled() { builder = builder.sound(rules::notice_sound(kind, std::env::consts::OS)); }
     let _ = builder.show();
 }
 
-/// Whether the page is out of sight (hidden to the tray or minimized): only then the engine notifies, so the page's own
-/// notices and these never repeat.
+/// Whether the page is out of sight (hidden to the tray, minimized, or the page itself says its document is hidden, as when
+/// other windows cover it): only then the engine notifies, so the page's own notices and these never repeat and none is lost.
 fn window_out_of_sight(app: &AppHandle) -> bool {
-    app.get_webview_window("main").is_none_or(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false))
+    rules::out_of_sight(app.get_webview_window("main").is_none_or(|w| !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false)))
 }
+/// Each toast also follows the per-event switch of the page's settings (the window mirrors them).
+fn allowed(kind: rules::NoticeKind) -> bool { rules::event_enabled(kind.event()) }
 
 /// Window close: background mode is always on, so the window hides to the tray and a toast says the app keeps running
 /// and how to quit for good. Without a tray (Linux, or it failed to start) the window closes as before.
@@ -95,6 +98,9 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
     let mut starts = rules::StartWatcher::default();
     // Shared with the blocking task each look, so the watcher keeps its state even if a task fails to join.
     let activity = std::sync::Arc::new(std::sync::Mutex::new(rules::ActivityWatcher::default()));
+    let received = std::sync::Arc::new(std::sync::Mutex::new(rules::ReceivedWatcher::default()));
+    let replies = std::sync::Arc::new(std::sync::Mutex::new(rules::ReplyWatcher::default()));
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(rules::FailureWatcher::default()));
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let Ok((status, snapshot)) = tauri::async_runtime::spawn_blocking(rules::read).await else { continue };
@@ -105,13 +111,33 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
         // Every notice here (approval, Inbox request, flow end, start) follows the page's desktop-notifications switch.
         let notify = rules::notify_enabled();
         let hidden = window_out_of_sight(&app);
-        for notice in watcher.observe(snapshot, hidden, notify) {
+        let mut notices = watcher.observe(snapshot, hidden, notify);
+        // Inbox requests: read from the log of accepted calls, not from the count of waiting items.
+        let received = received.clone();
+        let inbox = tauri::async_runtime::spawn_blocking(move || {
+            let mut guard = received.lock().unwrap_or_else(|e| e.into_inner());
+            rules::read_activity_db().and_then(|db| guard.observe(&db, hidden, notify))
+        }).await;
+        if let Ok(Some(notice)) = inbox { notices.push(notice); }
+        // Answers of agents and of the coordinator (saved messages). The answer that came with a plan is told by the plan notice.
+        let (replies_state, plan_chats) = (replies.clone(), watcher.recent_plan_chats());
+        let answered = tauri::async_runtime::spawn_blocking(move || {
+            let mut guard = replies_state.lock().unwrap_or_else(|e| e.into_inner());
+            rules::read_activity_db().map(|db| guard.observe(&db, hidden, notify, &plan_chats)).unwrap_or_default()
+        }).await;
+        if let Ok(list) = answered { notices.extend(list); }
+        // A direct agent or the coordinator failed (from the engine's output log; a user's Stop is not announced).
+        let failures = failures.clone();
+        let failed = tauri::async_runtime::spawn_blocking(move || failures.lock().unwrap_or_else(|e| e.into_inner()).observe(hidden, notify)).await;
+        if let Ok(Some(notice)) = failed { notices.push(notice); }
+        for notice in notices.into_iter().filter(|n| allowed(n.kind)) {
             let (title, body) = rules::notice_text(notice, es);
             toast_with_sound(&app, title, &body, notice.kind);
         }
         // One notice per request that began on its own (inbound MCP auto-accept + department auto-run), only with notifications on.
         let started = tauri::async_runtime::spawn_blocking(rules::read_auto_starts).await.unwrap_or_default();
-        for department in starts.observe(&started, window_out_of_sight(&app), notify) {
+        let inbound_on = rules::event_enabled("inbound");
+        for department in starts.observe(&started, window_out_of_sight(&app), notify && inbound_on) {
             let (title, body) = rules::start_text(&department, es);
             toast(&app, title, &body);
         }
@@ -119,7 +145,7 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
         let shared = activity.clone();
         let seen = tauri::async_runtime::spawn_blocking(move || {
             let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-            rules::read_activity_db().map(|db| guard.observe(&db, hidden, notify)).unwrap_or_default()
+            rules::read_activity_db().map(|db| guard.observe(&db, hidden, notify && inbound_on)).unwrap_or_default()
         }).await;
         if let Ok(calls) = seen {
             for call in calls { let (title, body) = rules::activity_text(&call, es); toast(&app, &title, &body); }

@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// app_state key of the "desktop notifications" switch of the page (the window sends it; the engine has no other copy).
 pub const NOTIFY_KEY: &str = "background_notify";
 pub const SOUND_KEY: &str = "background_sound";
+/// app_state key of the notice kinds the user left on (the window mirrors its per-event switches; unset means all on).
+pub const EVENTS_KEY: &str = "background_events";
 /// app_state key of the language of the tray and the toasts (the window sends it; the engine has no other copy).
 pub const LANGUAGE_KEY: &str = "background_language";
 
@@ -70,13 +72,26 @@ pub fn quit_needs_confirmation(status: &Status) -> bool { status.working() || st
 pub struct Snapshot {
     pub proposals_pending: usize,
     pub approval_ids: BTreeSet<String>,
-    pub inbox_pending: usize,
     /// Latest flow of each department: flow id → status.
     pub flows: BTreeMap<String, String>,
+    /// Plans of the coordinator waiting for the user's review: "plan id:revision" → the chat that holds it. A revised plan is a new key.
+    /// None when the read failed: the watcher then keeps what it knew, so a plan is neither announced twice nor lost.
+    pub drafts: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeKind { Approval, Inbox, Proposals, FlowDone, FlowFailed }
+pub enum NoticeKind { Approval, Inbox, Proposals, FlowDone, FlowFailed, PlanReady, Reply, CoordinatorReply, ChatFailed }
+impl NoticeKind {
+    /// The switch of the page's "Desktop notifications" settings that governs this kind (same names as modules/notifications/ui/prefs.ts).
+    pub fn event(self) -> &'static str {
+        match self {
+            NoticeKind::Approval | NoticeKind::Inbox | NoticeKind::Proposals | NoticeKind::PlanReady => "approval",
+            NoticeKind::FlowDone => "flowDone",
+            NoticeKind::FlowFailed | NoticeKind::ChatFailed => "flowFailed",
+            NoticeKind::Reply | NoticeKind::CoordinatorReply => "reply",
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Notice { pub kind: NoticeKind, pub count: usize }
 
@@ -84,22 +99,38 @@ pub struct Notice { pub kind: NoticeKind, pub count: usize }
 /// on. It consumes events also while the window is visible or the switch is off (the page notifies those itself, or
 /// the user wants none), so nothing old is announced when the window hides or the switch turns on later.
 #[derive(Default)]
-pub struct Watcher { prev: Option<Snapshot> }
+pub struct Watcher { prev: Option<Snapshot>, look: u64, drafted: Vec<(String, u64)> }
 impl Watcher {
     /// The first look only sets the starting point: what was already waiting is not announced.
     pub fn observe(&mut self, now: Snapshot, window_hidden: bool, notifications_on: bool) -> Vec<Notice> {
+        self.look += 1;
+        let mut now = now;
+        if now.drafts.is_none() { now.drafts = self.prev.as_ref().and_then(|p| p.drafts.clone()); }
         let Some(prev) = self.prev.replace(now.clone()) else { return Vec::new() };
+        let (now_drafts, prev_drafts) = (now.drafts.clone().unwrap_or_default(), prev.drafts.clone().unwrap_or_default());
+        // Which chats just got a plan: remembered also when nothing is announced, so the coordinator's answer that
+        // came with the plan is not announced a second time (see `recent_plan_chats`).
+        let new_drafts: Vec<&String> = now_drafts.iter().filter(|(key, _)| !prev_drafts.contains_key(*key)).map(|(_, chat)| chat).collect();
+        for chat in &new_drafts { self.drafted.push(((*chat).clone(), self.look)); }
+        let keep_from = self.look.saturating_sub(2);
+        self.drafted.retain(|(_, at)| *at >= keep_from);
         if !window_hidden || !notifications_on { return Vec::new(); }
         let mut out = Vec::new();
         let approvals = now.approval_ids.difference(&prev.approval_ids).count();
         if approvals > 0 { out.push(Notice { kind: NoticeKind::Approval, count: approvals }); }
-        if now.inbox_pending > prev.inbox_pending { out.push(Notice { kind: NoticeKind::Inbox, count: now.inbox_pending - prev.inbox_pending }); }
+        if !new_drafts.is_empty() { out.push(Notice { kind: NoticeKind::PlanReady, count: new_drafts.len() }); }
         if now.proposals_pending > prev.proposals_pending { out.push(Notice { kind: NoticeKind::Proposals, count: now.proposals_pending - prev.proposals_pending }); }
         let ended = |to: &str| now.flows.iter().filter(|(id, status)| status.as_str() == to && prev.flows.get(*id).is_some_and(|s| s == "running")).count();
         let (done, failed) = (ended("done"), ended("failed"));
         if done > 0 { out.push(Notice { kind: NoticeKind::FlowDone, count: done }); }
         if failed > 0 { out.push(Notice { kind: NoticeKind::FlowFailed, count: failed }); }
         out
+    }
+    /// Chats that got a plan in this look or the one before. The coordinator saves its answer right after proposing the
+    /// plan, so the two can land in different looks: the plan notice already says it.
+    pub fn recent_plan_chats(&self) -> BTreeSet<String> {
+        let from = self.look.saturating_sub(1);
+        self.drafted.iter().filter(|(_, at)| *at >= from).map(|(chat, _)| chat.clone()).collect()
     }
 }
 
@@ -113,6 +144,14 @@ pub fn notice_text(notice: Notice, es: bool) -> (&'static str, String) {
         (NoticeKind::Proposals, false) => ("Changes waiting for your approval", format!("Review new proposals in Tasks → Proposed changes ({n}).")),
         (NoticeKind::Inbox, true) => ("Petición en la bandeja de entrada", if n == 1 { "Otra herramienta dejó una petición que espera tu aprobación.".into() } else { format!("Otras herramientas dejaron {n} peticiones que esperan tu aprobación.") }),
         (NoticeKind::Inbox, false) => ("Request in the Inbox", if n == 1 { "Another tool left a request waiting for your approval.".into() } else { format!("Other tools left {n} requests waiting for your approval.") }),
+        (NoticeKind::PlanReady, true) => ("Plan listo para revisar", if n == 1 { "El coordinador dejó un plan: apruébalo, edítalo o pide cambios en la app.".into() } else { format!("El coordinador dejó {n} planes para revisar en la app.") }),
+        (NoticeKind::PlanReady, false) => ("Plan ready to review", if n == 1 { "The coordinator left a plan: approve it, edit it or ask for changes in the app.".into() } else { format!("The coordinator left {n} plans to review in the app.") }),
+        (NoticeKind::Reply, true) => ("Un agente respondió", if n == 1 { "Su respuesta está en el chat.".into() } else { format!("{n} agentes respondieron en el chat.") }),
+        (NoticeKind::Reply, false) => ("An agent replied", if n == 1 { "The reply is in the chat.".into() } else { format!("{n} agents replied in the chat.") }),
+        (NoticeKind::CoordinatorReply, true) => ("El coordinador respondió", if n == 1 { "Puede que te haga una pregunta: míralo en el chat.".into() } else { format!("El coordinador dejó {n} respuestas en el chat.") }),
+        (NoticeKind::CoordinatorReply, false) => ("The coordinator replied", if n == 1 { "It may be asking you something: see the chat.".into() } else { format!("The coordinator left {n} replies in the chat.") }),
+        (NoticeKind::ChatFailed, true) => ("Un agente no pudo responder", if n == 1 { "Una respuesta falló. Abre el chat para reintentarla.".into() } else { format!("{n} respuestas fallaron. Abre el chat para reintentarlas.") }),
+        (NoticeKind::ChatFailed, false) => ("An agent could not reply", if n == 1 { "A reply failed. Open the chat to retry it.".into() } else { format!("{n} replies failed. Open the chat to retry them.") }),
         (NoticeKind::FlowDone, true) => ("Flujo terminado", if n == 1 { "Un flujo terminó y entregó su resultado.".into() } else { format!("{n} flujos terminaron.") }),
         (NoticeKind::FlowDone, false) => ("Flow finished", if n == 1 { "A flow finished and delivered its result.".into() } else { format!("{n} flows finished.") }),
         (NoticeKind::FlowFailed, true) => ("Un flujo se detuvo", if n == 1 { "Un flujo se detuvo por un fallo y espera tu decisión.".into() } else { format!("{n} flujos se detuvieron por un fallo.") }),
@@ -154,18 +193,42 @@ pub fn set_sound(enabled: bool) -> Result<(), String> { super::chat_storage::set
 /// The system sound of a toast the engine sends while the window is in the tray: a distinct one for a finished flow, a
 /// failure and an approval (Inbox requests count as approvals). `os` is std::env::consts::OS. None: no sound is requested.
 pub fn notice_sound(kind: NoticeKind, os: &str) -> &'static str {
+    // Replies are silent in the page too: the sound is for the end of a flow, a failure and something that needs approval.
+    let kind = if kind == NoticeKind::PlanReady { NoticeKind::Approval } else { kind };
     match (os, kind) {
         ("windows", NoticeKind::FlowDone) => "Mail",
-        ("windows", NoticeKind::FlowFailed) => "SMS",
+        ("windows", NoticeKind::FlowFailed | NoticeKind::ChatFailed) => "SMS",
         ("windows", _) => "Reminder",
         ("macos", NoticeKind::FlowDone) => "Glass",
-        ("macos", NoticeKind::FlowFailed) => "Basso",
+        ("macos", NoticeKind::FlowFailed | NoticeKind::ChatFailed) => "Basso",
         ("macos", _) => "Ping",
         (_, NoticeKind::FlowDone) => "complete",
-        (_, NoticeKind::FlowFailed) => "dialog-error",
+        (_, NoticeKind::FlowFailed | NoticeKind::ChatFailed) => "dialog-error",
         (_, _) => "message-new-instant",
     }
 }
+/// Whether the toast of this kind has a sound at all (replies are silent, like in the page).
+pub fn notice_has_sound(kind: NoticeKind) -> bool { !matches!(kind, NoticeKind::Reply | NoticeKind::CoordinatorReply) }
+/// The notice kinds of the page's settings, as the page names them (modules/notifications/ui/prefs.ts).
+pub const EVENT_NAMES: [&str; 5] = ["reply", "flowDone", "flowFailed", "approval", "inbound"];
+/// Whether a kind of notice is on given what the window saved: nothing saved yet means all on, like the page's default.
+pub fn events_value_enabled(saved: Option<&str>, event: &str) -> bool { saved.is_none_or(|list| list.split(',').any(|e| e == event)) }
+pub fn event_enabled(event: &str) -> bool { events_value_enabled(super::chat_storage::app_value(EVENTS_KEY).ok().flatten().as_deref(), event) }
+/// The window sends the kinds it has on. Unknown names are refused rather than saved.
+pub fn set_events(events: &[String]) -> Result<(), String> {
+    if events.iter().any(|e| !EVENT_NAMES.contains(&e.as_str())) { return Err("background.invalid".into()); }
+    let mut kept: Vec<&str> = EVENT_NAMES.iter().copied().filter(|n| events.iter().any(|e| e == n)).collect();
+    kept.dedup();
+    super::chat_storage::set_app_value(EVENTS_KEY, &kept.join(",")).map_err(|e| e.to_string())
+}
+
+/// What the page says about itself: hidden (minimized, behind the tray, or in a hidden tab). The page stands down for
+/// every notice while it is hidden and the engine takes over, so both read this same fact and none is lost or doubled.
+static PAGE_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_page_hidden(hidden: bool) { PAGE_HIDDEN.store(hidden, std::sync::atomic::Ordering::SeqCst); }
+/// The engine notifies when the window is not shown by the shell OR the page itself reports hidden.
+pub fn out_of_sight(window_not_shown: bool) -> bool { window_not_shown || PAGE_HIDDEN.load(std::sync::atomic::Ordering::SeqCst) }
+
 pub fn set_notify(enabled: bool) -> Result<(), String> { super::chat_storage::set_app_value(NOTIFY_KEY, if enabled { "on" } else { "off" }).map_err(|e| e.to_string()) }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -209,6 +272,86 @@ pub fn start_text(department: &str, es: bool) -> (&'static str, String) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Received notice: another tool filed a request in the Inbox (read from the inbound log, not from the count of waiting items)
+
+/// Watches the inbound log for requests that arrived. A request that is accepted, rejected or expired before the next look still counts,
+/// and one arriving while another is decided does not hide it (a count of waiting items does both). Like `Watcher`, it consumes
+/// what it sees also while the window is visible or the switch is off; the first look is only the starting point, and a failed
+/// read keeps the place so the next look reads the same rows again.
+#[derive(Default)]
+pub struct ReceivedWatcher { last: Option<i64> }
+impl ReceivedWatcher {
+    pub fn observe(&mut self, db: &rusqlite::Connection, window_hidden: bool, notifications_on: bool) -> Option<Notice> {
+        let Some(after) = self.last else { self.last = super::inbound_store::try_log_max_id_in(db); return None };
+        let ids = super::inbound_store::received_since_in(db, after).ok()?;
+        self.last = Some(ids.last().copied().unwrap_or(after).max(after));
+        (window_hidden && notifications_on && !ids.is_empty()).then(|| Notice { kind: NoticeKind::Inbox, count: ids.len() })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reply notice: an agent or the coordinator answered in a chat (read from the saved messages)
+
+/// One answer saved in a chat: the row, its chat and whether the speaker is the department's coordinator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply { pub row: i64, pub chat: String, pub coordinator: bool }
+
+/// Complete answers saved after row `after`. The saved message is the record that the answer ended (text still streaming is not
+/// in the table), and both a direct agent and the coordinator's planning turn save theirs there. Flow step results (they carry a
+/// flow id; the flow end has its own notice), the user's messages and answers in a deleted chat never count.
+pub fn replies_since_in(db: &rusqlite::Connection, after: i64) -> rusqlite::Result<Vec<Reply>> {
+    let mut q = db.prepare("SELECT m.rowid, m.conversation_id, COALESCE(a.is_coordinator, 0) FROM messages m \
+        JOIN conversations c ON c.id = m.conversation_id AND c.deleted_at IS NULL LEFT JOIN agents a ON a.id = m.agent_id \
+        WHERE m.rowid > ?1 AND m.role = 'assistant' AND m.flow_id IS NULL ORDER BY m.rowid LIMIT 500")?;
+    q.query_map([after], |r| Ok(Reply { row: r.get(0)?, chat: r.get(1)?, coordinator: r.get::<_, i64>(2)? == 1 })).and_then(|rows| rows.collect())
+}
+fn newest_message_row(db: &rusqlite::Connection) -> Option<i64> { db.query_row("SELECT COALESCE(MAX(rowid), 0) FROM messages", [], |r| r.get(0)).ok() }
+
+#[derive(Default)]
+pub struct ReplyWatcher { last: Option<i64> }
+impl ReplyWatcher {
+    /// `plan_chats`: chats whose coordinator answer came with a plan (the plan notice already told the user).
+    pub fn observe(&mut self, db: &rusqlite::Connection, window_hidden: bool, notifications_on: bool, plan_chats: &BTreeSet<String>) -> Vec<Notice> {
+        let Some(after) = self.last else { self.last = newest_message_row(db); return Vec::new() };
+        let Ok(rows) = replies_since_in(db, after) else { return Vec::new() };
+        self.last = Some(rows.last().map_or(after, |r| r.row).max(after));
+        if !window_hidden || !notifications_on { return Vec::new(); }
+        let coordinator = rows.iter().filter(|r| r.coordinator && !plan_chats.contains(&r.chat)).count();
+        let direct = rows.iter().filter(|r| !r.coordinator).count();
+        let mut out = Vec::new();
+        if direct > 0 { out.push(Notice { kind: NoticeKind::Reply, count: direct }); }
+        if coordinator > 0 { out.push(Notice { kind: NoticeKind::CoordinatorReply, count: coordinator }); }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Failure notice: a direct agent or the coordinator could not answer (read from the engine's own output log)
+
+/// Watches the engine's output log (`agent_output`, in memory, numbered) for chat turns that ended in an error. A direct agent and the
+/// coordinator's planning turn both report `chat.failed` there; neither saves a message when it fails, so the saved messages
+/// cannot tell. A stop (`chat.stopped`) is the user's own Stop button, so it needs no attention and is not announced; a refusal
+/// before the turn starts answers the user's own action on screen. Like the other watchers it consumes while the window is
+/// visible or the switch is off, and the first look is only the starting point (the log lives in memory: a restart empties it).
+#[derive(Default)]
+pub struct FailureWatcher { last: Option<u64> }
+impl FailureWatcher {
+    pub fn observe(&mut self, window_hidden: bool, notifications_on: bool) -> Option<Notice> {
+        self.observe_with(window_hidden, notifications_on, |after| {
+            let page = super::agent_output::since(after, None);
+            (page.last, page.entries.iter().filter(|e| e.source == "chat" && e.kind == "chat.failed").count())
+        })
+    }
+    /// `read(after)` gives the newest number read and how many failures were after `after`; `u64::MAX - 1` asks for the newest number only.
+    pub fn observe_with(&mut self, window_hidden: bool, notifications_on: bool, read: impl Fn(u64) -> (u64, usize)) -> Option<Notice> {
+        let Some(after) = self.last else { self.last = Some(read(u64::MAX - 1).0); return None };
+        let (newest, failed) = read(after);
+        self.last = Some(newest.max(after));
+        (window_hidden && notifications_on && failed > 0).then_some(Notice { kind: NoticeKind::ChatFailed, count: failed })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Activity notice: another tool (an inbound MCP token) changed things in the app
 
 /// What one token did between two looks (the token's name is the label the user chose, never its secret).
@@ -221,7 +364,7 @@ pub struct Activity { pub token: String, pub created: usize, pub tasks: usize, p
 pub struct ActivityWatcher { last: Option<i64> }
 impl ActivityWatcher {
     pub fn observe(&mut self, db: &rusqlite::Connection, window_hidden: bool, notifications_on: bool) -> Vec<Activity> {
-        let Some(after) = self.last else { self.last = Some(super::inbound_store::log_max_id_in(db)); return Vec::new() };
+        let Some(after) = self.last else { self.last = super::inbound_store::try_log_max_id_in(db); return Vec::new() };
         let rows = super::inbound_store::activity_since_in(db, after);
         self.last = Some(rows.last().map_or(after, |r| r.id).max(after));
         if !window_hidden || !notifications_on { return Vec::new(); }
@@ -256,6 +399,13 @@ pub fn activity_text(a: &Activity, es: bool) -> (String, String) {
 
 fn count_flows(snapshot: &Snapshot) -> usize { snapshot.flows.values().filter(|s| s.as_str() == "running").count() }
 
+/// Plans waiting for the user's review; None when they could not be read.
+pub fn drafts_in(db: &rusqlite::Connection) -> Option<BTreeMap<String, String>> {
+    let mut q = db.prepare("SELECT id, revision, conversation_id FROM plans WHERE status = 'draft'").ok()?;
+    let rows = q.query_map([], |r| Ok((format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, i64>(1)?), r.get::<_, String>(2)?))).ok()?;
+    rows.collect::<rusqlite::Result<_>>().ok()
+}
+
 /// One look: the counts and the snapshot. Errors reading the database count as nothing found (the window then
 /// stays visible only through the other signals; it never hides because of a failed read).
 pub fn read() -> (Status, Snapshot) {
@@ -269,7 +419,8 @@ pub fn read() -> (Status, Snapshot) {
         let one = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0) == 1;
         one("SELECT EXISTS(SELECT 1 FROM inbound_tokens WHERE revoked_at IS NULL AND auto_accept=1)") || one("SELECT EXISTS(SELECT 1 FROM departments WHERE auto_run=1)")
     });
-    let snapshot = Snapshot { approval_ids, inbox_pending, proposals_pending, flows };
+    let drafts = db.as_ref().and_then(drafts_in);
+    let snapshot = Snapshot { approval_ids, proposals_pending, flows, drafts };
     let status = Status {
         flows_running: count_flows(&snapshot),
         replies_running: super::chat_steering::active_count() + super::coordinator::planning_count(),
@@ -287,9 +438,11 @@ mod tests {
     use super::*;
 
     fn busy() -> Status { Status { flows_running: 1, ..Default::default() } }
-    fn snap(approvals: &[&str], inbox: usize, flows: &[(&str, &str)]) -> Snapshot {
-        Snapshot { proposals_pending: 0, approval_ids: approvals.iter().map(|s| s.to_string()).collect(), inbox_pending: inbox, flows: flows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+    /// The Inbox count is no longer part of what the watcher compares (see `ReceivedWatcher`), so the middle argument is unused.
+    fn snap(approvals: &[&str], _inbox: usize, flows: &[(&str, &str)]) -> Snapshot {
+        Snapshot { proposals_pending: 0, approval_ids: approvals.iter().map(|s| s.to_string()).collect(), flows: flows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), drafts: Some(BTreeMap::new()) }
     }
+    fn with_drafts(mut s: Snapshot, drafts: &[(&str, &str)]) -> Snapshot { s.drafts = Some(drafts.iter().map(|(k, c)| (k.to_string(), c.to_string())).collect()); s }
 
     #[test]
     fn notifications_and_sound_default_on_until_the_user_turns_them_off() {
@@ -401,14 +554,6 @@ mod tests {
         w.observe(snap(&[], 0, &[]), true, true);
         // Never seen running: no notice (the engine cannot know it was not an old one).
         assert!(w.observe(snap(&[], 0, &[("f", "done")]), true, true).is_empty());
-    }
-
-    #[test]
-    fn inbox_requests_are_announced_when_they_grow() {
-        let mut w = Watcher::default();
-        w.observe(snap(&[], 1, &[]), true, true);
-        assert_eq!(w.observe(snap(&[], 3, &[]), true, true), vec![Notice { kind: NoticeKind::Inbox, count: 2 }]);
-        assert!(w.observe(snap(&[], 2, &[]), true, true).is_empty());
     }
 
     #[test]
@@ -539,5 +684,334 @@ mod tests {
         add("create_agent", "ok", ""); add("create_agent", "ok", ""); add("submit_task", "ok", "auto"); add("propose_add_skill", "ok", "auto");
         assert_eq!(w.observe(&db, true, true), vec![Activity { token: "claude".into(), created: 2, tasks: 1, changes: 1 }], "a burst is one entry");
         assert!(w.observe(&db, true, true).is_empty());
+    }
+    // ---- Received (inbound MCP) ---------------------------------------------------------------------------------
+
+    fn log_db() -> rusqlite::Connection {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE inbound_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, token_id TEXT, token_name TEXT, department_id TEXT, tool TEXT, outcome TEXT, detail TEXT NOT NULL DEFAULT '');").unwrap();
+        db
+    }
+    fn call(db: &rusqlite::Connection, tool: &str, outcome: &str, detail: &str) { db.execute("INSERT INTO inbound_log(token_name, tool, outcome, detail) VALUES('codex', ?1, ?2, ?3)", [tool, outcome, detail]).unwrap(); }
+
+    #[test]
+    fn a_request_accepted_by_the_user_between_two_looks_is_still_announced() {
+        // The old reading compared the number of waiting items: one arrived and one was decided in the same 4 seconds, so the count
+        // stayed at 1 and nothing was said. The log of accepted calls does not care what the user did with the item afterwards.
+        let mut old = Watcher::default();
+        old.observe(snap(&[], 1, &[]), true, true);
+        assert!(old.observe(snap(&[], 1, &[]), true, true).is_empty(), "the count cannot tell: this is the gap");
+        let db = log_db();
+        let mut w = ReceivedWatcher::default();
+        assert_eq!(w.observe(&db, true, true), None, "the first look is only the starting point");
+        call(&db, "submit_task", "ok", "");
+        assert_eq!(w.observe(&db, true, true), Some(Notice { kind: NoticeKind::Inbox, count: 1 }));
+        assert_eq!(w.observe(&db, true, true), None, "not repeated on the next look");
+    }
+
+    #[test]
+    fn received_covers_tasks_and_follow_ups_but_not_reads_refusals_or_automatic_tasks() {
+        let db = log_db();
+        let mut w = ReceivedWatcher::default();
+        w.observe(&db, true, true);
+        call(&db, "list_tasks", "ok", ""); call(&db, "submit_task", "refused", "inbound.full"); call(&db, "submit_task", "ok", "auto");
+        assert_eq!(w.observe(&db, true, true), None, "reads, refusals and automatic tasks (told by the activity and start notices) are not 'received'");
+        // A follow-up is never accepted by itself, even for a token with automatic accepting: it waits for the user.
+        call(&db, "send_followup", "ok", "auto"); call(&db, "submit_task", "ok", ""); call(&db, "submit_task", "ok", "");
+        assert_eq!(w.observe(&db, true, true), Some(Notice { kind: NoticeKind::Inbox, count: 3 }), "one toast for a burst");
+    }
+
+    #[test]
+    fn received_respects_the_window_and_the_switch_and_is_not_replayed() {
+        let db = log_db();
+        call(&db, "submit_task", "ok", "");
+        let mut w = ReceivedWatcher::default();
+        assert_eq!(w.observe(&db, true, true), None, "what was there at start (a restart) is not announced");
+        call(&db, "submit_task", "ok", "");
+        assert_eq!(w.observe(&db, false, true), None, "window visible: the page tells it, and the window restoring later does not replay it");
+        assert_eq!(w.observe(&db, true, true), None);
+        call(&db, "submit_task", "ok", "");
+        assert_eq!(w.observe(&db, true, false), None, "notifications off");
+        assert_eq!(w.observe(&db, true, true), None, "and not replayed when turned on");
+    }
+
+    #[test]
+    fn a_failed_read_does_not_make_the_old_log_look_new() {
+        // The table is unreadable at the first look: the starting point must not become 0 (which would announce every old row later).
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let mut received = ReceivedWatcher::default();
+        let mut activity = ActivityWatcher::default();
+        assert_eq!(received.observe(&db, true, true), None);
+        assert!(activity.observe(&db, true, true).is_empty());
+        db.execute_batch("CREATE TABLE inbound_log(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, token_id TEXT, token_name TEXT, department_id TEXT, tool TEXT, outcome TEXT, detail TEXT NOT NULL DEFAULT '');").unwrap();
+        call(&db, "submit_task", "ok", ""); call(&db, "create_agent", "ok", "");
+        // Still the starting point: these two existed when the table became readable, so they are the baseline, not news.
+        assert_eq!(received.observe(&db, true, true), None);
+        assert!(activity.observe(&db, true, true).is_empty());
+        call(&db, "submit_task", "ok", "");
+        assert_eq!(received.observe(&db, true, true), Some(Notice { kind: NoticeKind::Inbox, count: 1 }));
+        // A read that fails later keeps the place: the row is announced by the next good look.
+        let mut w = ReceivedWatcher::default();
+        w.observe(&db, true, true);
+        call(&db, "submit_task", "ok", "");
+        db.execute_batch("ALTER TABLE inbound_log RENAME TO moved;").unwrap();
+        assert_eq!(w.observe(&db, true, true), None);
+        db.execute_batch("ALTER TABLE moved RENAME TO inbound_log;").unwrap();
+        assert_eq!(w.observe(&db, true, true), Some(Notice { kind: NoticeKind::Inbox, count: 1 }));
+    }
+
+    // ---- Plan ready --------------------------------------------------------------------------------------------
+
+    #[test]
+    fn a_plan_waiting_for_review_is_announced_once_while_hidden() {
+        let mut w = Watcher::default();
+        w.observe(with_drafts(snap(&[], 0, &[]), &[("old:1", "c0")]), true, true);
+        assert!(w.observe(with_drafts(snap(&[], 0, &[]), &[("old:1", "c0")]), true, true).is_empty(), "a plan that was already waiting is not news");
+        let now = with_drafts(snap(&[], 0, &[]), &[("old:1", "c0"), ("p:1", "c1")]);
+        assert_eq!(w.observe(now.clone(), true, true), vec![Notice { kind: NoticeKind::PlanReady, count: 1 }]);
+        assert!(w.observe(now, true, true).is_empty());
+        // The coordinator revised it: a new revision is news again.
+        assert_eq!(w.observe(with_drafts(snap(&[], 0, &[]), &[("old:1", "c0"), ("p:2", "c1")]), true, true), vec![Notice { kind: NoticeKind::PlanReady, count: 1 }]);
+    }
+
+    #[test]
+    fn a_failed_plan_read_neither_replays_nor_loses_plans() {
+        let mut w = Watcher::default();
+        w.observe(with_drafts(snap(&[], 0, &[]), &[("p:1", "c1")]), true, true);
+        let mut failed = snap(&[], 0, &[]); failed.drafts = None;
+        assert!(w.observe(failed, true, true).is_empty());
+        assert!(w.observe(with_drafts(snap(&[], 0, &[]), &[("p:1", "c1")]), true, true).is_empty(), "the plan known before the failed read is not announced again");
+    }
+
+    #[test]
+    fn plans_follow_the_window_and_the_switch() {
+        let mut w = Watcher::default();
+        w.observe(snap(&[], 0, &[]), true, true);
+        assert!(w.observe(with_drafts(snap(&[], 0, &[]), &[("a:1", "c")]), false, true).is_empty(), "visible window: the page tells it");
+        assert!(w.observe(with_drafts(snap(&[], 0, &[]), &[("a:1", "c"), ("b:1", "d")]), true, false).is_empty(), "switch off");
+        assert!(w.observe(with_drafts(snap(&[], 0, &[]), &[("a:1", "c"), ("b:1", "d")]), true, true).is_empty(), "not replayed on restore or when turned on");
+    }
+
+    // ---- Replies -----------------------------------------------------------------------------------------------
+
+    fn chat_db() -> rusqlite::Connection {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE conversations(id TEXT PRIMARY KEY, department_id TEXT, deleted_at INTEGER);
+            CREATE TABLE agents(id TEXT PRIMARY KEY, is_coordinator INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE messages(id TEXT PRIMARY KEY, conversation_id TEXT, role TEXT, agent_id TEXT, body TEXT, flow_id TEXT);
+            INSERT INTO conversations VALUES('g','d1',NULL),('p','d1',NULL),('gone','d1',1);
+            INSERT INTO agents VALUES('ana',0),('coord',1);").unwrap();
+        db
+    }
+    fn say(db: &rusqlite::Connection, chat: &str, role: &str, agent: &str, flow: Option<&str>) {
+        db.execute("INSERT INTO messages(id, conversation_id, role, agent_id, body, flow_id) VALUES(lower(hex(randomblob(8))), ?1, ?2, ?3, 'secret text', ?4)", rusqlite::params![chat, role, agent, flow]).unwrap();
+    }
+    const NO_PLANS: BTreeSet<String> = BTreeSet::new();
+
+    #[test]
+    fn a_direct_agent_reply_is_announced_while_hidden_and_never_shows_its_text() {
+        let db = chat_db();
+        say(&db, "p", "assistant", "ana", None);
+        let mut w = ReplyWatcher::default();
+        assert!(w.observe(&db, true, true, &NO_PLANS).is_empty(), "history at start is not announced");
+        say(&db, "p", "user", "ana", None);
+        assert!(w.observe(&db, true, true, &NO_PLANS).is_empty(), "the user's own message is not a reply");
+        say(&db, "p", "assistant", "ana", None);
+        let n = w.observe(&db, true, true, &NO_PLANS);
+        assert_eq!(n, vec![Notice { kind: NoticeKind::Reply, count: 1 }]);
+        for es in [true, false] { let (t, b) = notice_text(n[0], es); assert!(!t.contains("secret") && !b.contains("secret")); }
+        assert!(w.observe(&db, true, true, &NO_PLANS).is_empty(), "not repeated");
+    }
+
+    #[test]
+    fn the_coordinator_answering_or_asking_is_announced_apart_from_agents() {
+        let db = chat_db();
+        let mut w = ReplyWatcher::default();
+        w.observe(&db, true, true, &NO_PLANS);
+        say(&db, "g", "assistant", "coord", None); say(&db, "p", "assistant", "ana", None); say(&db, "p", "assistant", "ana", None);
+        assert_eq!(w.observe(&db, true, true, &NO_PLANS), vec![Notice { kind: NoticeKind::Reply, count: 2 }, Notice { kind: NoticeKind::CoordinatorReply, count: 1 }]);
+        assert_eq!(notice_has_sound(NoticeKind::CoordinatorReply), false, "replies are silent, like in the page");
+    }
+
+    #[test]
+    fn the_answer_that_comes_with_a_plan_does_not_double_the_plan_notice() {
+        let db = chat_db();
+        let mut w = ReplyWatcher::default();
+        w.observe(&db, true, true, &NO_PLANS);
+        say(&db, "g", "assistant", "coord", None);
+        let plan_chats: BTreeSet<String> = ["g".to_owned()].into();
+        assert!(w.observe(&db, true, true, &plan_chats).is_empty());
+        // The same chat later asks a question with no new plan: that one is announced.
+        say(&db, "g", "assistant", "coord", None);
+        assert_eq!(w.observe(&db, true, true, &NO_PLANS), vec![Notice { kind: NoticeKind::CoordinatorReply, count: 1 }]);
+    }
+
+    #[test]
+    fn recent_plan_chats_cover_this_look_and_the_one_before_only() {
+        let mut w = Watcher::default();
+        w.observe(snap(&[], 0, &[]), true, true);
+        w.observe(with_drafts(snap(&[], 0, &[]), &[("a:1", "c")]), false, true);
+        assert!(w.recent_plan_chats().contains("c"));
+        w.observe(with_drafts(snap(&[], 0, &[]), &[("a:1", "c")]), true, true);
+        assert!(w.recent_plan_chats().contains("c"), "the answer may be saved one look after the plan");
+        w.observe(with_drafts(snap(&[], 0, &[]), &[("a:1", "c")]), true, true);
+        assert!(w.recent_plan_chats().is_empty());
+    }
+
+    #[test]
+    fn flow_results_deleted_chats_visible_window_and_the_switch_stay_silent_and_nothing_replays() {
+        let db = chat_db();
+        let mut w = ReplyWatcher::default();
+        w.observe(&db, true, true, &NO_PLANS);
+        say(&db, "p", "assistant", "ana", Some("f1"));
+        say(&db, "gone", "assistant", "ana", None);
+        assert!(w.observe(&db, true, true, &NO_PLANS).is_empty(), "a flow step has its own notice at the end of the flow; a deleted chat says nothing");
+        say(&db, "p", "assistant", "ana", None);
+        assert!(w.observe(&db, false, true, &NO_PLANS).is_empty(), "visible window: the page tells it");
+        assert!(w.observe(&db, true, true, &NO_PLANS).is_empty(), "restoring the window does not replay it");
+        say(&db, "p", "assistant", "ana", None);
+        assert!(w.observe(&db, true, false, &NO_PLANS).is_empty(), "notifications off");
+        assert!(w.observe(&db, true, true, &NO_PLANS).is_empty(), "nor when they are turned on");
+    }
+
+    #[test]
+    fn a_restart_starts_from_the_newest_message_and_a_failed_read_keeps_its_place() {
+        let db = chat_db();
+        say(&db, "p", "assistant", "ana", None); say(&db, "p", "assistant", "ana", None);
+        let mut after_restart = ReplyWatcher::default();
+        assert!(after_restart.observe(&db, true, true, &NO_PLANS).is_empty());
+        assert!(after_restart.observe(&db, true, true, &NO_PLANS).is_empty(), "the old replies are not announced after a restart");
+        say(&db, "p", "assistant", "ana", None);
+        db.execute_batch("ALTER TABLE agents RENAME TO moved;").unwrap();
+        assert!(after_restart.observe(&db, true, true, &NO_PLANS).is_empty(), "the read failed");
+        db.execute_batch("ALTER TABLE moved RENAME TO agents;").unwrap();
+        assert_eq!(after_restart.observe(&db, true, true, &NO_PLANS), vec![Notice { kind: NoticeKind::Reply, count: 1 }], "and the reply is announced by the next good look");
+    }
+
+    // ---- Preferences and who notifies --------------------------------------------------------------------------
+
+    #[test]
+    fn each_notice_follows_the_event_switch_of_the_page() {
+        assert_eq!(NoticeKind::Reply.event(), "reply");
+        assert_eq!(NoticeKind::CoordinatorReply.event(), "reply");
+        assert_eq!(NoticeKind::FlowDone.event(), "flowDone");
+        assert_eq!(NoticeKind::FlowFailed.event(), "flowFailed");
+        for kind in [NoticeKind::Approval, NoticeKind::Inbox, NoticeKind::Proposals, NoticeKind::PlanReady] { assert_eq!(kind.event(), "approval"); }
+        assert!(EVENT_NAMES.contains(&"inbound"), "start and activity notices follow the 'another tool' switch");
+        assert!(events_value_enabled(None, "reply"), "nothing saved: all on, like the page");
+        assert!(events_value_enabled(Some("reply,approval"), "reply"));
+        assert!(!events_value_enabled(Some("approval"), "reply"));
+        assert!(!events_value_enabled(Some(""), "approval"), "the user turned every kind off");
+    }
+
+    #[test]
+    fn the_engine_notifies_when_the_page_says_it_is_hidden_even_if_the_shell_shows_the_window() {
+        // The page stands down whenever the document is hidden (including a window covered by others); the engine reads the same fact.
+        set_page_hidden(false);
+        assert!(!out_of_sight(false));
+        assert!(out_of_sight(true));
+        set_page_hidden(true);
+        assert!(out_of_sight(false), "no gap: the page is silent, so the engine speaks");
+        set_page_hidden(false);
+    }
+
+    #[test]
+    fn new_toasts_are_generic_in_both_languages() {
+        for es in [true, false] {
+            for kind in [NoticeKind::PlanReady, NoticeKind::Reply, NoticeKind::CoordinatorReply] {
+                for count in [1, 3] {
+                    let (title, body) = notice_text(Notice { kind, count }, es);
+                    assert!(!title.is_empty() && !body.is_empty());
+                    assert!(!body.contains('/') && !body.contains('\\'), "no paths");
+                }
+            }
+        }
+        assert_eq!(notice_sound(NoticeKind::PlanReady, "windows"), notice_sound(NoticeKind::Approval, "windows"), "a plan to review sounds like an approval");
+    }
+    // ---- Against the real schema --------------------------------------------------------------------------------
+
+    #[test]
+    fn the_readings_work_on_the_real_database_schema() {
+        let dir = std::env::temp_dir().join(format!("sheansuke-bg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = super::super::database::open_at(&dir.join("t.db")).unwrap();
+        super::super::chat_storage::prepare(&mut db).unwrap();
+        db.execute_batch("INSERT OR IGNORE INTO departments(id,name) VALUES('d1','Uno');
+            INSERT INTO agents(id,department_id,name,provider,instructions,is_coordinator) VALUES('k','d1','coord','claude','',1),('a','d1','ana','claude','',0);
+            INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g','d1','general',NULL,'General');").unwrap();
+        // Replies: the direct agent, the coordinator, a flow step and the user.
+        let say = |role: &str, agent: &str, flow: Option<&str>| db.execute("INSERT INTO messages(id,conversation_id,role,agent_id,agent_name,body,mode,flow_id) VALUES(lower(hex(randomblob(8))),'g',?1,?2,?2,'texto','simulated',?3)", rusqlite::params![role, agent, flow]).unwrap();
+        let mut replies = ReplyWatcher::default();
+        assert!(replies.observe(&db, true, true, &BTreeSet::new()).is_empty());
+        say("assistant", "a", None); say("assistant", "k", None); say("assistant", "a", Some("flow")); say("user", "a", None);
+        assert_eq!(replies.observe(&db, true, true, &BTreeSet::new()), vec![Notice { kind: NoticeKind::Reply, count: 1 }, Notice { kind: NoticeKind::CoordinatorReply, count: 1 }]);
+        // Plans waiting for review.
+        assert_eq!(drafts_in(&db), Some(BTreeMap::new()));
+        db.execute("INSERT INTO plans(id,department_id,conversation_id,status,request,goal,mode,language) VALUES('p1','d1','g','draft','r','g','simulated','es')", []).unwrap();
+        let drafts = drafts_in(&db).unwrap();
+        assert_eq!(drafts.values().collect::<Vec<_>>(), vec!["g"]);
+        assert!(drafts.keys().next().unwrap().starts_with("p1:"));
+        // The Inbox log.
+        let mut received = ReceivedWatcher::default();
+        received.observe(&db, true, true);
+        db.execute("INSERT INTO inbound_log(token_id,token_name,department_id,tool,outcome,detail) VALUES('t','codex','d1','submit_task','ok','')", []).unwrap();
+        assert_eq!(received.observe(&db, true, true), Some(Notice { kind: NoticeKind::Inbox, count: 1 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // ---- Failures ---------------------------------------------------------------------------------------------
+
+    /// A fake output log: (seq, source, kind).
+    fn fake_log<'a>(rows: &'a [(u64, &'static str, &'static str)]) -> impl Fn(u64) -> (u64, usize) + 'a {
+        move |after| (rows.last().map_or(0, |r| r.0), rows.iter().filter(|r| r.0 > after && r.1 == "chat" && r.2 == "chat.failed").count())
+    }
+
+    #[test]
+    fn a_failed_direct_or_coordinator_turn_is_announced_once_while_hidden() {
+        let mut w = FailureWatcher::default();
+        let mut rows = vec![(1, "chat", "chat.failed")];
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "an old failure is the starting point (a restart)");
+        rows.extend([(2, "chat", "chat.started"), (3, "chat", "chat.failed"), (4, "chat", "chat.failed")]);
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), Some(Notice { kind: NoticeKind::ChatFailed, count: 2 }));
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "not repeated");
+    }
+
+    #[test]
+    fn stops_successes_and_other_sources_are_not_failures() {
+        let mut w = FailureWatcher::default();
+        let mut rows = vec![(1, "chat", "chat.done")];
+        w.observe_with(true, true, fake_log(&rows));
+        rows.extend([(2, "chat", "chat.stopped"), (3, "chat", "chat.done"), (4, "flow", "chat.failed"), (5, "file", "file.write")]);
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "the user's own Stop needs no attention");
+    }
+
+    #[test]
+    fn failures_follow_the_window_the_switch_and_never_replay() {
+        let mut w = FailureWatcher::default();
+        let mut rows = vec![(1, "chat", "chat.done")];
+        w.observe_with(true, true, fake_log(&rows));
+        rows.push((2, "chat", "chat.failed"));
+        assert_eq!(w.observe_with(false, true, fake_log(&rows)), None, "visible window: the page shows it in the chat");
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "restoring or hiding the window does not replay it");
+        rows.push((3, "chat", "chat.failed"));
+        assert_eq!(w.observe_with(true, false, fake_log(&rows)), None, "notifications off");
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "nor when turned on");
+        rows.push((4, "chat", "chat.failed"));
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), Some(Notice { kind: NoticeKind::ChatFailed, count: 1 }));
+    }
+
+    #[test]
+    fn the_real_output_log_feeds_the_failure_watcher_and_the_notice_is_generic() {
+        let tag = uuid::Uuid::new_v4().to_string();
+        let mut w = FailureWatcher::default();
+        w.observe(true, true);
+        super::super::agent_output::push(super::super::agent_output::Event::new("chat", "chat.failed", "error").department("d").agent("a", "ana").detail(format!("secret {tag}")));
+        super::super::agent_output::push(super::super::agent_output::Event::new("chat", "chat.stopped", "info"));
+        let n = w.observe(true, true).expect("announced");
+        assert_eq!(n.kind, NoticeKind::ChatFailed);
+        assert!(n.count >= 1);
+        for es in [true, false] { let (t, b) = notice_text(Notice { kind: NoticeKind::ChatFailed, count: 1 }, es); assert!(!t.contains(&tag) && !b.contains("secret") && !b.contains("ana")); }
+        assert_eq!(NoticeKind::ChatFailed.event(), "flowFailed", "follows the failure switch, like the page's own failed-reply notice");
+        assert!(notice_has_sound(NoticeKind::ChatFailed));
+        for os in ["windows", "macos", "linux"] { assert_eq!(notice_sound(NoticeKind::ChatFailed, os), notice_sound(NoticeKind::FlowFailed, os), "{os}"); }
     }
 }
