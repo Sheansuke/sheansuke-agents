@@ -133,12 +133,15 @@ pub(super) fn active_in(db: &Connection, department: &str) -> io::Result<Vec<Ord
 /// left out); every other agent of the department becomes inactive. A chain is one agent per stage. Refused while the
 /// department has an unfinished flow ("flow.locked"), with an unknown, hidden or foreign agent
 /// ("flow.agentNotInDepartment") or a repeated one ("flow.duplicateAgent").
-pub(super) fn set_stages_in(db: &mut Connection, department: &str, stages: &[Vec<String>]) -> io::Result<Vec<OrderEntry>> {
+pub(super) fn set_stages_in(db: &mut Connection, department: &str, stages: &[Vec<String>]) -> io::Result<Vec<OrderEntry>> { set_stages_checked_in(db, department, stages, &|_| Ok(())) }
+/// Like `set_stages_in`, with `check` run INSIDE the write transaction before anything is written (a stale base is then refused at the write).
+pub(super) fn set_stages_checked_in(db: &mut Connection, department: &str, stages: &[Vec<String>], check: &dyn Fn(&Connection) -> io::Result<()>) -> io::Result<Vec<OrderEntry>> {
     let stages: Vec<&Vec<String>> = stages.iter().filter(|s| !s.is_empty()).collect();
     let agent_ids: Vec<String> = stages.iter().flat_map(|s| s.iter().cloned()).collect();
-    let tx = db.transaction().map_err(db_err)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [department], |r| r.get(0)).map_err(db_err)?;
     if !exists { return Err(code("departmentNotFound")); }
+    check(&tx)?;
     if unfinished_in(&tx, department)?.is_some() { return Err(code("locked")); }
     for (i, id) in agent_ids.iter().enumerate() {
         if agent_ids[..i].contains(id) { return Err(code("duplicateAgent")); }

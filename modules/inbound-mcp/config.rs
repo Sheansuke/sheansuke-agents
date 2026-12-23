@@ -393,6 +393,10 @@ pub(super) fn obsolescence(db: &Connection, p: &store::Proposal) -> Option<&'sta
             if agent.department_id.as_deref() == Some(to) { Some("inEffect") }
             else if store::hash_text(&format!("{:?}:{}", agent.department_id, agent.name)) != p.base_hash { Some("changed") } else { None }
         }
+        "skill" => {
+            let Some(id) = target else { return None };
+            match chat_storage::find_agent(db, id) { Ok(a) if a.department_id.as_deref() == Some(p.department_id.as_str()) => None, _ => Some("changed") }
+        }
         "coordinator" => {
             let agent = match target { Some(id) => match chat_storage::find_agent(db, id) { Ok(a) => Some(a), Err(_) => return Some("changed") }, None => None };
             let current = plan_store::coordinator_in(db, &p.department_id).ok().flatten().map(|c| c.id);
@@ -465,23 +469,41 @@ fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool)
         "skill" => {
             let field = |k: &str| p.payload.get(k).and_then(Value::as_str).map(str::to_owned).ok_or_else(bad_args);
             let input = skill_store::SkillInput { name: field("name")?, description: field("description")?, body: field("body")? };
+            // The skill is a FILE. The write lock is held from the scope check until the file is written, so the agent cannot be moved to another
+            // department in between (moving needs the same lock). Nothing in the database changes here; the transaction is only that guard.
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| io_text(io::Error::other(e)))?;
             match target {
-                Some(agent) => { chat_storage::find_agent(db, agent).map_err(|_| code("agentNotFound"))?; skill_store::create_in(root, skill_store::Owner::Agent(agent), &input).map_err(io_text) }
-                None => skill_store::create_in(root, skill_store::Owner::Department(&p.department_id), &input).map_err(io_text),
+                Some(agent) => {
+                    let a = chat_storage::find_agent(&tx, agent).map_err(|_| code("agentNotFound"))?;
+                    if a.department_id.as_deref() != Some(p.department_id.as_str()) { return Err(stale()); }
+                    after_role_check();
+                    skill_store::create_in(root, skill_store::Owner::Agent(agent), &input).map_err(io_text)?;
+                }
+                None => {
+                    let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [&p.department_id], |r| r.get(0)).map_err(|e| io_text(io::Error::other(e)))?;
+                    if !exists { return Err(stale()); }
+                    after_role_check();
+                    skill_store::create_in(root, skill_store::Owner::Department(&p.department_id), &input).map_err(io_text)?;
+                }
             }
+            tx.commit().map_err(|e| io_text(io::Error::other(e)))
         }
         "flow" => {
-            let before = current_stages(db, &p.department_id)?;
-            if store::hash_text(&before.to_string()) != p.base_hash { return Err(stale()); }
             let stages: Vec<Vec<String>> = serde_json::from_value(p.payload.get("stages").cloned().unwrap_or_default()).map_err(|_| bad_args())?;
-            flow_store::set_stages_in(db, &p.department_id, &stages).map(|_| ()).map_err(io_text)
+            // The base is compared INSIDE the write transaction (membership, department and lock are checked there too).
+            let department = p.department_id.clone();
+            flow_store::set_stages_checked_in(db, &p.department_id, &stages, &|tx| {
+                let before = current_stages(tx, &department).map_err(io::Error::other)?;
+                if store::hash_text(&before.to_string()) != p.base_hash { return Err(io::Error::other(stale())); }
+                Ok(())
+            }).map(|_| ()).map_err(io_text)
         }
         "move" => {
             let agent = chat_storage::find_agent(db, target.unwrap_or_default()).map_err(|_| code("agentNotFound"))?;
             if store::hash_text(&format!("{:?}:{}", agent.department_id, agent.name)) != p.base_hash { return Err(stale()); }
             if flow_store::agent_in_unfinished_flow_in(db, &agent.id).map_err(io_text)? { return Err("flow.locked".into()); }
             let to = p.payload.get("toDepartmentId").and_then(Value::as_str).ok_or_else(bad_args)?;
-            chat_storage::move_agent_guarded_in(db, &agent.id, Some(to), auto).map_err(io_text)?;
+            chat_storage::move_agent_guarded_in(db, &agent.id, Some(to), auto, Some(p.before.get("departmentId").and_then(Value::as_str))).map_err(io_text)?;
             #[cfg(not(test))]
             chat_storage::finish_agent_changed(db);
             Ok(())
@@ -1299,6 +1321,79 @@ mod tests {
         for tool in PROPOSE_TOOLS { assert!(seen.contains(&tool.to_string()), "{tool} is reported when applied automatically"); }
         // Every proposal tool the server lists is in the shared list (a new propose_* tool must be added there).
         for tool in &offered { if tool.starts_with("propose_") { assert!(PROPOSE_TOOLS.contains(&tool.as_str()), "{tool} missing from PROPOSE_TOOLS"); } }
+    }
+
+    fn skill_files(root: &Path) -> Vec<String> { walk(root) }
+
+    #[test]
+    fn a_skill_proposal_for_an_agent_that_moved_departments_writes_nothing_for_auto_and_for_the_users_apply() {
+        let mut db = database();
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude')", []).unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        let root = temp_root();
+        propose_add_skill(&db, &me, &json!({"agentId": "w", "name": "review", "description": "d", "body": "b"})).unwrap();
+        let first = last_pending_of(&db, "d1", "skill");
+        db.execute("UPDATE agents SET department_id='d2' WHERE id='w'", []).unwrap();
+        assert_eq!(obsolescence(&db, &store::proposal_in(&db, &first).unwrap()), Some("changed"));
+        assert_eq!(apply_proposal_auto(&mut db, &root, &first).unwrap().status, "stale");
+        // The user's own Apply is just as strict: a fresh proposal from d1, the agent moves, the button finds it stale.
+        db.execute("UPDATE agents SET department_id='d1' WHERE id='w'", []).unwrap();
+        propose_add_skill(&db, &me, &json!({"agentId": "w", "name": "manual", "description": "d", "body": "b"})).unwrap();
+        let id = last_pending_of(&db, "d1", "skill");
+        db.execute("UPDATE agents SET department_id='d2' WHERE id='w'", []).unwrap();
+        assert_eq!(apply_proposal(&mut db, &root, &id).unwrap().status, "stale", "the button too");
+        assert!(skill_files(&root).is_empty(), "no file was written outside the original scope: {:?}", skill_files(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    fn last_pending_of(db: &Connection, department: &str, kind: &str) -> String { store::proposals_in(db, department, None).unwrap().into_iter().find(|p| p.status == "pending" && p.kind == kind).unwrap().id }
+
+    #[test]
+    fn the_agent_cannot_be_moved_between_the_scope_check_and_the_skill_file_write() {
+        let path = std::env::temp_dir().join(format!("inbound-skill-lock-{}.db", uuid::Uuid::new_v4()));
+        let mut db = Connection::open(&path).unwrap();
+        super::super::chat_storage::prepare(&mut db).unwrap();
+        db.execute_batch("INSERT INTO departments(id,name) VALUES('d1','Uno'),('d2','Dos'); INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g1','d1','general',NULL,'General'),('g2','d2','general',NULL,'General');
+            INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude'); UPDATE providers SET enabled=1;").unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        let root = temp_root();
+        let result = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
+        let (hook_path, hook_result) = (path.clone(), result.clone());
+        AFTER_ROLE_CHECK.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+            let other = Connection::open(&hook_path).unwrap();
+            other.busy_timeout(std::time::Duration::from_millis(0)).unwrap();
+            *hook_result.lock().unwrap() = Some(other.execute("UPDATE agents SET department_id='d2' WHERE id='w'", []).is_ok());
+        })));
+        propose_add_skill(&db, &me, &json!({"agentId": "w", "name": "review", "description": "d", "body": "b"})).unwrap();
+        let id = last_pending_of(&db, "d1", "skill");
+        assert_eq!(apply_proposal_auto(&mut db, &root, &id).unwrap().status, "applied");
+        AFTER_ROLE_CHECK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(*result.lock().unwrap(), Some(false), "the move was locked out while the file was being written");
+        assert_eq!(skill_files(&root).len(), 1);
+        assert_eq!(chat_storage::find_agent(&db, "w").unwrap().department_id.as_deref(), Some("d1"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_move_and_a_flow_proposal_check_their_base_inside_the_write_transaction() {
+        let mut db = database();
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude')", []).unwrap();
+        // The agent is not where the proposal expected it: refused at the write, nothing moved.
+        let err = chat_storage::move_agent_guarded_in(&mut db, "w", Some("d2"), false, Some(Some("d2"))).unwrap_err();
+        assert_eq!(err.to_string(), "inbound.stale");
+        assert_eq!(chat_storage::find_agent(&db, "w").unwrap().department_id.as_deref(), Some("d1"));
+        // A flow base that changed is refused by the check that runs inside the write transaction.
+        let refused = flow_store::set_stages_checked_in(&mut db, "d1", &[vec!["w".into()]], &|_| Err(io::Error::other("inbound.stale")));
+        assert_eq!(refused.unwrap_err().to_string(), "inbound.stale");
+        assert!(chat_storage::find_agent(&db, "w").unwrap().flow_position.is_none());
+        // And a proposal for a moved agent ends up stale through the normal path.
+        let wide = who(&db, "*", Config::Write, Limits::default());
+        propose_move_agent(&db, &wide, &json!({"agentId": "w", "toDepartment": "d2"})).unwrap();
+        let id = last_pending_of(&db, "d1", "move");
+        db.execute("UPDATE agents SET name='renamed' WHERE id='w'", []).unwrap();
+        assert_eq!(apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap().status, "stale");
+        assert_eq!(chat_storage::find_agent(&db, "w").unwrap().department_id.as_deref(), Some("d1"));
     }
 
     fn explain_for_tests(e: &str) -> String { super::super::inbound_mcp::explain_for_tests(e) }
