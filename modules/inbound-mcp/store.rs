@@ -545,8 +545,9 @@ pub fn received_since_in(db: &Connection, after: i64) -> rusqlite::Result<Vec<i6
 /// when the token has automatic accepting on, because otherwise it waits in the user's Inbox, which already has its own notice.
 /// Reads, refused calls and calls that only wait for the user never appear. Errors read as none.
 pub fn activity_since_in(db: &Connection, after: i64) -> Vec<Activity> {
-    let Ok(mut q) = db.prepare("SELECT id, token_name, tool FROM inbound_log WHERE id > ?1 AND outcome = 'ok' AND (tool IN ('create_department','create_agent') \
-        OR (detail = ?2 AND tool IN ('submit_task','propose_set_instructions','propose_add_skill','propose_set_flow','propose_move_agent','propose_set_coordinator'))) ORDER BY id LIMIT 200") else { return Vec::new() };
+    let sql = format!("SELECT id, token_name, tool FROM inbound_log WHERE id > ?1 AND outcome = 'ok' AND (tool IN ('create_department','create_agent') \
+        OR (detail = ?2 AND tool IN ('submit_task',{}))) ORDER BY id LIMIT 200", super::inbound_config::PROPOSE_TOOLS.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(","));
+    let Ok(mut q) = db.prepare(&sql) else { return Vec::new() };
     let Ok(rows) = q.query_map(params![after, AUTO_DETAIL], |r| Ok(Activity { id: r.get(0)?, token_name: r.get(1)?, tool: r.get(2)? })) else { return Vec::new() };
     rows.flatten().collect()
 }

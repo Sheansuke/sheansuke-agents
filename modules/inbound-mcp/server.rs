@@ -261,7 +261,7 @@ fn tool_list_for(who: &Principal) -> Vec<Value> {
         tools.push(tool("create_agent", &format!("Creates an agent with EMPTY instructions and no skills; it stays INACTIVE in the department's flow. Applied at once. FIRST call list_agents and list_providers: reuse existing agents, create only the ones the work needs, and choose the provider that fits this role (vary providers across roles, respect quota). {limits} Everything that steers the agent goes through the propose_* tools. Every team should include a coordinator (check get_coordinator); it is not a worker, and a director agent created here stays an ordinary agent unless you also call propose_set_coordinator. To create the department's COORDINATOR, create the agent here (claude, codex or antigravity) and or simply pass coordinator: true."),
             schema(json!({"department": dept, "name": {"type": "string"}, "provider": {"type": "string", "description": "Chosen for this agent's role, not the same for all: claude, codex, antigravity, grok or cursor (must be enabled in the app; see list_providers for quota)."}, "coordinator": {"type": "boolean", "description": "true = this agent is the department's COORDINATOR (claude, codex or antigravity only). Also files the set-coordinator proposal in this same call; the role is assigned when the user presses Apply in the app. Use it for the team's coordinator instead of a plain create_agent."}, "model": {"type": "string", "description": "Optional. A model id exactly as list_models returned it (never guess one). Omit it to leave the model to the client's default. A model the user did not select, or the client does not list, is refused, never replaced."}, "effort": {"type": "string", "description": "Optional thinking level (for example low, medium, high), only together with a model that offers separate levels (see list_models). A level the model does not offer is refused."}}), &["name", "provider"]), false));
         let proposal = if who.auto.is_some() {
-            "Creates a proposal. This token has auto-accept enabled, so the app attempts to apply it immediately (instructions and model or level of the agent that is the COORDINATOR when it is applied are never applied automatically: they always wait for the user's own Apply); if application fails, the proposal remains visible in the app. A proposal may be refused if its target changed meanwhile. A refusal for too many calls or pending proposals says to wait or to ask the user.".to_owned()
+            "Creates a proposal. This token has auto-accept enabled, so the app attempts to apply it immediately (anything that assigns, replaces, removes or moves the COORDINATOR, and the instructions and model or level of the agent that is the coordinator when it is applied, are never applied automatically: they always wait for the user's own Apply); if application fails, the proposal remains visible in the app. A proposal may be refused if its target changed meanwhile. A refusal for too many calls or pending proposals says to wait or to ask the user.".to_owned()
         } else {
             "Creates a PROPOSAL: nothing changes until the user presses Apply in the app, where they see the full text. The text may be refused if the target changed meanwhile. A refusal for too many calls or pending proposals says to wait or to ask the user.".to_owned()
         };
@@ -340,7 +340,7 @@ fn explain(error: &str) -> String {
         "inbound.effortIncompatible" => "The model does not offer that thinking level.",
         "inbound.noChange" => "The agent already has exactly that model and level.",
         "inbound.localAgent" => "A local-model (Ollama) agent keeps its model in the app's Settings.",
-        "inbound.coordinatorNeedsUser" => "Instructions and model of the coordinator always need the user's own Apply in the app, even with automatic accepting.",
+        "inbound.coordinatorNeedsUser" => "Who the coordinator is, and the coordinator's instructions and model, always need the user's own Apply in the app, even with automatic accepting.",
         "inbound.agentBusy" => "The agent is working now. Apply it when the agent is idle.",
         "inbound.backlogNotAllowed" => "This token has no access to that backlog or queue tool. The user can allow it per token in Settings > MCP.",
         "backlog.stale" => "The draft changed since you read it. Call list_backlog again and send the new revision.",
@@ -569,7 +569,7 @@ where F: FnOnce(Value) -> Fut, Fut: std::future::Future<Output = Result<Value, S
     let department = answer.get("departmentId").and_then(Value::as_str).unwrap_or_default().to_owned();
     if department.is_empty() { return text; }
     match name {
-        "propose_set_instructions" | "propose_add_skill" | "propose_set_flow" | "propose_move_agent" | "propose_set_coordinator" | "propose_set_agent_model" => {
+        n if config::PROPOSE_TOOLS.contains(&n) => {
             let Some(id) = answer.get("proposalId").and_then(Value::as_str).map(str::to_owned) else { return text };
             let (id2, o) = (id.clone(), open.clone());
             let applied = tokio::task::spawn_blocking(move || { let mut db = o().map_err(io_text)?; super::inbound_config::apply_proposal_auto(&mut db, &root, &id2) }).await.unwrap_or_else(|_| Err("inbound.internal".into()));
@@ -591,7 +591,7 @@ where F: FnOnce(Value) -> Fut, Fut: std::future::Future<Output = Result<Value, S
                 Err(e) => {
                     let why = e.split(':').next().unwrap_or_default().to_owned();
                     log_auto(open, "inbound.autoRefused", department.clone(), id, who.name.clone(), why.clone()).await;
-                    answer["note"] = json!(if why == "inbound.coordinatorNeedsUser" { "This changes the department's coordinator (instructions or model and level): it always needs the user's own Apply in the app, even with automatic accepting. It stays pending.".to_owned() } else { format!("Could not be applied automatically ({why}). It stays pending for the user.") });
+                    answer["note"] = json!(if why == "inbound.coordinatorNeedsUser" { "This concerns the department's coordinator (who it is, or its instructions, model and level): it always needs the user's own Apply in the app, even with automatic accepting. It stays pending.".to_owned() } else { format!("Could not be applied automatically ({why}). It stays pending for the user.") });
                 }
             }
         }

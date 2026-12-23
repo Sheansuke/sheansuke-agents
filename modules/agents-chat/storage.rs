@@ -1352,9 +1352,13 @@ pub(super) fn find_agent(db:&Connection, id:&str) -> io::Result<DepartmentAgent>
 /// Its private conversations follow it into a department; in the lobby they stay where they were until it joins a department again.
 /// Shared (general) chat history stays where it was written.
 pub(super) fn move_agent(id:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { let mut db = open()?; let a = move_agent_in(&mut db, id, department_id)?; refresh_folder_labels(&db); Ok(a) }
-pub(super) fn move_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> {
-    let tx=db.transaction().map_err(io::Error::other)?;
+pub(super) fn move_agent_in(db:&mut Connection, id:&str, department_id:Option<&str>) -> io::Result<DepartmentAgent> { move_agent_guarded_in(db,id,department_id,false) }
+/// Like `move_agent_in`; with `refuse_coordinator` the agent is refused ("inbound.coordinatorNeedsUser") when it is the coordinator at the moment of the write
+/// (the automatic path of the outside tools: moving the coordinator removes its role, which only the user may do).
+pub(super) fn move_agent_guarded_in(db:&mut Connection, id:&str, department_id:Option<&str>, refuse_coordinator:bool) -> io::Result<DepartmentAgent> {
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(io::Error::other)?;
     let agent=find_agent(&tx,id)?;
+    if refuse_coordinator && agent.is_coordinator { return Err(io::Error::other("inbound.coordinatorNeedsUser")); }
     if agent.department_id.as_deref()==department_id || !valid_destination(&tx,department_id)? { return Err(io::Error::other("Invalid destination")); }
     if name_taken(&tx,department_id,&agent.name)? { return Err(io::Error::other("Agent name already exists there")); }
     tx.execute("UPDATE agents SET department_id=?1,enabled=1,flow_position=NULL,flow_stage=NULL,is_coordinator=0,updated_at=CURRENT_TIMESTAMP WHERE id=?2",rusqlite::params![department_id,id]).map_err(io::Error::other)?;

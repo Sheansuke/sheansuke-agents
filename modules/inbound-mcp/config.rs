@@ -14,6 +14,8 @@ use super::{agent_deletion, agy_acp, chat_storage, codex_server, codex_sessions,
 use super::inbound_setup as setup;
 use super::inbound_store::{self as store, Principal, Scope};
 
+/// Every tool that files a proposal: the one list the dispatcher, the automatic path and the activity watcher share.
+pub(super) const PROPOSE_TOOLS: [&str; 6] = ["propose_set_instructions", "propose_add_skill", "propose_set_flow", "propose_move_agent", "propose_set_coordinator", "propose_set_agent_model"];
 fn code(c: &str) -> String { format!("inbound.{c}") }
 fn bad_args() -> String { code("invalidArguments") }
 fn io_text(e: io::Error) -> String { e.to_string() }
@@ -375,6 +377,7 @@ pub(super) fn obsolescence(db: &Connection, p: &store::Proposal) -> Option<&'sta
     match p.kind.as_str() {
         "instructions" => {
             let Some(agent) = target.and_then(|id| chat_storage::find_agent(db, id).ok()) else { return Some("changed") };
+            if agent.department_id.as_deref() != Some(p.department_id.as_str()) { return Some("changed"); }
             let wanted = p.payload.get("instructions").and_then(Value::as_str).unwrap_or_default();
             if agent.instructions.trim() == wanted.trim() { Some("inEffect") }
             else if store::hash_text(&agent.instructions) != p.base_hash { Some("changed") } else { None }
@@ -402,6 +405,7 @@ pub(super) fn obsolescence(db: &Connection, p: &store::Proposal) -> Option<&'sta
         }
         "setup" => {
             let Some(agent) = target.and_then(|id| chat_storage::find_agent(db, id).ok()) else { return Some("changed") };
+            if agent.department_id.as_deref() != Some(p.department_id.as_str()) { return Some("changed"); }
             let text = |k: &str| p.payload.get(k).and_then(Value::as_str).map(str::to_owned);
             if agent.default_model == text("model") && agent.default_effort == text("effort") { Some("inEffect") }
             else if setup_hash(&agent) != p.base_hash { Some("changed") } else { None }
@@ -451,6 +455,8 @@ fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool)
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| io_text(io::Error::other(e)))?;
             let agent = chat_storage::find_agent(&tx, target.unwrap_or_default()).map_err(|_| code("agentNotFound"))?;
             if auto && agent.is_coordinator { return Err(code("coordinatorNeedsUser")); }
+            // The proposal was made for this department: an agent that moved elsewhere meanwhile is not changed.
+            if agent.department_id.as_deref() != Some(p.department_id.as_str()) { return Err(stale()); }
             after_role_check();
             if store::hash_text(&agent.instructions) != p.base_hash { return Err(stale()); }
             chat_storage::set_agent_instructions_in(&tx, &agent.id, text).map_err(io_text)?;
@@ -475,12 +481,15 @@ fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool)
             if store::hash_text(&format!("{:?}:{}", agent.department_id, agent.name)) != p.base_hash { return Err(stale()); }
             if flow_store::agent_in_unfinished_flow_in(db, &agent.id).map_err(io_text)? { return Err("flow.locked".into()); }
             let to = p.payload.get("toDepartmentId").and_then(Value::as_str).ok_or_else(bad_args)?;
-            chat_storage::move_agent_in(db, &agent.id, Some(to)).map_err(io_text)?;
+            chat_storage::move_agent_guarded_in(db, &agent.id, Some(to), auto).map_err(io_text)?;
             #[cfg(not(test))]
             chat_storage::finish_agent_changed(db);
             Ok(())
         }
         "coordinator" => {
+            // Who coordinates (assign, replace, remove, planning) always needs the user's own Apply: otherwise a token could demote the
+            // coordinator, steer it as a normal agent and promote it again.
+            if auto { return Err(code("coordinatorNeedsUser")); }
             let agent = match target { Some(id) => Some(chat_storage::find_agent(db, id).map_err(|_| code("agentNotFound"))?), None => None };
             if coordinator_hash(db, &p.department_id, agent.as_ref()) != p.base_hash { return Err(stale()); }
             let remove = p.payload.get("remove").and_then(Value::as_bool).unwrap_or(false);
@@ -501,6 +510,7 @@ fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool)
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| io_text(io::Error::other(e)))?;
                 let agent = chat_storage::find_agent(&tx, target.unwrap_or_default()).map_err(|_| code("agentNotFound"))?;
                 if auto && agent.is_coordinator { return Err(code("coordinatorNeedsUser")); }
+                if agent.department_id.as_deref() != Some(p.department_id.as_str()) { return Err(stale()); }
                 after_role_check();
                 if setup_hash(&agent) != p.base_hash { return Err(stale()); }
                 if agent_deletion::in_turn(&agent.id) || flow_store::busy_step_in(&tx, &agent.id).map_err(io_text)?.is_some() { return Err(code("agentBusy")); }
@@ -1206,6 +1216,89 @@ mod tests {
         assert_eq!(apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap().status, "applied", "the user's own Apply works");
         drop(db);
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn auto_apply(db: &mut Connection, id: &str) -> Result<store::Proposal, String> { apply_proposal_auto(db, Path::new("/nonexistent"), id) }
+    fn last_pending(db: &Connection) -> String { store::proposals_in(db, "d1", None).unwrap().into_iter().find(|p| p.status == "pending").unwrap().id }
+
+    #[test]
+    fn the_automatic_path_never_changes_who_coordinates_so_demote_edit_promote_is_impossible() {
+        let mut db = database();
+        db.execute_batch("INSERT INTO agents(id,department_id,name,provider) VALUES('b','d1','bea','codex'); UPDATE agents SET is_coordinator=1 WHERE id='a'; UPDATE departments SET coordinator_enabled=1 WHERE id='d1';").unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        // 1) demote (remove), 2) replace, 3) assign, 4) only the planning switch: each waits for the user.
+        for args in [json!({"agentId": "none"}), json!({"agentId": "b"}), json!({"agentId": "a"}), json!({"planning": false})] {
+            propose_set_coordinator(&db, &me, &args).unwrap();
+            let id = last_pending(&db);
+            assert_eq!(auto_apply(&mut db, &id).unwrap_err(), "inbound.coordinatorNeedsUser", "{args}");
+            assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
+            store::claim_proposal_in(&db, &id).unwrap();
+            store::finish_proposal_in(&db, &id, "rejected", None).unwrap();
+        }
+        assert!(chat_storage::find_agent(&db, "a").unwrap().is_coordinator, "still the coordinator, planning still on");
+        assert!(plan_store::coordinator_enabled_in(&db, "d1").unwrap());
+        // The sequence cannot even start; and the user's own Apply still works.
+        propose_set_coordinator(&db, &me, &json!({"agentId": "b"})).unwrap();
+        let id = last_pending(&db);
+        assert_eq!(apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap().status, "applied");
+        assert!(chat_storage::find_agent(&db, "b").unwrap().is_coordinator);
+        // `create_agent` with coordinator:true only files that same proposal (it is not an automatically applied tool), so it also waits.
+        let made = create_agent(&mut db, &me, &json!({"name": "Nuevo", "provider": "claude", "coordinator": true}), 10).unwrap().0;
+        let proposal = serde_json::from_str::<Value>(&made).unwrap()["coordinatorProposal"]["proposalId"].as_str().unwrap().to_owned();
+        assert_eq!(auto_apply(&mut db, &proposal).unwrap_err(), "inbound.coordinatorNeedsUser");
+        assert!(!chat_storage::find_agent(&db, "a").unwrap().is_coordinator || chat_storage::find_agent(&db, "b").unwrap().is_coordinator);
+    }
+
+    #[test]
+    fn moving_the_coordinator_automatically_is_refused_at_the_write_and_a_normal_agent_moves() {
+        let mut db = database();
+        db.execute_batch("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude'); UPDATE agents SET is_coordinator=1 WHERE id='a'; UPDATE departments SET coordinator_enabled=1 WHERE id='d1';").unwrap();
+        let wide = who(&db, "*", Config::Write, Limits::default());
+        propose_move_agent(&db, &wide, &json!({"agentId": "a", "toDepartment": "d2"})).unwrap();
+        let id = last_pending(&db);
+        assert_eq!(auto_apply(&mut db, &id).unwrap_err(), "inbound.coordinatorNeedsUser");
+        assert_eq!(chat_storage::find_agent(&db, "a").unwrap().department_id.as_deref(), Some("d1"));
+        assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
+        assert_eq!(apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap().status, "applied", "the user may move it");
+        propose_move_agent(&db, &wide, &json!({"agentId": "w", "toDepartment": "d2"})).unwrap();
+        let id = last_pending(&db);
+        assert_eq!(auto_apply(&mut db, &id).unwrap().status, "applied");
+        assert_eq!(chat_storage::find_agent(&db, "w").unwrap().department_id.as_deref(), Some("d2"));
+    }
+
+    #[test]
+    fn an_agent_that_moved_to_another_department_is_not_changed_by_an_automatic_proposal() {
+        let mut db = database();
+        let _catalog = super::super::inbound_setup::set_catalog_for_tests("claude", &[("m1", &[], true)]);
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude')", []).unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        propose_set_instructions(&db, &me, &json!({"agentId": "w", "instructions": "Hola"})).unwrap();
+        let first = last_pending(&db);
+        propose_set_agent_model(&db, &me, &json!({"agentId": "w", "model": "m1"})).unwrap();
+        let second = store::proposals_in(&db, "d1", None).unwrap().into_iter().find(|p| p.status == "pending" && p.kind == "setup").unwrap().id;
+        db.execute("UPDATE agents SET department_id='d2' WHERE id='w'", []).unwrap();
+        for id in [&first, &second] {
+            assert_eq!(obsolescence(&db, &store::proposal_in(&db, id).unwrap()), Some("changed"));
+            assert_eq!(auto_apply(&mut db, id).unwrap().status, "stale");
+        }
+        let w = chat_storage::find_agent(&db, "w").unwrap();
+        assert_eq!((w.instructions.as_str(), w.default_model), ("", None));
+    }
+
+    #[test]
+    fn every_proposal_tool_is_dispatched_applied_automatically_and_reported_by_the_activity_watcher() {
+        let db = database();
+        let all = who(&db, "*", Config::Write, Limits::default());
+        let offered = super::super::inbound_mcp::tool_names_for_tests(&all);
+        for (n, tool) in PROPOSE_TOOLS.iter().enumerate() {
+            assert!(offered.contains(&tool.to_string()), "{tool} is offered");
+            db.execute("INSERT INTO inbound_log(token_id, token_name, department_id, tool, outcome, detail) VALUES('t','bot','d1',?1,'ok',?2)", params![tool, store::AUTO_DETAIL]).unwrap();
+            let _ = n;
+        }
+        let seen: Vec<String> = store::activity_since_in(&db, 0).into_iter().map(|a| a.tool).collect();
+        for tool in PROPOSE_TOOLS { assert!(seen.contains(&tool.to_string()), "{tool} is reported when applied automatically"); }
+        // Every proposal tool the server lists is in the shared list (a new propose_* tool must be added there).
+        for tool in &offered { if tool.starts_with("propose_") { assert!(PROPOSE_TOOLS.contains(&tool.as_str()), "{tool} missing from PROPOSE_TOOLS"); } }
     }
 
     fn explain_for_tests(e: &str) -> String { super::super::inbound_mcp::explain_for_tests(e) }
