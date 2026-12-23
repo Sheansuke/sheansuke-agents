@@ -202,6 +202,8 @@ const SCHEMA_VERSION: i64 = 20;
 
 /// Brings any database, new or old, to the current schema.
 pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
+    // The change journal's triggers (get_office_events) come off while the schema is migrated and go back on at the very end.
+    super::inbound_events::drop_triggers(db)?;
     let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(io::Error::other)?;
     // From version 7 on the legacy `offices` tables no longer exist; creating them again would leave empty leftovers.
     if version < 7 { create_legacy_schema(db)?; }
@@ -241,6 +243,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     super::delivery_store::ensure(db)?;
     super::backlog::ensure(db)?;
     super::inbound_backlog::ensure(db)?;
+    super::inbound_events::ensure(db)?;
     super::task_interventions::ensure(db)?;
     super::attempt_history::ensure(db)?;
     super::dashboard_activity::ensure_indexes(db)?;
@@ -1569,6 +1572,7 @@ mod department_tests {
         db.execute_batch("PRAGMA user_version=0;").unwrap();
         prepare(&mut db).unwrap();
         // Back to a version 10 database with a chain and a saved flow.
+        super::super::inbound_events::drop_triggers(&db).unwrap();
         db.execute_batch("DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task;
             DROP TABLE command_runs; DROP TABLE command_rules;
             ALTER TABLE agents DROP COLUMN flow_stage; ALTER TABLE flow_steps DROP COLUMN summary; ALTER TABLE flow_steps DROP COLUMN stage; PRAGMA user_version=10;
@@ -1590,6 +1594,7 @@ mod department_tests {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         prepare(&mut db).unwrap();
+        super::super::inbound_events::drop_triggers(&db).unwrap();
         db.execute_batch("DROP TABLE command_runs; DROP TABLE command_rules; DROP TABLE subtask_reports; DROP INDEX one_coordinator_per_department; ALTER TABLE agents DROP COLUMN is_coordinator; ALTER TABLE departments DROP COLUMN coordinator_enabled; DROP TABLE plans; ALTER TABLE flows DROP COLUMN plan_id; ALTER TABLE flow_steps DROP COLUMN task; PRAGMA user_version=11;
             INSERT INTO departments(id,name) VALUES('d1','Uno');
             INSERT INTO agents(id,department_id,name,provider,flow_position,flow_stage) VALUES('a','d1','ana','claude',1,1),('b','d1','beto','codex',NULL,NULL);").unwrap();

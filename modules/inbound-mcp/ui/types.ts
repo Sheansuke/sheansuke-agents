@@ -18,7 +18,7 @@ export type FollowupTarget={route:"step"|"coordinator";planId:string|null;planRe
 /** What creating or rotating a token returns: the token text exists only in this answer. */
 export type InboundSecret={token:InboundToken;secret:string;url:string};
 export type InboundMode="simulated"|"live";
-export type InboundProposalKind="instructions"|"skill"|"flow"|"move"|"coordinator";
+export type InboundProposalKind="instructions"|"skill"|"flow"|"move"|"coordinator"|"setup";
 export type InboundProposalStatus="pending"|"applying"|"applied"|"rejected"|"expired"|"stale"|"failed";
 /** A change an outside tool asked for; it waits for the user's Apply. `payload`/`before` hold plain text the tool wrote or what is there now. */
 /** Pending only: "inEffect" = the change is already how things are; "changed" = what it was based on moved, so Apply would fail as outdated. */

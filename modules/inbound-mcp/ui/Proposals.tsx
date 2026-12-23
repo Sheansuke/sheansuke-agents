@@ -14,7 +14,8 @@ const copy={
     empty:"No hay cambios esperando.",loadFailed:"No se pudieron leer los cambios propuestos.",from:"Enviado por la herramienta externa",obsInEffect:"Ya está así: este cambio ya se aplicó o se hizo a mano. Puedes rechazarlo para quitarlo de la lista.",obsChanged:"Desactualizada: lo que cambiaba ya cambió desde que se propuso, así que Aplicar fallaría. Recházala y pide una nueva si aún la quieres.",provenance:"Este texto viene de otra herramienta, no de ti.",
     steer:(folders:string[])=>folders.length?`Si lo aplicas, este texto guiará a agentes que pueden editar archivos en: ${folders.join(", ")}.`:"Si lo aplicas, este texto guiará a los agentes de este departamento (que pueden editar archivos en su carpeta).",
     apply:"Aplicar",reject:"Rechazar",working:"Aplicando…",now:"Ahora",proposed:"Propuesto",
-    kind:{instructions:"Instrucciones",skill:"Skill nueva",flow:"Orden del flujo",move:"Mover agente",coordinator:"Coordinador"} as Record<string,string>,
+    kind:{instructions:"Instrucciones",skill:"Skill nueva",flow:"Orden del flujo",move:"Mover agente",coordinator:"Coordinador",setup:"Modelo del agente"} as Record<string,string>,
+    setupModel:"Modelo",setupEffort:"Nivel de razonamiento",setupDefault:"(predeterminado del cliente)",setupVerified:{catalog:"Comprobado con la lista del cliente oficial.",userSelection:"No se pudo consultar al cliente: solo coincide con tu selección en Ajustes.",unverified:"No se pudo comprobar con el cliente ni con una selección tuya: solo se revisó el formato."} as Record<string,string>,setupCoordinator:"Este agente es el coordinador: este cambio nunca se aplica solo, ni con el modo automático; solo con tu Aplicar. Después, su próxima respuesta empieza una sesión nueva.",setupClears:"El nivel también vuelve al predeterminado (un nivel necesita un modelo).",setupSession:"Si aplicas esto, la próxima respuesta del agente empieza una sesión nueva con el modelo elegido.",
     coordNow:"Coordinador ahora",coordNext:"Coordinador propuesto",coordNone:"(ninguno)",coordRemove:"(se quita el coordinador)",planningLabel:"Planificación con el coordinador",planOn:"encendida",planOff:"apagada",planKeep:"sin cambios",coordLosesTurn:(n:string)=>`${n} saldrá del orden del flujo: perderá su turno. El coordinador solo planifica y lee; no escribe archivos.`,coordReplaces:(n:string)=>`${n} seguirá en el departamento como agente normal, sin turno.`,skillName:"Nombre",skillDesc:"Descripción",skillBody:"Contenido",for:"Para",none:"(vacío)",noActive:"(sin agentes activos)",to:"A",
     applied:"Cambio aplicado.",decided:"Decididos",status:{pending:"Esperando",applying:"Aplicando",applied:"Aplicado",rejected:"Rechazado",expired:"Venció",stale:"Obsoleto",failed:"Falló"} as Record<string,string>,
     created:"Creado por otras herramientas",createdKind:{department:"departamento",agent:"agente"} as Record<string,string>,createdNote:"Se crearon vacíos (sin instrucciones ni skills) y los agentes quedan fuera del flujo. Puedes eliminarlos como cualquier agente.",
@@ -25,7 +26,8 @@ const copy={
     empty:"No changes are waiting.",loadFailed:"The proposed changes could not be read.",from:"Sent by external tool",obsInEffect:"Already in effect: this change was already applied or done by hand. You can reject it to clear the list.",obsChanged:"Outdated: what it changes has changed since it was proposed, so Apply would fail. Reject it and ask for a new one if you still want it.",provenance:"This text came from another tool, not from you.",
     steer:(folders:string[])=>folders.length?`If you apply it, this text will guide agents that can edit files in: ${folders.join(", ")}.`:"If you apply it, this text will guide this department's agents (which can edit files in its folder).",
     apply:"Apply",reject:"Reject",working:"Applying…",now:"Now",proposed:"Proposed",
-    kind:{instructions:"Instructions",skill:"New skill",flow:"Flow order",move:"Move agent",coordinator:"Coordinator"} as Record<string,string>,
+    kind:{instructions:"Instructions",skill:"New skill",flow:"Flow order",move:"Move agent",coordinator:"Coordinator",setup:"Agent model"} as Record<string,string>,
+    setupModel:"Model",setupEffort:"Thinking level",setupDefault:"(client default)",setupVerified:{catalog:"Checked against the official client's list.",userSelection:"The client could not be asked: it only matches your selection in Settings.",unverified:"Neither the client nor a selection of yours could confirm it: only the format was checked."} as Record<string,string>,setupCoordinator:"This agent is the coordinator: this change is never applied automatically, not even in automatic mode; only with your Apply. After that, its next reply starts a new session.",setupClears:"The level also goes back to the default (a level needs a model).",setupSession:"If you apply this, the agent's next reply starts a new session with the chosen model.",
     coordNow:"Coordinator now",coordNext:"Proposed coordinator",coordNone:"(none)",coordRemove:"(the coordinator is removed)",planningLabel:"Planning with the coordinator",planOn:"on",planOff:"off",planKeep:"unchanged",coordLosesTurn:(n:string)=>`${n} will leave the flow order and lose its turn. The coordinator only plans and reads; it never writes files.`,coordReplaces:(n:string)=>`${n} stays in the department as an ordinary agent without a turn.`,skillName:"Name",skillDesc:"Description",skillBody:"Content",for:"For",none:"(empty)",noActive:"(no active agents)",to:"To",
     applied:"Change applied.",decided:"Decided",status:{pending:"Waiting",applying:"Applying",applied:"Applied",rejected:"Rejected",expired:"Expired",stale:"Stale",failed:"Failed"} as Record<string,string>,
     created:"Created by other tools",createdKind:{department:"department",agent:"agent"} as Record<string,string>,createdNote:"They were created empty (no instructions or skills) and the agents stay out of the flow. You can delete them like any agent.",
@@ -49,6 +51,15 @@ function Diff({p,c}:{p:InboundProposal;c:typeof copy.es}){
     const now=list(p.payload.beforeNames),next=list(p.payload.names);
     return <div className="ib-diff"><div><b>{c.now}</b><pre className="ib-text">{now.length?now.join(" → "):c.noActive}</pre></div><div><b>{c.proposed}</b><pre className="ib-text">{next.length?next.join(" → "):c.noActive}</pre></div></div>;
   }
+  if(p.kind==="setup"){
+    const line=(m:unknown,e:unknown)=>`${c.setupModel}: ${str(m)||c.setupDefault}\n${c.setupEffort}: ${str(e)||c.setupDefault}`;
+    const verified=c.setupVerified[str(p.payload.verified)];
+    return <div className="ib-diff"><div><b>{c.now}</b><pre className="ib-text">{line(before?.model,before?.effort)}</pre></div>
+      <div><b>{c.proposed}</b><pre className="ib-text">{line(p.payload.model,p.payload.effort)}</pre></div>
+      {p.payload.clearsEffort===true&&<small className="ib-why">{c.setupClears}</small>}
+      {p.payload.isCoordinator===true&&<small className="ib-why">{c.setupCoordinator}</small>}
+      {!!verified&&<small className="ib-why">{verified}</small>}</div>;
+  }
   if(p.kind==="coordinator"){
     const next=p.payload.remove===true?c.coordRemove:(str(p.payload.agentName)||c.planKeep);
     const planning=typeof p.payload.planning==="boolean"?(p.payload.planning?c.planOn:c.planOff):c.planKeep;
@@ -71,6 +82,7 @@ function Card({p,c,language,folders,busy,onApply,onReject}:{p:InboundProposal;c:
     <p className="ib-warn" role="note">{c.provenance}</p>
     <Diff p={p} c={c}/>
     {steers&&<small className="ib-why">{c.steer(folders)}</small>}
+    {p.kind==="setup"&&<small className="ib-why">{c.setupSession}</small>}
     <div className="ib-actions">
       <button type="button" disabled={busy||!!p.obsolete} onClick={onApply}>{busy?c.working:c.apply}</button>
       <button type="button" className="alt" disabled={busy} onClick={onReject}>{c.reject}</button>

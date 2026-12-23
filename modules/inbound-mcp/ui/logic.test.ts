@@ -34,7 +34,7 @@ test("a notification is due only when a department holds more than before",()=>{
 });
 
 test("only the Inbox submission writes, and an all-departments token has no department name",()=>{
-  assert.deepEqual(MCP_TOOLS.map(t=>t.name),["list_departments","submit_task","list_tasks","get_task_status","get_plan","get_app_context"]);
+  assert.deepEqual(MCP_TOOLS.map(t=>t.name),["list_departments","submit_task","list_tasks","get_task_status","get_plan","get_app_context","get_office_status","get_office_events"]);
   assert.deepEqual(MCP_TOOLS.filter(t=>t.write).map(t=>t.name),["submit_task"]);
   assert.equal(tokenReach({scope:"all",departmentName:null}),null);
   assert.equal(tokenReach({scope:"department",departmentName:"Ventas"}),"Ventas");
@@ -68,7 +68,7 @@ test("pending items and proposals count together per department",()=>{
 
 test("configuration tools never include deleting, folders, approvals, MCP, tokens or running things",()=>{
   for(const t of CONFIG_TOOLS)assert.ok(!/delete|folder|approv|mcp|token|start|stop|run|path/.test(t.name),t.name);
-  assert.deepEqual(CONFIG_TOOLS.filter(t=>t.level==="read").map(t=>t.name).sort(),["get_agent","get_coordinator","get_flow","get_proposal_status","list_agents"]);
+  assert.deepEqual(CONFIG_TOOLS.filter(t=>t.level==="read").map(t=>t.name).sort(),["get_agent","get_coordinator","get_flow","get_proposal_status","list_agents","list_models"]);
   assert.ok(CONFIG_TOOLS.filter(t=>t.level==="read").every(t=>!t.write));
   assert.equal(cooldownLabel(0,"en"),"Off");assert.equal(cooldownLabel(30,"en"),"30 s");assert.equal(cooldownLabel(600,"es"),"10 min");
 });

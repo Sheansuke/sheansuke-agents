@@ -66,13 +66,13 @@ export const TOKEN_PLACEHOLDER="YOUR_TOKEN";
 export const maskSecret=(text:string,secret:string):string=>secret?text.split(secret).join("shg_••••••••"):text;
 /** The tools the server offers and what each can do: the one table the settings text and both READMEs repeat. `write` is true only for the Inbox submission. */
 export const MCP_TOOLS:readonly {name:string;write:boolean}[]=[
-  {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},{name:"get_app_context",write:false},
+  {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},{name:"get_app_context",write:false},{name:"get_office_status",write:false},{name:"get_office_events",write:false},
 ];
 /** The configuration tools, offered only to tokens with "read" or "write" access. `write` = changes something (directly for empty creation, otherwise as a proposal). */
 export const CONFIG_TOOLS:readonly {name:string;write:boolean;level:"read"|"write"}[]=[
-  {name:"list_agents",write:false,level:"read"},{name:"get_agent",write:false,level:"read"},{name:"get_flow",write:false,level:"read"},{name:"get_coordinator",write:false,level:"read"},{name:"get_proposal_status",write:false,level:"read"},
+  {name:"list_agents",write:false,level:"read"},{name:"get_agent",write:false,level:"read"},{name:"get_flow",write:false,level:"read"},{name:"get_coordinator",write:false,level:"read"},{name:"get_proposal_status",write:false,level:"read"},{name:"list_models",write:false,level:"read"},
   {name:"create_department",write:true,level:"write"},{name:"create_agent",write:true,level:"write"},
-  {name:"propose_set_instructions",write:true,level:"write"},{name:"propose_add_skill",write:true,level:"write"},{name:"propose_set_flow",write:true,level:"write"},{name:"propose_move_agent",write:true,level:"write"},{name:"propose_set_coordinator",write:true,level:"write"},
+  {name:"propose_set_instructions",write:true,level:"write"},{name:"propose_add_skill",write:true,level:"write"},{name:"propose_set_flow",write:true,level:"write"},{name:"propose_move_agent",write:true,level:"write"},{name:"propose_set_coordinator",write:true,level:"write"},{name:"propose_set_agent_model",write:true,level:"write"},
 ];
 /** What the token list shows for a token's reach: the department's name, or null for an all-departments token (the caller labels it). */
 export const tokenReach=(token:{scope:string;departmentName:string|null}):string|null=>token.scope==="all"?null:(token.departmentName??"");
@@ -84,7 +84,7 @@ export function parsePort(text:string):number|null{
 }
 
 export type InboundActivity={token:string;created:number;tasks:number;changes:number};
-const CREATES=["create_department","create_agent"],PROPOSES=["propose_set_instructions","propose_add_skill","propose_set_flow","propose_move_agent","propose_set_coordinator"];
+const CREATES=["create_department","create_agent"],PROPOSES=["propose_set_instructions","propose_add_skill","propose_set_flow","propose_move_agent","propose_set_coordinator","propose_set_agent_model"];
 /** State-changing calls of the log newer than `after`, grouped by token. Creating a department or an agent always counts; a task or a proposal only
  *  when its token has automatic accepting on (detail "auto"), because otherwise it waits in the Inbox, which has its own notification. Reads and
  *  refused calls never count. `last` is the newest id seen (carry it to the next call). */
