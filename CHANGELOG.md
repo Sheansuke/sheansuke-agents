@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Desktop notifications now also cover agent and coordinator replies (including questions), plans ready to review, MCP requests received and failed replies while the app is minimized or in the tray, and follow the per-event settings. The settings diagnostics say when a notice was requested from the system but not confirmed.
+
 ## [0.2.0-beta.8]
 
 - See the current task and queue beneath the office when space allows, with shortcuts to their full views. Keep the chat composer within the workspace when restoring a saved message height.
