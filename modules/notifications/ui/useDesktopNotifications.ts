@@ -52,7 +52,7 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
     const where=departmentName(direct.departmentId);
     const excerpt=notificationPrefs().excerpt;
     if(direct.ok)notify("reply",withDepartment(c.reply(direct.agentName),where),excerpt?plainExcerpt(direct.text,language)||c.replyBody:c.replyBody,{tag:"reply-"+direct.departmentId,otherDepartment:other(direct.departmentId)});
-    else notify("reply",withDepartment(c.replyFailed(direct.agentName),where),excerpt?plainExcerpt(direct.text,language):"",{tag:"reply-"+direct.departmentId,otherDepartment:other(direct.departmentId)});
+    else notify("flowFailed",withDepartment(c.replyFailed(direct.agentName),where),excerpt?plainExcerpt(direct.text,language):"",{tag:"reply-"+direct.departmentId,otherDepartment:other(direct.departmentId)});
   },[direct?.seq]);
 
   // Flows and approvals of every department: only changes between two polls (nothing found finished on load).
@@ -93,7 +93,7 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
       const turned=(now.planning?.turns??0)>(was.planning?.turns??0);
       if(turned&&!(now.planDraft&&!was.planDraft)){
         const who=now.planning?.agentName||c.coordinator;
-        if(now.planning?.error)notify("reply",withDepartment(c.replyFailed(who),where),"",{tag:"reply-"+now.departmentId,otherDepartment:other(now.departmentId)});
+        if(now.planning?.error)notify("flowFailed",withDepartment(c.replyFailed(who),where),"",{tag:"reply-"+now.departmentId,otherDepartment:other(now.departmentId)});
         else notify("reply",withDepartment(c.reply(who),where),c.replyBody,{tag:"reply-"+now.departmentId,otherDepartment:other(now.departmentId)});
       }
       const known=new Set(was.approvals.map(a=>a.id));

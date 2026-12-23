@@ -100,6 +100,7 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
     let activity = std::sync::Arc::new(std::sync::Mutex::new(rules::ActivityWatcher::default()));
     let received = std::sync::Arc::new(std::sync::Mutex::new(rules::ReceivedWatcher::default()));
     let replies = std::sync::Arc::new(std::sync::Mutex::new(rules::ReplyWatcher::default()));
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(rules::FailureWatcher::default()));
     loop {
         tokio::time::sleep(WATCH_EVERY).await;
         let Ok((status, snapshot)) = tauri::async_runtime::spawn_blocking(rules::read).await else { continue };
@@ -125,6 +126,10 @@ async fn watch(app: AppHandle, status_item: tauri::menu::MenuItem<tauri::Wry>) {
             rules::read_activity_db().map(|db| guard.observe(&db, hidden, notify, &plan_chats)).unwrap_or_default()
         }).await;
         if let Ok(list) = answered { notices.extend(list); }
+        // A direct agent or the coordinator failed (from the engine's output log; a user's Stop is not announced).
+        let failures = failures.clone();
+        let failed = tauri::async_runtime::spawn_blocking(move || failures.lock().unwrap_or_else(|e| e.into_inner()).observe(hidden, notify)).await;
+        if let Ok(Some(notice)) = failed { notices.push(notice); }
         for notice in notices.into_iter().filter(|n| allowed(n.kind)) {
             let (title, body) = rules::notice_text(notice, es);
             toast_with_sound(&app, title, &body, notice.kind);

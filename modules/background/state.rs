@@ -80,14 +80,14 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeKind { Approval, Inbox, Proposals, FlowDone, FlowFailed, PlanReady, Reply, CoordinatorReply }
+pub enum NoticeKind { Approval, Inbox, Proposals, FlowDone, FlowFailed, PlanReady, Reply, CoordinatorReply, ChatFailed }
 impl NoticeKind {
     /// The switch of the page's "Desktop notifications" settings that governs this kind (same names as modules/notifications/ui/prefs.ts).
     pub fn event(self) -> &'static str {
         match self {
             NoticeKind::Approval | NoticeKind::Inbox | NoticeKind::Proposals | NoticeKind::PlanReady => "approval",
             NoticeKind::FlowDone => "flowDone",
-            NoticeKind::FlowFailed => "flowFailed",
+            NoticeKind::FlowFailed | NoticeKind::ChatFailed => "flowFailed",
             NoticeKind::Reply | NoticeKind::CoordinatorReply => "reply",
         }
     }
@@ -150,6 +150,8 @@ pub fn notice_text(notice: Notice, es: bool) -> (&'static str, String) {
         (NoticeKind::Reply, false) => ("An agent replied", if n == 1 { "The reply is in the chat.".into() } else { format!("{n} agents replied in the chat.") }),
         (NoticeKind::CoordinatorReply, true) => ("El coordinador respondió", if n == 1 { "Puede que te haga una pregunta: míralo en el chat.".into() } else { format!("El coordinador dejó {n} respuestas en el chat.") }),
         (NoticeKind::CoordinatorReply, false) => ("The coordinator replied", if n == 1 { "It may be asking you something: see the chat.".into() } else { format!("The coordinator left {n} replies in the chat.") }),
+        (NoticeKind::ChatFailed, true) => ("Un agente no pudo responder", if n == 1 { "Una respuesta falló. Abre el chat para reintentarla.".into() } else { format!("{n} respuestas fallaron. Abre el chat para reintentarlas.") }),
+        (NoticeKind::ChatFailed, false) => ("An agent could not reply", if n == 1 { "A reply failed. Open the chat to retry it.".into() } else { format!("{n} replies failed. Open the chat to retry them.") }),
         (NoticeKind::FlowDone, true) => ("Flujo terminado", if n == 1 { "Un flujo terminó y entregó su resultado.".into() } else { format!("{n} flujos terminaron.") }),
         (NoticeKind::FlowDone, false) => ("Flow finished", if n == 1 { "A flow finished and delivered its result.".into() } else { format!("{n} flows finished.") }),
         (NoticeKind::FlowFailed, true) => ("Un flujo se detuvo", if n == 1 { "Un flujo se detuvo por un fallo y espera tu decisión.".into() } else { format!("{n} flujos se detuvieron por un fallo.") }),
@@ -195,13 +197,13 @@ pub fn notice_sound(kind: NoticeKind, os: &str) -> &'static str {
     let kind = if kind == NoticeKind::PlanReady { NoticeKind::Approval } else { kind };
     match (os, kind) {
         ("windows", NoticeKind::FlowDone) => "Mail",
-        ("windows", NoticeKind::FlowFailed) => "SMS",
+        ("windows", NoticeKind::FlowFailed | NoticeKind::ChatFailed) => "SMS",
         ("windows", _) => "Reminder",
         ("macos", NoticeKind::FlowDone) => "Glass",
-        ("macos", NoticeKind::FlowFailed) => "Basso",
+        ("macos", NoticeKind::FlowFailed | NoticeKind::ChatFailed) => "Basso",
         ("macos", _) => "Ping",
         (_, NoticeKind::FlowDone) => "complete",
-        (_, NoticeKind::FlowFailed) => "dialog-error",
+        (_, NoticeKind::FlowFailed | NoticeKind::ChatFailed) => "dialog-error",
         (_, _) => "message-new-instant",
     }
 }
@@ -320,6 +322,32 @@ impl ReplyWatcher {
         if direct > 0 { out.push(Notice { kind: NoticeKind::Reply, count: direct }); }
         if coordinator > 0 { out.push(Notice { kind: NoticeKind::CoordinatorReply, count: coordinator }); }
         out
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Failure notice: a direct agent or the coordinator could not answer (read from the engine's own output log)
+
+/// Watches the engine's output log (`agent_output`, in memory, numbered) for chat turns that ended in an error. A direct agent and the
+/// coordinator's planning turn both report `chat.failed` there; neither saves a message when it fails, so the saved messages
+/// cannot tell. A stop (`chat.stopped`) is the user's own Stop button, so it needs no attention and is not announced; a refusal
+/// before the turn starts answers the user's own action on screen. Like the other watchers it consumes while the window is
+/// visible or the switch is off, and the first look is only the starting point (the log lives in memory: a restart empties it).
+#[derive(Default)]
+pub struct FailureWatcher { last: Option<u64> }
+impl FailureWatcher {
+    pub fn observe(&mut self, window_hidden: bool, notifications_on: bool) -> Option<Notice> {
+        self.observe_with(window_hidden, notifications_on, |after| {
+            let page = super::agent_output::since(after, None);
+            (page.last, page.entries.iter().filter(|e| e.source == "chat" && e.kind == "chat.failed").count())
+        })
+    }
+    /// `read(after)` gives the newest number read and how many failures were after `after`; `u64::MAX - 1` asks for the newest number only.
+    pub fn observe_with(&mut self, window_hidden: bool, notifications_on: bool, read: impl Fn(u64) -> (u64, usize)) -> Option<Notice> {
+        let Some(after) = self.last else { self.last = Some(read(u64::MAX - 1).0); return None };
+        let (newest, failed) = read(after);
+        self.last = Some(newest.max(after));
+        (window_hidden && notifications_on && failed > 0).then_some(Notice { kind: NoticeKind::ChatFailed, count: failed })
     }
 }
 
@@ -929,5 +957,61 @@ mod tests {
         db.execute("INSERT INTO inbound_log(token_id,token_name,department_id,tool,outcome,detail) VALUES('t','codex','d1','submit_task','ok','')", []).unwrap();
         assert_eq!(received.observe(&db, true, true), Some(Notice { kind: NoticeKind::Inbox, count: 1 }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    // ---- Failures ---------------------------------------------------------------------------------------------
+
+    /// A fake output log: (seq, source, kind).
+    fn fake_log<'a>(rows: &'a [(u64, &'static str, &'static str)]) -> impl Fn(u64) -> (u64, usize) + 'a {
+        move |after| (rows.last().map_or(0, |r| r.0), rows.iter().filter(|r| r.0 > after && r.1 == "chat" && r.2 == "chat.failed").count())
+    }
+
+    #[test]
+    fn a_failed_direct_or_coordinator_turn_is_announced_once_while_hidden() {
+        let mut w = FailureWatcher::default();
+        let mut rows = vec![(1, "chat", "chat.failed")];
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "an old failure is the starting point (a restart)");
+        rows.extend([(2, "chat", "chat.started"), (3, "chat", "chat.failed"), (4, "chat", "chat.failed")]);
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), Some(Notice { kind: NoticeKind::ChatFailed, count: 2 }));
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "not repeated");
+    }
+
+    #[test]
+    fn stops_successes_and_other_sources_are_not_failures() {
+        let mut w = FailureWatcher::default();
+        let mut rows = vec![(1, "chat", "chat.done")];
+        w.observe_with(true, true, fake_log(&rows));
+        rows.extend([(2, "chat", "chat.stopped"), (3, "chat", "chat.done"), (4, "flow", "chat.failed"), (5, "file", "file.write")]);
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "the user's own Stop needs no attention");
+    }
+
+    #[test]
+    fn failures_follow_the_window_the_switch_and_never_replay() {
+        let mut w = FailureWatcher::default();
+        let mut rows = vec![(1, "chat", "chat.done")];
+        w.observe_with(true, true, fake_log(&rows));
+        rows.push((2, "chat", "chat.failed"));
+        assert_eq!(w.observe_with(false, true, fake_log(&rows)), None, "visible window: the page shows it in the chat");
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "restoring or hiding the window does not replay it");
+        rows.push((3, "chat", "chat.failed"));
+        assert_eq!(w.observe_with(true, false, fake_log(&rows)), None, "notifications off");
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), None, "nor when turned on");
+        rows.push((4, "chat", "chat.failed"));
+        assert_eq!(w.observe_with(true, true, fake_log(&rows)), Some(Notice { kind: NoticeKind::ChatFailed, count: 1 }));
+    }
+
+    #[test]
+    fn the_real_output_log_feeds_the_failure_watcher_and_the_notice_is_generic() {
+        let tag = uuid::Uuid::new_v4().to_string();
+        let mut w = FailureWatcher::default();
+        w.observe(true, true);
+        super::super::agent_output::push(super::super::agent_output::Event::new("chat", "chat.failed", "error").department("d").agent("a", "ana").detail(format!("secret {tag}")));
+        super::super::agent_output::push(super::super::agent_output::Event::new("chat", "chat.stopped", "info"));
+        let n = w.observe(true, true).expect("announced");
+        assert_eq!(n.kind, NoticeKind::ChatFailed);
+        assert!(n.count >= 1);
+        for es in [true, false] { let (t, b) = notice_text(Notice { kind: NoticeKind::ChatFailed, count: 1 }, es); assert!(!t.contains(&tag) && !b.contains("secret") && !b.contains("ana")); }
+        assert_eq!(NoticeKind::ChatFailed.event(), "flowFailed", "follows the failure switch, like the page's own failed-reply notice");
+        assert!(notice_has_sound(NoticeKind::ChatFailed));
+        for os in ["windows", "macos", "linux"] { assert_eq!(notice_sound(NoticeKind::ChatFailed, os), notice_sound(NoticeKind::FlowFailed, os), "{os}"); }
     }
 }
