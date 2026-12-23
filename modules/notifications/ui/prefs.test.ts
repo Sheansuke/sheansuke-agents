@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/notifications/ui/prefs.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {NATIVE_SOUNDS,TONES,defaultPrefs,desktopOs,parsePrefs,soundKindForEvent,soundToPlay,NOTIFICATION_EVENTS} from "./prefs.ts";
+import {NATIVE_SOUNDS,TONES,defaultPrefs,desktopOs,parsePrefs,soundKindForEvent,soundToPlay,enabledEventNames,NOTIFICATION_EVENTS} from "./prefs.ts";
 
 test("with nothing saved, the desktop app has notifications and sound on and the browser has them off",()=>{
   for(const raw of [null,undefined,"","not json","null","7"]){
@@ -56,4 +56,12 @@ test("each kind has its own system sound per OS and its own browser tone",()=>{
   assert.equal(desktopOs("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),"windows");
   assert.equal(desktopOs("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"),"macos");
   assert.equal(desktopOs("Mozilla/5.0 (X11; Linux x86_64)"),"linux");
+});
+
+test("the engine is told exactly the kinds the user left on, so its toasts follow the same switches",()=>{
+  assert.deepEqual(enabledEventNames(defaultPrefs(true)),NOTIFICATION_EVENTS);
+  const some=parsePrefs(JSON.stringify({enabled:true,events:{reply:false,inbound:false}}),true);
+  assert.deepEqual(enabledEventNames(some),["flowDone","flowFailed","approval"]);
+  const none=parsePrefs(JSON.stringify({enabled:true,events:{reply:false,flowDone:false,flowFailed:false,approval:false,inbound:false}}),true);
+  assert.deepEqual(enabledEventNames(none),[]);
 });

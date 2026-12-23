@@ -1,8 +1,8 @@
 import {isTauri} from "@tauri-apps/api/core";
 import faviconUrl from "../../../web/assets/favicon.png?inline";
-import {NATIVE_SOUNDS,NOTIFICATION_EVENTS,desktopOs,parsePrefs,soundToPlay,type NotificationEvent,type NotificationPrefs} from "./prefs";
+import {NATIVE_SOUNDS,NOTIFICATION_EVENTS,desktopOs,enabledEventNames,parsePrefs,soundToPlay,type NotificationEvent,type NotificationPrefs} from "./prefs";
 import {playTone} from "./sound";
-export {NOTIFICATION_EVENTS,type NotificationEvent,type NotificationPrefs};
+export {NOTIFICATION_EVENTS,enabledEventNames,type NotificationEvent,type NotificationPrefs};
 
 /** Desktop notifications: the browser's Notification API in local web mode; in the desktop app the Tauri notification
  * plugin replaces window.Notification with a bridge to the system notifications, so the same calls work in both. */
