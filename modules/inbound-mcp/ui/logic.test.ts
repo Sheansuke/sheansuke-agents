@@ -105,7 +105,7 @@ test("what changed in a coordinator approval is named: instructions, added, remo
   assert.deepEqual(reviewChanges(base,{...base,instructions:"b"}),[{kind:"instructions"}]);
   assert.deepEqual(reviewChanges({...base,setup:{model:"a"}},{...base,setup:{model:"b"}}),[{kind:"setup"}],"a model change is a change too");
   const one={...base,skills:[base.skills[0]]};
-  assert.deepEqual(reviewChanges({...one,skills:[{...one.skills[0],files:[]}]},{...one,skills:[{...one.skills[0],files:[{path:"scripts/x.sh",bytes:3,executable:true}]}]}),[{kind:"changed",name:"x"}],"a bundled file added to a skill is a change of that skill");
+  assert.deepEqual(reviewChanges({...one,skills:[{...one.skills[0],files:[]}]},{...one,skills:[{...one.skills[0],files:[{path:"scripts/x.sh",bytes:3,executable:true,sha256:"ab",text:"x"}]}]}),[{kind:"changed",name:"x"}],"a bundled file added to a skill is a change of that skill");
   assert.deepEqual(reviewChanges(base,{...base,skills:[base.skills[0],{...base.skills[1],description:"other"},{origin:"own",name:"z",description:"d",content:"c"}]}),[{kind:"changed",name:"y"},{kind:"added",name:"z"}]);
   assert.deepEqual(reviewChanges(base,{...base,skills:[base.skills[1]]}),[{kind:"removed",name:"x"}]);
   assert.deepEqual(reviewChanges(base,{...base,problems:[{origin:"agent",code:"skill.unreadable"}]}),[{kind:"problems"}]);

@@ -8,6 +8,7 @@
 //! Never exposed, on purpose: folder assignment or any path, approval policy and file rules, MCP servers and their secrets,
 //! provider paths and logins, deleting anything, the default model, tokens, starting or stopping flows.
 use rusqlite::{Connection, params};
+use sha2::Digest;
 use serde_json::{Value, json};
 use std::{io, path::Path};
 use super::{agent_deletion, agy_acp, chat_storage, codex_server, codex_sessions, flow_store, plan_store, skill_catalog, skill_store};
@@ -428,6 +429,8 @@ pub(super) fn get_proposal_status(db: &Connection, who: &Principal, args: &Value
 
 /// Applies a pending proposal: claims it, checks that what it was based on did not change (otherwise "stale") and runs the
 /// engine's own function. `skills_root` is the app folder (a temporary one in tests).
+/// Most bundled-file data read for one review (bytes); more than this and the review is `unavailable` instead of unseen.
+const MAX_REVIEW_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// What an agent would bring to the coordinator role, as it is NOW (the app's own precedence, switches included): its instructions and the skills
 /// that apply to it (own, department-shared, and the ones of the department's assigned project folders, by name only: never paths).
 /// Nothing is cut: the card shows the full text. `hash` identifies exactly what the card shows (instructions, and for each applying skill its origin,
@@ -448,12 +451,33 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
     let setup = json!({"provider": agent.provider, "model": agent.default_model, "effort": agent.default_effort, "runtime": agent.runtime});
     let mut seen = vec![json!(["instructions", agent.instructions]).to_string(), json!(["setup", setup]).to_string()];
     let mut rows: Vec<Value> = Vec::new();
+    let mut budget = MAX_REVIEW_FILE_BYTES;
     for e in read.skills.iter().filter(|e| e.status == skill_catalog::SkillStatus::Active) {
         let origin = match e.origin { skill_catalog::SkillOrigin::Agent => "own", skill_catalog::SkillOrigin::Department => "shared", skill_catalog::SkillOrigin::Folder { .. } => "project" };
-        // Bundled files are stored with the skill but only SKILL.md is sent to the agent; they are listed (names and sizes) and bound to the hash.
-        let files: Vec<Value> = e.files.resources().map(|f| json!({"path": f.path, "bytes": f.bytes, "executable": f.executable})).collect();
-        seen.push(json!(["skill", origin, e.origin_key, e.name, e.description, e.full_body, files, e.files.truncated]).to_string());
-        rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": e.full_body, "files": files, "filesTruncated": e.files.truncated}));
+        // Bundled files: the agent may read them on demand (agents with file tools read a skill's folder when SKILL.md points to them), so they
+        // are part of what the coordinator inherits. Each file is read in full: its SHA-256 is bound to the hash and its text is shown when it is
+        // text. A listing that was cut, a file that cannot be read, or too much data fails closed (`unavailable`).
+        if e.files.truncated { return unavailable("bundledFilesTruncated"); }
+        let dir = match &e.origin {
+            skill_catalog::SkillOrigin::Agent => skill_store::skill_dir_of(root, skill_store::Owner::Agent(&agent.id), &e.name).ok(),
+            skill_catalog::SkillOrigin::Department => skill_store::skill_dir_of(root, skill_store::Owner::Department(&p.department_id), &e.name).ok(),
+            skill_catalog::SkillOrigin::Folder { path, .. } => Some(Path::new(path).join(".agents").join("skills").join(&e.name)),
+        };
+        let mut files: Vec<Value> = Vec::new();
+        let mut digests: Vec<Value> = Vec::new();
+        for f in e.files.resources() {
+            let Some(dir) = &dir else { return unavailable("bundledFileUnreadable") };
+            if f.bytes as usize > budget { return unavailable("bundledFilesTooLarge"); }
+            let Ok(bytes) = std::fs::read(dir.join(&f.path)) else { return unavailable("bundledFileUnreadable") };
+            if bytes.len() > budget { return unavailable("bundledFilesTooLarge"); }
+            budget -= bytes.len();
+            let digest: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            let text = String::from_utf8(bytes).ok().filter(|t| t.chars().count() <= 20_000);
+            digests.push(json!([f.path, f.bytes, f.executable, digest]));
+            files.push(json!({"path": f.path, "bytes": f.bytes, "executable": f.executable, "sha256": digest, "text": text}));
+        }
+        seen.push(json!(["skill", origin, e.origin_key, e.name, e.description, e.full_body, digests]).to_string());
+        rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": e.full_body, "files": files}));
     }
     // What could not be read (codes and origins only, never paths) is shown and bound to the hash too.
     let mut problems: Vec<Value> = read.problems.iter().map(|p| json!({"origin": p.origin, "code": p.code})).collect();
@@ -1548,16 +1572,22 @@ mod tests {
         // Missing hash, wrong hash, and a change AFTER the card was shown: refused, nothing applied.
         assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, None).unwrap_err(), "inbound.reviewChanged");
         assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some("nope")).unwrap_err(), "inbound.reviewChanged");
-        for change in [0, 1, 2, 3, 4] {
+        for change in [0, 1, 2, 3, 4, 5] {
             match change {
                 0 => { chat_storage::set_agent_instructions_in(&db, "w", "Otra cosa.").unwrap(); }
                 1 => skill(&root, skill_store::Owner::Agent("w"), "late-skill", "Added after."),
                 2 => skill_store::set_skill_enabled_in(&root, "w", "department", "shared-skill", false).unwrap(),
                 3 => { db.execute("UPDATE agents SET default_model='m9', default_effort=NULL WHERE id='w'", []).unwrap(); }
-                _ => std::fs::write(root.join("agents").join("w").join("skills").join("own-skill").join("notes.txt"), "bundled").unwrap(),
+                4 => std::fs::write(root.join("agents").join("w").join("skills").join("own-skill").join("notes.txt"), "bundled").unwrap(),
+                // Same size, different bytes: the digest of the CONTENT is what is bound, not only the name and the size.
+                _ => std::fs::write(root.join("agents").join("w").join("skills").join("own-skill").join("notes.txt"), "bundleX").unwrap(),
             }
             again = coordinator_review(&db, &root, &store::proposal_in(&db, &id).unwrap()).unwrap();
             assert_ne!(again["hash"], hash.as_str(), "change {change} is visible in the hash");
+            if change == 5 {
+                let own = again["skills"].as_array().unwrap().iter().find(|s| s["name"] == "own-skill").unwrap();
+                assert_eq!(own["files"][0]["text"], "bundleX", "the text of a bundled text file is shown");
+            }
             assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash)).unwrap_err(), "inbound.reviewChanged", "change {change}");
             assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
             assert!(!chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
