@@ -445,19 +445,22 @@ fn read_bundled(dir: &Path, relative: &str, listed: u64, budget: usize) -> Resul
     if bytes.len() as u64 != listed { return Err("bundledFileUnreadable"); }
     Ok(bytes)
 }
-/// SHA-256 of a regular file, read in blocks (never held in memory); None if it is not a regular file, cannot be read or is huge.
-fn stream_digest(path: &Path) -> Option<String> {
+/// Most bytes one file may add to the review hash by streaming, and the most for a whole review (the card polls: it must stay light).
+const MAX_HASHED_FILE: u64 = 64 * 1024 * 1024;
+const MAX_HASHED_REVIEW: u64 = 128 * 1024 * 1024;
+/// SHA-256 of a regular file, read in blocks (never held in memory); None if it is not a regular file, cannot be read or is over `limit` bytes.
+fn stream_digest(path: &Path, limit: u64) -> Option<String> {
     use std::io::Read;
-    const MAX_HASHED: u64 = 1 << 30;
+    let max = limit.min(MAX_HASHED_FILE);
     let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_HASHED { return None; }
+    if !meta.is_file() || meta.len() > max { return None; }
     let mut file = std::fs::File::open(path).ok()?;
     let (mut hasher, mut block, mut total) = (sha2::Sha256::new(), vec![0u8; 64 * 1024], 0u64);
     loop {
         let n = file.read(&mut block).ok()?;
         if n == 0 { break; }
         total += n as u64;
-        if total > MAX_HASHED { return None; }
+        if total > max { return None; }
         hasher.update(&block[..n]);
     }
     Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
@@ -501,6 +504,7 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
     let mut rows: Vec<Value> = Vec::new();
     let mut others: Vec<Value> = Vec::new();
     let mut budget = MAX_REVIEW_FILE_BYTES;
+    let mut hash_budget = MAX_HASHED_REVIEW;
     for e in read.iter().flat_map(|r| r.skills.iter()) {
         let origin = match e.origin { skill_catalog::SkillOrigin::Agent => "own", skill_catalog::SkillOrigin::Department => "shared", skill_catalog::SkillOrigin::Folder { .. } => "project" };
         if e.status != skill_catalog::SkillStatus::Active {
@@ -532,7 +536,8 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
                 Err(reason) => {
                     notices.push(json!({"kind": if reason == "bundledFilesTooLarge" { "filesTooLarge" } else { "fileUnreadable" }, "origin": origin, "skill": e.name, "path": f.path}));
                     // Too large to show or hold: its content still goes into the hash (streamed in blocks, nothing held in memory).
-                    let digest = if reason == "bundledFilesTooLarge" { dir.as_ref().and_then(|d| stream_digest(&d.join(&f.path))) } else { None };
+                    let digest = if reason == "bundledFilesTooLarge" { dir.as_ref().and_then(|d| stream_digest(&d.join(&f.path), hash_budget)) } else { None };
+                    if digest.is_some() { hash_budget = hash_budget.saturating_sub(f.bytes); }
                     digests.push(json!([f.path, f.bytes, f.executable, digest]));
                     files.push(json!({"path": f.path, "bytes": f.bytes, "executable": f.executable, "sha256": digest, "text": null, "unreadable": true}));
                 }
