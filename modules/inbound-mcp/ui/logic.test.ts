@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {maskSecret,TOKEN_PLACEHOLDER,waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach,newActivity} from "./logic.ts";
+import {maskSecret,TOKEN_PLACEHOLDER,waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach,newActivity,reviewChanges} from "./logic.ts";
 
 const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,configRevision:0,dataFingerprint:"x",proposalsPending:[],defaults:{cooldownSecs:0,burstDepartments:10,burstAgents:30,callsPerMin:0,maxProposals:0},log:[]}) as any;
 
@@ -97,4 +97,14 @@ test("another tool's activity: creations always, tasks and changes only when app
   assert.deepEqual(newActivity(0,log),{last:6,groups:[{token:"claude",created:2,tasks:0,changes:1}]});
   assert.deepEqual(newActivity(6,log),{last:6,groups:[]},"already seen");
   assert.deepEqual(newActivity(3,log).groups,[{token:"claude",created:1,tasks:0,changes:1}]);
+});
+
+test("what changed in a coordinator approval is named: instructions, added, removed and changed skills, and unreadable ones",()=>{
+  const base={instructions:"a",skills:[{origin:"own",name:"x",description:"d",content:"c"},{origin:"shared",name:"y",description:"d",content:"c"}],problems:[]};
+  assert.deepEqual(reviewChanges(base,base),[]);
+  assert.deepEqual(reviewChanges(base,{...base,instructions:"b"}),[{kind:"instructions"}]);
+  assert.deepEqual(reviewChanges(base,{...base,skills:[base.skills[0],{...base.skills[1],description:"other"},{origin:"own",name:"z",description:"d",content:"c"}]}),[{kind:"changed",name:"y"},{kind:"added",name:"z"}]);
+  assert.deepEqual(reviewChanges(base,{...base,skills:[base.skills[1]]}),[{kind:"removed",name:"x"}]);
+  assert.deepEqual(reviewChanges(base,{...base,problems:[{origin:"agent",code:"skill.unreadable"}]}),[{kind:"problems"}]);
+  assert.deepEqual(reviewChanges(base,{...base,skills:[{...base.skills[0],origin:"shared"},base.skills[1]]}).map(c=>c.kind),["added","removed"],"the same name from another place is another skill");
 });

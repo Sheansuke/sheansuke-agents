@@ -342,6 +342,7 @@ fn explain(error: &str) -> String {
         "inbound.localAgent" => "A local-model (Ollama) agent keeps its model in the app's Settings.",
         "inbound.coordinatorNeedsUser" => "Who the coordinator is, the coordinator's instructions, model and skills, and every skill shared by the whole department always need the user's own Apply in the app, even with automatic accepting.",
         "inbound.reviewChanged" => "What the agent brings to the coordinator role (its instructions or skills) changed after the approval card was shown. Review the card again.",
+        "inbound.reviewUnavailable" => "The agent's instructions and skills could not be read, so the coordinator approval cannot be shown or applied. Try again.",
         "inbound.agentBusy" => "The agent is working now. Apply it when the agent is idle.",
         "inbound.backlogNotAllowed" => "This token has no access to that backlog or queue tool. The user can allow it per token in Settings > MCP.",
         "backlog.stale" => "The draft changed since you read it. Call list_backlog again and send the new revision.",

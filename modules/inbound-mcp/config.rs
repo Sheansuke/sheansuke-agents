@@ -430,50 +430,55 @@ pub(super) fn get_proposal_status(db: &Connection, who: &Principal, args: &Value
 /// engine's own function. `skills_root` is the app folder (a temporary one in tests).
 /// What an agent would bring to the coordinator role, as it is NOW (the app's own precedence, switches included): its instructions and the skills
 /// that apply to it (own, department-shared, and the ones of the department's assigned project folders, by name only: never paths).
-/// `hash` identifies exactly that content: the card shows it and Apply must present the same one, so the user never approves what they did not see.
+/// Nothing is cut: the card shows the full text. `hash` identifies exactly what the card shows (instructions, and for each applying skill its origin,
+/// name, description and full text, plus the problems found reading them): Apply must present the same one, so the user never approves what they did
+/// not see. It FAILS CLOSED: when the skills cannot be read the answer is `{"unavailable": true}` (shown on the card, Apply refused).
 /// Skill text is data written by users and tools; the card renders it as plain text.
 pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Proposal) -> Option<Value> {
     if p.kind != "coordinator" || p.payload.get("remove").and_then(Value::as_bool) == Some(true) { return None; }
-    let agent = chat_storage::find_agent(db, p.target_id.as_deref()?).ok()?;
-    let department = agent.department_id.clone()?;
-    let folders: Vec<skill_store::AssignedFolder> = db.prepare("SELECT id, path FROM department_folders WHERE department_id=?1").and_then(|mut q| {
+    let unavailable = |reason: &str| Some(json!({"unavailable": true, "reason": reason}));
+    let Some(agent) = p.target_id.as_deref().and_then(|id| chat_storage::find_agent(db, id).ok()) else { return unavailable("agentNotFound") };
+    let Some(department) = agent.department_id.clone() else { return unavailable("agentNotFound") };
+    let folders: Result<Vec<skill_store::AssignedFolder>, rusqlite::Error> = db.prepare("SELECT id, path FROM department_folders WHERE department_id=?1").and_then(|mut q| {
         q.query_map([&department], |r| Ok(skill_store::AssignedFolder { id: r.get(0)?, path: r.get(1)? }))?.collect()
-    }).unwrap_or_default();
-    let read = skill_store::agent_skills_planned(root, &agent.id, &skill_store::SkillContext { department: Some(department), folders }, skill_catalog::SkillsBudget::default()).ok();
-    let mut seen = vec![format!("instructions:{}", store::hash_text(&agent.instructions))];
+    });
+    let Ok(folders) = folders else { return unavailable("foldersUnreadable") };
+    let Ok(read) = skill_store::agent_skills_planned(root, &agent.id, &skill_store::SkillContext { department: Some(department), folders }, skill_catalog::SkillsBudget::default()) else { return unavailable("skillsUnreadable") };
+    let mut seen = vec![json!(["instructions", agent.instructions]).to_string()];
     let mut rows: Vec<Value> = Vec::new();
-    for e in read.iter().flat_map(|r| r.skills.iter()).filter(|e| e.status == skill_catalog::SkillStatus::Active) {
+    for e in read.skills.iter().filter(|e| e.status == skill_catalog::SkillStatus::Active) {
         let origin = match e.origin { skill_catalog::SkillOrigin::Agent => "own", skill_catalog::SkillOrigin::Department => "shared", skill_catalog::SkillOrigin::Folder { .. } => "project" };
-        seen.push(format!("{origin}:{}:{}", e.name, store::hash_text(&e.full_body)));
-        let content: String = e.full_body.chars().take(3_000).collect();
-        rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": content, "truncated": e.chars > 3_000}));
+        seen.push(json!(["skill", origin, e.origin_key, e.name, e.description, e.full_body]).to_string());
+        rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": e.full_body}));
     }
+    // What could not be read (codes and origins only, never paths) is shown and bound to the hash too.
+    let mut problems: Vec<Value> = read.problems.iter().map(|p| json!({"origin": p.origin, "code": p.code})).collect();
+    problems.sort_by_key(|v| v.to_string());
+    for v in &problems { seen.push(json!(["problem", v]).to_string()); }
     seen.sort();
-    Some(json!({"agentName": agent.name, "instructions": agent.instructions, "instructionsChars": agent.instructions.chars().count(), "skills": rows,
-        "skillsRead": read.is_some(), "hash": store::hash_text(&seen.join("\n"))}))
+    Some(json!({"agentName": agent.name, "instructions": agent.instructions, "instructionsChars": agent.instructions.chars().count(), "skills": rows, "problems": problems,
+        "hash": store::hash_text(&seen.join("\n"))}))
 }
-/// The user's Apply from the card: for a proposal that makes an agent the coordinator, what the card showed (`seen`) must still be what the agent
-/// brings to the role; otherwise "inbound.reviewChanged" and nothing is applied (the card then shows the new content).
+/// The user's Apply from the card: for a proposal that makes an agent the coordinator, what the card showed (`seen`) must still be what the agent brings
+/// to the role; compared INSIDE the write transaction that assigns the role (see `apply_kind`), so nothing can change between the check and the write.
 pub(super) fn apply_proposal_reviewed(db: &mut Connection, root: &Path, id: &str, seen: Option<&str>) -> Result<store::Proposal, String> {
-    let p = store::proposal_in(db, id).map_err(io_text)?;
-    if let Some(now) = coordinator_review(db, root, &p) {
-        if seen != now.get("hash").and_then(Value::as_str) { return Err(code("reviewChanged")); }
-    }
-    apply_proposal(db, root, id)
+    apply_with(db, root, id, false, Some(seen.unwrap_or("")))
 }
+
 /// Applies a pending proposal for the user's own Apply: claims it, checks that what it was based on did not change (otherwise "stale") and runs
 /// the engine's own function. `skills_root` is the app folder (a temporary one in tests).
-pub(super) fn apply_proposal(db: &mut Connection, skills_root: &Path, id: &str) -> Result<store::Proposal, String> { apply_with(db, skills_root, id, false) }
+pub(super) fn apply_proposal(db: &mut Connection, skills_root: &Path, id: &str) -> Result<store::Proposal, String> { apply_with(db, skills_root, id, false, None) }
 /// The automatic path (a token with auto-accept). Instructions and model/level of whoever is the COORDINATOR always need the user's own Apply.
 /// The role is checked INSIDE the write transaction that changes the agent (see `apply_kind`), so a role change that lands between the check and
 /// the write is impossible: SQLite holds the write lock from the check to the commit. Refused, the proposal goes back to pending, untouched.
-pub(super) fn apply_proposal_auto(db: &mut Connection, skills_root: &Path, id: &str) -> Result<store::Proposal, String> { apply_with(db, skills_root, id, true) }
-fn apply_with(db: &mut Connection, skills_root: &Path, id: &str, auto: bool) -> Result<store::Proposal, String> {
+pub(super) fn apply_proposal_auto(db: &mut Connection, skills_root: &Path, id: &str) -> Result<store::Proposal, String> { apply_with(db, skills_root, id, true, None) }
+/// `review`: Some(hash the card showed) for the user's Apply from the card.
+fn apply_with(db: &mut Connection, skills_root: &Path, id: &str, auto: bool, review: Option<&str>) -> Result<store::Proposal, String> {
     let p = store::claim_proposal_in(db, id).map_err(io_text)?;
     let finish = |db: &Connection, status: &str, error: Option<String>| store::finish_proposal_in(db, id, status, error.as_deref()).map_err(io_text);
-    match apply_kind(db, skills_root, &p, auto) {
+    match apply_kind(db, skills_root, &p, auto, review) {
         Ok(()) => finish(db, "applied", None),
-        Err(e) if e == code("coordinatorNeedsUser") => { store::release_proposal_in(db, id); Err(e) }
+        Err(e) if e == code("coordinatorNeedsUser") || e == code("reviewChanged") || e == code("reviewUnavailable") => { store::release_proposal_in(db, id); Err(e) }
         Err(e) if e.starts_with("inbound.stale") => finish(db, "stale", Some(e)),
         Err(e) => finish(db, "failed", Some(e)),
     }
@@ -482,7 +487,7 @@ fn apply_with(db: &mut Connection, skills_root: &Path, id: &str, auto: bool) -> 
 #[cfg(test)]
 thread_local! { pub(super) static AFTER_ROLE_CHECK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None); }
 fn after_role_check() { #[cfg(test)] AFTER_ROLE_CHECK.with(|h| { if let Some(f) = h.borrow().as_ref() { f(); } }); }
-fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool) -> Result<(), String> {
+fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool, review: Option<&str>) -> Result<(), String> {
     let stale = || code("stale");
     let target = p.target_id.as_deref();
     match p.kind.as_str() {
@@ -551,9 +556,24 @@ fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool)
             // coordinator, steer it as a normal agent and promote it again.
             if auto { return Err(code("coordinatorNeedsUser")); }
             let agent = match target { Some(id) => Some(chat_storage::find_agent(db, id).map_err(|_| code("agentNotFound"))?), None => None };
-            if coordinator_hash(db, &p.department_id, agent.as_ref()) != p.base_hash { return Err(stale()); }
             let remove = p.payload.get("remove").and_then(Value::as_bool).unwrap_or(false);
-            if agent.is_some() || remove { plan_store::set_coordinator_in(db, &p.department_id, agent.as_ref().map(|a| a.id.as_str())).map_err(io_text)?; }
+            if agent.is_some() || remove {
+                let department = p.department_id.clone();
+                // Everything that decides this is compared INSIDE the write transaction that assigns the role: the state the proposal was based on and,
+                // when it comes from the card, the content of what the agent brings (instructions and skills) that the card showed.
+                plan_store::set_coordinator_checked_in(db, &p.department_id, agent.as_ref().map(|a| a.id.as_str()), &|tx| {
+                    let now = match target { Some(id) => chat_storage::find_agent(tx, id).ok(), None => None };
+                    if coordinator_hash(tx, &department, now.as_ref()) != p.base_hash { return Err(io::Error::other(stale())); }
+                    if let Some(seen) = review {
+                        if let Some(r) = coordinator_review(tx, root, p) {
+                            if r.get("unavailable").is_some() { return Err(io::Error::other(code("reviewUnavailable"))); }
+                            if r.get("hash").and_then(Value::as_str) != Some(seen) { return Err(io::Error::other(code("reviewChanged"))); }
+                        }
+                    }
+                    after_role_check();
+                    Ok(())
+                }).map_err(io_text)?;
+            } else if coordinator_hash(db, &p.department_id, agent.as_ref()) != p.base_hash { return Err(stale()); }
             if let Some(on) = p.payload.get("planning").and_then(Value::as_bool) { plan_store::set_enabled_in(db, &p.department_id, on).map_err(io_text)?; }
             #[cfg(not(test))]
             chat_storage::finish_agent_changed(db);
@@ -1543,6 +1563,75 @@ mod tests {
         assert!(coordinator_review(&db, &root, &store::proposal_in(&db, &last_pending_of(&db, "d1", "coordinator")).unwrap()).is_none());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn the_coordinator_review_is_complete_bound_to_every_shown_field_checked_in_the_write_and_fails_closed() {
+        let path = std::env::temp_dir().join(format!("inbound-review-{}.db", uuid::Uuid::new_v4()));
+        let mut db = Connection::open(&path).unwrap();
+        super::super::chat_storage::prepare(&mut db).unwrap();
+        db.execute_batch("INSERT INTO departments(id,name) VALUES('d1','Uno'); INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g1','d1','general',NULL,'General');
+            INSERT INTO agents(id,department_id,name,provider,instructions) VALUES('w','d1','wanda','claude','Texto.'); UPDATE providers SET enabled=1;").unwrap();
+        let root = temp_root();
+        let long = "x".repeat(skill_catalog::MAX_SKILL_BODY);
+        skill(&root, skill_store::Owner::Agent("w"), "long-skill", &long);
+        let project = temp_root();
+        let dir = project.join(".agents").join("skills").join("from-project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write_project = |description: &str| std::fs::write(dir.join("SKILL.md"), format!("---\nname: from-project\ndescription: {description}\n---\nProject text.\n")).unwrap();
+        write_project("First description");
+        db.execute("INSERT INTO department_folders(id,department_id,path) VALUES('fo','d1',?1)", [project.to_string_lossy().to_string()]).unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        propose_set_coordinator(&db, &me, &json!({"agentId": "w"})).unwrap();
+        let id = last_pending_of(&db, "d1", "coordinator");
+        let review = |db: &Connection, root: &Path| coordinator_review(db, root, &store::proposal_in(db, &id).unwrap()).unwrap();
+        let first = review(&db, &root);
+        // Nothing is cut: the whole text of every skill is on the card.
+        let long_row = first["skills"].as_array().unwrap().iter().find(|s| s["name"] == "long-skill").unwrap();
+        assert_eq!(long_row["content"].as_str().unwrap().chars().count(), skill_catalog::MAX_SKILL_BODY);
+        assert!(long_row.get("truncated").is_none());
+        // Changing ONLY a description (here of a project skill) changes the hash and the Apply is refused, and the proposal stays pending.
+        let hash = first["hash"].as_str().unwrap().to_owned();
+        write_project("Second description");
+        assert_ne!(review(&db, &root)["hash"], hash.as_str());
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash)).unwrap_err(), "inbound.reviewChanged");
+        assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
+        let hash = review(&db, &root)["hash"].as_str().unwrap().to_owned();
+        // The comparison happens INSIDE the write transaction: another writer cannot change the agent between the check and the write.
+        let result = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
+        let (hook_path, hook_result) = (path.clone(), result.clone());
+        AFTER_ROLE_CHECK.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+            let other = Connection::open(&hook_path).unwrap();
+            other.busy_timeout(std::time::Duration::from_millis(0)).unwrap();
+            *hook_result.lock().unwrap() = Some(other.execute("UPDATE agents SET instructions='Cambiado a escondidas' WHERE id='w'", []).is_ok());
+        })));
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash)).unwrap().status, "applied");
+        AFTER_ROLE_CHECK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(*result.lock().unwrap(), Some(false), "the instructions could not change between the hash check and the write");
+        assert!(chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
+        // Fail closed: when the skills cannot be read the review is unavailable and Apply is refused (the proposal stays pending).
+        db.execute("UPDATE agents SET is_coordinator=0 WHERE id='w'", []).unwrap();
+        propose_set_coordinator(&db, &me, &json!({"agentId": "w"})).unwrap();
+        let id2 = last_pending_of(&db, "d1", "coordinator");
+        let broken_root = temp_root();
+        std::fs::create_dir_all(broken_root.join("agents").join("w")).unwrap();
+        std::fs::write(broken_root.join("agents").join("w").join("skills"), "a file where the skills folder should be").unwrap();
+        let broken = coordinator_review(&db, &broken_root, &store::proposal_in(&db, &id2).unwrap()).unwrap();
+        assert_eq!(broken["unavailable"], true);
+        assert_eq!(apply_proposal_reviewed(&mut db, &broken_root, &id2, Some("anything")).unwrap_err(), "inbound.reviewUnavailable");
+        assert_eq!(store::proposal_in(&db, &id2).unwrap().status, "pending");
+        assert!(!chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
+        // And the base the proposal started from is compared in the same transaction too: the coordinator changed meanwhile -> stale.
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('b','d1','bea','codex')", []).unwrap();
+        plan_store::set_coordinator_in(&mut db, "d1", Some("b")).unwrap();
+        let good = coordinator_review(&db, &root, &store::proposal_in(&db, &id2).unwrap()).unwrap()["hash"].as_str().unwrap().to_owned();
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id2, Some(&good)).unwrap().status, "stale");
+        assert!(!chat_storage::find_agent(&db, "w").unwrap().is_coordinator && chat_storage::find_agent(&db, "b").unwrap().is_coordinator);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&broken_root);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&project);
+        let _ = std::fs::remove_file(&path);
     }
 
     fn explain_for_tests(e: &str) -> String { super::super::inbound_mcp::explain_for_tests(e) }

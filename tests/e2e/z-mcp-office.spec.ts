@@ -268,7 +268,16 @@ test.describe.serial("MCP office operations (real server, no model)",()=>{
     expect((await tool(reader.url,reader.secret,"get_coordinator")).answer.coordinator.name,"nothing was applied").toBe(dept.coordinator);
     await page.unroute("**/api/inbound/proposals");
     await page.getByRole("button",{name:"Refresh"}).first().click().catch(()=>{});
-    await expect(card()).toContainText("late-skill",{timeout:15_000});
+    // The card now says what changed since it was shown and Apply stays off until the person acknowledges it (nothing is acknowledged silently).
+    const alert=card().getByRole("alert").filter({hasText:"Changed since you saw it"});
+    await expect(alert).toBeVisible({timeout:15_000});
+    await expect(alert).toContainText("Skill added: late-skill");
+    await expect(card().getByRole("button",{name:"Apply"})).toBeDisabled();
+    await expect(card()).toContainText("late-skill");
+    if(outDir){await card().scrollIntoViewIfNeeded();await page.screenshot({path:join(outDir,"coordinator-inherit-changed.png")});await page.evaluate(()=>document.documentElement.setAttribute("data-theme","dark"));await page.setViewportSize({width:420,height:900});await alert.scrollIntoViewIfNeeded();await page.screenshot({path:join(outDir,"coordinator-inherit-changed-dark-420.png")});await page.evaluate(()=>document.documentElement.setAttribute("data-theme","light"));await page.setViewportSize({width:1440,height:1100})}
+    await alert.getByRole("button",{name:"I reviewed the changes"}).click();
+    await expect(alert).toBeHidden();
+    await expect(card().getByRole("button",{name:"Apply"})).toBeEnabled();
     await card().getByRole("button",{name:"Apply"}).click();
     await expect.poll(async()=>(await tool(reader.url,reader.secret,"get_coordinator")).answer.coordinator.name,{timeout:15_000}).toBe(dept.worker);
     await context.close();

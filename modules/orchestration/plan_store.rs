@@ -110,8 +110,11 @@ pub(super) fn coordinator_enabled_in(db: &Connection, department: &str) -> io::R
 /// present agent of the department with a provider that has verified tool isolation; it leaves the flow (its turn is
 /// dropped and the others keep their order) and the previous coordinator stays in the department without a turn.
 /// Refused while the department has an unfinished flow ("flow.locked").
-pub(super) fn set_coordinator_in(db: &mut Connection, department: &str, agent: Option<&str>) -> io::Result<()> {
-    let tx = db.transaction().map_err(db_err)?;
+pub(super) fn set_coordinator_in(db: &mut Connection, department: &str, agent: Option<&str>) -> io::Result<()> { set_coordinator_checked_in(db, department, agent, &|_| Ok(())) }
+/// Like `set_coordinator_in`, with `check` run INSIDE the write transaction before anything is written (the lock is held from the check to the commit).
+pub(super) fn set_coordinator_checked_in(db: &mut Connection, department: &str, agent: Option<&str>, check: &dyn Fn(&Connection) -> io::Result<()>) -> io::Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
+    check(&tx)?;
     let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM departments WHERE id=?1)", [department], |r| r.get(0)).map_err(db_err)?;
     if !exists { return Err(code("departmentNotFound")); }
     if super::flow_store::unfinished_in(&tx, department)?.is_some() { return Err(io::Error::other("flow.locked")); }

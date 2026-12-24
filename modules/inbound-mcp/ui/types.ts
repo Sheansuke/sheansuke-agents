@@ -23,6 +23,7 @@ export type InboundProposalStatus="pending"|"applying"|"applied"|"rejected"|"exp
 /** A change an outside tool asked for; it waits for the user's Apply. `payload`/`before` hold plain text the tool wrote or what is there now. */
 /** Pending only: "inEffect" = the change is already how things are; "changed" = what it was based on moved, so Apply would fail as outdated. */
 export type InboundObsolete="inEffect"|"changed";
-export type InboundReview={agentName:string;instructions:string;instructionsChars:number;skills:{origin:"own"|"shared"|"project";name:string;description:string;chars:number;content:string;truncated:boolean}[];skillsRead:boolean;hash:string};
-export type InboundProposal={review?:InboundReview;obsolete?:InboundObsolete;id:string;departmentId:string;tokenId:string;tokenName:string;kind:InboundProposalKind;targetId:string|null;summary:string;payload:Record<string,unknown>;before:Record<string,unknown>|unknown[]|null;status:InboundProposalStatus;error:string|null;createdAt:string;decidedAt:string|null};
+export type InboundReview={agentName:string;instructions:string;instructionsChars:number;skills:{origin:"own"|"shared"|"project";name:string;description:string;chars:number;content:string}[];problems:{origin:string;code:string}[];hash:string;unavailable?:false};
+export type InboundReviewUnavailable={unavailable:true;reason:string};
+export type InboundProposal={review?:InboundReview|InboundReviewUnavailable;obsolete?:InboundObsolete;id:string;departmentId:string;tokenId:string;tokenName:string;kind:InboundProposalKind;targetId:string|null;summary:string;payload:Record<string,unknown>;before:Record<string,unknown>|unknown[]|null;status:InboundProposalStatus;error:string|null;createdAt:string;decidedAt:string|null};
 export type InboundCreated={tokenName:string;kind:"department"|"agent";objectId:string;name:string;createdAt:string};
