@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types --test modules/inbound-mcp/ui/logic.test.ts
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {maskSecret,TOKEN_PLACEHOLDER,waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach,newActivity,reviewChanges} from "./logic.ts";
+import {maskSecret,TOKEN_PLACEHOLDER,waitingIn,CONFIG_TOOLS,MCP_TOOLS,cooldownLabel,mergePending,SERVER_NAME,callersLabel,clientExamples,errorCode,newPending,parseEngineTime,parsePort,pendingIn,pendingTotal,tokenReach,newActivity,reviewChanges,reviewChangeText,REVIEW_CHANGE_KINDS} from "./logic.ts";
 
 const overview=(pending:{departmentId:string;count:number;callers:string[]}[])=>({enabled:true,running:true,port:4391,defaultPort:4391,url:"http://127.0.0.1:4391/mcp",error:null,tokens:[],pending,configRevision:0,dataFingerprint:"x",proposalsPending:[],defaults:{cooldownSecs:0,burstDepartments:10,burstAgents:30,callsPerMin:0,maxProposals:0},log:[]}) as any;
 
@@ -111,4 +111,17 @@ test("what changed in a coordinator approval is named: instructions, added, remo
   assert.deepEqual(reviewChanges(base,{...base,notices:[{kind:"read",origin:"agent",code:"skill.unreadable"}]}),[{kind:"problems"}]);
   assert.deepEqual(reviewChanges(base,{...base,others:[{origin:"shared",name:"z",status:"off",shadowedBy:null}]}),[{kind:"others"}],"a skill switched off or replaced is a change of what the card lists");
   assert.deepEqual(reviewChanges(base,{...base,skills:[{...base.skills[0],origin:"shared"},base.skills[1]]}).map(c=>c.kind),["added","removed"],"the same name from another place is another skill");
+});
+
+test("every kind of change in a coordinator approval has a sentence in both languages",()=>{
+  assert.deepEqual([...REVIEW_CHANGE_KINDS].sort(),["added","changed","instructions","others","problems","removed","setup"]);
+  for(const language of ["es","en"] as const){
+    for(const kind of REVIEW_CHANGE_KINDS){
+      const change=(kind==="added"||kind==="removed"||kind==="changed")?{kind,name:"mi-skill"}:{kind};
+      const text=reviewChangeText(change as never,language);
+      assert.ok(text.length>5&&!/undefined|\[object/.test(text),`${kind} ${language}: ${text}`);
+      if("name" in change)assert.ok(text.includes("mi-skill"));
+    }
+  }
+  assert.ok(reviewChangeText({kind:"nope"} as never,"en").length>0,"an unknown kind still says something");
 });

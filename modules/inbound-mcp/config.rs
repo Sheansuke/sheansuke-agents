@@ -445,6 +445,23 @@ fn read_bundled(dir: &Path, relative: &str, listed: u64, budget: usize) -> Resul
     if bytes.len() as u64 != listed { return Err("bundledFileUnreadable"); }
     Ok(bytes)
 }
+/// SHA-256 of a regular file, read in blocks (never held in memory); None if it is not a regular file, cannot be read or is huge.
+fn stream_digest(path: &Path) -> Option<String> {
+    use std::io::Read;
+    const MAX_HASHED: u64 = 1 << 30;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_HASHED { return None; }
+    let mut file = std::fs::File::open(path).ok()?;
+    let (mut hasher, mut block, mut total) = (sha2::Sha256::new(), vec![0u8; 64 * 1024], 0u64);
+    loop {
+        let n = file.read(&mut block).ok()?;
+        if n == 0 { break; }
+        total += n as u64;
+        if total > MAX_HASHED { return None; }
+        hasher.update(&block[..n]);
+    }
+    Some(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
 /// Most bundled-file data read for one review (bytes); more than this and the review is `unavailable` instead of unseen.
 const MAX_REVIEW_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// What an agent would bring to the coordinator role, as it is NOW (the app's own precedence, switches included): its instructions and the skills
@@ -471,9 +488,15 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
     let setup = json!({"provider": agent.provider, "model": agent.default_model, "effort": agent.default_effort, "runtime": agent.runtime});
     let mut seen = vec![json!(["instructions", agent.instructions]).to_string(), json!(["setup", setup]).to_string()];
     let mut notices: Vec<Value> = Vec::new();
-    let read = match skill_store::agent_skills_planned(root, &agent.id, &skill_store::SkillContext { department: Some(department), folders }, skill_catalog::SkillsBudget::default()) {
+    let context = skill_store::SkillContext { department: Some(department.clone()), folders: folders.clone() };
+    let read = match skill_store::agent_skills_planned(root, &agent.id, &context, skill_catalog::SkillsBudget::default()) {
         Ok(r) => Some(r),
-        Err(_) => { notices.push(json!({"kind": "skillsUnreadable"})); None }
+        // The agent's own skills (or its switches) could not be read. The department's and the projects' skills are read apart so they are
+        // still shown, as if none were switched off (the switches live with the unreadable own folder), and the notice says so.
+        Err(_) => match skill_store::department_skills_with(root, &department, &folders) {
+            Ok(r) => { notices.push(json!({"kind": "ownSkillsUnreadable"})); Some(r) }
+            Err(_) => { notices.push(json!({"kind": "skillsUnreadable"})); None }
+        },
     };
     let mut rows: Vec<Value> = Vec::new();
     let mut others: Vec<Value> = Vec::new();
@@ -508,8 +531,10 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
                 }
                 Err(reason) => {
                     notices.push(json!({"kind": if reason == "bundledFilesTooLarge" { "filesTooLarge" } else { "fileUnreadable" }, "origin": origin, "skill": e.name, "path": f.path}));
-                    digests.push(json!([f.path, f.bytes, f.executable, null]));
-                    files.push(json!({"path": f.path, "bytes": f.bytes, "executable": f.executable, "sha256": null, "text": null, "unreadable": true}));
+                    // Too large to show or hold: its content still goes into the hash (streamed in blocks, nothing held in memory).
+                    let digest = if reason == "bundledFilesTooLarge" { dir.as_ref().and_then(|d| stream_digest(&d.join(&f.path))) } else { None };
+                    digests.push(json!([f.path, f.bytes, f.executable, digest]));
+                    files.push(json!({"path": f.path, "bytes": f.bytes, "executable": f.executable, "sha256": digest, "text": null, "unreadable": true}));
                 }
             }
         }
@@ -517,9 +542,9 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
         rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": e.full_body, "files": files}));
     }
     // What could not be read at the sources (codes and origins only, never paths).
-    for pr in read.iter().flat_map(|r| r.problems.iter()) { notices.push(json!({"kind": "read", "origin": pr.origin, "code": pr.code})); }
+    // One notice per problem (never merged): `ref` tells two apart without showing a path.
+    for pr in read.iter().flat_map(|r| r.problems.iter()) { notices.push(json!({"kind": "read", "origin": pr.origin, "code": pr.code, "ref": &store::hash_text(&pr.folder)[..8]})); }
     notices.sort_by_key(|v| v.to_string());
-    notices.dedup();
     others.sort_by_key(|v| v.to_string());
     for v in &others { seen.push(json!(["other", v]).to_string()); }
     for v in &notices { seen.push(json!(["notice", v]).to_string()); }
@@ -1699,9 +1724,13 @@ mod tests {
         let broken_root = temp_root();
         std::fs::create_dir_all(broken_root.join("agents").join("w")).unwrap();
         std::fs::write(broken_root.join("agents").join("w").join("skills"), "a file where the skills folder should be").unwrap();
+        // The department's skills live elsewhere: they are read apart, so they are still shown although the agent's own folder is not readable.
+        skill(&broken_root, skill_store::Owner::Department("d1"), "shared-x", "Shared text.");
         let broken = coordinator_review(&db, &broken_root, &store::proposal_in(&db, &id2).unwrap()).unwrap();
         assert!(broken.get("unavailable").is_none());
-        assert_eq!(broken["notices"], json!([{"kind": "skillsUnreadable"}]));
+        assert_eq!(broken["notices"], json!([{"kind": "ownSkillsUnreadable"}]));
+        let shown: Vec<&str> = broken["skills"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+        assert!(shown.contains(&"shared-x") && shown.contains(&"from-project"), "one unreadable source does not hide the others: {shown:?}");
         let (bh, bn) = (broken["hash"].as_str().unwrap().to_owned(), broken["noticesHash"].as_str().unwrap().to_owned());
         assert_eq!(apply_proposal_reviewed(&mut db, &broken_root, &id2, Some(&bh), None).unwrap_err(), "inbound.noticesNotAcknowledged");
         assert_eq!(store::proposal_in(&db, &id2).unwrap().status, "pending");
@@ -1808,6 +1837,24 @@ mod tests {
         assert!(r["notices"].as_array().unwrap().iter().any(|n| n["kind"] == "filesTooLarge" && n["skill"] == "dup" && n["path"] == "assets/huge.bin"), "{}", r["notices"]);
         let file = r["skills"].as_array().unwrap().iter().find(|s| s["name"] == "dup").unwrap()["files"][0].clone();
         assert_eq!((file["unreadable"].as_bool(), file["text"].is_null()), (Some(true), true));
+        // What is too large to show is still bound to the hash: its content is streamed into a digest.
+        assert!(file["sha256"].is_string(), "{file}");
+        let before = r["hash"].as_str().unwrap().to_owned();
+        {
+            use std::io::{Seek, Write};
+            let mut f = std::fs::OpenOptions::new().write(true).open(big.join("huge.bin")).unwrap();
+            f.seek(std::io::SeekFrom::Start(1000)).unwrap();
+            f.write_all(b"X").unwrap();
+        }
+        assert_ne!(review(&db)["hash"], before.as_str(), "changing one byte of an oversized file changes the hash");
+        // Two different unreadable skills are two notices (never merged), so acknowledging one does not cover the other.
+        let dept_skills = root.join("departments").join("d1").join(".agents").join("skills");
+        std::fs::create_dir_all(dept_skills.join("empty-a")).unwrap();
+        std::fs::create_dir_all(dept_skills.join("empty-b")).unwrap();
+        let reads: Vec<Value> = review(&db)["notices"].as_array().unwrap().iter().filter(|n| n["kind"] == "read").cloned().collect();
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert_ne!(reads[0]["ref"], reads[1]["ref"]);
+        assert!(!reads.iter().any(|n| n.to_string().contains("empty-a") || n.to_string().contains("empty-b")), "a reference, never the folder name or a path");
         let _ = std::fs::remove_dir_all(&root);
     }
 

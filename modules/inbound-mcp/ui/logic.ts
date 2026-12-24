@@ -120,3 +120,19 @@ export function reviewChanges(before:ReviewLike,after:ReviewLike):ReviewChange[]
   if(JSON.stringify(before.notices??null)!==JSON.stringify(after.notices??null))out.push({kind:"problems"});
   return out;
 }
+
+/** The sentence for each kind of change in a coordinator approval, in both languages. Typed over every kind: a kind added to `ReviewChange` without a text does not compile. */
+const REVIEW_CHANGE_TEXT:Record<ReviewChange["kind"],{es:(n:string)=>string;en:(n:string)=>string}>={
+  instructions:{es:()=>"Las instrucciones cambiaron.",en:()=>"The instructions changed."},
+  setup:{es:()=>"El proveedor, modelo o nivel cambió.",en:()=>"The provider, model or level changed."},
+  others:{es:()=>"Cambió qué skills están apagadas o reemplazadas.",en:()=>"Which skills are switched off or replaced changed."},
+  added:{es:n=>`Skill añadida: ${n}.`,en:n=>`Skill added: ${n}.`},
+  removed:{es:n=>`Skill quitada: ${n}.`,en:n=>`Skill removed: ${n}.`},
+  changed:{es:n=>`Skill modificada: ${n}.`,en:n=>`Skill modified: ${n}.`},
+  problems:{es:()=>"Cambió lo que no se pudo mostrar completo.",en:()=>"What could not be shown in full changed."},
+};
+export const REVIEW_CHANGE_KINDS=Object.keys(REVIEW_CHANGE_TEXT) as ReviewChange["kind"][];
+export function reviewChangeText(change:ReviewChange,language:"es"|"en"):string{
+  const entry=REVIEW_CHANGE_TEXT[change.kind];
+  return entry?entry[language](("name" in change)?change.name:""):(language==="es"?"Algo cambió.":"Something changed.");
+}
