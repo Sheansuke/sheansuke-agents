@@ -1,5 +1,6 @@
-import {mkdirSync} from "node:fs";
+import {mkdirSync,rmSync,writeFileSync} from "node:fs";
 import {createServer} from "node:net";
+import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,request as playwrightRequest,test,type APIRequestContext} from "@playwright/test";
 
@@ -38,6 +39,7 @@ async function tool(url:string,secret:string,name:string,args:object={}){
 
 const dept={id:"",name:"Office Lab",coordinator:"Office Lead",worker:"Olga"};
 let writer={url:"",secret:"",id:""},reader={url:"",secret:"",id:""},tasksOnly={url:"",secret:"",id:""};
+let workerId="",warningFolderId="",warningFolderPath="";
 
 test.describe.serial("MCP office operations (real server, no model)",()=>{
   test.beforeAll(async()=>{
@@ -47,6 +49,7 @@ test.describe.serial("MCP office operations (real server, no model)",()=>{
     await apiJson("/api/departments/active",{method:"PUT",data:{departmentId:dept.id}});
     const lead=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:dept.coordinator,provider:"codex",departmentId:dept.id}});
     const worker=await apiJson<{id:string}>("/api/agents",{method:"POST",data:{name:dept.worker,provider:"claude",departmentId:dept.id}});
+    workerId=worker.id;
     await apiJson("/api/flow/setCoordinator",{method:"POST",data:{departmentId:dept.id,agentId:lead.id}});
     await apiJson("/api/flow/setOrder",{method:"POST",data:{departmentId:dept.id,stages:[[worker.id]]}});
     await apiJson("/api/flow/setCoordinatorEnabled",{method:"POST",data:{departmentId:dept.id,enabled:true}});
@@ -67,6 +70,8 @@ test.describe.serial("MCP office operations (real server, no model)",()=>{
     for(const t of [writer.id,reader.id,tasksOnly.id])if(t)await api?.fetch("/api/inbound/revokeToken",{method:"POST",data:{tokenId:t}}).catch(()=>{});
     await api?.fetch("/api/inbound/setEnabled",{method:"POST",data:{enabled:false}}).catch(()=>{});
     await api?.fetch("/api/providers",{method:"PUT",data:{id:"cursor",enabled:false,selectedModels:null}}).catch(()=>{});
+    if(warningFolderId)await api?.fetch(`/api/departments/${dept.id}/folders/${encodeURIComponent(warningFolderId)}`,{method:"DELETE"}).catch(()=>{});
+    if(warningFolderPath)rmSync(warningFolderPath,{recursive:true,force:true});
     await api?.fetch("/api/departments/active",{method:"PUT",data:{departmentId:"default"}}).catch(()=>{});
     await api?.dispose();
   });
@@ -218,6 +223,16 @@ test.describe.serial("MCP office operations (real server, no model)",()=>{
     await apply(await filed("propose_set_instructions",{agentId:dept.worker,instructions:"Escribe con cuidado y cita tus fuentes.\n<script>alert(1)</script> **no es markdown**"}));
     await apply(await filed("propose_add_skill",{agentId:dept.worker,name:"own-review",description:"Review before delivering",body:"Read the diff twice."}));
     await apply(await filed("propose_add_skill",{name:"shared-style",description:"House style for every agent",body:"Short sentences. No jargon."}));
+    const createDepartmentSkill=async(name:string)=>apiJson(`/api/departments/${dept.id}/skills`,{method:"POST",data:{name,description:`Fixture ${name}`,body:`Content for ${name}.`}});
+    await createDepartmentSkill("off-skill");
+    await createDepartmentSkill("own-review"); // The worker's own copy takes precedence.
+    await apiJson(`/api/agents/${workerId}/skill-switches`,{method:"PUT",data:{origin:"department",name:"off-skill",enabled:false}});
+    // Invalid UTF-8 produces a real read notice without depending on OS-specific file permissions.
+    warningFolderPath=join(tmpdir(),`sheansuke-mcp-office-skill-warning-${Date.now()}`);
+    const brokenSkill=join(warningFolderPath,".agents","skills","broken-skill");
+    mkdirSync(brokenSkill,{recursive:true});
+    writeFileSync(join(brokenSkill,"SKILL.md"),Buffer.from([0xff,0xfe,0xfd]));
+    warningFolderId=(await apiJson<{folder:{id:string}}>(`/api/departments/${dept.id}/folders`,{method:"POST",data:{path:warningFolderPath,confirmBroad:false}})).folder.id;
     // With automatic accepting a shared skill or the coordinator's changes would have waited; here the user applied them by hand.
     const proposal=await filed("propose_set_coordinator",{agentId:dept.worker,planning:true});
     expect(proposal).toBeTruthy();
@@ -237,6 +252,20 @@ test.describe.serial("MCP office operations (real server, no model)",()=>{
       await expect(inherit).toContainText("own-review");
       await expect(inherit).toContainText("shared-style");
       await expect(inherit).toContainText("department");
+      const notApplied=inherit.getByText("Skills that do not apply (name only)");
+      await expect(notApplied).toBeVisible();
+      const notAppliedList=notApplied.locator("xpath=..");
+      await expect(notAppliedList).toContainText("off-skill");
+      await expect(notAppliedList).toContainText("switched off");
+      await expect(notAppliedList).toContainText("own-review");
+      await expect(notAppliedList).toContainText("replaced");
+      const notices=inherit.getByRole("alert");
+      await expect(notices).toBeVisible();
+      await expect(notices).toContainText("SKILL.md is not UTF-8 text");
+      await expect(card.getByRole("button",{name:"Apply"})).toBeDisabled();
+      await notices.getByRole("button",{name:"I reviewed the notices"}).click();
+      await expect(notices).toBeHidden();
+      await expect(card.getByRole("button",{name:"Apply"})).toBeEnabled();
       await inherit.getByText(/^Instructions \(/).click();
       await expect(inherit).toContainText("<script>alert(1)</script> **no es markdown**");
       expect(await inherit.locator("script").count(),"skill and instruction text is plain data").toBe(0);
@@ -260,6 +289,10 @@ test.describe.serial("MCP office operations (real server, no model)",()=>{
     await drawer.getByRole("button",{name:/^Proposed changes/}).click();
     const card=()=>drawer.locator(".ib-card",{hasText:"Coordinator"}).first();
     await expect(card()).toContainText("own-review",{timeout:15_000});
+    const initialNotice=card().getByRole("alert").filter({hasText:"SKILL.md is not UTF-8 text"});
+    await expect(initialNotice).toBeVisible();
+    await initialNotice.getByRole("button",{name:"I reviewed the notices"}).click();
+    await expect(initialNotice).toBeHidden();
     // Stop the page from refreshing by itself while the change is made behind its back.
     await page.route("**/api/inbound/proposals",route=>route.fulfill({status:500,body:"paused"}));
     await apply(await filed("propose_add_skill",{agentId:dept.worker,name:"late-skill",description:"Added after the card was shown",body:"Late."}));
