@@ -448,10 +448,15 @@ fn read_bundled(dir: &Path, relative: &str, listed: u64, budget: usize) -> Resul
 /// Most bundled-file data read for one review (bytes); more than this and the review is `unavailable` instead of unseen.
 const MAX_REVIEW_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// What an agent would bring to the coordinator role, as it is NOW (the app's own precedence, switches included): its instructions and the skills
-/// that apply to it (own, department-shared, and the ones of the department's assigned project folders, by name only: never paths).
-/// Nothing is cut: the card shows the full text. `hash` identifies exactly what the card shows (instructions, and for each applying skill its origin,
-/// name, description and full text, plus the problems found reading them): Apply must present the same one, so the user never approves what they did
-/// not see. It FAILS CLOSED: when the skills cannot be read the answer is `{"unavailable": true}` (shown on the card, Apply refused).
+/// that apply to it (own, department-shared, and the ones of the department's assigned project folders, by name only: never paths). Active skills
+/// are shown in full; skills that are switched off or shadowed by another of the same name do not apply and are listed by name only (`others`).
+/// `hash` identifies exactly what the card shows (instructions, setup, every applying skill with its description, full text and bundled files'
+/// digests, the `others` names and the `notices`): Apply must present the same one, so the user never approves what they did not see.
+///
+/// `notices` is everything that could NOT be shown in full (skills or attached files that could not be read, an incomplete or too large list of
+/// attached files, sources with problems). They do not block: the user must acknowledge them. The acknowledgement is bound to `noticesHash`
+/// and the engine requires it at Apply (a new notice needs a new acknowledgement). Only when there is nothing valid to approve is the review
+/// `unavailable` (the agent or its department is gone, or the database query for the department's folders failed).
 /// Skill text is data written by users and tools; the card renders it as plain text.
 pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Proposal) -> Option<Value> {
     if p.kind != "coordinator" || p.payload.get("remove").and_then(Value::as_bool) == Some(true) { return None; }
@@ -462,18 +467,28 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
         q.query_map([&department], |r| Ok(skill_store::AssignedFolder { id: r.get(0)?, path: r.get(1)? }))?.collect()
     });
     let Ok(folders) = folders else { return unavailable("foldersUnreadable") };
-    let Ok(read) = skill_store::agent_skills_planned(root, &agent.id, &skill_store::SkillContext { department: Some(department), folders }, skill_catalog::SkillsBudget::default()) else { return unavailable("skillsUnreadable") };
     // The setup the agent keeps when it becomes the coordinator (a model change after the card was shown must be reviewed too).
     let setup = json!({"provider": agent.provider, "model": agent.default_model, "effort": agent.default_effort, "runtime": agent.runtime});
     let mut seen = vec![json!(["instructions", agent.instructions]).to_string(), json!(["setup", setup]).to_string()];
+    let mut notices: Vec<Value> = Vec::new();
+    let read = match skill_store::agent_skills_planned(root, &agent.id, &skill_store::SkillContext { department: Some(department), folders }, skill_catalog::SkillsBudget::default()) {
+        Ok(r) => Some(r),
+        Err(_) => { notices.push(json!({"kind": "skillsUnreadable"})); None }
+    };
     let mut rows: Vec<Value> = Vec::new();
+    let mut others: Vec<Value> = Vec::new();
     let mut budget = MAX_REVIEW_FILE_BYTES;
-    for e in read.skills.iter().filter(|e| e.status == skill_catalog::SkillStatus::Active) {
+    for e in read.iter().flat_map(|r| r.skills.iter()) {
         let origin = match e.origin { skill_catalog::SkillOrigin::Agent => "own", skill_catalog::SkillOrigin::Department => "shared", skill_catalog::SkillOrigin::Folder { .. } => "project" };
+        if e.status != skill_catalog::SkillStatus::Active {
+            // Not applied: by name only.
+            others.push(json!({"origin": origin, "name": e.name, "status": if e.status == skill_catalog::SkillStatus::Disabled { "off" } else { "shadowed" }, "shadowedBy": e.shadowed_by}));
+            continue;
+        }
         // Bundled files: the agent may read them on demand (agents with file tools read a skill's folder when SKILL.md points to them), so they
         // are part of what the coordinator inherits. Each file is read in full: its SHA-256 is bound to the hash and its text is shown when it is
-        // text. A listing that was cut, a file that cannot be read, or too much data fails closed (`unavailable`).
-        if e.files.truncated || e.files.incomplete { return unavailable("bundledFilesIncomplete"); }
+        // text. What cannot be shown (cut or incomplete listing, a file that cannot be read or is too large) becomes a notice.
+        if e.files.truncated || e.files.incomplete { notices.push(json!({"kind": "filesIncomplete", "origin": origin, "skill": e.name})); }
         let dir = match &e.origin {
             skill_catalog::SkillOrigin::Agent => skill_store::skill_dir_of(root, skill_store::Owner::Agent(&agent.id), &e.name).ok(),
             skill_catalog::SkillOrigin::Department => skill_store::skill_dir_of(root, skill_store::Owner::Department(&p.department_id), &e.name).ok(),
@@ -482,29 +497,42 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
         let mut files: Vec<Value> = Vec::new();
         let mut digests: Vec<Value> = Vec::new();
         for f in e.files.resources() {
-            let Some(dir) = &dir else { return unavailable("bundledFileUnreadable") };
-            let bytes = match read_bundled(dir, &f.path, f.bytes, budget) { Ok(b) => b, Err(reason) => return unavailable(reason) };
-            budget -= bytes.len();
-            let digest: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-            let text = String::from_utf8(bytes).ok().filter(|t| t.chars().count() <= 20_000);
-            digests.push(json!([f.path, f.bytes, f.executable, digest]));
-            files.push(json!({"path": f.path, "bytes": f.bytes, "executable": f.executable, "sha256": digest, "text": text}));
+            let read_file = match &dir { Some(dir) => read_bundled(dir, &f.path, f.bytes, budget), None => Err("bundledFileUnreadable") };
+            match read_file {
+                Ok(bytes) => {
+                    budget -= bytes.len();
+                    let digest: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+                    let text = String::from_utf8(bytes).ok().filter(|t| t.chars().count() <= 20_000);
+                    digests.push(json!([f.path, f.bytes, f.executable, digest]));
+                    files.push(json!({"path": f.path, "bytes": f.bytes, "executable": f.executable, "sha256": digest, "text": text, "unreadable": false}));
+                }
+                Err(reason) => {
+                    notices.push(json!({"kind": if reason == "bundledFilesTooLarge" { "filesTooLarge" } else { "fileUnreadable" }, "origin": origin, "skill": e.name, "path": f.path}));
+                    digests.push(json!([f.path, f.bytes, f.executable, null]));
+                    files.push(json!({"path": f.path, "bytes": f.bytes, "executable": f.executable, "sha256": null, "text": null, "unreadable": true}));
+                }
+            }
         }
         seen.push(json!(["skill", origin, e.origin_key, e.name, e.description, e.full_body, digests]).to_string());
         rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": e.full_body, "files": files}));
     }
-    // What could not be read (codes and origins only, never paths) is shown and bound to the hash too.
-    let mut problems: Vec<Value> = read.problems.iter().map(|p| json!({"origin": p.origin, "code": p.code})).collect();
-    problems.sort_by_key(|v| v.to_string());
-    for v in &problems { seen.push(json!(["problem", v]).to_string()); }
+    // What could not be read at the sources (codes and origins only, never paths).
+    for pr in read.iter().flat_map(|r| r.problems.iter()) { notices.push(json!({"kind": "read", "origin": pr.origin, "code": pr.code})); }
+    notices.sort_by_key(|v| v.to_string());
+    notices.dedup();
+    others.sort_by_key(|v| v.to_string());
+    for v in &others { seen.push(json!(["other", v]).to_string()); }
+    for v in &notices { seen.push(json!(["notice", v]).to_string()); }
     seen.sort();
-    Some(json!({"agentName": agent.name, "setup": setup, "instructions": agent.instructions, "instructionsChars": agent.instructions.chars().count(), "skills": rows, "problems": problems,
-        "hash": store::hash_text(&seen.join("\n"))}))
+    let notices_hash = if notices.is_empty() { String::new() } else { store::hash_text(&notices.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")) };
+    Some(json!({"agentName": agent.name, "setup": setup, "instructions": agent.instructions, "instructionsChars": agent.instructions.chars().count(), "skills": rows, "others": others,
+        "notices": notices, "noticesHash": notices_hash, "hash": store::hash_text(&seen.join("\n"))}))
 }
 /// The user's Apply from the card: for a proposal that makes an agent the coordinator, what the card showed (`seen`) must still be what the agent brings
-/// to the role; compared INSIDE the write transaction that assigns the role (see `apply_kind`), so nothing can change between the check and the write.
-pub(super) fn apply_proposal_reviewed(db: &mut Connection, root: &Path, id: &str, seen: Option<&str>) -> Result<store::Proposal, String> {
-    apply_with(db, root, id, false, Some(seen.unwrap_or("")))
+/// to the role, and when anything could not be shown (`notices`) the user's acknowledgement of exactly those notices (`ack`) is required; both are
+/// compared INSIDE the write transaction that assigns the role (see `apply_kind`), so nothing can change between the check and the write.
+pub(super) fn apply_proposal_reviewed(db: &mut Connection, root: &Path, id: &str, seen: Option<&str>, ack: Option<&str>) -> Result<store::Proposal, String> {
+    apply_with(db, root, id, false, Some((seen.unwrap_or(""), ack.unwrap_or(""))))
 }
 
 /// Applies a pending proposal for the user's own Apply: claims it, checks that what it was based on did not change (otherwise "stale") and runs
@@ -515,12 +543,12 @@ pub(super) fn apply_proposal(db: &mut Connection, skills_root: &Path, id: &str) 
 /// the write is impossible: SQLite holds the write lock from the check to the commit. Refused, the proposal goes back to pending, untouched.
 pub(super) fn apply_proposal_auto(db: &mut Connection, skills_root: &Path, id: &str) -> Result<store::Proposal, String> { apply_with(db, skills_root, id, true, None) }
 /// `review`: Some(hash the card showed) for the user's Apply from the card.
-fn apply_with(db: &mut Connection, skills_root: &Path, id: &str, auto: bool, review: Option<&str>) -> Result<store::Proposal, String> {
+fn apply_with(db: &mut Connection, skills_root: &Path, id: &str, auto: bool, review: Option<(&str, &str)>) -> Result<store::Proposal, String> {
     let p = store::claim_proposal_in(db, id).map_err(io_text)?;
     let finish = |db: &Connection, status: &str, error: Option<String>| store::finish_proposal_in(db, id, status, error.as_deref()).map_err(io_text);
     match apply_kind(db, skills_root, &p, auto, review) {
         Ok(()) => finish(db, "applied", None),
-        Err(e) if e == code("coordinatorNeedsUser") || e == code("reviewChanged") || e == code("reviewUnavailable") => { store::release_proposal_in(db, id); Err(e) }
+        Err(e) if e == code("coordinatorNeedsUser") || e == code("reviewChanged") || e == code("reviewUnavailable") || e == code("noticesNotAcknowledged") => { store::release_proposal_in(db, id); Err(e) }
         Err(e) if e.starts_with("inbound.stale") => finish(db, "stale", Some(e)),
         Err(e) => finish(db, "failed", Some(e)),
     }
@@ -529,7 +557,7 @@ fn apply_with(db: &mut Connection, skills_root: &Path, id: &str, auto: bool, rev
 #[cfg(test)]
 thread_local! { pub(super) static AFTER_ROLE_CHECK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None); }
 fn after_role_check() { #[cfg(test)] AFTER_ROLE_CHECK.with(|h| { if let Some(f) = h.borrow().as_ref() { f(); } }); }
-fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool, review: Option<&str>) -> Result<(), String> {
+fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool, review: Option<(&str, &str)>) -> Result<(), String> {
     let stale = || code("stale");
     let target = p.target_id.as_deref();
     match p.kind.as_str() {
@@ -606,10 +634,13 @@ fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool,
                 plan_store::set_coordinator_checked_in(db, &p.department_id, agent.as_ref().map(|a| a.id.as_str()), &|tx| {
                     let now = match target { Some(id) => chat_storage::find_agent(tx, id).ok(), None => None };
                     if coordinator_hash(tx, &department, now.as_ref()) != p.base_hash { return Err(io::Error::other(stale())); }
-                    if let Some(seen) = review {
+                    if let Some((seen, ack)) = review {
                         if let Some(r) = coordinator_review(tx, root, p) {
                             if r.get("unavailable").is_some() { return Err(io::Error::other(code("reviewUnavailable"))); }
                             if r.get("hash").and_then(Value::as_str) != Some(seen) { return Err(io::Error::other(code("reviewChanged"))); }
+                            // Anything that could not be shown needs the person's acknowledgement of exactly those notices.
+                            let notices_hash = r.get("noticesHash").and_then(Value::as_str).unwrap_or_default();
+                            if !notices_hash.is_empty() && notices_hash != ack { return Err(io::Error::other(code("noticesNotAcknowledged"))); }
                         }
                     }
                     after_role_check();
@@ -1584,8 +1615,8 @@ mod tests {
         let mut again = coordinator_review(&db, &root, &store::proposal_in(&db, &id).unwrap()).unwrap();
         assert_eq!(again["hash"], hash.as_str());
         // Missing hash, wrong hash, and a change AFTER the card was shown: refused, nothing applied.
-        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, None).unwrap_err(), "inbound.reviewChanged");
-        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some("nope")).unwrap_err(), "inbound.reviewChanged");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, None, None).unwrap_err(), "inbound.reviewChanged");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some("nope"), None).unwrap_err(), "inbound.reviewChanged");
         for change in [0, 1, 2, 3, 4, 5] {
             match change {
                 0 => { chat_storage::set_agent_instructions_in(&db, "w", "Otra cosa.").unwrap(); }
@@ -1602,13 +1633,13 @@ mod tests {
                 let own = again["skills"].as_array().unwrap().iter().find(|s| s["name"] == "own-skill").unwrap();
                 assert_eq!(own["files"][0]["text"], "bundleX", "the text of a bundled text file is shown");
             }
-            assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash)).unwrap_err(), "inbound.reviewChanged", "change {change}");
+            assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash), None).unwrap_err(), "inbound.reviewChanged", "change {change}");
             assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
             assert!(!chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
         }
         // Shown again, approved with the new hash.
         let fresh = again["hash"].as_str().unwrap().to_owned();
-        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&fresh)).unwrap().status, "applied");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&fresh), None).unwrap().status, "applied");
         assert!(chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
         // No review for removing the coordinator or for other kinds.
         propose_set_coordinator(&db, &me, &json!({"agentId": "none"})).unwrap();
@@ -1646,7 +1677,7 @@ mod tests {
         let hash = first["hash"].as_str().unwrap().to_owned();
         write_project("Second description");
         assert_ne!(review(&db, &root)["hash"], hash.as_str());
-        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash)).unwrap_err(), "inbound.reviewChanged");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash), None).unwrap_err(), "inbound.reviewChanged");
         assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
         let hash = review(&db, &root)["hash"].as_str().unwrap().to_owned();
         // The comparison happens INSIDE the write transaction: another writer cannot change the agent between the check and the write.
@@ -1657,11 +1688,11 @@ mod tests {
             other.busy_timeout(std::time::Duration::from_millis(0)).unwrap();
             *hook_result.lock().unwrap() = Some(other.execute("UPDATE agents SET instructions='Cambiado a escondidas' WHERE id='w'", []).is_ok());
         })));
-        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash)).unwrap().status, "applied");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash), None).unwrap().status, "applied");
         AFTER_ROLE_CHECK.with(|h| *h.borrow_mut() = None);
         assert_eq!(*result.lock().unwrap(), Some(false), "the instructions could not change between the hash check and the write");
         assert!(chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
-        // Fail closed: when the skills cannot be read the review is unavailable and Apply is refused (the proposal stays pending).
+        // The agent's own skills cannot be read: it does not block, it is a notice that must be acknowledged (nothing shown, nothing hidden by surprise).
         db.execute("UPDATE agents SET is_coordinator=0 WHERE id='w'", []).unwrap();
         propose_set_coordinator(&db, &me, &json!({"agentId": "w"})).unwrap();
         let id2 = last_pending_of(&db, "d1", "coordinator");
@@ -1669,15 +1700,26 @@ mod tests {
         std::fs::create_dir_all(broken_root.join("agents").join("w")).unwrap();
         std::fs::write(broken_root.join("agents").join("w").join("skills"), "a file where the skills folder should be").unwrap();
         let broken = coordinator_review(&db, &broken_root, &store::proposal_in(&db, &id2).unwrap()).unwrap();
-        assert_eq!(broken["unavailable"], true);
-        assert_eq!(apply_proposal_reviewed(&mut db, &broken_root, &id2, Some("anything")).unwrap_err(), "inbound.reviewUnavailable");
+        assert!(broken.get("unavailable").is_none());
+        assert_eq!(broken["notices"], json!([{"kind": "skillsUnreadable"}]));
+        let (bh, bn) = (broken["hash"].as_str().unwrap().to_owned(), broken["noticesHash"].as_str().unwrap().to_owned());
+        assert_eq!(apply_proposal_reviewed(&mut db, &broken_root, &id2, Some(&bh), None).unwrap_err(), "inbound.noticesNotAcknowledged");
         assert_eq!(store::proposal_in(&db, &id2).unwrap().status, "pending");
         assert!(!chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
+        // Blocked only when there is nothing valid to approve: the agent is gone.
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('gone','d1','gone','claude')", []).unwrap();
+        propose_set_coordinator(&db, &me, &json!({"agentId": "gone"})).unwrap();
+        let id3 = last_pending_of(&db, "d1", "coordinator");
+        db.execute("DELETE FROM agents WHERE id='gone'", []).unwrap();
+        assert_eq!(coordinator_review(&db, &root, &store::proposal_in(&db, &id3).unwrap()).unwrap()["unavailable"], true);
+        let gone = apply_proposal_reviewed(&mut db, &root, &id3, Some("x"), Some("")).unwrap();
+        assert_eq!((gone.status.as_str(), gone.error.as_deref()), ("failed", Some("inbound.agentNotFound")), "nothing valid to approve: refused, never applied");
+        let _ = &bn;
         // And the base the proposal started from is compared in the same transaction too: the coordinator changed meanwhile -> stale.
         db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('b','d1','bea','codex')", []).unwrap();
         plan_store::set_coordinator_in(&mut db, "d1", Some("b")).unwrap();
         let good = coordinator_review(&db, &root, &store::proposal_in(&db, &id2).unwrap()).unwrap()["hash"].as_str().unwrap().to_owned();
-        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id2, Some(&good)).unwrap().status, "stale");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id2, Some(&good), None).unwrap().status, "stale");
         assert!(!chat_storage::find_agent(&db, "w").unwrap().is_coordinator && chat_storage::find_agent(&db, "b").unwrap().is_coordinator);
         drop(db);
         let _ = std::fs::remove_dir_all(&broken_root);
@@ -1687,7 +1729,7 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_folder_that_cannot_be_seen_completely_or_read_safely_makes_the_review_unavailable() {
+    fn what_cannot_be_shown_needs_an_acknowledgement_the_engine_enforces_tied_to_exactly_those_notices() {
         let mut db = database();
         db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude')", []).unwrap();
         let root = temp_root();
@@ -1696,23 +1738,76 @@ mod tests {
         propose_set_coordinator(&db, &me, &json!({"agentId": "w"})).unwrap();
         let id = last_pending_of(&db, "d1", "coordinator");
         let review = |db: &Connection| coordinator_review(db, &root, &store::proposal_in(db, &id).unwrap()).unwrap();
-        assert!(review(&db).get("unavailable").is_none());
-        // A folder deeper than the listing goes: part of the skill's folder is not listed, so the card cannot claim to show it all.
+        let clean = review(&db);
+        assert_eq!((clean["notices"].as_array().unwrap().len(), clean["noticesHash"].as_str()), (0, Some("")), "nothing hidden: no acknowledgement needed");
+        // A folder deeper than the listing goes: part of the skill's folder is not listed. It does NOT block: it is a notice to acknowledge.
         let mut deep = root.join("agents").join("w").join("skills").join("plain");
         for n in 0..18 { deep = deep.join(format!("d{n}")); }
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("hidden.txt"), "far away").unwrap();
         let r = review(&db);
-        assert_eq!((r["unavailable"].as_bool(), r["reason"].as_str()), (Some(true), Some("bundledFilesIncomplete")));
-        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some("anything")).unwrap_err(), "inbound.reviewUnavailable");
+        assert!(r.get("unavailable").is_none(), "{r}");
+        assert_eq!(r["notices"], json!([{"kind": "filesIncomplete", "origin": "own", "skill": "plain"}]));
+        let (hash, notices_hash) = (r["hash"].as_str().unwrap().to_owned(), r["noticesHash"].as_str().unwrap().to_owned());
+        assert_ne!(hash, clean["hash"].as_str().unwrap(), "the notice is part of what the card shows");
+        // The engine refuses without the acknowledgement or with one for something else, and the proposal stays pending; with it, it applies.
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash), None).unwrap_err(), "inbound.noticesNotAcknowledged");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash), Some("another")).unwrap_err(), "inbound.noticesNotAcknowledged");
+        assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
+        // A NEW notice needs a new acknowledgement: the old one no longer matches.
+        skill(&root, skill_store::Owner::Agent("w"), "second", "More.");
+        let mut deep2 = root.join("agents").join("w").join("skills").join("second");
+        for n in 0..18 { deep2 = deep2.join(format!("e{n}")); }
+        std::fs::create_dir_all(&deep2).unwrap();
+        std::fs::write(deep2.join("x.txt"), "y").unwrap();
+        let r2 = review(&db);
+        assert_eq!(r2["notices"].as_array().unwrap().len(), 2);
+        assert_ne!(r2["noticesHash"].as_str().unwrap(), notices_hash);
+        let (hash2, notices2) = (r2["hash"].as_str().unwrap().to_owned(), r2["noticesHash"].as_str().unwrap().to_owned());
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash2), Some(&notices_hash)).unwrap_err(), "inbound.noticesNotAcknowledged");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash2), Some(&notices2)).unwrap().status, "applied");
+        assert!(chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
         // A link inside the skill folder is not followed and is reported as an omission (Unix only: Windows needs a privilege to make one).
         #[cfg(unix)]
         {
-            std::fs::remove_dir_all(root.join("agents").join("w").join("skills").join("plain").join("d0")).unwrap();
-            assert!(review(&db).get("unavailable").is_none());
             std::os::unix::fs::symlink("/etc/hostname", root.join("agents").join("w").join("skills").join("plain").join("link.txt")).unwrap();
-            assert_eq!(review(&db)["reason"], "bundledFilesIncomplete");
+            assert!(review(&db)["notices"].as_array().unwrap().iter().any(|n| n["kind"] == "filesIncomplete"));
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inactive_skills_are_listed_by_name_only_in_the_review_and_in_its_hash_and_too_much_attached_data_is_a_notice() {
+        let db = database();
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude')", []).unwrap();
+        let root = temp_root();
+        skill(&root, skill_store::Owner::Agent("w"), "dup", "Own version.");
+        skill(&root, skill_store::Owner::Department("d1"), "dup", "Shared version, shadowed.");
+        skill(&root, skill_store::Owner::Department("d1"), "switched-off", "Secret off text.");
+        skill_store::set_skill_enabled_in(&root, "w", "department", "switched-off", false).unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        propose_set_coordinator(&db, &me, &json!({"agentId": "w"})).unwrap();
+        let id = last_pending_of(&db, "d1", "coordinator");
+        let review = |db: &Connection| coordinator_review(db, &root, &store::proposal_in(db, &id).unwrap()).unwrap();
+        let r = review(&db);
+        let others: Vec<(String, String)> = r["others"].as_array().unwrap().iter().map(|o| (o["name"].as_str().unwrap().to_owned(), o["status"].as_str().unwrap().to_owned())).collect();
+        assert!(others.contains(&("dup".into(), "shadowed".into())) && others.contains(&("switched-off".into(), "off".into())), "{others:?}");
+        let text = r["others"].to_string();
+        assert!(!text.contains("Secret off text") && !text.contains("Shared version"), "inactive skills come by name only, never their text");
+        assert_eq!(r["skills"].as_array().unwrap().len(), 1, "only the active one is shown in full");
+        // Switching one back on changes what the card shows, so the hash changes.
+        let hash = r["hash"].as_str().unwrap().to_owned();
+        skill_store::set_skill_enabled_in(&root, "w", "department", "switched-off", true).unwrap();
+        assert_ne!(review(&db)["hash"], hash.as_str());
+        // More attached data than the cap: it does not block, it is a notice that says which skill's files could not be shown.
+        let big = root.join("agents").join("w").join("skills").join("dup").join("assets");
+        std::fs::create_dir_all(&big).unwrap();
+        std::fs::File::create(big.join("huge.bin")).unwrap().set_len(MAX_REVIEW_FILE_BYTES as u64 + 1).unwrap();
+        let r = review(&db);
+        assert!(r.get("unavailable").is_none());
+        assert!(r["notices"].as_array().unwrap().iter().any(|n| n["kind"] == "filesTooLarge" && n["skill"] == "dup" && n["path"] == "assets/huge.bin"), "{}", r["notices"]);
+        let file = r["skills"].as_array().unwrap().iter().find(|s| s["name"] == "dup").unwrap()["files"][0].clone();
+        assert_eq!((file["unreadable"].as_bool(), file["text"].is_null()), (Some(true), true));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -104,8 +104,8 @@ export function newActivity(after:number,log:{id:number;tokenName:string;tool:st
   return {last,groups};
 }
 
-export type ReviewChange={kind:"instructions"}|{kind:"setup"}|{kind:"added"|"removed"|"changed";name:string}|{kind:"problems"};
-type ReviewLike={instructions:string;setup?:unknown;skills:{origin:string;name:string;description:string;content:string;files?:unknown}[];problems:{origin:string;code:string}[]};
+export type ReviewChange={kind:"instructions"}|{kind:"setup"}|{kind:"others"}|{kind:"added"|"removed"|"changed";name:string}|{kind:"problems"};
+type ReviewLike={instructions:string;setup?:unknown;skills:{origin:string;name:string;description:string;content:string;files?:unknown}[];notices?:unknown;others?:unknown};
 /** What differs between the content of a coordinator approval the person saw and the content it has now (skills are matched by origin and name). */
 export function reviewChanges(before:ReviewLike,after:ReviewLike):ReviewChange[]{
   const out:ReviewChange[]=[];
@@ -116,6 +116,7 @@ export function reviewChanges(before:ReviewLike,after:ReviewLike):ReviewChange[]
   const now=new Map(after.skills.map(s=>[key(s),s]));
   for(const [k,s] of now){const old=was.get(k);if(!old)out.push({kind:"added",name:s.name});else if(old.description!==s.description||old.content!==s.content||JSON.stringify(old.files??null)!==JSON.stringify(s.files??null))out.push({kind:"changed",name:s.name})}
   for(const [k,s] of was)if(!now.has(k))out.push({kind:"removed",name:s.name});
-  if(JSON.stringify(before.problems)!==JSON.stringify(after.problems))out.push({kind:"problems"});
+  if(JSON.stringify(before.others??null)!==JSON.stringify(after.others??null))out.push({kind:"others"});
+  if(JSON.stringify(before.notices??null)!==JSON.stringify(after.notices??null))out.push({kind:"problems"});
   return out;
 }
