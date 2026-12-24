@@ -66,13 +66,13 @@ export const TOKEN_PLACEHOLDER="YOUR_TOKEN";
 export const maskSecret=(text:string,secret:string):string=>secret?text.split(secret).join("shg_••••••••"):text;
 /** The tools the server offers and what each can do: the one table the settings text and both READMEs repeat. `write` is true only for the Inbox submission. */
 export const MCP_TOOLS:readonly {name:string;write:boolean}[]=[
-  {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},{name:"get_app_context",write:false},
+  {name:"list_departments",write:false},{name:"submit_task",write:true},{name:"list_tasks",write:false},{name:"get_task_status",write:false},{name:"get_plan",write:false},{name:"get_app_context",write:false},{name:"get_office_status",write:false},{name:"get_office_events",write:false},
 ];
 /** The configuration tools, offered only to tokens with "read" or "write" access. `write` = changes something (directly for empty creation, otherwise as a proposal). */
 export const CONFIG_TOOLS:readonly {name:string;write:boolean;level:"read"|"write"}[]=[
-  {name:"list_agents",write:false,level:"read"},{name:"get_agent",write:false,level:"read"},{name:"get_flow",write:false,level:"read"},{name:"get_coordinator",write:false,level:"read"},{name:"get_proposal_status",write:false,level:"read"},
+  {name:"list_agents",write:false,level:"read"},{name:"get_agent",write:false,level:"read"},{name:"get_flow",write:false,level:"read"},{name:"get_coordinator",write:false,level:"read"},{name:"get_proposal_status",write:false,level:"read"},{name:"list_models",write:false,level:"read"},
   {name:"create_department",write:true,level:"write"},{name:"create_agent",write:true,level:"write"},
-  {name:"propose_set_instructions",write:true,level:"write"},{name:"propose_add_skill",write:true,level:"write"},{name:"propose_set_flow",write:true,level:"write"},{name:"propose_move_agent",write:true,level:"write"},{name:"propose_set_coordinator",write:true,level:"write"},
+  {name:"propose_set_instructions",write:true,level:"write"},{name:"propose_add_skill",write:true,level:"write"},{name:"propose_set_flow",write:true,level:"write"},{name:"propose_move_agent",write:true,level:"write"},{name:"propose_set_coordinator",write:true,level:"write"},{name:"propose_set_agent_model",write:true,level:"write"},
 ];
 /** What the token list shows for a token's reach: the department's name, or null for an all-departments token (the caller labels it). */
 export const tokenReach=(token:{scope:string;departmentName:string|null}):string|null=>token.scope==="all"?null:(token.departmentName??"");
@@ -84,7 +84,7 @@ export function parsePort(text:string):number|null{
 }
 
 export type InboundActivity={token:string;created:number;tasks:number;changes:number};
-const CREATES=["create_department","create_agent"],PROPOSES=["propose_set_instructions","propose_add_skill","propose_set_flow","propose_move_agent","propose_set_coordinator"];
+const CREATES=["create_department","create_agent"],PROPOSES=["propose_set_instructions","propose_add_skill","propose_set_flow","propose_move_agent","propose_set_coordinator","propose_set_agent_model"];
 /** State-changing calls of the log newer than `after`, grouped by token. Creating a department or an agent always counts; a task or a proposal only
  *  when its token has automatic accepting on (detail "auto"), because otherwise it waits in the Inbox, which has its own notification. Reads and
  *  refused calls never count. `last` is the newest id seen (carry it to the next call). */
@@ -102,4 +102,37 @@ export function newActivity(after:number,log:{id:number;tokenName:string;tool:st
     if(create)g.created++;else if(task)g.tasks++;else g.changes++;
   }
   return {last,groups};
+}
+
+export type ReviewChange={kind:"instructions"}|{kind:"setup"}|{kind:"others"}|{kind:"added"|"removed"|"changed";name:string}|{kind:"problems"};
+type ReviewLike={instructions:string;setup?:unknown;skills:{origin:string;name:string;description:string;content:string;files?:unknown}[];notices?:unknown;others?:unknown};
+/** What differs between the content of a coordinator approval the person saw and the content it has now (skills are matched by origin and name). */
+export function reviewChanges(before:ReviewLike,after:ReviewLike):ReviewChange[]{
+  const out:ReviewChange[]=[];
+  if(before.instructions!==after.instructions)out.push({kind:"instructions"});
+  if(JSON.stringify(before.setup??null)!==JSON.stringify(after.setup??null))out.push({kind:"setup"});
+  const key=(s:{origin:string;name:string})=>`${s.origin}/${s.name}`;
+  const was=new Map(before.skills.map(s=>[key(s),s]));
+  const now=new Map(after.skills.map(s=>[key(s),s]));
+  for(const [k,s] of now){const old=was.get(k);if(!old)out.push({kind:"added",name:s.name});else if(old.description!==s.description||old.content!==s.content||JSON.stringify(old.files??null)!==JSON.stringify(s.files??null))out.push({kind:"changed",name:s.name})}
+  for(const [k,s] of was)if(!now.has(k))out.push({kind:"removed",name:s.name});
+  if(JSON.stringify(before.others??null)!==JSON.stringify(after.others??null))out.push({kind:"others"});
+  if(JSON.stringify(before.notices??null)!==JSON.stringify(after.notices??null))out.push({kind:"problems"});
+  return out;
+}
+
+/** The sentence for each kind of change in a coordinator approval, in both languages. Typed over every kind: a kind added to `ReviewChange` without a text does not compile. */
+const REVIEW_CHANGE_TEXT:Record<ReviewChange["kind"],{es:(n:string)=>string;en:(n:string)=>string}>={
+  instructions:{es:()=>"Las instrucciones cambiaron.",en:()=>"The instructions changed."},
+  setup:{es:()=>"El proveedor, modelo o nivel cambió.",en:()=>"The provider, model or level changed."},
+  others:{es:()=>"Cambió qué skills están apagadas o reemplazadas.",en:()=>"Which skills are switched off or replaced changed."},
+  added:{es:n=>`Skill añadida: ${n}.`,en:n=>`Skill added: ${n}.`},
+  removed:{es:n=>`Skill quitada: ${n}.`,en:n=>`Skill removed: ${n}.`},
+  changed:{es:n=>`Skill modificada: ${n}.`,en:n=>`Skill modified: ${n}.`},
+  problems:{es:()=>"Cambió lo que no se pudo mostrar completo.",en:()=>"What could not be shown in full changed."},
+};
+export const REVIEW_CHANGE_KINDS=Object.keys(REVIEW_CHANGE_TEXT) as ReviewChange["kind"][];
+export function reviewChangeText(change:ReviewChange,language:"es"|"en"):string{
+  const entry=REVIEW_CHANGE_TEXT[change.kind];
+  return entry?entry[language](("name" in change)?change.name:""):(language==="es"?"Algo cambió.":"Something changed.");
 }

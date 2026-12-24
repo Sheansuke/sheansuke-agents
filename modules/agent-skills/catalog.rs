@@ -111,6 +111,10 @@ pub(super) struct SkillFiles {
     pub list: Vec<SkillFile>,
     /// True when the folder has more files than the rows listed.
     pub truncated: bool,
+    /// True when something in the folder was NOT listed for another reason: a link, a folder deeper than the depth limit, an entry or folder that
+    /// could not be read, or more entries than are scanned. A review that must see everything treats it like `truncated`.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -700,7 +704,7 @@ mod tests {
 
     #[test]
     fn bundled_files_are_announced_but_never_pasted() {
-        let files = SkillFiles { list: vec![
+        let files = SkillFiles { incomplete: false, list: vec![
             SkillFile { path: "SKILL.md".into(), bytes: 10, executable: false },
             SkillFile { path: "references/api.md".into(), bytes: 900, executable: false },
             SkillFile { path: "scripts/run.py".into(), bytes: 50, executable: true },

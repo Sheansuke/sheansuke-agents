@@ -38,7 +38,11 @@ test("an open instructions editor and the scene follow outside changes without a
   expect(typeof none.hasCoordinator).toBe("boolean");
   expect(none.candidates.some((x:any)=>x.id===ag.id)).toBe(true);
   const pc=await call(made.url,made.secret,"propose_set_coordinator",{agentId:ag.id,planning:true});
-  await j("/api/inbound/applyProposal",{method:"POST",data:{proposalId:pc.proposalId}});
+  // Like the card, Apply presents the hash of what the agent brings to the role (the engine refuses a coordinator proposal without it).
+  const listed=await j("/api/inbound/proposals",{method:"POST",data:{departmentId:"default"}});
+  const reviewHash=listed.proposals.find((x:any)=>x.id===pc.proposalId)?.review?.hash;
+  expect(reviewHash).toBeTruthy();
+  await j("/api/inbound/applyProposal",{method:"POST",data:{proposalId:pc.proposalId,reviewHash}});
   await expect(page.locator(".coordinator-badge[aria-label*=\"PanelAna\"]")).toBeVisible({timeout:15000});
   await panelAna.click();
   await page.getByRole("button",{name:/Instructions…/}).click();

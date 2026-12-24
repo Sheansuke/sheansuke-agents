@@ -545,8 +545,9 @@ pub fn received_since_in(db: &Connection, after: i64) -> rusqlite::Result<Vec<i6
 /// when the token has automatic accepting on, because otherwise it waits in the user's Inbox, which already has its own notice.
 /// Reads, refused calls and calls that only wait for the user never appear. Errors read as none.
 pub fn activity_since_in(db: &Connection, after: i64) -> Vec<Activity> {
-    let Ok(mut q) = db.prepare("SELECT id, token_name, tool FROM inbound_log WHERE id > ?1 AND outcome = 'ok' AND (tool IN ('create_department','create_agent') \
-        OR (detail = ?2 AND tool IN ('submit_task','propose_set_instructions','propose_add_skill','propose_set_flow','propose_move_agent','propose_set_coordinator'))) ORDER BY id LIMIT 200") else { return Vec::new() };
+    let sql = format!("SELECT id, token_name, tool FROM inbound_log WHERE id > ?1 AND outcome = 'ok' AND (tool IN ('create_department','create_agent') \
+        OR (detail = ?2 AND tool IN ('submit_task',{}))) ORDER BY id LIMIT 200", super::inbound_config::PROPOSE_TOOLS.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(","));
+    let Ok(mut q) = db.prepare(&sql) else { return Vec::new() };
     let Ok(rows) = q.query_map(params![after, AUTO_DETAIL], |r| Ok(Activity { id: r.get(0)?, token_name: r.get(1)?, tool: r.get(2)? })) else { return Vec::new() };
     rows.flatten().collect()
 }
@@ -566,7 +567,7 @@ pub(super) const DEFAULT_BURST_AGENTS: i64 = 30;
 pub(super) const MAX_COOLDOWN_SECS: i64 = 86_400;
 pub(super) const MAX_BURST: i64 = 500;
 /// A proposal nobody decided expires like an Inbox item.
-pub(super) const PROPOSAL_KINDS: [&str; 5] = ["instructions", "skill", "flow", "move", "coordinator"];
+pub(super) const PROPOSAL_KINDS: [&str; 6] = ["instructions", "skill", "flow", "move", "coordinator", "setup"];
 
 /// What a token may do with the configuration. `None` (tasks only) is what every token had before schema 16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,7 +620,7 @@ pub(super) fn next_auto_item_in(db: &Connection, department: &str) -> io::Result
 
 pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
-    if version >= 17 { ensure_auto(db)?; ensure_limits(db)?; return ensure_followups(db); }
+    if version >= 17 { ensure_auto(db)?; ensure_limits(db)?; ensure_setup_kind(db)?; return ensure_followups(db); }
     let tx = db.transaction().map_err(db_err)?;
     let have: Vec<String> = { let mut q = tx.prepare("SELECT name FROM pragma_table_info('inbound_tokens')").map_err(db_err)?; let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?; rows.collect::<rusqlite::Result<_>>().map_err(db_err)? };
     for (name, definition) in [
@@ -656,7 +657,20 @@ pub(super) fn migrate_config(db: &mut Connection) -> io::Result<()> {
     tx.commit().map_err(db_err)?;
     ensure_auto(db)?;
     ensure_limits(db)?;
+    ensure_setup_kind(db)?;
     ensure_followups(db)
+}
+/// The `setup` proposal kind (model and thinking level of an existing agent) is wider than the CHECK of older tables: rebuild the table once, keeping every row.
+pub(super) fn ensure_setup_kind(db: &mut Connection) -> io::Result<()> {
+    let sql: Option<String> = db.query_row("SELECT sql FROM sqlite_master WHERE name='inbound_proposals'", [], |r| r.get(0)).optional().map_err(db_err)?;
+    let Some(sql) = sql else { return Ok(()) };
+    if sql.contains("'setup'") { return Ok(()); }
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute_batch(&format!("ALTER TABLE inbound_proposals RENAME TO inbound_proposals_old; DROP INDEX IF EXISTS inbound_proposals_by_department;
+        {}
+        INSERT INTO inbound_proposals SELECT * FROM inbound_proposals_old; DROP TABLE inbound_proposals_old;
+        CREATE INDEX IF NOT EXISTS inbound_proposals_by_department ON inbound_proposals(department_id, status, created_at);", PROPOSALS_DDL.replace("IF NOT EXISTS ", ""))).map_err(db_err)?;
+    tx.commit().map_err(db_err)
 }
 /// Follow-ups (send_followup) and the coordinator's reply (get_coordinator_reply): plain added columns of `inbound_items`, guarded by their existence
 /// (no schema version). An older build never reads them; items made before are tasks with no reply.
@@ -695,7 +709,7 @@ const PROPOSALS_DDL: &str = "CREATE TABLE IF NOT EXISTS inbound_proposals (
             department_id TEXT NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
             token_id TEXT NOT NULL,
             token_name TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK(kind IN ('instructions','skill','flow','move','coordinator')),
+            kind TEXT NOT NULL CHECK(kind IN ('instructions','skill','flow','move','coordinator','setup')),
             target_id TEXT,
             summary TEXT NOT NULL DEFAULT '',
             payload_json TEXT NOT NULL,
@@ -868,6 +882,8 @@ pub(super) fn claim_proposal_in(db: &Connection, id: &str) -> io::Result<Proposa
     if n != 1 { return Err(code("alreadyDecided")); }
     Ok(Proposal { status: "applying".into(), ..p })
 }
+/// A claim that could not be applied (the automatic path refused it): back to pending, untouched.
+pub(super) fn release_proposal_in(db: &Connection, id: &str) { let _ = db.execute("UPDATE inbound_proposals SET status='pending' WHERE id=?1 AND status='applying'", [id]); }
 /// Final state of a claimed or pending proposal: applied, rejected, stale or failed (with the reason).
 pub(super) fn finish_proposal_in(db: &Connection, id: &str, status: &str, error: Option<&str>) -> io::Result<Proposal> {
     debug_assert!(matches!(status, "applied" | "rejected" | "stale" | "failed"));

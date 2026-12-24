@@ -682,9 +682,15 @@ fn departments_with_work_in(db: &Connection) -> io::Result<Vec<String>> {
 /// one, so no notification has to be perfect.
 pub(super) async fn run() {
     recover().await;
+    run_loop(std::time::Duration::from_secs(TICK_SECS), std::sync::Arc::new(|| flow_store::db())).await
+}
+/// Every tick: the journal of the outside tools' changes is trimmed when due (at most every 10 minutes; it must not depend on anyone asking for
+/// events), then each department that has work is advanced.
+async fn run_loop(tick: std::time::Duration, open: std::sync::Arc<dyn Fn() -> io::Result<Connection> + Send + Sync>) {
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(TICK_SECS)).await;
-        let departments = blocking(|| { let db = flow_store::db()?; departments_with_work_in(&db) }).await.unwrap_or_default();
+        tokio::time::sleep(tick).await;
+        let open = open.clone();
+        let departments = blocking(move || { let db = open()?; let _ = super::inbound_events::prune_if_due(&db); departments_with_work_in(&db) }).await.unwrap_or_default();
         for department in departments { advance(&department, false).await; }
     }
 }
@@ -1517,5 +1523,27 @@ mod tests {
         assert_eq!(view["counts"], json!({"pending": 2, "running": 1}));
         let serialized = view.to_string();
         assert!(!serialized.contains("Elsewhere") && !serialized.contains("\"request\""), "no other department, no raw request text in the list");
+    }
+
+    /// The journal of the outside tools' changes is trimmed by the queue's periodic cycle itself (not only at startup): this runs the real loop.
+    #[tokio::test]
+    async fn the_periodic_cycle_of_the_queue_trims_the_event_journal_without_anyone_asking() {
+        let path = std::env::temp_dir().join(format!("queue-prune-{}.db", uuid::Uuid::new_v4()));
+        {
+            let mut db = Connection::open(&path).unwrap();
+            super::chat_storage::prepare(&mut db).unwrap();
+            db.execute("UPDATE sqlite_sequence SET seq = seq + 6000 WHERE name='inbound_events'", []).unwrap();
+            db.execute("INSERT INTO inbound_events(department_id, kind, ref_type, ref_id) VALUES('d1','plan.proposed','task','newest')", []).unwrap();
+            db.execute("INSERT INTO inbound_events(at, department_id, kind, ref_type, ref_id) VALUES(datetime('now','-40 days'),'d1','plan.proposed','task','ancient')", []).unwrap();
+        }
+        let count = |what: &str| { let db = Connection::open(&path).unwrap(); db.busy_timeout(std::time::Duration::from_secs(10)).unwrap(); db.query_row(&format!("SELECT COUNT(*) FROM inbound_events WHERE {what}"), [], |r| r.get::<_, i64>(0)).unwrap() };
+        assert_eq!(count("ref_id='ancient'"), 1);
+        let opener = path.clone();
+        let task = tokio::spawn(run_loop(std::time::Duration::from_millis(20), std::sync::Arc::new(move || { let db = Connection::open(&opener).map_err(io::Error::other)?; db.busy_timeout(std::time::Duration::from_secs(5)).map_err(io::Error::other)?; Ok(db) })));
+        for _ in 0..100 { if count("ref_id='ancient'") == 0 { break; } tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
+        task.abort();
+        assert_eq!(count("ref_id='ancient'"), 0, "an aged event was removed by the loop's own tick");
+        assert_eq!(count("ref_id='newest'"), 1, "recent events stay");
+        let _ = std::fs::remove_file(&path);
     }
 }

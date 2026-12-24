@@ -150,6 +150,8 @@ What the server exposes, and nothing more:
 | `list_tasks` | Read | Lists the status of the token's department's tasks and the requests that same token left. An all-departments token lists only its own requests. | Read chats, agent outputs or files. |
 | `get_task_status` | Read | Status of a task of the department or of the token's own request: steps, the summary and error the agents reported, and the paths of files they changed. | Read the contents of your files or chats, or retry or stop anything. |
 | `get_plan` | Read | Returns a task's plan and its `plan.md` as the app wrote it. | Edit or approve it (editing the file has no effect). |
+| `get_office_status` | Read | One compact picture of what the token may see: coordinator and planning, agents (what is configured, and `running`, `waitingApproval`, `idle` or `unknown` only when the app can confirm it), tasks that are running, paused or waiting for your decision, and what waits for your answer. | Show other tasks to an all-departments token (it sees only its own work), or treat "enabled" as "working". |
+| `get_office_events` | Read | What changed since the tool's last query, with a cursor: its own requests, plans, flows, pending approvals and (with configuration access) changes to agents. Identities, types and times only. | Push anything: it is a query, not a subscription. It keeps the newest 5,000 events or 30 days and carries no task text. |
 
 With the default access (**tasks only**), no tool can run an agent, approve a plan, stop or retry a task, read your files,
 chats or agent outputs, or edit anything.
@@ -161,9 +163,12 @@ follow each client's own `mcp add` help and were not tested end to end with ever
 #### Optional: access to agents and departments (off unless you choose it per token)
 
 When you create a token (or later, in its settings) you can give it **read** or **write** access to agents and departments.
-Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_coordinator`, `get_proposal_status` (read); `create_department`
-(all-departments tokens only) and `create_agent` (write); `propose_set_instructions`, `propose_add_skill`, `propose_set_flow`
-`propose_set_coordinator` (assign, replace or remove the department's coordinator, and switch planning on or off) and `propose_move_agent` (write).
+Tools added for those tokens only: `list_agents` (compact: provider, model, thinking level, role, flow place), `get_agent` (adds the instructions and the
+skills that apply to the agent: its own and the department's shared ones, with the app's precedence), `get_flow`, `get_coordinator`, `get_proposal_status`,
+`list_models` (a provider's models and the thinking level each one offers, from its official client and marked with what you selected in Settings) (read);
+`create_department` (all-departments tokens only) and `create_agent`, which can also take an optional `model` and `effort` (write); `propose_set_instructions`,
+`propose_add_skill`, `propose_set_flow`, `propose_set_coordinator` (assign, replace or remove the department's coordinator, and switch planning on or off),
+`propose_set_agent_model` (the model and thinking level of an agent that already exists) and `propose_move_agent` (write).
 
 - **Creating is direct but empty.** A new department or agent has no instructions, no skills and no extra folders, and a new
   agent stays out of the flow. Per-token limits are **Off by default** and you can turn them on in the token's settings: a
@@ -171,10 +176,12 @@ Tools added for those tokens only: `list_agents`, `get_agent`, `get_flow`, `get_
   ceilings against runaway loops always apply: 300 calls a minute and 500 pending proposals per token, and 100 tool-created
   agents per department and 100 tool-created departments.
 - **Anything that steers an agent is a proposal.** Instructions, skills (a `SKILL.md` only, no files or scripts), the flow
-  order and moving an agent wait in **Tasks → Proposed changes**, where you see the full text and press Apply or Reject.
+  order, an existing agent's model and thinking level, and moving an agent wait in **Tasks → Proposed changes**, where you see the full text and press Apply or Reject.
   If the target changed since the proposal, Apply refuses it as stale. Pending proposals per token are limited only if you set a limit (or by the safety ceiling).
+- **Model and thinking level are checked, never replaced.** A model you did not select in Settings, one the provider's client does not list, or a level the
+  model does not offer is refused with what is allowed; nothing is swapped silently. If the client cannot be asked, the answer says the choice was not verified.
 - **Never available:** folder assignment, approval or file rules, MCP servers and secrets, provider paths, deleting anything,
-  the default model, tokens, starting or stopping flows.
+  the app-wide default model, an existing agent's provider, tokens, starting or stopping flows.
 
 ## Install
 

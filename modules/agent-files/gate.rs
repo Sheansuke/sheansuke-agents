@@ -124,6 +124,8 @@ fn approval_event(view: &ApprovalView, kind: &str, level: &'static str) {
 /// Registers an approval the user has to decide and reports it in the Output log.
 fn wait_for_user(gate: &Gate, id: String, pending: Pending) {
     approval_event(&pending.view, "approval.requested", "warning");
+    // The outside tools' change journal (get_office_events) learns of it; it holds no path, command or text.
+    super::inbound_events::approval_pending(&id, &pending.view.department_id, pending.view.flow_id.as_deref(), &pending.view.agent_name, serde_json::to_value(pending.view.op).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref().unwrap_or("approval"));
     gate.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, pending);
 }
 

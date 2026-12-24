@@ -103,7 +103,7 @@ test.describe.serial("Inbound MCP and the coordinator (simulated, real server)",
     // What does NOT exist: any way to talk to the coordinator or to a running task.
     for(const missing of ["send_message","ask_coordinator","send_instruction","list_messages","approve_plan","approve_followup","approve_task","stop_task","retry_task","edit_task","accept_followup"])expect(names,missing).not.toContain(missing);
     const plainNames=(await rpc("1c tools/list (token without configuration access)",blind.url,blind.secret,"tools/list")).body.result.tools.map((t:{name:string})=>t.name) as string[];
-    expect(plainNames).toEqual(["list_departments","submit_task","list_tasks","get_task_status","get_plan","get_coordinator_reply","send_followup","get_app_context"]);
+    expect(plainNames).toEqual(["list_departments","submit_task","list_tasks","get_task_status","get_plan","get_coordinator_reply","send_followup","get_office_status","get_office_events","get_app_context"]);
     const deps=await tool("1d list_departments",mcp.url,mcp.secret,"list_departments");
     expect(deps.answer.scope).toBe("department");
     expect(deps.answer.departments).toHaveLength(1);

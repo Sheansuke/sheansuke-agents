@@ -151,6 +151,8 @@ Lo que expone el servidor, y nada más:
 | `list_tasks` | Lectura | Lista el estado de las tareas del departamento de la llave y las peticiones que esa misma llave dejó. Una llave de todos los departamentos lista solo las suyas. | Leer chats, salidas de los agentes ni archivos. |
 | `get_task_status` | Lectura | Estado de una tarea del departamento o de una petición propia: pasos, el resumen y el error que reportaron los agentes, y las rutas de los archivos que cambiaron. | Leer el contenido de tus archivos o chats, ni reintentar o detener nada. |
 | `get_plan` | Lectura | Devuelve el plan de una tarea y su `plan.md` tal como lo escribió la app. | Editarlo ni aprobarlo (editar el archivo no tiene efecto). |
+| `get_office_status` | Lectura | Un resumen compacto de lo que la llave puede ver: coordinador y planificación, agentes (lo configurado y, solo si la app lo confirma, `running`, `waitingApproval`, `idle` o `unknown`), tareas en curso, pausadas o esperando tu decisión, y lo que espera tu respuesta. | Mostrar otras tareas a una llave de todos los departamentos (ve solo las suyas) ni tratar «habilitado» como «trabajando». |
+| `get_office_events` | Lectura | Qué cambió desde la última consulta de la herramienta, con un cursor: sus peticiones, planes, flujos, aprobaciones pendientes y (con acceso a la configuración) cambios de agentes. Solo identidades, tipos y horas. | Avisar por su cuenta: es una consulta, no una suscripción. Guarda los últimos 5.000 eventos o 30 días y no lleva texto de tareas. |
 
 Con el acceso por defecto (**solo tareas**), ninguna herramienta puede ejecutar un agente, aprobar un plan, detener o reintentar una tarea, leer tus archivos, chats o
 salidas de los agentes, ni editar nada. El texto que llega por la bandeja es de otra herramienta, no tuyo: lo lees y decides.
@@ -162,19 +164,24 @@ con todas las versiones.
 #### Opcional: acceso a agentes y departamentos (apagado salvo que lo elijas por llave)
 
 Al crear una llave (o después, en sus ajustes) puedes darle acceso de **lectura** o **escritura** a agentes y departamentos.
-Herramientas añadidas solo para esas llaves: `list_agents`, `get_agent`, `get_flow`, `get_coordinator`, `get_proposal_status` (lectura);
-`create_department` (solo llaves de todos los departamentos) y `create_agent` (escritura); `propose_set_instructions`,
-`propose_add_skill`, `propose_set_flow`, `propose_set_coordinator` (asignar, reemplazar o quitar el coordinador del departamento y encender o apagar la planificación) y `propose_move_agent` (escritura).
+Herramientas añadidas solo para esas llaves: `list_agents` (compacto: proveedor, modelo, nivel, rol y lugar en el flujo), `get_agent` (añade las instrucciones y las
+skills que le aplican: las suyas y las compartidas del departamento, con la precedencia de la app), `get_flow`, `get_coordinator`, `get_proposal_status`,
+`list_models` (los modelos de un proveedor y el nivel que ofrece cada uno, según su cliente oficial y marcados con lo que seleccionaste en Ajustes) (lectura);
+`create_department` (solo llaves de todos los departamentos) y `create_agent`, que también acepta `model` y `effort` opcionales (escritura); `propose_set_instructions`,
+`propose_add_skill`, `propose_set_flow`, `propose_set_coordinator` (asignar, reemplazar o quitar el coordinador del departamento y encender o apagar la planificación),
+`propose_set_agent_model` (modelo y nivel de un agente que ya existe) y `propose_move_agent` (escritura).
 
 - **Crear es directo pero vacío.** Un departamento o agente nuevo no tiene instrucciones, skills ni carpetas extra, y el agente
   queda fuera del flujo. Hay un **enfriamiento** por llave (2 minutos por defecto, o sin enfriamiento) tras un **lote**
   (10 departamentos y 30 agentes seguidos por defecto, ajustable). Un departamento también se detiene en 100 agentes creados
   así, salvo que quites el enfriamiento.
-- **Todo lo que guía a un agente es una propuesta.** Instrucciones, skills (solo un `SKILL.md`), orden del flujo y mover un
+- **Todo lo que guía a un agente es una propuesta.** Instrucciones, skills (solo un `SKILL.md`), orden del flujo, el modelo y nivel de un agente existente y mover un
   agente esperan en **Tareas → Cambios propuestos**: ves el texto completo y pulsas Aplicar o Rechazar. Si el destino cambió,
   Aplicar lo rechaza por obsoleto. Una llave puede tener 20 propuestas pendientes.
+- **El modelo y el nivel se comprueban, nunca se sustituyen.** Un modelo que no seleccionaste en Ajustes, que el cliente del proveedor no lista, o un nivel
+  que el modelo no ofrece se rechaza diciendo qué se permite; nada se cambia en silencio. Si no se puede consultar al cliente, la respuesta dice que no se verificó.
 - **Nunca disponible:** asignar carpetas, aprobaciones o reglas de archivos, MCPs y secretos, rutas de proveedores, borrar,
-  el modelo por defecto, llaves, iniciar o detener flujos.
+  el modelo por defecto de la app, el proveedor de un agente existente, llaves, iniciar o detener flujos.
 
 ## Instalar
 

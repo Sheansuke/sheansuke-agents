@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- MCP tools can now supervise and configure the office while Sheansuke runs in the background. `get_office_status` gives one compact picture (coordinator, agents, tasks running, paused or waiting for you, and what waits for your answer) without ever calling an enabled agent busy. `get_office_events` lists what changed since the tool's last query with a cursor (a query, not a notification). `list_models` and the new optional `model` and `effort` of `create_agent` let a tool choose a model and thinking level that is compatible, and `propose_set_agent_model` proposes a change for an existing agent that you apply in Tasks → Proposed changes. `get_agent` now includes the skills that apply to the agent. No tool gets new permissions, and nothing about your tasks is sent in an event.
+
 - Desktop notifications now also cover agent and coordinator replies (including questions), plans ready to review, MCP requests received and failed replies while the app is minimized or in the tray, and follow the per-event settings. The settings diagnostics say when a notice was requested from the system but not confirmed.
 
 ## [0.2.0-beta.8]

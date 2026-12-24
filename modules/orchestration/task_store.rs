@@ -281,7 +281,7 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
 pub(super) struct Query { pub filter: String, pub limit: Option<usize>, pub offset: usize }
 
 fn matches_filter(item: &Item, filter: &str) -> bool {
-    match filter { "attention" => item.attention, "running" => item.state.status == "running", "done" => item.state.status == "done", _ => true }
+    match filter { "attention" => item.attention, "pending" => item.state.status == "pending", "running" => item.state.status == "running", "done" => item.state.status == "done", _ => true }
 }
 
 /// The department's tasks, newest first, one page: `{items, total, offset, limit, hasMore}`. "task.departmentNotFound" for an unknown
@@ -289,12 +289,21 @@ fn matches_filter(item: &Item, filter: &str) -> bool {
 pub(super) fn list_in(db: &Connection, department: &str, query: &Query, waiting: &[Waiting], shared: &[String]) -> io::Result<Value> {
     if !department_exists(db, department)? { return Err(code("departmentNotFound")); }
     let filter = if query.filter.is_empty() { "all" } else { query.filter.as_str() };
-    if !matches!(filter, "all" | "attention" | "running" | "done") { return Err(code("invalidRequest")); }
+    if !matches!(filter, "all" | "attention" | "running" | "pending" | "done") { return Err(code("invalidRequest")); }
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let items: Vec<Item> = items_in(db, department, waiting, shared)?.into_iter().filter(|i| matches_filter(i, filter)).collect();
     let total = items.len();
     let page: Vec<Item> = items.into_iter().skip(query.offset).take(limit).collect();
     Ok(json!({"items": page, "total": total, "offset": query.offset, "limit": limit, "hasMore": query.offset + page.len() < total}))
+}
+
+/// The tasks (as in a list) whose plan id or flow id is one of `ids`: one pass over the department, no page limit, so a task is never left out
+/// because newer ones exist.
+pub(super) fn items_by_ids_in(db: &Connection, department: &str, ids: &[String], waiting: &[Waiting]) -> io::Result<Vec<Value>> {
+    if !department_exists(db, department)? { return Err(code("departmentNotFound")); }
+    Ok(items_in(db, department, waiting, &[])?.into_iter()
+        .filter(|i| ids.iter().any(|id| *id == i.id || i.plan_id.as_deref() == Some(id.as_str()) || i.flow_id.as_deref() == Some(id.as_str())))
+        .filter_map(|i| serde_json::to_value(i).ok()).collect())
 }
 
 /// The columns of the board (Kanban view), in order. A column is only a grouping of the DERIVED status (`derive`): nothing is stored
