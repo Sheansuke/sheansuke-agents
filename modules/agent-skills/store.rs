@@ -193,24 +193,28 @@ fn unix_mode(_: &fs::Metadata) -> Option<u32> { None }
 
 /// Lists the files of a skill folder (read-only, links skipped, at most MAX_LISTED_FILES rows), sorted by path.
 pub(super) fn list_files(dir: &Path) -> SkillFiles {
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<SkillFile>, truncated: &mut bool, depth: usize) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        let mut entries: Vec<_> = entries.take(MAX_SCANNED_ENTRIES).filter_map(Result::ok).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
-            if is_link(&meta) { continue; }
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<SkillFile>, truncated: &mut bool, incomplete: &mut bool, depth: usize) {
+        let Ok(entries) = fs::read_dir(dir) else { *incomplete = true; return };
+        let mut all: Vec<fs::DirEntry> = Vec::new();
+        for (n, entry) in entries.enumerate() {
+            if n >= MAX_SCANNED_ENTRIES { *incomplete = true; break; }
+            match entry { Ok(e) => all.push(e), Err(_) => *incomplete = true }
+        }
+        all.sort_by_key(|e| e.file_name());
+        for entry in all {
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else { *incomplete = true; continue };
+            if is_link(&meta) { *incomplete = true; continue; }
             let path = format!("{prefix}{}", entry.file_name().to_string_lossy());
             if meta.is_dir() {
-                if depth < 16 { walk(&entry.path(), &format!("{path}/"), out, truncated, depth + 1); }
+                if depth < 16 { walk(&entry.path(), &format!("{path}/"), out, truncated, incomplete, depth + 1); } else { *incomplete = true; }
             } else if meta.is_file() {
                 if out.len() >= catalog::MAX_LISTED_FILES { *truncated = true; return; }
                 out.push(SkillFile { executable: catalog::looks_executable(&path, unix_mode(&meta)), path, bytes: meta.len() });
-            }
+            } else { *incomplete = true; }
         }
     }
     let mut files = SkillFiles::default();
-    walk(dir, "", &mut files.list, &mut files.truncated, 0);
+    walk(dir, "", &mut files.list, &mut files.truncated, &mut files.incomplete, 0);
     // SKILL.md first, then folders and files by path.
     files.list.sort_by(|a, b| (a.path != SKILL_FILE, &a.path).cmp(&(b.path != SKILL_FILE, &b.path)));
     files

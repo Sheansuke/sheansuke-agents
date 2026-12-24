@@ -429,6 +429,22 @@ pub(super) fn get_proposal_status(db: &Connection, who: &Principal, args: &Value
 
 /// Applies a pending proposal: claims it, checks that what it was based on did not change (otherwise "stale") and runs the
 /// engine's own function. `skills_root` is the app folder (a temporary one in tests).
+/// Reads one bundled file of a skill for the review without following links, through a bounded read (so the size cap applies before anything is
+/// held in memory), and only if it is still the file that was listed (regular file inside the skill folder, same size).
+fn read_bundled(dir: &Path, relative: &str, listed: u64, budget: usize) -> Result<Vec<u8>, &'static str> {
+    use std::io::Read;
+    let path = dir.join(relative);
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| "bundledFileUnreadable")?;
+    if !meta.is_file() { return Err("bundledFileUnreadable"); }
+    if meta.len() as usize > budget { return Err("bundledFilesTooLarge"); }
+    let (inside, file) = (dir.canonicalize().map_err(|_| "bundledFileUnreadable")?, path.canonicalize().map_err(|_| "bundledFileUnreadable")?);
+    if !file.starts_with(&inside) { return Err("bundledFileUnreadable"); }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&file).map_err(|_| "bundledFileUnreadable")?.take(budget as u64 + 1).read_to_end(&mut bytes).map_err(|_| "bundledFileUnreadable")?;
+    if bytes.len() > budget { return Err("bundledFilesTooLarge"); }
+    if bytes.len() as u64 != listed { return Err("bundledFileUnreadable"); }
+    Ok(bytes)
+}
 /// Most bundled-file data read for one review (bytes); more than this and the review is `unavailable` instead of unseen.
 const MAX_REVIEW_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// What an agent would bring to the coordinator role, as it is NOW (the app's own precedence, switches included): its instructions and the skills
@@ -457,7 +473,7 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
         // Bundled files: the agent may read them on demand (agents with file tools read a skill's folder when SKILL.md points to them), so they
         // are part of what the coordinator inherits. Each file is read in full: its SHA-256 is bound to the hash and its text is shown when it is
         // text. A listing that was cut, a file that cannot be read, or too much data fails closed (`unavailable`).
-        if e.files.truncated { return unavailable("bundledFilesTruncated"); }
+        if e.files.truncated || e.files.incomplete { return unavailable("bundledFilesIncomplete"); }
         let dir = match &e.origin {
             skill_catalog::SkillOrigin::Agent => skill_store::skill_dir_of(root, skill_store::Owner::Agent(&agent.id), &e.name).ok(),
             skill_catalog::SkillOrigin::Department => skill_store::skill_dir_of(root, skill_store::Owner::Department(&p.department_id), &e.name).ok(),
@@ -467,9 +483,7 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
         let mut digests: Vec<Value> = Vec::new();
         for f in e.files.resources() {
             let Some(dir) = &dir else { return unavailable("bundledFileUnreadable") };
-            if f.bytes as usize > budget { return unavailable("bundledFilesTooLarge"); }
-            let Ok(bytes) = std::fs::read(dir.join(&f.path)) else { return unavailable("bundledFileUnreadable") };
-            if bytes.len() > budget { return unavailable("bundledFilesTooLarge"); }
+            let bytes = match read_bundled(dir, &f.path, f.bytes, budget) { Ok(b) => b, Err(reason) => return unavailable(reason) };
             budget -= bytes.len();
             let digest: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
             let text = String::from_utf8(bytes).ok().filter(|t| t.chars().count() <= 20_000);
@@ -1670,6 +1684,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&project);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_skill_folder_that_cannot_be_seen_completely_or_read_safely_makes_the_review_unavailable() {
+        let mut db = database();
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude')", []).unwrap();
+        let root = temp_root();
+        skill(&root, skill_store::Owner::Agent("w"), "plain", "Text.");
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        propose_set_coordinator(&db, &me, &json!({"agentId": "w"})).unwrap();
+        let id = last_pending_of(&db, "d1", "coordinator");
+        let review = |db: &Connection| coordinator_review(db, &root, &store::proposal_in(db, &id).unwrap()).unwrap();
+        assert!(review(&db).get("unavailable").is_none());
+        // A folder deeper than the listing goes: part of the skill's folder is not listed, so the card cannot claim to show it all.
+        let mut deep = root.join("agents").join("w").join("skills").join("plain");
+        for n in 0..18 { deep = deep.join(format!("d{n}")); }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("hidden.txt"), "far away").unwrap();
+        let r = review(&db);
+        assert_eq!((r["unavailable"].as_bool(), r["reason"].as_str()), (Some(true), Some("bundledFilesIncomplete")));
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some("anything")).unwrap_err(), "inbound.reviewUnavailable");
+        // A link inside the skill folder is not followed and is reported as an omission (Unix only: Windows needs a privilege to make one).
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(root.join("agents").join("w").join("skills").join("plain").join("d0")).unwrap();
+            assert!(review(&db).get("unavailable").is_none());
+            std::os::unix::fs::symlink("/etc/hostname", root.join("agents").join("w").join("skills").join("plain").join("link.txt")).unwrap();
+            assert_eq!(review(&db)["reason"], "bundledFilesIncomplete");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_bundled_file_is_read_only_as_listed_inside_its_folder_and_within_the_size_cap() {
+        let root = temp_root();
+        let dir = root.join("skill");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("a.txt"), "12345").unwrap();
+        assert_eq!(read_bundled(&dir, "sub/a.txt", 5, 100).unwrap(), b"12345");
+        assert_eq!(read_bundled(&dir, "sub/a.txt", 4, 100).unwrap_err(), "bundledFileUnreadable", "it is not the file that was listed (the size changed)");
+        assert_eq!(read_bundled(&dir, "sub/a.txt", 5, 4).unwrap_err(), "bundledFilesTooLarge", "the cap applies before the file is held in memory");
+        assert_eq!(read_bundled(&dir, "sub", 0, 100).unwrap_err(), "bundledFileUnreadable", "a folder is not a file");
+        assert_eq!(read_bundled(&dir, "../outside.txt", 1, 100).unwrap_err(), "bundledFileUnreadable");
+        std::fs::write(root.join("outside.txt"), "x").unwrap();
+        assert_eq!(read_bundled(&dir, "../outside.txt", 1, 100).unwrap_err(), "bundledFileUnreadable", "never outside the skill's folder");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn explain_for_tests(e: &str) -> String { super::super::inbound_mcp::explain_for_tests(e) }
