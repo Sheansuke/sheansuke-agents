@@ -76,8 +76,7 @@ fn fetch(_: &str) -> Option<Vec<Entry>> { None }
 pub(super) struct TestCatalog { _guard: std::sync::MutexGuard<'static, ()> }
 #[cfg(test)]
 pub(super) fn set_catalog_for_tests(provider: &str, models: &[(&str, &[&str], bool)]) -> TestCatalog {
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-    let guard = lock(&TEST_LOCK);
+    let guard = lock(&TEST_LOCK_SHARED);
     let entries = models.iter().map(|(id, efforts, default)| Entry { id: (*id).into(), label: (*id).into(), efforts: efforts.iter().map(|e| (*e).to_owned()).collect(), is_default: *default }).collect();
     let mut cache = lock(&CACHE);
     let cache = cache.get_or_insert_with(Default::default);
@@ -85,6 +84,15 @@ pub(super) fn set_catalog_for_tests(provider: &str, models: &[(&str, &[&str], bo
     cache.failed.remove(provider);
     TestCatalog { _guard: guard }
 }
+/// Tests only: a test that expects NO catalog (the client cannot be asked) takes the same lock, so no other test's catalog is visible to it.
+#[cfg(test)]
+pub(super) fn no_catalog_for_tests() -> TestCatalog {
+    let guard = lock(&TEST_LOCK_SHARED);
+    if let Some(c) = lock(&CACHE).as_mut() { c.models.clear(); c.failed.clear(); }
+    TestCatalog { _guard: guard }
+}
+#[cfg(test)]
+static TEST_LOCK_SHARED: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 impl Drop for TestCatalog { fn drop(&mut self) { if let Some(c) = lock(&CACHE).as_mut() { c.models.clear(); c.failed.clear(); } } }
 
@@ -204,6 +212,7 @@ mod tests {
 
     #[test]
     fn when_the_client_cannot_be_asked_the_answer_says_how_much_was_verified() {
+        let _none = no_catalog_for_tests();
         let db = database();
         assert_eq!(check(&db, "antigravity", Some("gemini-4-neon-high"), None).unwrap().verified, "unverified", "no list and no client: only the shape was checked");
         db.execute("UPDATE providers SET selected_models='[\"gemini-4-neon-high\"]' WHERE id='antigravity'", []).unwrap();

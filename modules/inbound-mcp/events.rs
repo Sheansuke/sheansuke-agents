@@ -576,7 +576,18 @@ mod tests {
         let writers: Vec<_> = (0..4).map(|w| { let path = path.clone(); std::thread::spawn(move || {
             let db = Connection::open(&path).unwrap();
             db.execute_batch("PRAGMA busy_timeout=10000;").unwrap();
-            for n in 0..25 { db.execute("INSERT INTO plans(id,department_id,conversation_id,status,request,goal,mode,language) VALUES(?1,'d1','g1','draft','x','y','simulated','es')", [format!("w{w}-{n}")]).unwrap(); }
+            // SQLite may answer BUSY without waiting when two connections both try to take the write lock at once (a deadlock it cannot resolve):
+            // a real writer retries, and so does this one. What matters is that every committed row got its event, in commit order.
+            for n in 0..25 {
+                let mut tries = 0;
+                loop {
+                    match db.execute("INSERT INTO plans(id,department_id,conversation_id,status,request,goal,mode,language) VALUES(?1,'d1','g1','draft','x','y','simulated','es')", [format!("w{w}-{n}")]) {
+                        Ok(_) => break,
+                        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy && tries < 5_000 => { tries += 1; std::thread::sleep(std::time::Duration::from_millis(2)); }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            }
         }) }).collect();
         for w in writers { w.join().unwrap(); }
         let db = Connection::open(&path).unwrap();

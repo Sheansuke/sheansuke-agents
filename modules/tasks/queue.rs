@@ -1536,7 +1536,7 @@ mod tests {
             db.execute("INSERT INTO inbound_events(department_id, kind, ref_type, ref_id) VALUES('d1','plan.proposed','task','newest')", []).unwrap();
             db.execute("INSERT INTO inbound_events(at, department_id, kind, ref_type, ref_id) VALUES(datetime('now','-40 days'),'d1','plan.proposed','task','ancient')", []).unwrap();
         }
-        let count = |what: &str| Connection::open(&path).unwrap().query_row(&format!("SELECT COUNT(*) FROM inbound_events WHERE {what}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        let count = |what: &str| { let db = Connection::open(&path).unwrap(); db.busy_timeout(std::time::Duration::from_secs(10)).unwrap(); db.query_row(&format!("SELECT COUNT(*) FROM inbound_events WHERE {what}"), [], |r| r.get::<_, i64>(0)).unwrap() };
         assert_eq!(count("ref_id='ancient'"), 1);
         let opener = path.clone();
         let task = tokio::spawn(run_loop(std::time::Duration::from_millis(20), std::sync::Arc::new(move || { let db = Connection::open(&opener).map_err(io::Error::other)?; db.busy_timeout(std::time::Duration::from_secs(5)).map_err(io::Error::other)?; Ok(db) })));

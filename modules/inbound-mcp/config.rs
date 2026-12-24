@@ -444,19 +444,23 @@ pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Propos
     });
     let Ok(folders) = folders else { return unavailable("foldersUnreadable") };
     let Ok(read) = skill_store::agent_skills_planned(root, &agent.id, &skill_store::SkillContext { department: Some(department), folders }, skill_catalog::SkillsBudget::default()) else { return unavailable("skillsUnreadable") };
-    let mut seen = vec![json!(["instructions", agent.instructions]).to_string()];
+    // The setup the agent keeps when it becomes the coordinator (a model change after the card was shown must be reviewed too).
+    let setup = json!({"provider": agent.provider, "model": agent.default_model, "effort": agent.default_effort, "runtime": agent.runtime});
+    let mut seen = vec![json!(["instructions", agent.instructions]).to_string(), json!(["setup", setup]).to_string()];
     let mut rows: Vec<Value> = Vec::new();
     for e in read.skills.iter().filter(|e| e.status == skill_catalog::SkillStatus::Active) {
         let origin = match e.origin { skill_catalog::SkillOrigin::Agent => "own", skill_catalog::SkillOrigin::Department => "shared", skill_catalog::SkillOrigin::Folder { .. } => "project" };
-        seen.push(json!(["skill", origin, e.origin_key, e.name, e.description, e.full_body]).to_string());
-        rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": e.full_body}));
+        // Bundled files are stored with the skill but only SKILL.md is sent to the agent; they are listed (names and sizes) and bound to the hash.
+        let files: Vec<Value> = e.files.resources().map(|f| json!({"path": f.path, "bytes": f.bytes, "executable": f.executable})).collect();
+        seen.push(json!(["skill", origin, e.origin_key, e.name, e.description, e.full_body, files, e.files.truncated]).to_string());
+        rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": e.full_body, "files": files, "filesTruncated": e.files.truncated}));
     }
     // What could not be read (codes and origins only, never paths) is shown and bound to the hash too.
     let mut problems: Vec<Value> = read.problems.iter().map(|p| json!({"origin": p.origin, "code": p.code})).collect();
     problems.sort_by_key(|v| v.to_string());
     for v in &problems { seen.push(json!(["problem", v]).to_string()); }
     seen.sort();
-    Some(json!({"agentName": agent.name, "instructions": agent.instructions, "instructionsChars": agent.instructions.chars().count(), "skills": rows, "problems": problems,
+    Some(json!({"agentName": agent.name, "setup": setup, "instructions": agent.instructions, "instructionsChars": agent.instructions.chars().count(), "skills": rows, "problems": problems,
         "hash": store::hash_text(&seen.join("\n"))}))
 }
 /// The user's Apply from the card: for a proposal that makes an agent the coordinator, what the card showed (`seen`) must still be what the agent brings
@@ -1057,6 +1061,7 @@ mod tests {
 
     #[test]
     fn without_the_clients_list_the_answer_says_how_much_was_verified_and_the_users_selection_still_binds() {
+        let _none = super::super::inbound_setup::no_catalog_for_tests();
         let mut db = database();
         let me = who(&db, "d1", Config::Write, Limits::default());
         db.execute("UPDATE providers SET selected_models='[\"sonnet-x\"]' WHERE id='claude'", []).unwrap();
@@ -1530,6 +1535,7 @@ mod tests {
         let id = last_pending_of(&db, "d1", "coordinator");
         let review = coordinator_review(&db, &root, &store::proposal_in(&db, &id).unwrap()).unwrap();
         assert_eq!(review["instructions"], "Escribe con cuidado.");
+        assert_eq!(review["setup"]["provider"], "claude", "the setup the agent keeps is shown (and bound to the hash)");
         let names: Vec<(String, String)> = review["skills"].as_array().unwrap().iter().map(|s| (s["origin"].as_str().unwrap().to_owned(), s["name"].as_str().unwrap().to_owned())).collect();
         assert!(names.contains(&("own".into(), "own-skill".into())) && names.contains(&("shared".into(), "shared-skill".into())) && names.contains(&("project".into(), "from-project".into())), "{names:?}");
         let dup: Vec<&Value> = review["skills"].as_array().unwrap().iter().filter(|s| s["name"] == "dup").collect();
@@ -1542,11 +1548,13 @@ mod tests {
         // Missing hash, wrong hash, and a change AFTER the card was shown: refused, nothing applied.
         assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, None).unwrap_err(), "inbound.reviewChanged");
         assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some("nope")).unwrap_err(), "inbound.reviewChanged");
-        for change in [0, 1, 2] {
+        for change in [0, 1, 2, 3, 4] {
             match change {
                 0 => { chat_storage::set_agent_instructions_in(&db, "w", "Otra cosa.").unwrap(); }
                 1 => skill(&root, skill_store::Owner::Agent("w"), "late-skill", "Added after."),
-                _ => skill_store::set_skill_enabled_in(&root, "w", "department", "shared-skill", false).unwrap(),
+                2 => skill_store::set_skill_enabled_in(&root, "w", "department", "shared-skill", false).unwrap(),
+                3 => { db.execute("UPDATE agents SET default_model='m9', default_effort=NULL WHERE id='w'", []).unwrap(); }
+                _ => std::fs::write(root.join("agents").join("w").join("skills").join("own-skill").join("notes.txt"), "bundled").unwrap(),
             }
             again = coordinator_review(&db, &root, &store::proposal_in(&db, &id).unwrap()).unwrap();
             assert_ne!(again["hash"], hash.as_str(), "change {change} is visible in the hash");

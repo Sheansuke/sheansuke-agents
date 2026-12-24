@@ -13,3 +13,5 @@
 .changed ul { margin: 0; padding-inline-start: 1.2em; font-size: var(--ui-secondary, .93rem); }
 .changed button { justify-self: start; width: auto; margin: 0; }
 :global(:root[data-theme="dark"]) .changed { border-color: #ffc15a; }
+.files { margin: 4px 0 0; padding-inline-start: 1.2em; font-size: var(--ui-caption, .857rem); overflow-wrap: anywhere; }
+.empty ul { margin: 4px 0 0; padding-inline-start: 1.2em; }
