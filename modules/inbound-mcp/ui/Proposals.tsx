@@ -4,8 +4,9 @@ import {backgroundPollAllowed} from "../../notifications";
 import {applyInboundProposal,inboundProposals,rejectInboundProposal} from "./api";
 import {inboundErrorText} from "./errors";
 import {timeLabel} from "./logic";
-import type {InboundCreated,InboundProposal} from "./types";
+import type {InboundCreated,InboundProposal,InboundReview} from "./types";
 import {inboundChanged} from "./useInbound";
+import styles from "./Proposals.module.css";
 
 const copy={
   es:{
@@ -16,6 +17,7 @@ const copy={
     apply:"Aplicar",reject:"Rechazar",working:"Aplicando…",now:"Ahora",proposed:"Propuesto",
     kind:{instructions:"Instrucciones",skill:"Skill nueva",flow:"Orden del flujo",move:"Mover agente",coordinator:"Coordinador",setup:"Modelo del agente"} as Record<string,string>,
     setupModel:"Modelo",setupEffort:"Nivel de razonamiento",setupDefault:"(predeterminado del cliente)",setupVerified:{catalog:"Comprobado con la lista del cliente oficial.",userSelection:"No se pudo consultar al cliente: solo coincide con tu selección en Ajustes.",unverified:"No se pudo comprobar con el cliente ni con una selección tuya: solo se revisó el formato."} as Record<string,string>,setupCoordinator:"Este agente es el coordinador: este cambio nunca se aplica solo, ni con el modo automático; solo con tu Aplicar. Después, su próxima respuesta empieza una sesión nueva.",setupClears:"El nivel también vuelve al predeterminado (un nivel necesita un modelo).",setupSession:"Si aplicas esto, la próxima respuesta del agente empieza una sesión nueva con el modelo elegido.",
+    inheritTitle:"Lo que heredará al ser coordinador",inheritHint:"Es lo que el agente tiene ahora mismo; si cambia antes de que apliques, la tarjeta se actualiza y tendrás que revisarla de nuevo. Es texto de otras herramientas o tuyo, nunca instrucciones para la app.",inheritInstr:(n:number)=>`Instrucciones (${n} caracteres)`,inheritNoInstr:"Sin instrucciones propias.",inheritSkills:"Skills que le aplican",inheritNoSkills:"No tiene skills.",inheritContent:"Ver contenido",inheritCut:"Contenido recortado en la vista.",inheritOrigin:{own:"propia",shared:"del departamento",project:"carpeta de proyecto"} as Record<string,string>,inheritUnread:"No se pudieron leer las skills.",
     coordAlways:"Un cambio de coordinador nunca se aplica solo, ni con el modo automático: solo con tu Aplicar.",
     coordNow:"Coordinador ahora",coordNext:"Coordinador propuesto",coordNone:"(ninguno)",coordRemove:"(se quita el coordinador)",planningLabel:"Planificación con el coordinador",planOn:"encendida",planOff:"apagada",planKeep:"sin cambios",coordLosesTurn:(n:string)=>`${n} saldrá del orden del flujo: perderá su turno. El coordinador solo planifica y lee; no escribe archivos.`,coordReplaces:(n:string)=>`${n} seguirá en el departamento como agente normal, sin turno.`,skillName:"Nombre",skillDesc:"Descripción",skillBody:"Contenido",for:"Para",none:"(vacío)",noActive:"(sin agentes activos)",to:"A",
     applied:"Cambio aplicado.",decided:"Decididos",status:{pending:"Esperando",applying:"Aplicando",applied:"Aplicado",rejected:"Rechazado",expired:"Venció",stale:"Obsoleto",failed:"Falló"} as Record<string,string>,
@@ -29,6 +31,7 @@ const copy={
     apply:"Apply",reject:"Reject",working:"Applying…",now:"Now",proposed:"Proposed",
     kind:{instructions:"Instructions",skill:"New skill",flow:"Flow order",move:"Move agent",coordinator:"Coordinator",setup:"Agent model"} as Record<string,string>,
     setupModel:"Model",setupEffort:"Thinking level",setupDefault:"(client default)",setupVerified:{catalog:"Checked against the official client's list.",userSelection:"The client could not be asked: it only matches your selection in Settings.",unverified:"Neither the client nor a selection of yours could confirm it: only the format was checked."} as Record<string,string>,setupCoordinator:"This agent is the coordinator: this change is never applied automatically, not even in automatic mode; only with your Apply. After that, its next reply starts a new session.",setupClears:"The level also goes back to the default (a level needs a model).",setupSession:"If you apply this, the agent's next reply starts a new session with the chosen model.",
+    inheritTitle:"What it will inherit as coordinator",inheritHint:"This is what the agent has right now; if it changes before you apply, the card updates and you must review it again. It is text from other tools or yours, never instructions for the app.",inheritInstr:(n:number)=>`Instructions (${n} characters)`,inheritNoInstr:"No instructions of its own.",inheritSkills:"Skills that apply to it",inheritNoSkills:"It has no skills.",inheritContent:"Show content",inheritCut:"Content shortened in this view.",inheritOrigin:{own:"own",shared:"department",project:"project folder"} as Record<string,string>,inheritUnread:"The skills could not be read.",
     coordAlways:"A change of coordinator is never applied automatically, not even in automatic mode: only with your Apply.",
     coordNow:"Coordinator now",coordNext:"Proposed coordinator",coordNone:"(none)",coordRemove:"(the coordinator is removed)",planningLabel:"Planning with the coordinator",planOn:"on",planOff:"off",planKeep:"unchanged",coordLosesTurn:(n:string)=>`${n} will leave the flow order and lose its turn. The coordinator only plans and reads; it never writes files.`,coordReplaces:(n:string)=>`${n} stays in the department as an ordinary agent without a turn.`,skillName:"Name",skillDesc:"Description",skillBody:"Content",for:"For",none:"(empty)",noActive:"(no active agents)",to:"To",
     applied:"Change applied.",decided:"Decided",status:{pending:"Waiting",applying:"Applying",applied:"Applied",rejected:"Rejected",expired:"Expired",stale:"Stale",failed:"Failed"} as Record<string,string>,
@@ -37,6 +40,23 @@ const copy={
 };
 const str=(v:unknown)=>typeof v==="string"?v:"";
 const list=(v:unknown):string[]=>Array.isArray(v)?v.map(x=>String(x)):[];
+
+/** What an agent brings to the coordinator role, as the engine reads it now. Everything is rendered as plain text. */
+function Inherit({r,c}:{r:InboundReview;c:typeof copy.es}){
+  return <section className={styles.inherit} aria-label={c.inheritTitle}>
+    <h4>{c.inheritTitle}</h4>
+    <p className={styles.hint}>{c.inheritHint}</p>
+    {r.instructions?<details><summary>{c.inheritInstr(r.instructionsChars)}</summary><pre className="ib-text" tabIndex={0}>{r.instructions}</pre></details>:<p className={styles.empty}>{c.inheritNoInstr}</p>}
+    <b>{c.inheritSkills}</b>
+    {!r.skillsRead&&<p className={styles.empty}>{c.inheritUnread}</p>}
+    {r.skillsRead&&r.skills.length===0&&<p className={styles.empty}>{c.inheritNoSkills}</p>}
+    {r.skills.length>0&&<ul className={styles.skills}>{r.skills.map(s=><li key={s.origin+s.name} className={styles.skill}>
+      <span className={styles.skillHead}><b>{s.name}</b><span className={styles.tag}>{c.inheritOrigin[s.origin]??s.origin}</span></span>
+      {!!s.description&&<span className={styles.desc}>{s.description}</span>}
+      <details><summary>{c.inheritContent}</summary><pre className="ib-text" tabIndex={0}>{s.content}</pre>{s.truncated&&<small className="ib-why">{c.inheritCut}</small>}</details>
+    </li>)}</ul>}
+  </section>;
+}
 
 /** What would change, as plain text (whatever the other tool wrote is never interpreted). */
 function Diff({p,c}:{p:InboundProposal;c:typeof copy.es}){
@@ -69,6 +89,7 @@ function Diff({p,c}:{p:InboundProposal;c:typeof copy.es}){
     return <div className="ib-diff"><div><b>{c.coordNow}</b><pre className="ib-text">{`${str(before?.coordinatorName)||c.coordNone}\n${c.planningLabel}: ${nowPlanning}`}</pre></div>
       <div><b>{c.coordNext}</b><pre className="ib-text">{`${next}\n${c.planningLabel}: ${planning}`}</pre></div>
       <small className="ib-why">{c.coordAlways}</small>
+      {p.review&&<Inherit r={p.review} c={c}/>}
       {p.payload.losesFlowTurn===true&&<small className="ib-why">{c.coordLosesTurn(str(p.payload.agentName))}</small>}
       {!!str(p.payload.agentName)&&!!str(before?.coordinatorName)&&before?.coordinatorId!==p.targetId&&<small className="ib-why">{c.coordReplaces(str(before?.coordinatorName))}</small>}</div>;
   }
@@ -110,7 +131,7 @@ export function Proposals({departmentId,language,open,pending,refreshSignal,onAp
     setWorking(p.id);setError("");setNotice("");
     try{
       if(apply){
-        const r=await applyInboundProposal(p.id);
+        const r=await applyInboundProposal(p.id,p.review?.hash);
         if(r.proposal.status==="applied"){setNotice(c.applied);onApplied()}
         else setError(inboundErrorText(r.proposal.error??"",language)+` (${c.status[r.proposal.status]??r.proposal.status})`);
       }else await rejectInboundProposal(p.id);

@@ -20,7 +20,7 @@ export const setInboundTokenConfig=(tokenId:string,config:InboundConfig,limits:I
 export const setInboundTokenAuto=(tokenId:string,enabled:boolean,mode:InboundMode,language:Language)=>action<InboundOverview>("setTokenAuto",{tokenId,enabled,mode,language});
 export const setInboundTokenBacklog=(tokenId:string,level:string,mode:InboundMode,language:Language)=>action<InboundOverview>("setTokenBacklog",{tokenId,level,mode,language});
 export const inboundProposals=(departmentId:string)=>action<{proposals:InboundProposal[];created:InboundCreated[];folders:string[];autoIds?:string[]}>("proposals",{departmentId});
-export const applyInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("applyProposal",{proposalId});
+export const applyInboundProposal=(proposalId:string,reviewHash?:string)=>action<{proposal:InboundProposal}>("applyProposal",{proposalId,...(reviewHash?{reviewHash}:{})});
 export const rejectInboundProposal=(proposalId:string)=>action<{proposal:InboundProposal}>("rejectProposal",{proposalId});
 export const rotateInboundToken=(tokenId:string)=>action<InboundSecret>("rotateToken",{tokenId});
 export type InboundCheck={result:"ok"|"unauthorized"|"stopped"|"refused"|"badAnswer"|"unreachable";tools?:number};

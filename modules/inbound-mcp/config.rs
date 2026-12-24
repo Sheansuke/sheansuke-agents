@@ -428,6 +428,39 @@ pub(super) fn get_proposal_status(db: &Connection, who: &Principal, args: &Value
 
 /// Applies a pending proposal: claims it, checks that what it was based on did not change (otherwise "stale") and runs the
 /// engine's own function. `skills_root` is the app folder (a temporary one in tests).
+/// What an agent would bring to the coordinator role, as it is NOW (the app's own precedence, switches included): its instructions and the skills
+/// that apply to it (own, department-shared, and the ones of the department's assigned project folders, by name only: never paths).
+/// `hash` identifies exactly that content: the card shows it and Apply must present the same one, so the user never approves what they did not see.
+/// Skill text is data written by users and tools; the card renders it as plain text.
+pub(super) fn coordinator_review(db: &Connection, root: &Path, p: &store::Proposal) -> Option<Value> {
+    if p.kind != "coordinator" || p.payload.get("remove").and_then(Value::as_bool) == Some(true) { return None; }
+    let agent = chat_storage::find_agent(db, p.target_id.as_deref()?).ok()?;
+    let department = agent.department_id.clone()?;
+    let folders: Vec<skill_store::AssignedFolder> = db.prepare("SELECT id, path FROM department_folders WHERE department_id=?1").and_then(|mut q| {
+        q.query_map([&department], |r| Ok(skill_store::AssignedFolder { id: r.get(0)?, path: r.get(1)? }))?.collect()
+    }).unwrap_or_default();
+    let read = skill_store::agent_skills_planned(root, &agent.id, &skill_store::SkillContext { department: Some(department), folders }, skill_catalog::SkillsBudget::default()).ok();
+    let mut seen = vec![format!("instructions:{}", store::hash_text(&agent.instructions))];
+    let mut rows: Vec<Value> = Vec::new();
+    for e in read.iter().flat_map(|r| r.skills.iter()).filter(|e| e.status == skill_catalog::SkillStatus::Active) {
+        let origin = match e.origin { skill_catalog::SkillOrigin::Agent => "own", skill_catalog::SkillOrigin::Department => "shared", skill_catalog::SkillOrigin::Folder { .. } => "project" };
+        seen.push(format!("{origin}:{}:{}", e.name, store::hash_text(&e.full_body)));
+        let content: String = e.full_body.chars().take(3_000).collect();
+        rows.push(json!({"origin": origin, "name": e.name, "description": e.description, "chars": e.chars, "content": content, "truncated": e.chars > 3_000}));
+    }
+    seen.sort();
+    Some(json!({"agentName": agent.name, "instructions": agent.instructions, "instructionsChars": agent.instructions.chars().count(), "skills": rows,
+        "skillsRead": read.is_some(), "hash": store::hash_text(&seen.join("\n"))}))
+}
+/// The user's Apply from the card: for a proposal that makes an agent the coordinator, what the card showed (`seen`) must still be what the agent
+/// brings to the role; otherwise "inbound.reviewChanged" and nothing is applied (the card then shows the new content).
+pub(super) fn apply_proposal_reviewed(db: &mut Connection, root: &Path, id: &str, seen: Option<&str>) -> Result<store::Proposal, String> {
+    let p = store::proposal_in(db, id).map_err(io_text)?;
+    if let Some(now) = coordinator_review(db, root, &p) {
+        if seen != now.get("hash").and_then(Value::as_str) { return Err(code("reviewChanged")); }
+    }
+    apply_proposal(db, root, id)
+}
 /// Applies a pending proposal for the user's own Apply: claims it, checks that what it was based on did not change (otherwise "stale") and runs
 /// the engine's own function. `skills_root` is the app folder (a temporary one in tests).
 pub(super) fn apply_proposal(db: &mut Connection, skills_root: &Path, id: &str) -> Result<store::Proposal, String> { apply_with(db, skills_root, id, false) }
@@ -469,12 +502,17 @@ fn apply_kind(db: &mut Connection, root: &Path, p: &store::Proposal, auto: bool)
         "skill" => {
             let field = |k: &str| p.payload.get(k).and_then(Value::as_str).map(str::to_owned).ok_or_else(bad_args);
             let input = skill_store::SkillInput { name: field("name")?, description: field("description")?, body: field("body")? };
+            // Automatic accepting never adds a department-wide (shared) skill, with or without a coordinator today: a shared skill reaches every
+            // agent of the department, the coordinator included (also one assigned later). A skill for the coordinator itself is held below.
+            // No MCP tool moves, copies or re-scopes a skill (only `propose_add_skill` exists); any future one must pass this same rule.
+            if auto && target.is_none() { return Err(code("coordinatorNeedsUser")); }
             // The skill is a FILE. The write lock is held from the scope check until the file is written, so the agent cannot be moved to another
             // department in between (moving needs the same lock). Nothing in the database changes here; the transaction is only that guard.
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| io_text(io::Error::other(e)))?;
             match target {
                 Some(agent) => {
                     let a = chat_storage::find_agent(&tx, agent).map_err(|_| code("agentNotFound"))?;
+                    if auto && a.is_coordinator { return Err(code("coordinatorNeedsUser")); }
                     if a.department_id.as_deref() != Some(p.department_id.as_str()) { return Err(stale()); }
                     after_role_check();
                     skill_store::create_in(root, skill_store::Owner::Agent(agent), &input).map_err(io_text)?;
@@ -1394,6 +1432,117 @@ mod tests {
         db.execute("UPDATE agents SET name='renamed' WHERE id='w'", []).unwrap();
         assert_eq!(apply_proposal(&mut db, Path::new("/nonexistent"), &id).unwrap().status, "stale");
         assert_eq!(chat_storage::find_agent(&db, "w").unwrap().department_id.as_deref(), Some("d1"));
+    }
+
+    #[test]
+    fn automatic_accepting_adds_skills_only_to_normal_agents_never_shared_ones_nor_the_coordinators() {
+        let mut db = database();
+        db.execute_batch("INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude'); UPDATE agents SET is_coordinator=1 WHERE id='a'; UPDATE departments SET coordinator_enabled=1 WHERE id='d1';").unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        let root = temp_root();
+        let skill = |agent: Option<&str>, name: &str| { let mut args = json!({"name": name, "description": "d", "body": "b"}); if let Some(a) = agent { args["agentId"] = json!(a); } args };
+        // A normal agent keeps the automatic path.
+        propose_add_skill(&db, &me, &skill(Some("w"), "own-skill")).unwrap();
+        let id = last_pending_of(&db, "d1", "skill");
+        assert_eq!(auto_apply_in(&mut db, &root, &id).unwrap().status, "applied");
+        // The coordinator's own skill and every shared skill wait for the user, and nothing is written.
+        for (agent, name) in [(Some("a"), "for-coordinator"), (None, "shared-one")] {
+            propose_add_skill(&db, &me, &skill(agent, name)).unwrap();
+            let id = last_pending_of(&db, "d1", "skill");
+            assert_eq!(auto_apply_in(&mut db, &root, &id).unwrap_err(), "inbound.coordinatorNeedsUser", "{name}");
+            assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
+        }
+        assert_eq!(skill_files(&root).len(), 1, "only the normal agent's skill reached the disk: {:?}", skill_files(&root));
+        // Shared skills wait even in a department that has NO coordinator (one may be assigned later).
+        db.execute("UPDATE agents SET is_coordinator=0 WHERE id='a'", []).unwrap();
+        propose_add_skill(&db, &me, &skill(None, "shared-two")).unwrap();
+        let id = last_pending_of(&db, "d1", "skill");
+        assert_eq!(auto_apply_in(&mut db, &root, &id).unwrap_err(), "inbound.coordinatorNeedsUser");
+        // The user's own Apply works for all of them.
+        assert_eq!(apply_proposal(&mut db, &root, &id).unwrap().status, "applied");
+        assert_eq!(skill_files(&root).len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    fn auto_apply_in(db: &mut Connection, root: &Path, id: &str) -> Result<store::Proposal, String> { apply_proposal_auto(db, root, id) }
+
+    #[test]
+    fn a_promotion_that_lands_while_an_automatic_skill_is_written_is_locked_out() {
+        let path = std::env::temp_dir().join(format!("inbound-skill-promote-{}.db", uuid::Uuid::new_v4()));
+        let mut db = Connection::open(&path).unwrap();
+        super::super::chat_storage::prepare(&mut db).unwrap();
+        db.execute_batch("INSERT INTO departments(id,name) VALUES('d1','Uno'); INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES('g1','d1','general',NULL,'General');
+            INSERT INTO agents(id,department_id,name,provider) VALUES('w','d1','wanda','claude'); UPDATE providers SET enabled=1;").unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        let root = temp_root();
+        let result = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
+        let (hook_path, hook_result) = (path.clone(), result.clone());
+        AFTER_ROLE_CHECK.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+            let other = Connection::open(&hook_path).unwrap();
+            other.busy_timeout(std::time::Duration::from_millis(0)).unwrap();
+            *hook_result.lock().unwrap() = Some(other.execute("UPDATE agents SET is_coordinator=1 WHERE id='w'", []).is_ok());
+        })));
+        propose_add_skill(&db, &me, &json!({"agentId": "w", "name": "review", "description": "d", "body": "b"})).unwrap();
+        let id = last_pending_of(&db, "d1", "skill");
+        assert_eq!(apply_proposal_auto(&mut db, &root, &id).unwrap().status, "applied");
+        AFTER_ROLE_CHECK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(*result.lock().unwrap(), Some(false), "the agent could not become the coordinator between the check and the file write");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_coordinator_approval_shows_what_the_agent_brings_now_and_apply_refuses_what_changed_since() {
+        let mut db = database();
+        db.execute_batch("INSERT INTO agents(id,department_id,name,provider,instructions) VALUES('w','d1','wanda','claude','Escribe con cuidado.');").unwrap();
+        let root = temp_root();
+        skill(&root, skill_store::Owner::Agent("w"), "own-skill", "Own text.");
+        skill(&root, skill_store::Owner::Agent("w"), "dup", "Own version.");
+        skill(&root, skill_store::Owner::Department("d1"), "dup", "Shared version.");
+        skill(&root, skill_store::Owner::Department("d1"), "shared-skill", "Shared text.");
+        // A skill that lives in a project folder assigned to the department also reaches the agent.
+        let project = temp_root();
+        std::fs::create_dir_all(project.join(".agents").join("skills").join("from-project")).unwrap();
+        std::fs::write(project.join(".agents").join("skills").join("from-project").join("SKILL.md"), "---\nname: from-project\ndescription: In a project\n---\nProject text.\n").unwrap();
+        db.execute("INSERT INTO department_folders(id,department_id,path) VALUES('fo','d1',?1)", [project.to_string_lossy().to_string()]).unwrap();
+        let me = who(&db, "d1", Config::Write, Limits::default());
+        propose_set_coordinator(&db, &me, &json!({"agentId": "w", "planning": true})).unwrap();
+        let id = last_pending_of(&db, "d1", "coordinator");
+        let review = coordinator_review(&db, &root, &store::proposal_in(&db, &id).unwrap()).unwrap();
+        assert_eq!(review["instructions"], "Escribe con cuidado.");
+        let names: Vec<(String, String)> = review["skills"].as_array().unwrap().iter().map(|s| (s["origin"].as_str().unwrap().to_owned(), s["name"].as_str().unwrap().to_owned())).collect();
+        assert!(names.contains(&("own".into(), "own-skill".into())) && names.contains(&("shared".into(), "shared-skill".into())) && names.contains(&("project".into(), "from-project".into())), "{names:?}");
+        let dup: Vec<&Value> = review["skills"].as_array().unwrap().iter().filter(|s| s["name"] == "dup").collect();
+        assert_eq!((dup.len(), dup[0]["origin"].as_str(), dup[0]["content"].as_str()), (1, Some("own"), Some("Own version.")), "the app's precedence: the own skill wins");
+        assert!(!review.to_string().contains(&project.to_string_lossy().to_string()) && !review.to_string().contains("SKILL.md"), "no paths");
+        let hash = review["hash"].as_str().unwrap().to_owned();
+        // Unchanged: the card's hash is accepted. A removal or a proposal for a normal change has no review.
+        let mut again = coordinator_review(&db, &root, &store::proposal_in(&db, &id).unwrap()).unwrap();
+        assert_eq!(again["hash"], hash.as_str());
+        // Missing hash, wrong hash, and a change AFTER the card was shown: refused, nothing applied.
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, None).unwrap_err(), "inbound.reviewChanged");
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some("nope")).unwrap_err(), "inbound.reviewChanged");
+        for change in [0, 1, 2] {
+            match change {
+                0 => { chat_storage::set_agent_instructions_in(&db, "w", "Otra cosa.").unwrap(); }
+                1 => skill(&root, skill_store::Owner::Agent("w"), "late-skill", "Added after."),
+                _ => skill_store::set_skill_enabled_in(&root, "w", "department", "shared-skill", false).unwrap(),
+            }
+            again = coordinator_review(&db, &root, &store::proposal_in(&db, &id).unwrap()).unwrap();
+            assert_ne!(again["hash"], hash.as_str(), "change {change} is visible in the hash");
+            assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&hash)).unwrap_err(), "inbound.reviewChanged", "change {change}");
+            assert_eq!(store::proposal_in(&db, &id).unwrap().status, "pending");
+            assert!(!chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
+        }
+        // Shown again, approved with the new hash.
+        let fresh = again["hash"].as_str().unwrap().to_owned();
+        assert_eq!(apply_proposal_reviewed(&mut db, &root, &id, Some(&fresh)).unwrap().status, "applied");
+        assert!(chat_storage::find_agent(&db, "w").unwrap().is_coordinator);
+        // No review for removing the coordinator or for other kinds.
+        propose_set_coordinator(&db, &me, &json!({"agentId": "none"})).unwrap();
+        assert!(coordinator_review(&db, &root, &store::proposal_in(&db, &last_pending_of(&db, "d1", "coordinator")).unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&project);
     }
 
     fn explain_for_tests(e: &str) -> String { super::super::inbound_mcp::explain_for_tests(e) }

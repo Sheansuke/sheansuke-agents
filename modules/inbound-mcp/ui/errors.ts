@@ -22,6 +22,7 @@ const texts:Record<string,[string,string]>={
   "inbound.effortIncompatible":["El modelo no ofrece ese nivel de razonamiento.","The model does not offer that thinking level."],
   "inbound.effortBuiltIn":["Ese modelo trae su nivel integrado: no admite uno aparte.","That model has its level built in: it takes no separate one."],
   "inbound.agentBusy":["El agente está trabajando ahora. Aplica el cambio cuando esté libre.","The agent is working now. Apply the change when it is idle."],
+  "inbound.reviewChanged":["Las instrucciones o skills de este agente cambiaron después de mostrarte la tarjeta. Revisa lo que heredará el coordinador y vuelve a aplicar.","This agent's instructions or skills changed after the card was shown. Review what the coordinator will inherit and apply again."],
   "flow.locked":["Hay un flujo sin terminar: el orden y los agentes no se pueden cambiar ahora.","A flow is unfinished: the order and the agents cannot change now."],
   "plan.busy":["El coordinador sigue trabajando en otro mensaje. Espera su respuesta.","The coordinator is still working on another message. Wait for its reply."],
   "plan.disabled":["La planificación con el coordinador está apagada en este departamento.","Planning with the coordinator is off in this department."],

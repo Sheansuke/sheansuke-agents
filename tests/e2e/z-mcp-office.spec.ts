@@ -211,4 +211,66 @@ test.describe.serial("MCP office operations (real server, no model)",()=>{
     expect(plain.answer.events.map((e:any)=>e.type).filter((t:string)=>t.startsWith("config.")),"no configuration access, no configuration events").toEqual([]);
     expect(JSON.stringify(events.answer)).not.toContain("office-model-1");
   });
+
+  test("6. the coordinator approval shows what the agent will inherit, as it is now, and refuses what changed after the card was shown",async({browser})=>{
+    const apply=async(proposalId:string)=>{const r=await api.fetch("/api/inbound/applyProposal",{method:"POST",data:{proposalId}});expect(r.ok(),await r.text()).toBe(true)};
+    const filed=async(name:string,args:object)=>{const r=await tool(writer.url,writer.secret,name,args);expect(r.isError,JSON.stringify(r.answer)).toBe(false);return r.answer.proposalId as string};
+    await apply(await filed("propose_set_instructions",{agentId:dept.worker,instructions:"Escribe con cuidado y cita tus fuentes.\n<script>alert(1)</script> **no es markdown**"}));
+    await apply(await filed("propose_add_skill",{agentId:dept.worker,name:"own-review",description:"Review before delivering",body:"Read the diff twice."}));
+    await apply(await filed("propose_add_skill",{name:"shared-style",description:"House style for every agent",body:"Short sentences. No jargon."}));
+    // With automatic accepting a shared skill or the coordinator's changes would have waited; here the user applied them by hand.
+    const proposal=await filed("propose_set_coordinator",{agentId:dept.worker,planning:true});
+    expect(proposal).toBeTruthy();
+    for(const [name,dark,width] of [["dark",true,1440],["light-420",false,420],["dark-420",true,420]] as const){
+      const context=await browser.newContext({viewport:{width,height:width===420?900:1100},baseURL:origin+"/"});
+      const page=await context.newPage();
+      await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      await page.addInitScript(([isDark])=>{localStorage.setItem("tasks-view","list");if(isDark)localStorage.setItem("department-theme","dark")},[dark] as const);
+      await page.goto("/?token="+uiToken);
+      await page.getByRole("button",{name:"Open the department's tasks"}).click();
+      const drawer=page.getByRole("complementary",{name:"Tasks"});
+      await drawer.getByRole("button",{name:/^Proposed changes/}).click();
+      const card=drawer.locator(".ib-card",{hasText:"Coordinator"}).first();
+      await expect(card).toBeVisible({timeout:15_000});
+      const inherit=card.getByRole("region",{name:"What it will inherit as coordinator"});
+      await expect(inherit).toBeVisible();
+      await expect(inherit).toContainText("own-review");
+      await expect(inherit).toContainText("shared-style");
+      await expect(inherit).toContainText("department");
+      await inherit.getByText(/^Instructions \(/).click();
+      await expect(inherit).toContainText("<script>alert(1)</script> **no es markdown**");
+      expect(await inherit.locator("script").count(),"skill and instruction text is plain data").toBe(0);
+      const overflow=await page.evaluate(()=>({page:document.documentElement.scrollWidth-window.innerWidth,card:(()=>{const c=document.querySelector<HTMLElement>(".ib-card");return c?c.scrollWidth-c.clientWidth:0})()}));
+      expect(overflow.page).toBeLessThanOrEqual(1);
+      expect(overflow.card).toBeLessThanOrEqual(1);
+      const apply=card.getByRole("button",{name:"Apply"});
+      await apply.focus();
+      await expect(apply).toBeFocused();
+      if(outDir){await card.scrollIntoViewIfNeeded();await page.screenshot({path:join(outDir,`coordinator-inherit-${name}.png`)})}
+      await context.close();
+    }
+    // The card is on screen, then the agent changes: Apply must refuse, the card must update and a second Apply (after seeing it) succeeds.
+    const context=await browser.newContext({viewport:{width:1440,height:1100},baseURL:origin+"/"});
+    const page=await context.newPage();
+    await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+    await page.addInitScript(()=>localStorage.setItem("tasks-view","list"));
+    await page.goto("/?token="+uiToken);
+    await page.getByRole("button",{name:"Open the department's tasks"}).click();
+    const drawer=page.getByRole("complementary",{name:"Tasks"});
+    await drawer.getByRole("button",{name:/^Proposed changes/}).click();
+    const card=()=>drawer.locator(".ib-card",{hasText:"Coordinator"}).first();
+    await expect(card()).toContainText("own-review",{timeout:15_000});
+    // Stop the page from refreshing by itself while the change is made behind its back.
+    await page.route("**/api/inbound/proposals",route=>route.fulfill({status:500,body:"paused"}));
+    await apply(await filed("propose_add_skill",{agentId:dept.worker,name:"late-skill",description:"Added after the card was shown",body:"Late."}));
+    await card().getByRole("button",{name:"Apply"}).click();
+    await expect(drawer).toContainText("changed after the card was shown");
+    expect((await tool(reader.url,reader.secret,"get_coordinator")).answer.coordinator.name,"nothing was applied").toBe(dept.coordinator);
+    await page.unroute("**/api/inbound/proposals");
+    await page.getByRole("button",{name:"Refresh"}).first().click().catch(()=>{});
+    await expect(card()).toContainText("late-skill",{timeout:15_000});
+    await card().getByRole("button",{name:"Apply"}).click();
+    await expect.poll(async()=>(await tool(reader.url,reader.secret,"get_coordinator")).answer.coordinator.name,{timeout:15_000}).toBe(dept.worker);
+    await context.close();
+  });
 });
