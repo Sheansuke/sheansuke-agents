@@ -4140,7 +4140,7 @@ dependencies = [
 
 [[package]]
 name = "sheansuke-agents-desktop"
-version = "0.2.0-beta.9"
+version = "0.2.0-beta.10"
 dependencies = [
  "async-stream",
  "axum",
