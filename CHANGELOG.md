@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0-beta.10]
+
 - The Microsoft Store version now asks the Store for updates when it opens, when you bring it back from the tray and from Settings → Check for updates. Installing waits for active work and asks for confirmation in the Store's own dialogs. The notice appears from the first version published after the one that includes this change.
 
 ## [0.2.0-beta.9]
