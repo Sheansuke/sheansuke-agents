@@ -527,7 +527,7 @@ fn simulated_turn_in(db: &mut Connection, department: &str, link: &file_gate::Pl
     if let Some(pending) = waits {
         let waiting = || only(say(&format!("Sigo esperando tu respuesta: {} Para probar una respuesta escribe {} y la información.", pending.question, SIM_RESOLVE[1]), &format!("I am still waiting for your answer: {} To try an answer, write {} and the information.", pending.question, SIM_RESOLVE[0])));
         if !has(SIM_RESOLVE) { return Ok(waiting()); }
-        let quote = without_markers(&link.request).into_iter().max_by_key(|p| p.len()).unwrap_or_default();
+        let quote = without_markers(&blocker_store::typed(&link.request)).into_iter().max_by_key(|p| p.len()).unwrap_or_default();
         if quote.is_empty() { return Ok(waiting()); }
         let answer = blocker_store::Answer { blocker_id: pending.id.clone(), resolution: quote.clone(), quote: quote.clone(), paths: Vec::new() };
         match blocker_store::resolve_in(db, department, &link.conversation, &link.turn, link.user_asked, &answer) {
@@ -729,7 +729,7 @@ async fn planning_task(mut t: Turn) {
 /// Nothing here touches file permissions or deletes: those gates are independent of how a flow was started.
 /// The decision of `auto_approve`, apart from doing it: the draft this planning turn made (None when the mode is off, planning is off, no
 /// new draft appeared, or it belongs to another chat) and the reason it must wait for a click: it follows a clarification, it was called independent of
-/// a request that waits (blocker_store.rs `manual_in`), or the hourly cap is spent.
+/// a request that waits, it brings back a cancelled one (blocker_store.rs `manual_in`), or the hourly cap is spent.
 fn auto_decision_in(db: &Connection, department: &str, conversation: &str, before: Option<&(String, i64)>, now: i64) -> io::Result<Option<(plan_store::Plan, Option<String>)>> {
     if !plan_store::coordinator_enabled_in(db, department)? || !plan_store::auto_run_in(db, department) { return Ok(None); }
     let Some(plan) = plan_store::current_in(db, department)? else { return Ok(None) };
@@ -741,7 +741,7 @@ fn auto_decision_in(db: &Connection, department: &str, conversation: &str, befor
 
 /// Why only the user may start this plan, as the code its card explains.
 fn manual_refusal_in(db: &Connection, plan: &str) -> io::Result<Option<String>> {
-    Ok(blocker_store::manual_in(db, plan)?.map(|why| if why == "clarified" { "plan.autoClarified" } else { "plan.autoIndependent" }.to_owned()))
+    Ok(blocker_store::manual_in(db, plan)?.map(|why| match why.as_str() { "clarified" => "plan.autoClarified", "reopened" => "plan.autoReopened", _ => "plan.autoIndependent" }.to_owned()))
 }
 
 async fn auto_approve(department: &str, conversation: &str, before: Option<(String, i64)>, turn: TurnRef) {

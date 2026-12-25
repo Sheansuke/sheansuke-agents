@@ -185,11 +185,21 @@ fn followed_in(db: &Connection, turn: &TurnRef) -> io::Result<Option<String>> {
 }
 /// The turn is a request of its own: a queue entry or a new Inbox item. A follow-up is about a request that already exists, like a typed message may be.
 pub(super) fn separate_in(db: &Connection, turn: &TurnRef) -> io::Result<bool> { Ok(turn.own_origin() && followed_in(db, turn)?.is_none()) }
+/// The Inbox item whose request the turn works for: for a follow-up, the one it follows, so every question about a request is linked to the same item.
+fn root_item_in(db: &Connection, turn: &TurnRef) -> io::Result<Option<String>> {
+    Ok(followed_in(db, turn)?.filter(|parent| !parent.is_empty()).or_else(|| turn.inbound_item.clone()))
+}
 /// The question about the entry or item a turn works for, or about the request its follow-up follows.
 fn of_origin_in(db: &Connection, turn: &TurnRef, pending: &[Blocker]) -> io::Result<Option<Blocker>> {
-    let parent = followed_in(db, turn)?;
+    let root = root_item_in(db, turn)?;
     let same = |mine: &Option<String>, its: &Option<String>| mine.is_some() && mine == its;
-    Ok(pending.iter().find(|b| same(&turn.queue_entry, &b.queue_entry) || same(&turn.inbound_item, &b.inbound_item) || same(&parent, &b.inbound_item)).cloned())
+    Ok(pending.iter().find(|b| same(&turn.queue_entry, &b.queue_entry) || same(&root, &b.inbound_item)).cloned())
+}
+/// An outside tool's follow-up of a request whose last question the user cancelled instead of answering.
+fn reopens_in(db: &Connection, turn: &TurnRef) -> io::Result<bool> {
+    if followed_in(db, turn)?.is_none() { return Ok(false); }
+    let Some(root) = root_item_in(db, turn)? else { return Ok(false) };
+    Ok(find(db, "b.inbound_item=?1", [&root])?.is_some_and(|b| b.status == "cancelled"))
 }
 /// The queue entry or Inbox item of this turn is itself waiting for the user's answer.
 pub(super) fn holds_origin_in(db: &Connection, department: &str, turn: &TurnRef) -> io::Result<bool> { Ok(of_origin_in(db, turn, &pending_in(db, department)?)?.is_some()) }
@@ -208,6 +218,8 @@ pub(super) enum Admission {
     Resumes(String),
     /// Another request, on the coordinator's word.
     Independent,
+    /// A request the user had cancelled, brought back by an outside tool's follow-up.
+    Reopened,
 }
 /// The barrier of a plan. `message`: what the user wrote in this turn; `independent`: the coordinator says it is not about the requests that wait.
 /// "plan.blocked" when the plan would be of a request that waits, "plan.blockerCancelled" when it would be of one the user dropped.
@@ -218,11 +230,11 @@ pub(super) fn admit_in(db: &Connection, department: &str, turn: &TurnRef, messag
         if let Some(b) = pending.iter().find(|b| b.resolved_turn.as_deref() == Some(turn.id.as_str())) { return Ok(Admission::Resumes(b.id.clone())); }
         if pending.iter().any(|b| b.turn_id == turn.id) { return Err(code("blocked")); }
     }
-    if turn.own_origin() { return if of_origin_in(db, turn, &pending)?.is_some() { Err(code("blocked")) } else { Ok(Admission::Free) }; }
+    if turn.own_origin() { return if of_origin_in(db, turn, &pending)?.is_some() { Err(code("blocked")) } else if reopens_in(db, turn)? { Ok(Admission::Reopened) } else { Ok(Admission::Free) }; }
     // A plan that is not declared independent could be the one of a request just dropped.
     let dropped = dropped_since_in(db, turn)?;
     if pending.is_empty() && !dropped { return Ok(Admission::Free); }
-    if independent && !only_go_ahead(message) { return Ok(Admission::Independent); }
+    if independent && !only_go_ahead(&typed(message)) { return Ok(Admission::Independent); }
     Err(code(if pending.is_empty() { "blockerCancelled" } else { "blocked" }))
 }
 /// The plan of an answered request exists: the question closes with it, in the same transaction.
@@ -246,7 +258,7 @@ pub(super) fn manual_in(db: &Connection, plan: &str) -> io::Result<Option<String
 pub(super) fn direct_guard_in(db: &Connection, department: &str, request: &str, separate_from: &[String]) -> io::Result<()> {
     let pending = pending_in(db, department)?;
     if pending.iter().any(|b| !separate_from.contains(&b.id)) { return Err(code("needsChoice")); }
-    if !pending.is_empty() && (only_go_ahead(request) || pending.iter().any(|b| normal(&b.request) == normal(request))) { return Err(code("blocked")); }
+    if !pending.is_empty() && (only_go_ahead(&typed(request)) || pending.iter().any(|b| normal(&typed(&b.request)) == normal(&typed(request)))) { return Err(code("blocked")); }
     Ok(())
 }
 /// The user took the queue entry out: its question goes with it.
@@ -348,7 +360,7 @@ pub(super) fn declare_in(db: &mut Connection, d: &Declare) -> io::Result<(Blocke
                     None => return Err(invalid("a draft plan is waiting for the user: set \"about_draft\" to true when the question is about that same request (the draft is withdrawn and a new plan follows the answer) or to false when it is about a different one (the draft stays)")),
                 },
             };
-            let (queue_entry, inbound_item) = match about { Some(draft) => origin_of_plan(&tx, &draft.0)?, None => (d.turn.queue_entry.clone(), d.turn.inbound_item.clone()) };
+            let (queue_entry, inbound_item) = match about { Some(draft) => { let (entry, item) = origin_of_plan(&tx, &draft.0)?; (entry, item.or(root_item_in(&tx, d.turn)?)) } None => (d.turn.queue_entry.clone(), root_item_in(&tx, d.turn)?) };
             let request = fits(match about {
                 _ if !own.is_empty() => own,
                 Some(draft) => format!("{}\n\n{}", draft.2, clean(d.request)),
@@ -382,6 +394,8 @@ pub(super) fn combined(blocker: &Blocker, answer: &str) -> Option<String> {
 const GO_AHEAD: &[&str] = &["dale", "ok", "okay", "oki", "vale", "adelante", "sigue", "seguir", "continua", "continúa", "continuar", "hazlo", "procede", "empieza", "ejecuta", "ejecútalo", "ejecutalo", "listo", "bueno", "bien", "perfecto", "porfa", "por", "favor", "pues", "ya",
     "go", "ahead", "proceed", "continue", "do", "it", "start", "run", "please", "sure", "fine", "great", "just", "now", "then"];
 fn normal(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase() }
+/// The words the user wrote, without the lines that quote somebody else ("> …"): the answer button puts the coordinator's own question there.
+pub(super) fn typed(message: &str) -> String { message.lines().filter(|l| !l.trim_start().starts_with('>')).collect::<Vec<_>>().join("\n") }
 /// Nothing but "go ahead" (or no words at all).
 pub(super) fn only_go_ahead(text: &str) -> bool {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| GO_AHEAD.contains(&w))
@@ -411,8 +425,9 @@ fn has_words(text: &str, needle: &str) -> bool {
 }
 /// Whether `quote` is something the user really stated in `message`: their words, and not just a question or a "go ahead".
 pub(super) fn states(message: &str, quote: &str) -> bool {
-    if !has_words(&normal(message), &normal(quote)) { return false; }
-    let said = statements(message);
+    let message = typed(message);
+    if !has_words(&normal(&message), &normal(quote)) { return false; }
+    let said = statements(&message);
     statements(quote).iter().any(|q| said.iter().any(|s| has_words(s, q) || has_words(q, s)))
 }
 
@@ -526,6 +541,8 @@ mod tests {
         let seen = [id.clone()];
         assert_eq!(err(start(&mut db, "ok, adelante", &seen)), "plan.blocked");
         assert_eq!(err(start(&mut db, " mejora  mi JUEGO", &seen)), "plan.blocked", "the very request that waits");
+        assert_eq!(err(start(&mut db, "> Leo preguntó:\n> Falta la carpeta.\n\ndale", &seen)), "plan.blocked", "a go-ahead under a quote");
+        assert_eq!(err(propose_as(&mut db, &turn("t2"), "> Leo preguntó:\n> Falta la carpeta.\n\ndale", true)), "plan.blocked");
         let unseen = declare(&mut db, &TurnRef { queue_entry: Some("e2".into()), ..turn("t5") }, "¿Cuál?").unwrap().0.id;
         assert_eq!(err(start(&mut db, "escribe un poema", &seen)), "plan.needsChoice", "a question asked after the user chose");
         cancel_in(&mut db, "d1", &unseen).unwrap();
@@ -675,6 +692,11 @@ mod tests {
         assert!(!states("No importa. ¿Qué proyecto?", "proyecto"));
         assert!(!states("Usa la carpeta", "a"), "a letter inside a word is not a quote");
         assert!(!states("dale", "dale"));
+        // The quoted question is the coordinator's text, not the user's.
+        let quoted = "> Leo preguntó:\n> El juego está en dos carpetas. ¿Cuál uso?\n\n";
+        assert!(!states(&format!("{quoted}dale"), "El juego está en dos carpetas."));
+        assert!(!states(&format!("{quoted}dale"), "dale") && only_go_ahead(&typed(&format!("{quoted}dale"))));
+        assert!(states(&format!("{quoted}La carpeta demo"), "La carpeta demo"));
     }
 
     #[test]

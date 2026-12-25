@@ -703,9 +703,12 @@ fn status(db: &Connection, who: &Principal, args: &Value) -> Result<String, Stri
             store::link_plan_in(db, &mut item).map_err(io_text)?;
             let followup = item.kind == "followup";
             // The coordinator's question about this very request, and whether the user dropped it instead of answering.
-            let asked = super::blocker_store::of_item_in(db, &item.id).map_err(io_text)?;
+            // A question is linked to the original request, also when a follow-up of it raised the question.
+            let asked = super::blocker_store::of_item_in(db, item.parent_id.as_deref().filter(|p| followup && !p.is_empty()).unwrap_or(&item.id)).map_err(io_text)?;
             let asked_now = asked.as_ref().filter(|b| b.status == "pending");
-            let dropped = asked.as_ref().is_some_and(|b| b.status == "cancelled");
+            // Not when the request had its plan and only a later question about it was cancelled.
+            let planned = match &item.plan_id { Some(plan) => super::plan_store::load_in(db, plan).is_ok_and(|p| !matches!(p.status.as_str(), "superseded" | "discarded")), None => false };
+            let dropped = !followup && !planned && asked.as_ref().is_some_and(|b| b.status == "cancelled");
             let note = match item.status.as_str() {
                 "accepted" if asked_now.is_some() => "The coordinator needs an answer from the user before it can plan (see `waitingForAnswer`). No agent starts for it meanwhile; other requests go on. Only the user can answer, in the app's chat.",
                 "accepted" if dropped => "The user cancelled the request while the coordinator waited for an answer. Nothing was started.",

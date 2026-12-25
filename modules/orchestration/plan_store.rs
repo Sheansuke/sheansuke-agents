@@ -392,6 +392,7 @@ pub(super) fn propose_turn_in(db: &mut Connection, d: &Draft, turn: &super::bloc
     let mut manual = match &admission {
         Admission::Resumes(blocker) => { blocker_store::close_in(&tx, blocker, &id)?; Some("clarified".to_owned()) }
         Admission::Independent => Some("independent".to_owned()),
+        Admission::Reopened => Some("reopened".to_owned()),
         Admission::Free => None,
     };
     if manual.is_none() && !blocker_store::separate_in(&tx, turn)? { for old in &replaced { manual = manual.or(blocker_store::manual_in(&tx, old)?); } }
