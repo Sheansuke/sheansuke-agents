@@ -1,4 +1,5 @@
 //! Desktop updates from published GitHub releases. Tauri verifies the signed bundle before installation.
+//! The Microsoft Store package asks the Store instead (store_update.rs) and never reads GitHub.
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tauri_plugin_updater::UpdaterExt;
@@ -16,9 +17,13 @@ struct Asset { name: String }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
-    configured: bool,
-    version: Option<String>,
-    notes: Option<String>,
+    pub configured: bool,
+    /// An update exists. The Store may offer one without telling its version.
+    pub available: bool,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+    /// The Microsoft Store owns the updates of this build.
+    pub store: bool,
 }
 
 fn configured() -> bool {
@@ -56,23 +61,42 @@ async fn available(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater
 
 #[tauri::command]
 pub async fn check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
-    if !configured() { return Ok(UpdateInfo { configured: false, version: None, notes: None }); }
+    #[cfg(all(windows, feature = "store-distribution"))]
+    return crate::store_update::check(&app).await;
+    #[cfg(not(all(windows, feature = "store-distribution")))]
+    return check_github(app).await;
+}
+
+#[cfg_attr(all(windows, feature = "store-distribution"), allow(dead_code))]
+async fn check_github(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    if !configured() { return Ok(UpdateInfo { configured: false, available: false, version: None, notes: None, store: false }); }
     let update = available(&app).await?;
-    Ok(UpdateInfo { configured: true, version: update.as_ref().map(|u| u.version.clone()),
-        notes: update.and_then(|u| u.body) })
+    Ok(UpdateInfo { configured: true, available: update.is_some(), version: update.as_ref().map(|u| u.version.clone()),
+        notes: update.and_then(|u| u.body), store: false })
 }
 
 #[tauri::command]
-pub async fn install_update(app: tauri::AppHandle, version: String) -> Result<(), String> {
+pub async fn install_update(app: tauri::AppHandle, version: Option<String>) -> Result<(), String> {
     let _guard = INSTALL_LOCK.try_lock().map_err(|_| "Update already in progress")?;
-    let update = available(&app).await?.ok_or("Update no longer available")?;
-    if update.version != version { return Err("Update changed; check again".into()); }
-    let bytes = update.download(|_, _| {}, || {}).await.map_err(|_| "Update download failed")?;
-    // Work and in-memory approvals must survive until the user has finished them.
+    #[cfg(all(windows, feature = "store-distribution"))]
+    return crate::store_update::install(&app, version).await;
+    #[cfg(not(all(windows, feature = "store-distribution")))]
+    return install_github(app, version).await;
+}
+
+/// Work and in-memory approvals must survive until the user has finished them.
+pub fn ensure_idle() -> Result<(), String> {
     let (status, _) = crate::engine::background::read();
-    if crate::engine::background::quit_needs_confirmation(&status) {
-        return Err("Finish active work before installing".into());
-    }
+    if crate::engine::background::quit_needs_confirmation(&status) { return Err("Finish active work before installing".into()); }
+    Ok(())
+}
+
+#[cfg_attr(all(windows, feature = "store-distribution"), allow(dead_code))]
+async fn install_github(app: tauri::AppHandle, version: Option<String>) -> Result<(), String> {
+    let update = available(&app).await?.ok_or("Update no longer available")?;
+    if version.as_ref() != Some(&update.version) { return Err("Update changed; check again".into()); }
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|_| "Update download failed")?;
+    ensure_idle()?;
     update.install(bytes).map_err(|_| "Update installation failed")?;
     app.restart();
 }

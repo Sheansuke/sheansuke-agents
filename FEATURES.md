@@ -9,6 +9,7 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 ### Getting started
 
 - Desktop builds configured for signed updates check GitHub Releases at startup. In Settings, choose **Check for updates** to check manually. Save your work before installing and restarting, or choose **Remind me later** to pause automatic checks for 24 hours. Web and Debian package users should update manually.
+- The Microsoft Store version checks the Store instead, also when you bring it back from the tray. The Store shows its own confirmation, and Windows closes the app to update it. A new version can take a couple of hours to be offered.
 
 - In Settings → Providers, review account status and start sign-in for supported CLI providers. Enabling a provider alone does not sign you in.
 

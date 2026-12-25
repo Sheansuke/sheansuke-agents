@@ -31,6 +31,8 @@ use uuid::Uuid;
 
 #[path = "../lib/database/connection.rs"] mod database;
 #[path = "../modules/monitor/backend.rs"] mod monitor;
+// The desktop crate uses these rules; they are declared here so their tests run with the rest.
+#[cfg(test)] #[path = "../modules/app-updates/store.rs"] mod store_updates;
 #[path = "../modules/orchestration/core.rs"] mod orchestration;
 #[path = "../modules/orchestration/data.rs"] mod agent_clients;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;

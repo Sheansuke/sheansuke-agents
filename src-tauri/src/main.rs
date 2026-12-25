@@ -4,6 +4,11 @@ use tauri::Manager;
 
 mod background;
 mod updater;
+#[cfg(all(windows, feature = "store-distribution"))]
+#[path = "../../modules/app-updates/store.rs"]
+mod store_rules;
+#[cfg(all(windows, feature = "store-distribution"))]
+mod store_update;
 
 mod engine {
     include!("../../src/main.rs");
