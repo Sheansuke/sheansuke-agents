@@ -36,6 +36,7 @@ use uuid::Uuid;
 #[path = "../modules/orchestration/flow_store.rs"] mod flow_store;
 #[path = "../modules/orchestration/attempt_history.rs"] mod attempt_history;
 #[path = "../modules/orchestration/plan_store.rs"] mod plan_store;
+#[path = "../modules/orchestration/blocker_store.rs"] mod blocker_store;
 #[path = "../modules/orchestration/task_store.rs"] mod task_store;
 #[path = "../modules/tasks/delivery_store.rs"] mod delivery_store;
 #[path = "../modules/tasks/impact.rs"] mod task_impact;

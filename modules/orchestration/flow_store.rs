@@ -266,7 +266,9 @@ pub(super) fn git_context_in(db: &Connection, flow: &str) -> io::Result<Option<G
 /// Creates a flow with one pending step per active agent, in order and with its stage, and saves the user's request in the shared chat,
 /// all in one transaction. Refused when the department already has an unfinished flow ("flow.busy"), has no active
 /// agent ("flow.noAgents"), or the chat is not the department's shared chat ("flow.invalidConversation").
-pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> {
+pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> { create_direct_in(db, new, &[]) }
+/// `separate_from`: for a flow without a plan, the pending questions the user declared it separate from (`blocker_store::direct_guard_in`).
+pub(super) fn create_direct_in(db: &mut Connection, new: &NewFlow, separate_from: &[String]) -> io::Result<Flow> {
     if new.request.trim().is_empty() || new.request.len() > MAX_REQUEST_BYTES || !matches!(new.mode, "simulated" | "live") || !matches!(new.language, "es" | "en") { return Err(code("invalidRequest")); }
     let checkout = new.plan.and_then(|p| p.checkout.as_ref());
     let git_context = match checkout {
@@ -277,6 +279,8 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
     let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", params![new.conversation, new.department], |r| r.get(0)).map_err(db_err)?;
     if !general { return Err(code("invalidConversation")); }
     if unfinished_in(&tx, new.department)?.is_some() { return Err(code("busy")); }
+    // A plan passed the barrier of the pending questions when it was saved (blocker_store.rs); a flow without one meets it here.
+    if new.plan.is_none() { super::blocker_store::direct_guard_in(&tx, new.department, new.request, separate_from)?; }
     // A team change that was interrupted half way locks the department like an unfinished flow until the user decides.
     if super::config_batch::interrupted_in(&tx, new.department)?.is_some() { return Err(io::Error::other("config.interrupted")); }
     if let Some(selected) = checkout {
@@ -330,7 +334,7 @@ pub(super) fn create_in(db: &mut Connection, new: &NewFlow) -> io::Result<Flow> 
     tx.commit().map_err(db_err)?;
     Ok(flow)
 }
-pub(super) fn create(new: &NewFlow) -> io::Result<Flow> { create_in(&mut super::chat_storage::open_db()?, new) }
+pub(super) fn create(new: &NewFlow, separate_from: &[String]) -> io::Result<Flow> { create_direct_in(&mut super::chat_storage::open_db()?, new, separate_from) }
 
 pub(super) fn touch(db: &Connection, flow: &str) -> io::Result<()> {
     db.execute("UPDATE flows SET revision=revision+1, updated_at=CURRENT_TIMESTAMP WHERE id=?1", [flow]).map_err(db_err)?;

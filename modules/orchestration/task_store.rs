@@ -2,7 +2,8 @@
 //!
 //! A task is not a new object and nothing here writes. It is
 //! - a plan (`plans` row, made by the planning coordinator) together with the flow it started, or
-//! - a flow (`flows` row) whose `plan_id` is NULL (the user's message started it directly).
+//! - a flow (`flows` row) whose `plan_id` is NULL (the user's message started it directly), or
+//! - the request that waits for an answer to the coordinator's question (`plan_blockers`, only while it is pending).
 //!
 //! The task id of phase 1 is `plan.id` or `flow.id` (`source` says which). A later queue can add a `tasks` table and only change where
 //! the id comes from. The status is DERIVED from plan + flow + steps (`derive`), always with the reason and the actions that
@@ -94,6 +95,8 @@ pub(super) fn derive(plan: Option<&str>, flow: Option<&str>, paused: &[PausedSte
         },
     }
 }
+/// A request the coordinator cannot plan until the user answers: nothing ran, so it is neither an approval nor a failure.
+fn waiting_answer() -> Status { status("paused", Some("needsAnswer"), "needsAnswer", &["openQuestion"]) }
 /// Whether the user should look at the task now: a pause, or a plan waiting for approval.
 fn needs_attention(s: &Status) -> bool { s.status == "paused" || s.reason == "planDraft" }
 
@@ -101,7 +104,7 @@ fn needs_attention(s: &Status) -> bool { s.status == "paused" || s.reason == "pl
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Item {
-    /// `plan.id` when the coordinator made a plan, else `flow.id`.
+    /// `plan.id` when the coordinator made a plan, `flow.id` without one, or the blocker's id (`source` "blocker").
     pub id: String,
     pub source: &'static str,
     pub department_id: String,
@@ -113,6 +116,9 @@ pub(super) struct Item {
     pub attention: bool,
     /// Raw error text of the first step waiting for a decision (the UI words known `flow.*` codes).
     pub detail: Option<String>,
+    /// What the coordinator asked, for a request that waits for the answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     pub plan_id: Option<String>,
     pub plan_status: Option<String>,
     pub flow_id: Option<String>,
@@ -255,7 +261,7 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
         let paused_steps = if matches!(flow_status, Some("failed" | "interrupted")) { flow_id.as_deref().and_then(|f| paused.get(f)).cloned().unwrap_or_default() } else { Vec::new() };
         let state = derive(plan.map(|p| p.1), flow_status, &paused_steps, &waits);
         let is_running = flow_status == Some("running");
-        Item { id: id.to_owned(), source, department_id: department.to_owned(), title, mode: mode.to_owned(), direct, attention: needs_attention(&state), detail: paused_steps.first().and_then(|p| p.error.clone()).or_else(|| flow.filter(|f| matches!(f.status.as_str(), "failed" | "interrupted")).and_then(|f| f.error.clone())), state,
+        Item { id: id.to_owned(), source, department_id: department.to_owned(), title, mode: mode.to_owned(), direct, attention: needs_attention(&state), detail: paused_steps.first().and_then(|p| p.error.clone()).or_else(|| flow.filter(|f| matches!(f.status.as_str(), "failed" | "interrupted")).and_then(|f| f.error.clone())), question: None, state,
             plan_id: plan.map(|p| p.0.to_owned()), plan_status: plan.map(|p| p.1.to_owned()), flow_id: flow_id.clone(), flow_status: flow_status.map(str::to_owned),
             steps_total: steps.map_or(0, |s| s.total), steps_done: steps.map_or(0, |s| s.done), subtasks_total: subs.map_or(0, |s| s.0), subtasks_done: subs.map_or(0, |s| s.1), subtasks_failed: subs.map_or(0, |s| s.2), stages: steps.map_or(0, |s| s.stages), current_stage: steps.and_then(|s| s.current_stage),
             working: if is_running { flow_id.as_deref().and_then(|f| working.get(f)).cloned().unwrap_or_default() } else { Vec::new() },
@@ -271,6 +277,13 @@ fn items_in(db: &Connection, department: &str, waiting: &[Waiting], shared: &[St
     for flow in flows.iter().filter(|f| f.plan_id.as_deref().is_none_or(|p| !plan_ids.contains(&p))) {
         let item = build("flow", &flow.id, title_of(&flow.request), &flow.mode, false, None, Some(flow), &flow.created_at, &flow.updated_at);
         out.push(((flow.created_at.clone(), flow.order, 0), item));
+    }
+    for b in super::blocker_store::pending_in(db, department)? {
+        let mut item = build("blocker", &b.id, title_of(&b.request), &b.mode, false, None, None, &b.created_at, &b.updated_at);
+        item.state = waiting_answer();
+        item.attention = needs_attention(&item.state);
+        item.question = Some(b.question);
+        out.push(((b.created_at, i64::MAX, 2), item));
     }
     out.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(out.into_iter().map(|(_, item)| item).collect())
@@ -401,7 +414,8 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
             "model": s.snapshot.as_ref().and_then(|x| x["model"].as_str()), "effort": s.snapshot.as_ref().and_then(|x| x["effort"].as_str()),
             "task": s.task, "steering": s.steering, "result": s.result, "run": runs.get(&s.position), "subtasks": subtasks::views(s, reports.get(&s.position).unwrap_or(&HashMap::new()))})
     }).collect()).unwrap_or_default();
-    let request = plan.as_ref().map(|p| p.request.clone()).or_else(|| flow.as_ref().map(|f| f.request.clone())).unwrap_or_default();
+    let blocker = if item.source == "blocker" { super::blocker_store::pending_in(db, department)?.into_iter().find(|b| b.id == item.id) } else { None };
+    let request = plan.as_ref().map(|p| p.request.clone()).or_else(|| flow.as_ref().map(|f| f.request.clone())).or_else(|| blocker.as_ref().map(|b| b.request.clone())).unwrap_or_default();
     item.title = full_title(plan.as_ref().map(|p| p.goal.as_str()).unwrap_or(&request));
     let message: Option<String> = match &item.flow_id {
         Some(f) => db.query_row("SELECT id FROM messages WHERE flow_id=?1 AND role='user' ORDER BY rowid LIMIT 1", [f], |r| r.get(0)).optional().map_err(db_err)?,
@@ -411,11 +425,11 @@ pub(super) fn detail_in(db: &Connection, department: &str, id: &str, waiting: &[
         Some(f) => flow_store::git_context_in(db, f)?,
         None => None,
     };
-    Ok(json!({"task": item, "request": request, "references": flow.as_ref().map(|f| f.references.clone()).or_else(|| plan.as_ref().map(|p| p.references.clone())).unwrap_or_default(),
-        "conversationId": flow.as_ref().map(|f| f.conversation_id.clone()).or_else(|| plan.as_ref().map(|p| p.conversation_id.clone())), "startMessageId": message,
+    Ok(json!({"task": item, "request": request, "references": flow.as_ref().map(|f| f.references.clone()).or_else(|| plan.as_ref().map(|p| p.references.clone())).or_else(|| blocker.as_ref().map(|b| b.references.clone())).unwrap_or_default(),
+        "conversationId": flow.as_ref().map(|f| f.conversation_id.clone()).or_else(|| plan.as_ref().map(|p| p.conversation_id.clone())).or_else(|| blocker.as_ref().map(|b| b.conversation_id.clone())), "startMessageId": message, "blocker": blocker.as_ref().map(|b| b.view()),
         "plan": plan.as_ref().map(|p| json!({"id": p.id, "goal": p.goal, "summary": p.summary, "revision": p.revision, "status": p.status, "file": p.file, "direct": p.direct, "layout": p.layout,
             "tasks": p.tasks, "assumptions": p.assumptions, "risks": p.risks, "suggestions": p.suggestions, "criteria": p.criteria})),
-        "steps": steps, "gitContext": git_context, "language": flow.as_ref().map(|f| f.language.clone()).or_else(|| plan.as_ref().map(|p| p.language.clone()))}))
+        "steps": steps, "gitContext": git_context, "language": flow.as_ref().map(|f| f.language.clone()).or_else(|| plan.as_ref().map(|p| p.language.clone())).or_else(|| blocker.as_ref().map(|b| b.language.clone()))}))
 }
 
 #[cfg(test)]
@@ -452,6 +466,25 @@ mod tests {
 
     fn paused(kind: &'static str) -> PausedStep { PausedStep { position: 1, stage: 1, agent_name: "ana".into(), kind, error: None, actions: paused_actions(kind) } }
     fn waiting_view() -> Vec<WaitingView> { vec![WaitingView { agent_name: "ana".into(), op: "delete".into(), path: "x.md".into(), command: None }] }
+
+    #[test]
+    fn a_request_that_waits_for_an_answer_is_a_task_that_needs_attention_until_it_is_closed() {
+        use super::super::blocker_store::{self, Ask, Declare, TurnRef};
+        let mut db = database();
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('k','d1','coord','claude')", []).unwrap();
+        plan_store::set_coordinator_in(&mut db, "d1", Some("k")).unwrap();
+        let ask = Ask { reason: "falta".into(), question: "¿Qué carpeta?".into(), needed: "la carpeta".into(), request: "Mejora el juego".into(), ..Default::default() };
+        let turn = TurnRef { id: "t".into(), ..Default::default() };
+        let blocker = blocker_store::declare_in(&mut db, &Declare { department: "d1", conversation: "g1", request: "x", mode: "simulated", language: "es", references: &[], turn: &turn, ask: &ask }).unwrap().0;
+        let items = all(&db);
+        let waiting = item(&items, &blocker.id);
+        assert_eq!((waiting.source, waiting.state.status, waiting.state.reason, waiting.attention, column_of(&waiting.state)), ("blocker", "paused", "needsAnswer", true, "attention"));
+        assert_eq!((waiting.title.as_str(), waiting.question.as_deref()), ("Mejora el juego", Some("¿Qué carpeta?")));
+        let detail = detail_in(&db, "d1", &blocker.id, &[], &[]).unwrap();
+        assert_eq!((detail["request"].as_str(), detail["conversationId"].as_str(), detail["blocker"]["needed"].as_str()), (Some("Mejora el juego"), Some("g1"), Some("la carpeta")));
+        blocker_store::cancel_in(&mut db, "d1", &blocker.id).unwrap();
+        assert!(all(&db).is_empty());
+    }
 
     #[test]
     fn only_what_agents_reported_counts_as_subtask_progress_and_a_retry_starts_clean() {

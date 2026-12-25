@@ -213,18 +213,19 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
     setAttachments(current=>current.map(item=>saved.has(item.id)?{...item,ref:saved.get(item.id)}:item));
     return [draft.trimEnd(),...attachments.map(item=>formatReference(saved.get(item.id)!))].filter(Boolean).join(" ");
   }
-  async function sendToFlow(){
+  /** `starter`: another way to start with the same message (the user chose what it is for); the ordinary one without it. */
+  async function sendToFlow(starter:FlowStarter|undefined=startFlow){
     const body=await draftWithAttachments();if(body===null)return;
     const text=withQuote(quote,body.trim());
     const references=findReferences(body);
     if(references.length>MAX_REFERENCES){setProblem(referenceError(ERROR_REFS_MANY,language));return}
     if(new TextEncoder().encode(text).length>4000){setProblem(ERROR_LENGTH);return}
     const conversationId=activeChats.general;
-    if(!conversationId||!startFlow){setProblem(language==="es"?"Crea una conversación primero.":"Create a conversation first.");return}
+    if(!conversationId||!starter){setProblem(language==="es"?"Crea una conversación primero.":"Create a conversation first.");return}
     const origin=departmentId;
     setProblem("");beginPending(origin,"");
-    try{await startFlow({conversationId,text,references,mode:chatMode,language});setDraft("");setQuote(null);setCaret(0);setAttachments([]);await reloadHistory()}
-    catch(e){const error=e instanceof Error?e.message:String(e);setProblem(error.startsWith("flow.")&&flowError?flowError(error):referenceError(error,language))}
+    try{await starter({conversationId,text,references,mode:chatMode,language});setDraft("");setQuote(null);setCaret(0);setAttachments([]);await reloadHistory()}
+    catch(e){const error=e instanceof Error?e.message:String(e);setProblem(/^(flow|plan)\./.test(error)&&flowError?flowError(error):referenceError(error,language))}
     finally{endPending(origin)}
   }
   /** One message ready to go to an agent as a turn of its own (a fresh send, or one that was queued while the agent was busy). */
@@ -364,7 +365,7 @@ export function useAgentChat({departmentId,agents:departmentAgents,catalog:provi
   }
   /** The chat being answered right now (shown as "Running…" in the Conversations menu). */
   const runningConversation=chatPending?pendingConversation.current[departmentId]:undefined;
-  return {runningConversation,departmentId_:departmentId,queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,placeCaret,directEvent,flowBound,reloadHistory,pages,arrivals,loadOlder,loadWholeChat,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,deleteConversation,deletedNotice,setDeletedNotice,undoDelete,chatRestored,trashVersion,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable};
+  return {runningConversation,departmentId_:departmentId,queued,cancelQueued,sendQueuedNow,stop,stopping,canSteer,defaultModels,defaultEfforts,placeCaret,directEvent,flowBound,sendToFlow,reloadHistory,pages,arrivals,loadOlder,loadWholeChat,refs,pickReference,quote,setQuote,quoteMessage,departmentAgents,conversations,activeChats,chatListOpen,setChatListOpen,newConversation,chooseConversation,renameConversation,deleteConversation,deletedNotice,setDeletedNotice,undoDelete,chatRestored,trashVersion,historyReady,chatPending,chatAgent,chatMode,setChatMode,messages,thread,switchThread,openPrivate,draft,setDraft,setCaret,selectedModel,setSelectedModel,effortPicker,setEffortPicker,modelPicker,setModelPicker,choice,setChoice,input,mirror,picker,agentNames,suggestions,targeted,activeModels,activeEfforts,address,selectModel,selectEffort,send,attachments,copying,addFiles,removeAttachment,attachable};
 }
 export function AgentsChat({headerAction,isDeletedAgent,agentProvider,composerHint,composerTabs,messageFooter,notices,pendingTail,t,language,chat,catalog:providerCatalog,catalogError:providerErrors,agents:departmentAgents,active,problem,showNerdMetrics}:{showNerdMetrics:boolean;t:UIStrings;language:Language;chat:ReturnType<typeof useAgentChat>;catalog:Record<CatalogKey,ModelChoice[]>;catalogError:Partial<Record<CatalogKey,string>>;agents:DepartmentAgent[];active:boolean;problem:string;
   /** Phase E: messages of agents deleted for good keep their name and are labelled "deleted agent". */

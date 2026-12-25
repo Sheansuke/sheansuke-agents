@@ -233,6 +233,7 @@ pub(super) fn prepare(db: &mut Connection) -> io::Result<()> {
     ensure_run_columns(db)?;
     ensure_runtime_column(db)?;
     super::plan_store::ensure_autonomy(db)?;
+    super::blocker_store::ensure(db)?;
     super::task_acceptance::ensure(db)?;
     super::advice::ensure_advice(db)?;
     super::config_batch::ensure_config_batches(db)?;

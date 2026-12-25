@@ -13,12 +13,12 @@ import type {Board as BoardData,BoardItem,InboxCard,Lane,TaskItem,TaskStepStatus
 const copy={
   es:{
     columns:{inbox:"Bandeja",approve:"Por aprobar",running:"En curso",attention:"Te necesitan",done:"Hechas",closed:"Cerradas"} as Record<BoardTab,string>,
-    columnHint:{inbox:"Peticiones que otras herramientas dejaron. Aún no son tareas: revísalas para aceptarlas o rechazarlas.",approve:"Planes del coordinador que esperan tu aprobación.",running:"Agentes trabajando ahora.",attention:"En pausa: una aprobación, un error o un paso sin archivos.",done:"Terminadas.",closed:"Detenidas por ti o planes que no se ejecutaron."} as Record<BoardTab,string>,
+    columnHint:{inbox:"Peticiones que otras herramientas dejaron. Aún no son tareas: revísalas para aceptarlas o rechazarlas.",approve:"Planes del coordinador que esperan tu aprobación.",running:"Agentes trabajando ahora.",attention:"En pausa: una pregunta, una aprobación, un error o un paso sin archivos.",done:"Terminadas.",closed:"Detenidas por ti o planes que no se ejecutaron."} as Record<BoardTab,string>,
     columnsLabel:"Columnas del tablero",empty:"Nada aquí.",emptyAll:"Envía un mensaje al chat general para iniciar la primera tarea.",
     hint:"Las tarjetas se mueven automáticamente según el estado de cada tarea.",
     loading:"Cargando…",failed:"No se pudo cargar el tablero.",retryLoad:"Reintentar",stale:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
     show:"Mostrar",hide:"Ocultar",
-    action:{openPlan:"Abrir el plan",openApproval:"Revisar y aprobar",retry:"Reintentar",retryAll:"Reintentar todos",review:"Revisar",reviewPlan:"Revisar y aprobar"},
+    action:{openPlan:"Abrir el plan",openQuestion:"Responder en el chat",openApproval:"Revisar y aprobar",retry:"Reintentar",retryAll:"Reintentar todos",review:"Revisar",reviewPlan:"Revisar y aprobar"},
     actionHint:{retry:"Vuelve a ejecutar el paso con la tarea original y los resultados anteriores. No continúa la conversación del agente.",other:"Cambia a ese departamento y te muestra la tarjeta en su chat.",otherTask:"Cambia a ese departamento y abre la tarea ahí: verás el plan, sus riesgos y las acciones."},
     simulated:"simulado",via:(who:string)=>`desde ${who}`,shared:(names:string[])=>`También trabaja en ${names.join(", ")} sobre una carpeta compartida`,
     steps:(done:number,total:number)=>`${done} de ${total} ${total===1?"paso":"pasos"}`,subtasks:(done:number,total:number)=>`${done}/${total} subtareas`,more_agents:(n:number)=>`+${n}`,
@@ -28,12 +28,12 @@ const copy={
   },
   en:{
     columns:{inbox:"Inbox",approve:"To approve",running:"Running",attention:"Needs you",done:"Done",closed:"Closed"} as Record<BoardTab,string>,
-    columnHint:{inbox:"Requests other tools left. They are not tasks yet: review them to accept or reject.",approve:"Coordinator plans waiting for your approval.",running:"Agents working now.",attention:"Paused: an approval, an error or a step without files.",done:"Finished.",closed:"Stopped by you, or plans that never ran."} as Record<BoardTab,string>,
+    columnHint:{inbox:"Requests other tools left. They are not tasks yet: review them to accept or reject.",approve:"Coordinator plans waiting for your approval.",running:"Agents working now.",attention:"Paused: a question, an approval, an error or a step without files.",done:"Finished.",closed:"Stopped by you, or plans that never ran."} as Record<BoardTab,string>,
     columnsLabel:"Board columns",empty:"Nothing here.",emptyAll:"Send a message in general chat to start the first task.",
     hint:"Cards move automatically as task status changes.",
     loading:"Loading…",failed:"The board could not be loaded.",retryLoad:"Retry",stale:"Could not refresh: showing what was loaded last.",more:"Load more",
     show:"Show",hide:"Hide",
-    action:{openPlan:"Open the plan",openApproval:"Review and approve",retry:"Retry",retryAll:"Retry all",review:"Review",reviewPlan:"Review and approve"},
+    action:{openPlan:"Open the plan",openQuestion:"Answer in the chat",openApproval:"Review and approve",retry:"Retry",retryAll:"Retry all",review:"Review",reviewPlan:"Review and approve"},
     actionHint:{retry:"Runs the step again with the original task and the earlier results. It does not continue the agent's conversation.",other:"Switches to that department and shows the card in its chat.",otherTask:"Switches to that department and opens the task there: you will see the plan, its risks and the actions."},
     simulated:"simulated",via:(who:string)=>`from ${who}`,shared:(names:string[])=>`Also working in ${names.join(", ")} over a shared folder`,
     steps:(done:number,total:number)=>`${done} of ${total} ${total===1?"step":"steps"}`,subtasks:(done:number,total:number)=>`${done}/${total} subtasks`,more_agents:(n:number)=>`+${n}`,
@@ -59,7 +59,7 @@ export type BoardProps={
   chip:(task:TaskItem)=>React.ReactNode;statusLabel:(task:TaskItem)=>string;reason:(task:TaskItem)=>string;
   onOpen:(item:BoardItem)=>void;
   /** "Review and approve" on a drafted plan: opens the task's detail (in its own department: switching to it first if it is another). */
-  onReview:(item:BoardItem)=>void;onRun:BoardRun;onReveal:(departmentId:string,target:"plan"|"approval")=>void;onInbox:(card:InboxCard)=>void;
+  onReview:(item:BoardItem)=>void;onRun:BoardRun;onReveal:(departmentId:string,target:"plan"|"question"|"approval")=>void;onInbox:(card:InboxCard)=>void;
   /** Changes after an action anywhere in the drawer, so the board reads again at once. */
   refreshSignal:number;
 };
@@ -160,7 +160,7 @@ function Card({item,c,props,moved}:{item:BoardItem;c:Copy;props:BoardProps;moved
     if(!action)return;
     if(action.kind==="retry")onRun("retry",action.flowId,action.position);
     else if(action.kind==="openPlan"&&draft)onReview(item);
-    else onReveal(item.departmentId,action.kind==="openPlan"?"plan":"approval");
+    else onReveal(item.departmentId,action.kind==="openPlan"?"plan":action.kind==="openQuestion"?"question":"approval");
   }
   return <li className={`tkb-card is-${key}${moved?" is-moved":""}`} data-card={cardKey(item)}>
     <button type="button" className="tkb-card-main" onClick={()=>onOpen(item)} aria-label={c.open(item.title,department,statusLabel(item),why)}>

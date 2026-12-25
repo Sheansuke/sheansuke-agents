@@ -26,7 +26,7 @@ Distingue cuatro cosas distintas y nunca las mezcla:
 
 - `enabled` y `inFlow` / `flowStage` son **configuración**.
 - `activity` es lo que **el motor sostiene ahora**: `running` (un paso de un flujo en marcha, el turno de planificación del coordinador, o un turno de chat directo), `waitingApproval` (el motor tiene una aprobación de ese agente), `idle` (el motor no sostiene nada) o `unknown` (la llave no puede leer el trabajo de ese departamento). `activityBasis` dice por qué. Un agente habilitado **no** se marca como trabajando.
-- Tareas: `counts` (en curso, pausadas, esperando decisión, pendientes, hechas), `items` filtrados con `decision` (`planApproval`, `stepDecision`, `fileOrCommandApproval`).
+- Tareas: `counts` (en curso, pausadas, esperando decisión, pendientes, hechas), `items` filtrados con `decision` (`planApproval`, `stepDecision`, `fileOrCommandApproval`, `clarification`). `planning.waitingForAnswer` (`question`, `needed`, `reason`, `since`) es la lista de preguntas indispensables del coordinador, una por solicitud retenida (las demás solicitudes continúan). Muestra las 20 más antiguas y `waitingForAnswerHasMore` avisa si hay más; una llave de toda la oficina solo ve las que tratan de una petición suya. Solo el usuario la responde, en el chat.
 - `pending`: aprobaciones vivas del departamento, decisiones de tareas y, solo de esa llave, peticiones de la bandeja y propuestas sin decidir.
 
 Ejemplo (llave de un departamento con acceso `read`; recortado):
@@ -40,7 +40,7 @@ Ejemplo (llave de un departamento con acceso `read`; recortado):
   "departments": [{
     "id": "d1", "name": "Uno",
     "coordinator": {"id": "a", "name": "ana", "provider": "claude", "model": null, "effort": null},
-    "planning": {"on": true, "turnRunning": false},
+    "planning": {"on": true, "turnRunning": false, "waitingForAnswer": [], "waitingForAnswerHasMore": false},
     "agents": {"total": 2, "enabled": 2, "inFlow": 0, "running": 0, "waitingApproval": 0, "unknown": 0,
       "items": [{"id": "a", "name": "ana", "provider": "claude", "role": "coordinator", "enabled": true, "inFlow": false, "flowStage": null, "activity": "idle", "activityBasis": "noActivityHeldByEngine"}]},
     "tasks": {"visible": true, "counts": {"running": 1, "paused": 0, "waitingForDecision": 0, "pending": 0, "done": 0}, "filter": "active", "items": [{"id": "f1", "status": "running", "working": []}], "hasMore": false},

@@ -17,10 +17,10 @@ export function reviewEvidence(steps:readonly Pick<TaskStep,"status">[],files:re
 }
 
 /** The key the copy is looked up with: the family, and for a pause which one ("pausedApproval"…). */
-export type StatusKey="pending"|"running"|"pausedApproval"|"pausedError"|"pausedNoFiles"|"pausedInterrupted"|"done"|"stopped"|"notRun";
+export type StatusKey="pending"|"running"|"pausedApproval"|"pausedAnswer"|"pausedError"|"pausedNoFiles"|"pausedInterrupted"|"done"|"stopped"|"notRun";
 export function statusKey(task:Pick<TaskItem,"status"|"pause">):StatusKey{
   if(task.status!=="paused")return task.status;
-  return task.pause==="approval"?"pausedApproval":task.pause==="noFiles"?"pausedNoFiles":task.pause==="interrupted"?"pausedInterrupted":"pausedError";
+  return task.pause==="approval"?"pausedApproval":task.pause==="needsAnswer"?"pausedAnswer":task.pause==="noFiles"?"pausedNoFiles":task.pause==="interrupted"?"pausedInterrupted":"pausedError";
 }
 
 /** Engine times are UTC "YYYY-MM-DD HH:MM:SS" (SQLite CURRENT_TIMESTAMP). null when missing or not a time. */
@@ -125,11 +125,12 @@ export function defaultTab(counts:Partial<Record<BoardTab,number>>):BoardTab{
 }
 
 /** The one action a card offers (the rest, Stop included, is in the task's detail). Every one is an action that already exists. */
-export type PrimaryAction={kind:"openPlan"}|{kind:"openApproval"}|{kind:"retry";flowId:string;position?:number}|null;
+export type PrimaryAction={kind:"openPlan"}|{kind:"openQuestion"}|{kind:"openApproval"}|{kind:"retry";flowId:string;position?:number}|null;
 export function primaryAction(task:Pick<BoardItem,"status"|"pause"|"reason"|"actions"|"flowId"|"paused">):PrimaryAction{
   if(task.status==="pending"&&task.actions.includes("openPlan"))return {kind:"openPlan"};
   if(task.status!=="paused")return null;
   if(task.pause==="approval")return task.actions.includes("openApproval")?{kind:"openApproval"}:null;
+  if(task.pause==="needsAnswer")return task.actions.includes("openQuestion")?{kind:"openQuestion"}:null;
   if(!task.flowId||!task.actions.includes("retry"))return null;
   // One step waiting: retry that one. Several (a parallel stage): retry them all, as the list's "Retry all" does.
   const waiting=task.paused.filter(p=>p.actions.includes("retry"));

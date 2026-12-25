@@ -38,16 +38,16 @@ const copy={
     loading:"Cargando…",failed:"No se pudieron cargar las tareas.",retryLoad:"Reintentar",refreshFailed:"No se pudo actualizar: se muestra lo último que se cargó.",more:"Cargar más",
     empty:"Todavía no hay tareas. Envía un mensaje en el chat general.",emptyFiltered:"Ninguna tarea coincide con este filtro.",
     directNote:"Los mensajes directos a un agente (@nombre) no son tareas: no aparecen aquí.",
-    status:{pending:"Pendiente",running:"En curso",pausedApproval:"En pausa: aprobación",pausedError:"En pausa: error",pausedNoFiles:"En pausa: sin archivos",pausedInterrupted:"En pausa: interrumpida",done:"Hecha",stopped:"Detenida",notRun:"No se ejecutó"} as Record<StatusKey,string>,
+    status:{pending:"Pendiente",running:"En curso",pausedApproval:"En pausa: aprobación",pausedAnswer:"Falta tu respuesta",pausedError:"En pausa: error",pausedNoFiles:"En pausa: sin archivos",pausedInterrupted:"En pausa: interrumpida",done:"Hecha",stopped:"Detenida",notRun:"No se ejecutó"} as Record<StatusKey,string>,
     reason:{
-      planDraft:"Esperando que apruebes el plan",starting:"El plan se aprobó, pero el flujo no llegó a empezar",
+      planDraft:"Esperando que apruebes el plan",needsAnswer:(question:string)=>`Espera tu respuesta: ${question}`,starting:"El plan se aprobó, pero el flujo no llegó a empezar",
       running:(stage:number,stages:number,who:string[])=>`${stages>1?`Etapa ${stage} de ${stages}`:"Trabajando"}${who.length?`: ${who.join(", ")}`:""}`,
       approval:(who:string,verb:string,path:string)=>`${who} quiere ${verb} ${path}`,command:(who:string,cmd:string)=>`${who} quiere ejecutar un comando: ${cmd}`,
       error:(who:string,text:string)=>`${who} falló: ${text}`,noFiles:(who:string)=>`${who} terminó sin crear los archivos que el plan pedía`,interrupted:"La app se cerró mientras esto trabajaba",
       done:(steps:number)=>steps===1?"1 paso":`${steps} pasos`,stopped:"Detenida por ti",discarded:"Plan descartado: no se ejecutó",superseded:"Reemplazado por un plan más nuevo: no se ejecutó",unknown:"Sin estado",
     },
     ops:{list:"ver",read:"leer",find:"buscar en",write:"escribir en",edit:"editar",createFolder:"crear la carpeta",move:"mover",delete:"borrar",restore:"restaurar",mcp:"usar la herramienta",ask:"hacer"} as Record<string,string>,
-    action:{retry:"Reintentar",retryAll:"Reintentar todos",skip:"Pasar al siguiente",accept:"Continuar igual",stop:"Detener",openPlan:"Abrir el plan",openApproval:"Revisar y aprobar",reviewPlan:"Revisar y aprobar"},
+    action:{retry:"Reintentar",retryAll:"Reintentar todos",skip:"Pasar al siguiente",accept:"Continuar igual",stop:"Detener",openPlan:"Abrir el plan",openQuestion:"Responder en el chat",openApproval:"Revisar y aprobar",reviewPlan:"Revisar y aprobar"},
     actionHint:{retry:"Vuelve a ejecutar este paso con la tarea original y los resultados anteriores. No continúa la conversación del agente.",skip:"Deja este paso sin resultado y sigue con la etapa siguiente.",accept:"Da por bueno lo que entregó, aunque no creó los archivos pedidos, y sigue.",stop:"Termina la tarea: los pasos que faltan no se ejecutan."},
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"No se pudo hacer.",
     viewResult:"Ver resultado",shared:(names:string[])=>`También trabaja en ${names.join(", ")}: comparten una carpeta asignada, así que podrían pisarse los archivos.`,
@@ -79,16 +79,16 @@ const copy={
     loading:"Loading…",failed:"The tasks could not be loaded.",retryLoad:"Retry",refreshFailed:"Could not refresh: showing what was loaded last.",more:"Load more",
     empty:"No tasks yet. Send a message in the general chat.",emptyFiltered:"No task matches this filter.",
     directNote:"Direct messages to one agent (@name) are not tasks: they do not appear here.",
-    status:{pending:"Pending",running:"Running",pausedApproval:"Paused: approval",pausedError:"Paused: error",pausedNoFiles:"Paused: no files",pausedInterrupted:"Paused: interrupted",done:"Done",stopped:"Stopped",notRun:"Not run"} as Record<StatusKey,string>,
+    status:{pending:"Pending",running:"Running",pausedApproval:"Paused: approval",pausedAnswer:"Needs your answer",pausedError:"Paused: error",pausedNoFiles:"Paused: no files",pausedInterrupted:"Paused: interrupted",done:"Done",stopped:"Stopped",notRun:"Not run"} as Record<StatusKey,string>,
     reason:{
-      planDraft:"Waiting for your approval of the plan",starting:"The plan was approved, but its flow never started",
+      planDraft:"Waiting for your approval of the plan",needsAnswer:(question:string)=>`Waiting for your answer: ${question}`,starting:"The plan was approved, but its flow never started",
       running:(stage:number,stages:number,who:string[])=>`${stages>1?`Stage ${stage} of ${stages}`:"Working"}${who.length?`: ${who.join(", ")}`:""}`,
       approval:(who:string,verb:string,path:string)=>`${who} wants to ${verb} ${path}`,command:(who:string,cmd:string)=>`${who} wants to run a command: ${cmd}`,
       error:(who:string,text:string)=>`${who} failed: ${text}`,noFiles:(who:string)=>`${who} finished without creating the files the plan asked for`,interrupted:"The app was closed while this ran",
       done:(steps:number)=>steps===1?"1 step":`${steps} steps`,stopped:"Stopped by you",discarded:"Plan discarded: it did not run",superseded:"Replaced by a newer plan: it did not run",unknown:"No status",
     },
     ops:{list:"list",read:"read",find:"search in",write:"write to",edit:"edit",createFolder:"create the folder",move:"move",delete:"delete",restore:"restore",mcp:"use the tool",ask:"do"} as Record<string,string>,
-    action:{retry:"Retry",retryAll:"Retry all",skip:"Pass to next",accept:"Continue anyway",stop:"Stop",openPlan:"Open the plan",openApproval:"Review and approve",reviewPlan:"Review and approve"},
+    action:{retry:"Retry",retryAll:"Retry all",skip:"Pass to next",accept:"Continue anyway",stop:"Stop",openPlan:"Open the plan",openQuestion:"Answer in the chat",openApproval:"Review and approve",reviewPlan:"Review and approve"},
     actionHint:{retry:"Runs this step again with the original task and the earlier results. It does not continue the agent's conversation.",skip:"Leaves this step without a result and goes on with the next stage.",accept:"Accepts what it delivered, even without the files it was asked to create, and goes on.",stop:"Ends the task: the steps that are left do not run."},
     actionFor:(label:string,agent:string)=>`${label}: ${agent}`,actionFailed:"It could not be done.",
     viewResult:"View result",shared:(names:string[])=>`Also working in ${names.join(", ")}: they share an assigned folder, so their files could overwrite each other.`,
@@ -115,7 +115,7 @@ const copy={
 };
 type Copy=typeof copy.es;
 const POLL_MS=3000;
-const ICONS:Record<StatusKey,string>={pending:"○",running:"◐",pausedApproval:"⏸",pausedError:"⏸",pausedNoFiles:"⏸",pausedInterrupted:"⏸",done:"✓",stopped:"■",notRun:"–"};
+const ICONS:Record<StatusKey,string>={pending:"○",running:"◐",pausedApproval:"⏸",pausedAnswer:"?",pausedError:"⏸",pausedNoFiles:"⏸",pausedInterrupted:"⏸",done:"✓",stopped:"■",notRun:"–"};
 const errorOf=(error:unknown)=>String(error instanceof Error?error.message:error).replace(/^Error:\s*/,"").trim();
 
 /** Label for the sidebar button. */
@@ -135,6 +135,7 @@ function reasonText(task:TaskItem,c:Copy,language:Language):string{
   switch(task.reason){
     case "running":return c.reason.running(task.currentStage??1,task.stages,task.working);
     case "approval":{const w=task.waiting[0];return w?w.command?c.reason.command(w.agentName,shortCommand(w.command)):c.reason.approval(w.agentName,c.ops[w.op]??w.op,shortPath(w.path)):c.status.pausedApproval}
+    case "needsAnswer":return c.reason.needsAnswer(task.question??"");
     case "error":return c.reason.error(first?.agentName??"",errorText(first?.error??task.detail??"",language));
     case "noFiles":return c.reason.noFiles(first?.agentName??"");
     case "interrupted":return c.reason.interrupted;
@@ -151,7 +152,7 @@ function StatusChip({task,c}:{task:Pick<TaskItem,"status"|"pause">;c:Copy}){
 
 type Run=(command:"stop"|StepAction,flowId:string,position?:number)=>void;
 /** The actions that continue a task, from what the engine says it accepts. */
-function TaskActions({task,c,busy,onRun,onOpenPlan,onOpenApproval,planLabel,hidePlan}:{task:TaskItem;c:Copy;busy:boolean;onRun:Run;onOpenPlan:()=>void;onOpenApproval:()=>void;
+function TaskActions({task,c,busy,onRun,onOpenPlan,onOpenQuestion,onOpenApproval,planLabel,hidePlan}:{task:TaskItem;c:Copy;busy:boolean;onRun:Run;onOpenPlan:()=>void;onOpenQuestion:()=>void;onOpenApproval:()=>void;
   /** The plan button reads differently where it leads to the review (another department), and is not needed where the plan's own actions are right there. */
   planLabel?:string;hidePlan?:boolean}){
   const flowId=task.flowId;
@@ -160,6 +161,7 @@ function TaskActions({task,c,busy,onRun,onOpenPlan,onOpenApproval,planLabel,hide
     <button key={`${step.position}-${action}`} type="button" className="alt compact" disabled={busy||!flowId} title={c.actionHint[action]} aria-label={c.actionFor(c.action[action],step.agentName)} onClick={()=>flowId&&onRun(action,flowId,step.position)}>{c.action[action]}{many?` · ${step.agentName}`:""}</button>));
   const buttons=[
     task.actions.includes("openPlan")&&!hidePlan&&<button key="plan" type="button" className="compact" onClick={onOpenPlan}>{planLabel??c.action.openPlan}</button>,
+    task.actions.includes("openQuestion")&&<button key="question" type="button" className="compact" onClick={onOpenQuestion}>{c.action.openQuestion}</button>,
     task.actions.includes("openApproval")&&<button key="approval" type="button" className="compact" onClick={onOpenApproval}>{c.action.openApproval}</button>,
     many&&flowId&&<button key="retry-all" type="button" className="alt compact" disabled={busy} title={c.actionHint.retry} onClick={()=>onRun("retry",flowId)}>{c.action.retryAll}</button>,
     ...stepButtons.flat(),
@@ -221,7 +223,7 @@ function useTaskDetail(departmentId:string,id:string,open:boolean){
 
 const timeOf=(task:TaskItem)=>parseEngineTime(task.finishedAt)??parseEngineTime(task.updatedAt)??parseEngineTime(task.createdAt);
 
-function Row({task,c,language,now,busy,onOpen,onRun,onOpenPlan,onOpenApproval}:{task:TaskItem;c:Copy;language:Language;now:number;busy:boolean;onOpen:()=>void;onRun:Run;onOpenPlan:()=>void;onOpenApproval:()=>void}){
+function Row({task,c,language,now,busy,onOpen,onRun,onOpenPlan,onOpenQuestion,onOpenApproval}:{task:TaskItem;c:Copy;language:Language;now:number;busy:boolean;onOpen:()=>void;onRun:Run;onOpenPlan:()=>void;onOpenQuestion:()=>void;onOpenApproval:()=>void}){
   const key=statusKey(task);
   const progress=task.stepsTotal>0&&task.status!=="notRun"?(language==="es"?`${task.stepsDone} de ${task.stepsTotal} pasos`:`${task.stepsDone} of ${task.stepsTotal} steps`):"";
   const reason=reasonText(task,c,language);
@@ -232,7 +234,7 @@ function Row({task,c,language,now,busy,onOpen,onRun,onOpenPlan,onOpenApproval}:{
       <span className="tk-reason">{reason}{progress&&task.status!=="done"?` · ${progress}`:""}{task.subtasksTotal>0&&task.status!=="notRun"?` · ${c.subtasks.row(task.subtasksDone,task.subtasksTotal)}`:""}</span>
     </button>
     {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
-    {task.status!=="done"&&<TaskActions task={task} c={c} busy={busy} onRun={onRun} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>}
+    {task.status!=="done"&&<TaskActions task={task} c={c} busy={busy} onRun={onRun} onOpenPlan={onOpenPlan} onOpenQuestion={onOpenQuestion} onOpenApproval={onOpenApproval}/>}
   </li>;
 }
 
@@ -290,7 +292,7 @@ function FilesChanged({selected,onSelect,files,steps,c,departmentId,flowId,langu
 /** What a drafted plan needs to act from here: the plan's own card (rendered by the app, over the department's flow state), and what to do after. */
 type PlanHooks={onChanged:()=>void;onAskChanges:()=>void};
 type RenderPlan=(planId:string,hooks:PlanHooks)=>React.ReactNode;
-function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPlan,onOpenApproval,onShowChat,setNote,renderPlan,onReview,onPlanChanged,onAskChanges,onRequestCorrection}:{departmentId:string;id:string;open:boolean;c:Copy;language:Language;now:number;busy:boolean;onRun:Run;onBack:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;onShowChat:(flowId:string)=>void;setNote:(text:string)=>void;
+function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPlan,onOpenQuestion,onOpenApproval,onShowChat,setNote,renderPlan,onReview,onPlanChanged,onAskChanges,onRequestCorrection}:{departmentId:string;id:string;open:boolean;c:Copy;language:Language;now:number;busy:boolean;onRun:Run;onBack:()=>void;onOpenPlan:()=>void;onOpenQuestion:()=>void;onOpenApproval:()=>void;onShowChat:(flowId:string)=>void;setNote:(text:string)=>void;
   /** Only for a task of the department on screen: the plan's actions need that department's flow state. Another one's plan is read only here. */
   renderPlan?:RenderPlan;
   /** "Review and approve" of another department's draft: switches to it and opens this task there. */
@@ -324,7 +326,7 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
         <div className={taskDetailStyles.meta}><span>{reasonText(task,c,language)}</span><span>· {c.when.created}: {relativeTime(parseEngineTime(task.createdAt),now,language)}{task.finishedAt?` · ${c.when.finished}: ${relativeTime(parseEngineTime(task.finishedAt),now,language)}`:` · ${c.when.updated}: ${relativeTime(parseEngineTime(task.updatedAt),now,language)}`} · {c.mode[task.mode]}{isLive(task)?` · ${c.live}`:""}</span></div>
         {error&&<p className="tk-note tk-error" role="alert">{c.refreshFailed}</p>}
         {task.alsoRunningIn.length>0&&<p className="tk-warn" role="note">{c.shared(task.alsoRunningIn)}</p>}
-        <TaskActions task={task} c={c} busy={busy} onRun={run} onOpenPlan={draft&&!renderPlan?onReview:onOpenPlan} onOpenApproval={onOpenApproval} hidePlan={!!card} planLabel={draft&&!renderPlan?c.action.reviewPlan:undefined}/>
+        <TaskActions task={task} c={c} busy={busy} onRun={run} onOpenPlan={draft&&!renderPlan?onReview:onOpenPlan} onOpenQuestion={onOpenQuestion} onOpenApproval={onOpenApproval} hidePlan={!!card} planLabel={draft&&!renderPlan?c.action.reviewPlan:undefined}/>
       </div>}
       tabs={[
         {id:"summary",label:c.tabs.summary},
@@ -381,7 +383,9 @@ function Detail({departmentId,id,open,c,language,now,busy,onRun,onBack,onOpenPla
 
 /** Sidebar with the department's task history. Mount with key={departmentId}; it keeps its state while closed.
  *  `onChanged` runs after an action so the flow state and the status of all departments refresh at once. */
-export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenApproval,onAskChanges,renderPlan,proposalCount=0,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId,tourBoard,onRequestCorrection}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;onOpenApproval:()=>void;
+export function TasksDrawer({departmentId,departmentName,language,open,onClose,returnFocus,onChanged,onOpenPlan,onOpenQuestion,onOpenApproval,onAskChanges,renderPlan,proposalCount=0,inboxPending,coordinatorOn,coordinatorBusy,departmentLabel,onReveal,initialView,initialTaskId,tourBoard,onRequestCorrection}:{departmentId:string;departmentName:string;language:Language;open:boolean;onClose:()=>void;returnFocus:React.RefObject<HTMLElement|null>;onChanged:()=>void;onOpenPlan:()=>void;
+  /** Shows the question the coordinator waits for, in the chat of the department on screen. */
+  onOpenQuestion:()=>void;onOpenApproval:()=>void;
   /** Closes the drawer and puts the cursor in the chat's message box: changes to a plan are asked there, to the coordinator. */
   onAskChanges:()=>void;
   /** A correction request prepared from an acceptance criterion: the app closes the drawer and puts it in the chat's message box for the user to send. */
@@ -390,8 +394,8 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
   renderPlan:(planId:string,hooks:PlanHooks)=>React.ReactNode;
   /** Display name of any department (the board shows them all). */
   departmentLabel:(id:string)=>string;
-  /** For a card of ANOTHER department: switch to it, then show its plan card, its approval, its Inbox or the chat message of a flow. */
-  onReveal:(departmentId:string,target:"plan"|"approval"|"inbox"|{flowId:string}|{task:string})=>void;
+  /** For a card of ANOTHER department: switch to it, then show its plan card, its question, its approval, its Inbox or the chat message of a flow. */
+  onReveal:(departmentId:string,target:"plan"|"question"|"approval"|"inbox"|{flowId:string}|{task:string})=>void;
   /** One-off view to open in (after a switch to see another department's Inbox); the saved choice is not changed. */
   proposalCount?:number;
   initialView?:TasksView;
@@ -455,9 +459,9 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
   const back=()=>{setSelected(null);setNote("")};
   const board=view==="board";
   /** A plan or approval card lives in its department's chat: another department's is shown after switching to it. */
-  const reveal=(department:string,target:"plan"|"approval")=>{
+  const reveal=(department:string,target:"plan"|"question"|"approval")=>{
     if(department!==departmentId){onReveal(department,target);return}
-    if(target==="plan")onOpenPlan();else onOpenApproval();
+    if(target==="plan")onOpenPlan();else if(target==="question")onOpenQuestion();else onOpenApproval();
   };
   /** "Review and approve": a drafted plan is reviewed in the task's own detail, in its own department (switching to it first). */
   const review=(item:{id:string;departmentId:string})=>{
@@ -482,7 +486,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
     {!selected&&<div className="tk-view" role="group" aria-label={c.view.label}>{(["list","board","backlog","queue","proposals"] as const).map(v=><button key={v} type="button" data-tour={v==="board"?"tasks-board":undefined} className={"tk-view-button"+(view===v?" is-on":"")} aria-pressed={view===v} onClick={()=>chooseView(v)}><Icon d={v==="proposals"?"M5 4h14v16H5zM8 9h8M8 14h5":v==="list"?"M4 6h1M9 6h11M4 12h1M9 12h11M4 18h1M9 18h11":v==="backlog"?"M5 3h14v18H5zM8 8h8M8 12h8M8 16h4":v==="queue"?"M4 6h16M4 12h16M4 18h9M17 15l4 3-4 3z":"M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z"}/>{c.view[v]}{v==="proposals"&&view!==v&&proposalCount>0&&<span className="ib-count">{proposalCount}</span>}{v==="backlog"&&draftBadge>0&&<span className="ib-count">{draftBadge}</span>}{v==="queue"&&queueBadge>0&&<span className="ib-count">{queueBadge}{counts?.paused?" ⏸":""}</span>}</button>)}</div>}
     {note&&<p className="tk-note tk-error" role="alert">{note}</p>}
     <div className="tk-body">
-      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges} onRequestCorrection={onRequestCorrection}/>:view==="proposals"?<Proposals key={departmentId} departmentId={departmentId} language={language} open={open} pending={proposalCount} refreshSignal={refreshSignal} onApplied={onChanged}/>:view==="backlog"?<Backlog key={departmentId} departmentId={departmentId} language={language} open={open} coordinatorOn={coordinatorOn} selectedId={draftId} onSelect={setDraftId} onOpenQueue={()=>chooseView("queue")} onChanged={()=>{void counts?.refresh();onChanged()}}/>:view==="queue"?<Queue key={departmentId} departmentId={departmentId} departmentName={departmentLabel(departmentId)||departmentName} language={language} open={open} onOpenTask={id=>{setNote("");setSelected({id,departmentId})}} onOpenPlan={onOpenPlan} onOpenBacklog={()=>chooseView("backlog")} onChanged={()=>{void counts?.refresh();onChanged()}}/>:board?<>
+      {selected?<Detail key={`${selected.departmentId}/${selected.id}`} departmentId={selected.departmentId} id={selected.id} open={open} c={c} language={language} now={now} busy={busy} onRun={run} onBack={back} onOpenPlan={()=>reveal(selected.departmentId,"plan")} onOpenQuestion={()=>reveal(selected.departmentId,"question")} onOpenApproval={()=>reveal(selected.departmentId,"approval")} onShowChat={flowId=>showChat(flowId,selected.departmentId)} setNote={setNote} renderPlan={open&&selected.departmentId===departmentId?renderPlan:undefined} onReview={()=>review(selected)} onPlanChanged={planChanged} onAskChanges={askChanges} onRequestCorrection={onRequestCorrection}/>:view==="proposals"?<Proposals key={departmentId} departmentId={departmentId} language={language} open={open} pending={proposalCount} refreshSignal={refreshSignal} onApplied={onChanged}/>:view==="backlog"?<Backlog key={departmentId} departmentId={departmentId} language={language} open={open} coordinatorOn={coordinatorOn} selectedId={draftId} onSelect={setDraftId} onOpenQueue={()=>chooseView("queue")} onChanged={()=>{void counts?.refresh();onChanged()}}/>:view==="queue"?<Queue key={departmentId} departmentId={departmentId} departmentName={departmentLabel(departmentId)||departmentName} language={language} open={open} onOpenTask={id=>{setNote("");setSelected({id,departmentId})}} onOpenPlan={onOpenPlan} onOpenQuestion={onOpenQuestion} onOpenBacklog={()=>chooseView("backlog")} onChanged={()=>{void counts?.refresh();onChanged()}}/>:board?<>
         <Board language={language} open={open} now={now} busy={busy} activeDepartment={departmentId} departmentLabel={departmentLabel}
           chip={task=><StatusChip task={task} c={c}/>} statusLabel={task=>c.status[statusKey(task)]} reason={task=>reasonText(task,c,language)}
           onOpen={(item:BoardItem)=>{setNote("");setSelected({id:item.id,departmentId:item.departmentId})}} onReview={review} onRun={(command,flowId,position)=>run(command,flowId,position)}
@@ -495,7 +499,7 @@ export function TasksDrawer({departmentId,departmentName,language,open,onClose,r
         {list.status==="error"&&<div className="tk-state"><p role="alert" className="tk-error">{c.failed}</p><button type="button" className="alt compact" onClick={list.reset}>{c.retryLoad}</button></div>}
         {list.status==="ready"&&list.items.length===0&&<p className="tk-empty">{filter==="all"?c.empty:c.emptyFiltered}</p>}
         {list.stale&&<p className="tk-note" role="status">{c.refreshFailed}</p>}
-        {list.items.length>0&&<ul className="tk-list" aria-label={c.title}>{list.items.map(task=><Row key={task.id} task={task} c={c} language={language} now={now} busy={busy} onOpen={()=>{setNote("");setSelected({id:task.id,departmentId})}} onRun={run} onOpenPlan={onOpenPlan} onOpenApproval={onOpenApproval}/>)}</ul>}
+        {list.items.length>0&&<ul className="tk-list" aria-label={c.title}>{list.items.map(task=><Row key={task.id} task={task} c={c} language={language} now={now} busy={busy} onOpen={()=>{setNote("");setSelected({id:task.id,departmentId})}} onRun={run} onOpenPlan={onOpenPlan} onOpenQuestion={onOpenQuestion} onOpenApproval={onOpenApproval}/>)}</ul>}
         {list.hasMore&&<button type="button" className="alt compact tk-more" onClick={list.more}>{c.more}</button>}
         <p className="tk-note">{c.directNote}</p>
       </>}

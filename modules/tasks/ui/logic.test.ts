@@ -15,6 +15,7 @@ test("review evidence keeps failed, skipped, pending and undone records separate
 
 test("every pause has its own key, and the other statuses keep theirs",()=>{
   assert.equal(statusKey({status:"paused",pause:"approval"}),"pausedApproval");
+  assert.equal(statusKey({status:"paused",pause:"needsAnswer"}),"pausedAnswer","a question is not an error");
   assert.equal(statusKey({status:"paused",pause:"error"}),"pausedError");
   assert.equal(statusKey({status:"paused",pause:"noFiles"}),"pausedNoFiles");
   assert.equal(statusKey({status:"paused",pause:"interrupted"}),"pausedInterrupted");
@@ -111,6 +112,7 @@ test("a card offers one existing action, and never Stop",()=>{
   assert.equal(primaryAction(task("s",{status:"pending",reason:"starting",actions:[],flowId:null})),null,"a plan whose flow never started has nothing to continue");
   assert.equal(primaryAction(task("r",{status:"running",actions:["stop"]})),null,"Stop lives in the detail only");
   assert.deepEqual(primaryAction(task("a",{status:"paused",pause:"approval",actions:["openApproval"]})),{kind:"openApproval"});
+  assert.deepEqual(primaryAction(task("q",{status:"paused",pause:"needsAnswer",reason:"needsAnswer",actions:["openQuestion"],flowId:null})),{kind:"openQuestion"});
   const one=[{position:2,stage:1,agentName:"ana",kind:"error",error:"x",actions:["retry","skip"]}];
   assert.deepEqual(primaryAction(task("e",{status:"paused",pause:"error",actions:["retry","skip","stop"],paused:one})),{kind:"retry",flowId:"e",position:2});
   const two=[...one,{position:3,stage:1,agentName:"beto",kind:"noFiles",error:null,actions:["retry","accept"]}];

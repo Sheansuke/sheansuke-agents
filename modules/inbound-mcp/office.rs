@@ -61,6 +61,7 @@ fn decision_of(task: &Value) -> Option<&'static str> {
     match (task["status"].as_str(), task["pause"].as_str(), task["reason"].as_str()) {
         (Some("pending"), _, Some("planDraft")) => Some("planApproval"),
         (Some("paused"), Some("approval"), _) => Some("fileOrCommandApproval"),
+        (Some("paused"), Some("needsAnswer"), _) => Some("clarification"),
         (Some("paused"), Some(_), _) => Some("stepDecision"),
         _ => None,
     }
@@ -147,9 +148,12 @@ fn office(db: &Connection, who: &Principal, department: &str, name: &str, option
     let stamp: Option<String> = db.query_row("SELECT MAX(COALESCE(decided_at, created_at)) FROM inbound_items WHERE token_id=?1 AND department_id=?2", rusqlite::params![who.token_id, department], |r| r.get(0)).unwrap_or(None);
     later(&mut last, stamp.as_deref());
 
+    // The coordinator's pending questions, each about one request: a department token reads its department's; an all-departments token only one about a request IT sent.
+    let asked = super::blocker_store::pending_in(db, department).map_err(io_text)?.into_iter().filter(|b| sees_work || b.inbound_item.as_deref().is_some_and(|i| store::item_in(db, i).is_ok_and(|i| i.token_id == who.token_id))).collect::<Vec<_>>();
+    for b in &asked { later(&mut last, Some(&b.updated_at)); }
     let mut out = json!({"id": department, "name": name,
         "coordinator": coordinator_agent.as_ref().map(|a| if sees_config { json!({"id": a.id, "name": a.name, "provider": a.provider, "model": a.default_model, "effort": a.default_effort}) } else { json!({"id": a.id, "name": a.name}) }),
-        "planning": {"on": planning_on, "turnRunning": if sees_work { json!(planning_busy) } else { Value::Null }}});
+        "planning": {"on": planning_on, "turnRunning": if sees_work { json!(planning_busy) } else { Value::Null }, "waitingForAnswerHasMore": asked.len() > MAX_PENDING, "waitingForAnswer": asked.iter().take(MAX_PENDING).map(super::inbound_mcp::waiting_view).collect::<Vec<_>>()}});
 
     if options.tasks {
         let wanted: Vec<&Value> = scanned.iter().filter(|t| match options.filter.as_str() {

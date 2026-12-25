@@ -1,9 +1,9 @@
 /** Same shapes as modules/orchestration/task_store.rs and the file changes of modules/agent-files/undo.rs (camelCase JSON).
  *  A task is a READ-ONLY view over a plan or a flow: nothing here is stored by the UI. */
 export type TaskStatus="pending"|"running"|"paused"|"done"|"stopped"|"notRun";
-export type TaskPause="approval"|"error"|"noFiles"|"interrupted";
+export type TaskPause="approval"|"needsAnswer"|"error"|"noFiles"|"interrupted";
 /** The existing actions that continue a task. "retry" runs a step again with the original task and the earlier results; it is never "resume". */
-export type TaskAction="openPlan"|"stop"|"openApproval"|"retry"|"skip"|"accept"|"viewResult"|"undo";
+export type TaskAction="openPlan"|"openQuestion"|"stop"|"openApproval"|"retry"|"skip"|"accept"|"viewResult"|"undo";
 import type {RunRecord} from "../../run-details";
 export type StepAction="retry"|"skip"|"accept";
 export type TaskFilter="all"|"attention"|"running"|"done";
@@ -11,15 +11,17 @@ export type TaskFilter="all"|"attention"|"running"|"done";
 export type PausedStep={position:number;stage:number;agentName:string;kind:"error"|"noFiles"|"interrupted";error:string|null;actions:StepAction[]};
 export type WaitingApproval={agentName:string;op:string;path:string;command?:string};
 export type TaskItem={
-  /** plan.id when the coordinator made a plan, else flow.id. */
-  id:string;source:"plan"|"flow";departmentId:string;title:string;mode:"simulated"|"live";
+  /** plan.id when the coordinator made a plan, flow.id without one, or the id of the question a request waits for. */
+  id:string;source:"plan"|"flow"|"blocker";departmentId:string;title:string;mode:"simulated"|"live";
   /** A one-line plan: it looks like a normal task. */
   direct:boolean;
   status:TaskStatus;pause:TaskPause|null;
-  /** Stable code of the reason: planDraft, running, approval, error, noFiles, interrupted, done, stopped, discarded, superseded, starting. */
+  /** Stable code of the reason: planDraft, running, approval, needsAnswer, error, noFiles, interrupted, done, stopped, discarded, superseded, starting. */
   reason:string;actions:TaskAction[];attention:boolean;
   /** Raw error text (or engine code) of the first paused step. */
   detail:string|null;
+  /** What the coordinator asked, for a request that waits for the answer (nothing ran yet). */
+  question?:string;
   planId:string|null;planStatus:string|null;flowId:string|null;flowStatus:string|null;
   stepsTotal:number;stepsDone:number;
   /** What the plan gave the steps, and how many the agents REPORTED done or failed (the current attempt of each step; never inferred). */

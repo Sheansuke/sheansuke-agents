@@ -40,6 +40,10 @@ test("a plan waiting for the user is reported after approvals and before a failu
   const base={departmentId:"d",flow:null,approvals:[]} as any;
   assert.equal(signalOf({...base,planDraft:true},undefined),"plan");
   assert.equal(signalOf({...base,planDraft:false},undefined),null);
+  const blockers=[{id:"b",revision:1,agentName:"Leo",question:"?"}];
+  assert.equal(signalOf({...base,planDraft:true,blockers},undefined),"question","a question goes before a plan");
+  assert.equal(signalOf({...base,blockers,approvals:[{id:"a"}]},undefined),"approval");
+  assert.equal(needsAttention("question"),true);
   assert.equal(signalOf({...base,planDraft:true,approvals:[{id:"a"}]},undefined),"approval");
   assert.equal(signalOf({...base,planDraft:true,flow:{id:"f",status:"failed"}},undefined),"plan");
   assert.equal(needsAttention("plan"),true);

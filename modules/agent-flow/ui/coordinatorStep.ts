@@ -6,14 +6,14 @@ import type {CoordinatorStep} from "./types";
  * Pure so it is testable; it changes nothing the coordinator does. */
 const copy={
   es:{
-    thinking:"pensando…",team:"revisando el equipo…",files:"revisando archivos…",plan:"redactando el plan…",config:"preparando la propuesta de configuración…",
+    thinking:"pensando…",team:"revisando el equipo…",files:"revisando archivos…",plan:"redactando el plan…",question:"revisando qué información falta…",config:"preparando la propuesta de configuración…",
     agent:(name:string|null)=>name?`revisando a ${name}…`:"revisando un agente…",
     skill:(name:string|null)=>name?`leyendo la Skill «${name}»…`:"leyendo una Skill…",
     instructions:(name:string|null)=>name?`leyendo las instrucciones de ${name}…`:"leyendo instrucciones…",
     working:(name:string)=>`${name} está trabajando`,
   },
   en:{
-    thinking:"thinking…",team:"looking at the team…",files:"looking at files…",plan:"drafting the plan…",config:"preparing the configuration proposal…",
+    thinking:"thinking…",team:"looking at the team…",files:"looking at files…",plan:"drafting the plan…",question:"checking what information is missing…",config:"preparing the configuration proposal…",
     agent:(name:string|null)=>name?`looking at ${name}…`:"looking at an agent…",
     skill:(name:string|null)=>name?`reading the Skill “${name}”…`:"reading a Skill…",
     instructions:(name:string|null)=>name?`reading ${name}'s instructions…`:"reading instructions…",
@@ -28,6 +28,7 @@ export function coordinatorStepText(step:CoordinatorStep|null|undefined,language
     case "team":return c.team;
     case "files":return c.files;
     case "plan":return c.plan;
+    case "question":return c.question;
     case "config":return c.config;
     case "agent":return c.agent(detail);
     case "skill":return c.skill(detail);

@@ -360,6 +360,7 @@ fn explain(error: &str) -> String {
         "queue.alreadyDone" => "That draft already ran.",
         "task.notFound" => "No task, plan or Inbox item with that id in this token's department.",
         "task.noPlan" => "That task has no plan.",
+        "plan.blocked" => "That request is waiting for an answer from the user, so it cannot start yet.",
         // A migration refusal lists up to 25 issues (each "migration.<code> (<path>): <detail>"); the caller needs all of them to fix the manifest.
         _ if error.starts_with("migration.") => return error.chars().take(4000).collect(),
         _ => return error.chars().take(300).collect(),
@@ -701,7 +702,13 @@ fn status(db: &Connection, who: &Principal, args: &Value) -> Result<String, Stri
         if item.token_id == who.token_id && item.department_id == department {
             store::link_plan_in(db, &mut item).map_err(io_text)?;
             let followup = item.kind == "followup";
+            // The coordinator's question about this very request, and whether the user dropped it instead of answering.
+            let asked = super::blocker_store::of_item_in(db, &item.id).map_err(io_text)?;
+            let asked_now = asked.as_ref().filter(|b| b.status == "pending");
+            let dropped = asked.as_ref().is_some_and(|b| b.status == "cancelled");
             let note = match item.status.as_str() {
+                "accepted" if asked_now.is_some() => "The coordinator needs an answer from the user before it can plan (see `waitingForAnswer`). No agent starts for it meanwhile; other requests go on. Only the user can answer, in the app's chat.",
+                "accepted" if dropped => "The user cancelled the request while the coordinator waited for an answer. Nothing was started.",
                 "pending" if followup => "Waiting for the user to accept or reject this follow-up in the app. Its target is checked again when the user accepts.",
                 "accepted" if followup && item.outcome.as_ref().is_some_and(|o| o["result"] == "deliveryUnconfirmed") => "The message was saved in the chat, but the coordinator's turn may have been interrupted. Check the chat before sending a new follow-up.",
                 "accepted" if followup => "Accepted and delivered: `outcome` says where it went and when it takes effect.",
@@ -714,7 +721,8 @@ fn status(db: &Connection, who: &Principal, args: &Value) -> Result<String, Stri
             };
             return Ok(pretty(&json!({"kind": "inbox", "inboxId": item.id, "title": item.title, "status": item.status, "planId": item.plan_id, "createdAt": item.created_at, "decidedAt": item.decided_at,
                 "revision": if item.status == "pending" { 1 } else { 2 }, "updatedAt": item.decided_at.as_deref().unwrap_or(&item.created_at), "note": note,
-                "itemKind": item.kind, "parentId": item.parent_id, "target": item.target, "outcome": item.outcome, "hasReply": item.reply.is_some()})));
+                "itemKind": item.kind, "parentId": item.parent_id, "target": item.target, "outcome": item.outcome, "hasReply": item.reply.is_some(),
+                "waitingForAnswer": asked_now.map(waiting_view), "cancelled": dropped})));
         }
     }
     let shared = task_store::also_running_in(db, &department).map_err(io_text)?;
@@ -724,10 +732,13 @@ fn status(db: &Connection, who: &Principal, args: &Value) -> Result<String, Stri
     let files: Vec<Value> = task["flowId"].as_str().and_then(|flow| file_gate::department_scope(&department).ok().map(|scope| file_undo::flow_changes_in(&scope, flow)))
         .unwrap_or_default().into_iter().map(|c| json!({"path": c.path, "to": c.to, "kind": c.kind, "step": c.step, "undone": c.undone})).collect();
     let revision = detail["plan"]["revision"].clone();
-    Ok(pretty(&json!({"kind": "task", "task": keep(task, &["id", "title", "status", "pause", "reason", "detail", "attention", "mode", "planId", "planStatus", "flowStatus", "stepsTotal", "stepsDone", "stages", "currentStage", "working", "paused", "waiting", "subtasksTotal", "subtasksDone", "subtasksFailed", "createdAt", "updatedAt", "finishedAt"]),
+    Ok(pretty(&json!({"kind": "task", "task": keep(task, &["id", "title", "status", "pause", "reason", "detail", "question", "attention", "mode", "planId", "planStatus", "flowStatus", "stepsTotal", "stepsDone", "stages", "currentStage", "working", "paused", "waiting", "subtasksTotal", "subtasksDone", "subtasksFailed", "createdAt", "updatedAt", "finishedAt"]),
         "steps": steps, "filesChanged": files, "revision": revision, "updatedAt": task["updatedAt"],
         "note": "Subtasks show only what the agents reported. Files changed are those the agents changed with the app's own tools."})))
 }
+
+/// A question of the coordinator as a caller that may read the request sees it.
+pub(super) fn waiting_view(b: &super::blocker_store::Blocker) -> Value { json!({"question": b.question, "needed": b.needed, "reason": b.reason, "since": b.created_at}) }
 
 /// B4: `send_followup`. Files a pending follow-up about an existing task and tells the client where it would go and when it would take effect.
 fn followup(db: &Connection, who: &Principal, args: &Value) -> Result<String, String> {

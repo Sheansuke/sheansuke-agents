@@ -20,12 +20,12 @@ const copy={
     loading:"Cargando la cola…",failed:"No se pudo cargar la cola.",retry:"Reintentar",stale:"No se pudo actualizar: se muestra lo último que se cargó.",
     emptyTitle:"No hay nada en la cola",emptyBody:"Elige un borrador del backlog y envíalo a la cola. Guardar un borrador no la mueve.",goBacklog:"Ir al backlog",
     nothingRunning:"Nada en curso ahora.",nothingNext:"No hay tareas esperando.",
-    viewTask:"Ver la tarea",reviewPlan:"Revisar el plan",position:(n:number)=>`Lugar ${n}`,
+    viewTask:"Ver la tarea",answer:"Responder en el chat",planReady:"El plan está listo y espera tu aprobación.",reviewPlan:"Revisar el plan",position:(n:number)=>`Lugar ${n}`,
     moveUp:(t:string)=>`Subir «${t}»`,moveDown:(t:string)=>`Bajar «${t}»`,remove:(t:string)=>`Retirar «${t}» de la cola`,removeShort:"Retirar",
     moved:(t:string,n:number)=>`«${t}» pasó al lugar ${n}.`,removed:(t:string)=>`«${t}» salió de la cola. Su borrador sigue en el backlog.`,
     changed:"El borrador cambió después de enviarlo. Esta entrada usará la versión enviada.",update:"Usar la versión nueva",
     criteria:(n:number)=>n===0?"sin criterios":n===1?"1 criterio":`${n} criterios`,via:(name:string)=>`desde ${name}`,simulated:"simulado",live:"real",
-    stageLine:{waiting:"Espera su turno.",planning:"El coordinador está preparando el plan.",planDraft:"El plan está listo y espera tu aprobación. La cola no avanza hasta que lo apruebes.",running:"Los agentes están trabajando.",approval:"Un agente espera tu permiso. La cola espera.",needsYou:"Un paso falló. Reintenta o detén la tarea; la cola está en pausa.",acceptance:"La tarea terminó. Revisa sus criterios de aceptación para que la cola siga.",interrupted:"La app se cerró durante la tarea. Se reanuda sola, o puedes decidir en la tarea."} as Record<string,string>,
+    stageLine:{waiting:"Espera su turno.",planning:"El coordinador está preparando el plan.",needsAnswer:"El coordinador necesita una respuesta tuya para planificar. Esta tarea espera; las demás siguen.",planDraft:"El plan está listo y espera tu aprobación. La cola no avanza hasta que lo apruebes.",running:"Los agentes están trabajando.",approval:"Un agente espera tu permiso. La cola espera.",needsYou:"Un paso falló. Reintenta o detén la tarea; la cola está en pausa.",acceptance:"La tarea terminó. Revisa sus criterios de aceptación para que la cola siga.",interrupted:"La app se cerró durante la tarea. Se reanuda sola, o puedes decidir en la tarea."} as Record<string,string>,
     reasonLine:(reason:string|null)=>reason?`Motivo: ${reason}`:"",
   },
   en:{
@@ -38,12 +38,12 @@ const copy={
     loading:"Loading the queue…",failed:"The queue could not be loaded.",retry:"Retry",stale:"Could not refresh: showing what was loaded last.",
     emptyTitle:"Nothing in the queue",emptyBody:"Pick a draft from the backlog and send it to the queue. Saving a draft does not move it.",goBacklog:"Go to the backlog",
     nothingRunning:"Nothing running now.",nothingNext:"No tasks waiting.",
-    viewTask:"View task",reviewPlan:"Review the plan",position:(n:number)=>`Place ${n}`,
+    viewTask:"View task",answer:"Answer in the chat",planReady:"The plan is ready and waits for your approval.",reviewPlan:"Review the plan",position:(n:number)=>`Place ${n}`,
     moveUp:(t:string)=>`Move “${t}” up`,moveDown:(t:string)=>`Move “${t}” down`,remove:(t:string)=>`Remove “${t}” from the queue`,removeShort:"Remove",
     moved:(t:string,n:number)=>`“${t}” moved to place ${n}.`,removed:(t:string)=>`“${t}” left the queue. Its draft is still in the backlog.`,
     changed:"The draft changed after it was sent. This entry will use the version that was sent.",update:"Use the new version",
     criteria:(n:number)=>n===0?"no criteria":n===1?"1 criterion":`${n} criteria`,via:(name:string)=>`from ${name}`,simulated:"simulated",live:"live",
-    stageLine:{waiting:"Waiting its turn.",planning:"The coordinator is preparing the plan.",planDraft:"The plan is ready and waits for your approval. The queue does not move until you approve it.",running:"The agents are working.",approval:"An agent is waiting for your permission. The queue waits.",needsYou:"A step failed. Retry or stop the task; the queue is paused.",acceptance:"The task finished. Review its acceptance criteria so the queue can continue.",interrupted:"The app closed during the task. It resumes by itself, or you can decide in the task."} as Record<string,string>,
+    stageLine:{waiting:"Waiting its turn.",planning:"The coordinator is preparing the plan.",needsAnswer:"The coordinator needs an answer from you to plan. This task waits; the others go on.",planDraft:"The plan is ready and waits for your approval. The queue does not move until you approve it.",running:"The agents are working.",approval:"An agent is waiting for your permission. The queue waits.",needsYou:"A step failed. Retry or stop the task; the queue is paused.",acceptance:"The task finished. Review its acceptance criteria so the queue can continue.",interrupted:"The app closed during the task. It resumes by itself, or you can decide in the task."} as Record<string,string>,
     reasonLine:(reason:string|null)=>reason?`Reason: ${reason}`:"",
   },
 };
@@ -73,7 +73,7 @@ function pauseText(language:Language,reason:string|null):string{
   return words[language].pause[reason]??reason;
 }
 
-export function Queue({departmentId,departmentName,language,open,onOpenTask,onOpenPlan,onOpenBacklog,onChanged}:{departmentId:string;departmentName:string;language:Language;open:boolean;onOpenTask:(taskId:string)=>void;onOpenPlan:()=>void;onOpenBacklog:()=>void;onChanged:()=>void}){
+export function Queue({departmentId,departmentName,language,open,onOpenTask,onOpenPlan,onOpenQuestion,onOpenBacklog,onChanged}:{departmentId:string;departmentName:string;language:Language;open:boolean;onOpenTask:(taskId:string)=>void;onOpenPlan:()=>void;onOpenQuestion:()=>void;onOpenBacklog:()=>void;onChanged:()=>void}){
   const c=copy[language];
   const q=useQueue(departmentId,open);
   const [busy,setBusy]=useState(false);
@@ -126,15 +126,17 @@ export function Queue({departmentId,departmentName,language,open,onOpenTask,onOp
         </li></ul>:<p className={styles.sub}>{c.nothingRunning}</p>}
       </section>
       <section className={styles.group} aria-labelledby="queue-next"><h4 id="queue-next">{c.next} <span className={styles.rowMeta}>({view.pending.length})</span></h4>
-        {view.pending.length?<ol className={styles.entries}>{view.pending.map((e,i)=><li key={e.id} className={styles.entry} data-tone="neutral" data-state="waiting">
+        {view.pending.length?<ol className={styles.entries}>{view.pending.map((e,i)=><li key={e.id} className={styles.entry} data-tone={e.stage==="waiting"?"neutral":stageTone(e.stage)} data-state={e.stage}>
           <span className={styles.position} aria-label={c.position(i+1)}>{i+1}</span>
-          <div className={styles.entryBody}><span className={styles.entryTitle}>{e.title}</span><Meta entry={e} c={c} language={language}/></div>
+          <div className={styles.entryBody}><span className={styles.entryTitle}>{e.title}</span><Meta entry={e} c={c} language={language}/>{e.stage!=="waiting"&&<span className={styles.entryLine}>{e.stage==="planDraft"?c.planReady:c.stageLine[e.stage]??""}</span>}</div>
           <div className={styles.entryActions}>
+            {e.stage==="needsAnswer"&&<button type="button" className={styles.primary} onClick={onOpenQuestion}>{c.answer}</button>}
+            {e.stage==="planDraft"&&<button type="button" className={styles.primary} onClick={onOpenPlan}><Glyph name="plan"/>{c.reviewPlan}</button>}
             <button type="button" className={styles.iconButton} data-entry-action={`${e.id}:up`} disabled={busy||moveTarget(i,"up",view.pending.length)===null} aria-label={c.moveUp(e.title)} title={c.moveUp(e.title)} onClick={()=>void act(()=>queueMove(departmentId,e.id,i-1),c.moved(e.title,i),`${e.id}:${i-1===0?"down":"up"}`)}><Glyph name="up"/></button>
             <button type="button" className={styles.iconButton} data-entry-action={`${e.id}:down`} disabled={busy||moveTarget(i,"down",view.pending.length)===null} aria-label={c.moveDown(e.title)} title={c.moveDown(e.title)} onClick={()=>void act(()=>queueMove(departmentId,e.id,i+1),c.moved(e.title,i+2),`${e.id}:${i+1===view.pending.length-1?"up":"down"}`)}><Glyph name="down"/></button>
-            <button type="button" className={styles.secondary} disabled={busy} aria-label={c.remove(e.title)} onClick={()=>void act(()=>queueRemove(departmentId,e.id),c.removed(e.title))}><Glyph name="close"/>{c.removeShort}</button>
+            {!e.planId&&<button type="button" className={styles.secondary} disabled={busy} aria-label={c.remove(e.title)} onClick={()=>void act(()=>queueRemove(departmentId,e.id),c.removed(e.title))}><Glyph name="close"/>{c.removeShort}</button>}
           </div>
-          {e.changed&&<div className={`${styles.notice} ${styles.entryWide}`} data-tone="info" role="note"><p style={{margin:0}}>{c.changed}</p><div className={styles.actions}><button type="button" className={styles.secondary} disabled={busy} onClick={()=>void act(()=>queueRefresh(departmentId,e.id))}><Glyph name="refresh"/>{c.update}</button></div></div>}
+          {e.changed&&e.stage==="waiting"&&<div className={`${styles.notice} ${styles.entryWide}`} data-tone="info" role="note"><p style={{margin:0}}>{c.changed}</p><div className={styles.actions}><button type="button" className={styles.secondary} disabled={busy} onClick={()=>void act(()=>queueRefresh(departmentId,e.id))}><Glyph name="refresh"/>{c.update}</button></div></div>}
         </li>)}</ol>:<p className={styles.sub}>{c.nothingNext}</p>}
       </section>
     </div>}

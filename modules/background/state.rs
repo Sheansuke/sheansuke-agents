@@ -77,15 +77,17 @@ pub struct Snapshot {
     /// Plans of the coordinator waiting for the user's review: "plan id:revision" → the chat that holds it. A revised plan is a new key.
     /// None when the read failed: the watcher then keeps what it knew, so a plan is neither announced twice nor lost.
     pub drafts: Option<BTreeMap<String, String>>,
+    /// Questions of the coordinator that wait for the user: "blocker id:revision" → the chat that holds it. Same rules as `drafts`.
+    pub questions: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeKind { Approval, Inbox, Proposals, FlowDone, FlowFailed, PlanReady, Reply, CoordinatorReply, ChatFailed }
+pub enum NoticeKind { Approval, Inbox, Proposals, FlowDone, FlowFailed, PlanReady, NeedsAnswer, Reply, CoordinatorReply, ChatFailed }
 impl NoticeKind {
     /// The switch of the page's "Desktop notifications" settings that governs this kind (same names as modules/notifications/ui/prefs.ts).
     pub fn event(self) -> &'static str {
         match self {
-            NoticeKind::Approval | NoticeKind::Inbox | NoticeKind::Proposals | NoticeKind::PlanReady => "approval",
+            NoticeKind::Approval | NoticeKind::Inbox | NoticeKind::Proposals | NoticeKind::PlanReady | NoticeKind::NeedsAnswer => "approval",
             NoticeKind::FlowDone => "flowDone",
             NoticeKind::FlowFailed | NoticeKind::ChatFailed => "flowFailed",
             NoticeKind::Reply | NoticeKind::CoordinatorReply => "reply",
@@ -106,12 +108,17 @@ impl Watcher {
         self.look += 1;
         let mut now = now;
         if now.drafts.is_none() { now.drafts = self.prev.as_ref().and_then(|p| p.drafts.clone()); }
+        if now.questions.is_none() { now.questions = self.prev.as_ref().and_then(|p| p.questions.clone()); }
         let Some(prev) = self.prev.replace(now.clone()) else { return Vec::new() };
         let (now_drafts, prev_drafts) = (now.drafts.clone().unwrap_or_default(), prev.drafts.clone().unwrap_or_default());
         // Which chats just got a plan: remembered also when nothing is announced, so the coordinator's answer that
         // came with the plan is not announced a second time (see `recent_plan_chats`).
         let new_drafts: Vec<&String> = now_drafts.iter().filter(|(key, _)| !prev_drafts.contains_key(*key)).map(|(_, chat)| chat).collect();
         for chat in &new_drafts { self.drafted.push(((*chat).clone(), self.look)); }
+        // A question comes with the coordinator's answer too: one notice for both.
+        let (now_questions, prev_questions) = (now.questions.clone().unwrap_or_default(), prev.questions.clone().unwrap_or_default());
+        let new_questions: Vec<&String> = now_questions.iter().filter(|(key, _)| !prev_questions.contains_key(*key)).map(|(_, chat)| chat).collect();
+        for chat in &new_questions { self.drafted.push(((*chat).clone(), self.look)); }
         let keep_from = self.look.saturating_sub(2);
         self.drafted.retain(|(_, at)| *at >= keep_from);
         if !window_hidden || !notifications_on { return Vec::new(); }
@@ -119,6 +126,7 @@ impl Watcher {
         let approvals = now.approval_ids.difference(&prev.approval_ids).count();
         if approvals > 0 { out.push(Notice { kind: NoticeKind::Approval, count: approvals }); }
         if !new_drafts.is_empty() { out.push(Notice { kind: NoticeKind::PlanReady, count: new_drafts.len() }); }
+        if !new_questions.is_empty() { out.push(Notice { kind: NoticeKind::NeedsAnswer, count: new_questions.len() }); }
         if now.proposals_pending > prev.proposals_pending { out.push(Notice { kind: NoticeKind::Proposals, count: now.proposals_pending - prev.proposals_pending }); }
         let ended = |to: &str| now.flows.iter().filter(|(id, status)| status.as_str() == to && prev.flows.get(*id).is_some_and(|s| s == "running")).count();
         let (done, failed) = (ended("done"), ended("failed"));
@@ -126,7 +134,7 @@ impl Watcher {
         if failed > 0 { out.push(Notice { kind: NoticeKind::FlowFailed, count: failed }); }
         out
     }
-    /// Chats that got a plan in this look or the one before. The coordinator saves its answer right after proposing the
+    /// Chats that got a plan or a question in this look or the one before. The coordinator saves its answer right after proposing the
     /// plan, so the two can land in different looks: the plan notice already says it.
     pub fn recent_plan_chats(&self) -> BTreeSet<String> {
         let from = self.look.saturating_sub(1);
@@ -146,6 +154,8 @@ pub fn notice_text(notice: Notice, es: bool) -> (&'static str, String) {
         (NoticeKind::Inbox, false) => ("Request in the Inbox", if n == 1 { "Another tool left a request waiting for your approval.".into() } else { format!("Other tools left {n} requests waiting for your approval.") }),
         (NoticeKind::PlanReady, true) => ("Plan listo para revisar", if n == 1 { "El coordinador dejó un plan: apruébalo, edítalo o pide cambios en la app.".into() } else { format!("El coordinador dejó {n} planes para revisar en la app.") }),
         (NoticeKind::PlanReady, false) => ("Plan ready to review", if n == 1 { "The coordinator left a plan: approve it, edit it or ask for changes in the app.".into() } else { format!("The coordinator left {n} plans to review in the app.") }),
+        (NoticeKind::NeedsAnswer, true) => ("El coordinador necesita una respuesta", if n == 1 { "Falta información indispensable. Esa solicitud no empezará hasta que respondas en el chat.".into() } else { format!("{n} peticiones esperan tu respuesta en el chat. No empezarán hasta entonces.") }),
+        (NoticeKind::NeedsAnswer, false) => ("The coordinator needs an answer", if n == 1 { "Indispensable information is missing. That request will not start until you answer in the chat.".into() } else { format!("{n} requests wait for your answer in the chat. They will not start until then.") }),
         (NoticeKind::Reply, true) => ("Un agente respondió", if n == 1 { "Su respuesta está en el chat.".into() } else { format!("{n} agentes respondieron en el chat.") }),
         (NoticeKind::Reply, false) => ("An agent replied", if n == 1 { "The reply is in the chat.".into() } else { format!("{n} agents replied in the chat.") }),
         (NoticeKind::CoordinatorReply, true) => ("El coordinador respondió", if n == 1 { "Puede que te haga una pregunta: míralo en el chat.".into() } else { format!("El coordinador dejó {n} respuestas en el chat.") }),
@@ -194,7 +204,7 @@ pub fn set_sound(enabled: bool) -> Result<(), String> { super::chat_storage::set
 /// failure and an approval (Inbox requests count as approvals). `os` is std::env::consts::OS. None: no sound is requested.
 pub fn notice_sound(kind: NoticeKind, os: &str) -> &'static str {
     // Replies are silent in the page too: the sound is for the end of a flow, a failure and something that needs approval.
-    let kind = if kind == NoticeKind::PlanReady { NoticeKind::Approval } else { kind };
+    let kind = if matches!(kind, NoticeKind::PlanReady | NoticeKind::NeedsAnswer) { NoticeKind::Approval } else { kind };
     match (os, kind) {
         ("windows", NoticeKind::FlowDone) => "Mail",
         ("windows", NoticeKind::FlowFailed | NoticeKind::ChatFailed) => "SMS",
@@ -406,6 +416,11 @@ pub fn drafts_in(db: &rusqlite::Connection) -> Option<BTreeMap<String, String>> 
     rows.collect::<rusqlite::Result<_>>().ok()
 }
 
+/// Questions of the coordinator waiting for the user; None when they could not be read.
+pub fn questions_in(db: &rusqlite::Connection) -> Option<BTreeMap<String, String>> {
+    super::blocker_store::all_pending_in(db).ok().map(|all| all.into_iter().map(|b| (format!("{}:{}", b.id, b.revision), b.conversation_id)).collect())
+}
+
 /// One look: the counts and the snapshot. Errors reading the database count as nothing found (the window then
 /// stays visible only through the other signals; it never hides because of a failed read).
 pub fn read() -> (Status, Snapshot) {
@@ -420,7 +435,8 @@ pub fn read() -> (Status, Snapshot) {
         one("SELECT EXISTS(SELECT 1 FROM inbound_tokens WHERE revoked_at IS NULL AND auto_accept=1)") || one("SELECT EXISTS(SELECT 1 FROM departments WHERE auto_run=1)")
     });
     let drafts = db.as_ref().and_then(drafts_in);
-    let snapshot = Snapshot { approval_ids, proposals_pending, flows, drafts };
+    let questions = db.as_ref().and_then(questions_in);
+    let snapshot = Snapshot { approval_ids, proposals_pending, flows, drafts, questions };
     let status = Status {
         flows_running: count_flows(&snapshot),
         replies_running: super::chat_steering::active_count() + super::coordinator::planning_count(),
@@ -440,9 +456,23 @@ mod tests {
     fn busy() -> Status { Status { flows_running: 1, ..Default::default() } }
     /// The Inbox count is no longer part of what the watcher compares (see `ReceivedWatcher`), so the middle argument is unused.
     fn snap(approvals: &[&str], _inbox: usize, flows: &[(&str, &str)]) -> Snapshot {
-        Snapshot { proposals_pending: 0, approval_ids: approvals.iter().map(|s| s.to_string()).collect(), flows: flows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), drafts: Some(BTreeMap::new()) }
+        Snapshot { proposals_pending: 0, approval_ids: approvals.iter().map(|s| s.to_string()).collect(), flows: flows.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), drafts: Some(BTreeMap::new()), questions: Some(BTreeMap::new()) }
     }
     fn with_drafts(mut s: Snapshot, drafts: &[(&str, &str)]) -> Snapshot { s.drafts = Some(drafts.iter().map(|(k, c)| (k.to_string(), c.to_string())).collect()); s }
+
+    #[test]
+    fn a_question_is_announced_once_and_not_again_when_the_window_comes_back() {
+        let with = |keys: &[&str]| { let mut s = snap(&[], 0, &[]); s.questions = Some(keys.iter().map(|k| (k.to_string(), "g1".to_owned())).collect()); s };
+        let mut w = Watcher::default();
+        assert!(w.observe(with(&[]), true, true).is_empty());
+        assert_eq!(w.observe(with(&["b:1"]), true, true), vec![Notice { kind: NoticeKind::NeedsAnswer, count: 1 }]);
+        assert!(w.recent_plan_chats().contains("g1"), "the coordinator's own reply is not a second notice");
+        assert!(w.observe(with(&["b:1"]), false, true).is_empty() && w.observe(with(&["b:1"]), true, true).is_empty());
+        let mut unread = snap(&[], 0, &[]); unread.questions = None;
+        assert!(w.observe(unread, true, true).is_empty() && w.observe(with(&["b:1"]), true, true).is_empty(), "a failed read neither repeats nor loses it");
+        assert_eq!(w.observe(with(&["b:2"]), true, true).len(), 1, "a different question is new");
+        for es in [true, false] { assert!(!notice_text(Notice { kind: NoticeKind::NeedsAnswer, count: 1 }, es).1.is_empty()); }
+    }
 
     #[test]
     fn notifications_and_sound_default_on_until_the_user_turns_them_off() {

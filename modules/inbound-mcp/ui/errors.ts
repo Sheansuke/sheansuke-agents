@@ -26,6 +26,7 @@ const texts:Record<string,[string,string]>={
   "inbound.noticesNotAcknowledged":["Hay avisos de lo que no se pudo mostrar. Pulsa «He revisado los avisos» y aplica de nuevo.","There are notices about what could not be shown. Press \"I reviewed the notices\" and apply again."],
   "flow.locked":["Hay un flujo sin terminar: el orden y los agentes no se pueden cambiar ahora.","A flow is unfinished: the order and the agents cannot change now."],
   "plan.busy":["El coordinador sigue trabajando en otro mensaje. Espera su respuesta.","The coordinator is still working on another message. Wait for its reply."],
+  "plan.blocked":["Este mensaje trata de una solicitud que espera tu respuesta. Respóndela en el chat o cancélala antes de aceptarlo.","This message is about a request that waits for your answer. Answer it in the chat or cancel it before accepting this."],
   "plan.disabled":["La planificación con el coordinador está apagada en este departamento.","Planning with the coordinator is off in this department."],
   "plan.noCoordinator":["Este departamento no tiene coordinador.","This department has no coordinator."],
   "plan.agentNotInDepartment":["Ese agente ya no está en este departamento.","That agent is no longer in this department."],

@@ -43,6 +43,7 @@ test("moving by one place stops at the ends",()=>{
 
 test("states keep one tone each and the ones that need the person are warnings",()=>{
   assert.equal(stageTone("planDraft"),"warn");
+  assert.equal(stageTone("needsAnswer"),"warn");
   assert.equal(stageTone("needsYou"),"warn");
   assert.equal(stageTone("failed"),"danger");
   assert.equal(stageTone("done"),"ok");
@@ -50,6 +51,7 @@ test("states keep one tone each and the ones that need the person are warnings",
   const entry=(stage:QueueEntry["stage"])=>({stage}) as QueueEntry;
   assert.equal(needsPerson({paused:false,running:entry("running")}),false);
   assert.equal(needsPerson({paused:false,running:entry("planDraft")}),true);
+  assert.equal(needsPerson({paused:false,running:entry("needsAnswer")}),true);
   assert.equal(needsPerson({paused:true,running:null}),true);
   assert.equal(needsPerson({paused:false,running:null}),false);
 });
