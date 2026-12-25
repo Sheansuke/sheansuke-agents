@@ -55,7 +55,7 @@ export function stageTone(stage:QueueStage|DraftStatus):Tone{
   switch(stage){
     case "draft":case "waiting":case "removed":return "neutral";
     case "queued":case "planning":case "running":case "interrupted":return "info";
-    case "planDraft":case "approval":case "needsYou":case "acceptance":return "warn";
+    case "needsAnswer":case "planDraft":case "approval":case "needsYou":case "acceptance":return "warn";
     case "failed":case "cancelled":return "danger";
     case "done":case "completed":return "ok";
   }
@@ -70,7 +70,7 @@ export function moveTarget(index:number,direction:"up"|"down",length:number):num
 }
 /** The state that needs the person (a plan to approve, a failed task, criteria to review), for the Queue badge and its first line. */
 export function needsPerson(view:Pick<QueueView,"running"|"paused">):boolean{
-  return view.paused||(!!view.running&&["planDraft","approval","needsYou","acceptance"].includes(view.running.stage));
+  return view.paused||(!!view.running&&["needsAnswer","planDraft","approval","needsYou","acceptance"].includes(view.running.stage));
 }
 /** Stable per-click key so a double click or a retried request queues the same draft once. */
 export function enqueueKey(draftId:string,revision:number):string{return `app-${draftId}-r${revision}`.slice(0,80)}

@@ -5,7 +5,7 @@ import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
 import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanCriterionEdit,PlanTaskEdit} from "./types";
-import {approvePlan,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setAutoRun,setConfigWrites,setFlowStages,startFlow} from "./api";
+import {approvePlan,cancelBlocker,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setAutoRun,setConfigWrites,setFlowStages,startFlow} from "./api";
 import {coordinatorKey} from "./plan";
 import {activateStage,allAtOnce,chain,deactivateStage,flatten,flowStages,joinStage,moveAgent,newStageAt,sameStages,stageIndexOf,stageOfStep,stagesOf,stagesText} from "./turns";
 import {backgroundPollAllowed} from "../../notifications/ui/notify";
@@ -32,7 +32,7 @@ const copy={
     hintFlow:(names:string)=>`Flujo: ${names}`,hintAllAtOnce:(names:string)=>`Todos a la vez: ${names}`,hintSolo:(name:string)=>`Responderá ${name} (único agente activo)`,hintNone:"Sin agentes activos: actívalos en Configurar › Orden del flujo, o menciona a uno con @.",
     hintBusy:"Hay un flujo en curso: usa @nombre para dar indicaciones a un agente.",hintPaused:"El flujo está detenido por un fallo: reintenta, pasa al siguiente o detenlo antes de enviar otro.",
     bubbleFailed:"Mi paso falló.",openRef:"Abrir",refsTitle:"Archivos y carpetas mencionados",openFailed:"No se pudo abrir.",
-    hintCoordinator:(name:string)=>`${name} (coordinador) planifica contigo; nada empieza hasta que apruebes el plan`,hintPlanning:"El coordinador está pensando: espera su respuesta.",hintDraft:"Hay un plan esperando tu decisión: apruébalo, edítalo o escribe tus cambios.",
+    hintCoordinator:(name:string)=>`${name} (coordinador) planifica contigo; nada empieza hasta que apruebes el plan`,hintPlanning:"El coordinador está pensando: espera su respuesta.",hintQuestion:"El coordinador espera tu respuesta: escríbela aquí. También puedes pedir otra cosa mientras tanto.",hintChoose:"Hay una pregunta sin responder: elige en su tarjeta si este mensaje la responde o es una solicitud independiente.",hintDraft:"Hay un plan esperando tu decisión: apruébalo, edítalo o escribe tus cambios.",
   },
   en:{
     flow:"Flow",title:(done:number,total:number)=>`Department flow · ${done}/${total}`,
@@ -51,7 +51,7 @@ const copy={
     hintFlow:(names:string)=>`Flow: ${names}`,hintAllAtOnce:(names:string)=>`All at once: ${names}`,hintSolo:(name:string)=>`${name} will answer (only active agent)`,hintNone:"No active agents: activate them in Configure › Flow order, or mention one with @.",
     hintBusy:"A flow is running: use @name to give an agent indications.",hintPaused:"The flow stopped on a failure: retry, pass on or stop it before sending another.",
     bubbleFailed:"My step failed.",openRef:"Open",refsTitle:"Files and folders mentioned",openFailed:"It could not be opened.",
-    hintCoordinator:(name:string)=>`${name} (coordinator) plans with you; nothing starts until you approve the plan`,hintPlanning:"The coordinator is thinking: wait for its reply.",hintDraft:"A plan is waiting for your decision: approve it, edit it or write your changes.",
+    hintCoordinator:(name:string)=>`${name} (coordinator) plans with you; nothing starts until you approve the plan`,hintPlanning:"The coordinator is thinking: wait for its reply.",hintQuestion:"The coordinator is waiting for your answer: write it here. You can also ask for something else meanwhile.",hintChoose:"A question is unanswered: choose on its card whether this message answers it or is a separate request.",hintDraft:"A plan is waiting for your decision: approve it, edit it or write your changes.",
   },
 };
 
@@ -124,6 +124,11 @@ export function flowErrorText(error:string,language:Language):string{
     "plan.noCoordinator":["Este departamento no tiene coordinador. Agrégalo en la escena.","This department has no coordinator. Add one in the scene."],
     "plan.disabled":["La planificación con el coordinador está apagada en este departamento.","Planning with the coordinator is off in this department."],
     "plan.busy":["El coordinador sigue trabajando en tu mensaje anterior. Espera su respuesta.","The coordinator is still working on your previous message. Wait for its reply."],
+    "plan.blocked":["Esa solicitud espera tu respuesta a una pregunta del coordinador. Respóndela en el chat o cancela la solicitud.","That request is waiting for your answer to a question of the coordinator. Answer it in the chat or cancel the request."],
+    "plan.needsChoice":["Hay solicitudes que esperan tu respuesta. Elige en la tarjeta de la pregunta si este mensaje la responde o es una solicitud independiente.","Some requests are waiting for your answer. Choose on the question's card whether this message answers it or is a separate request."],
+    "plan.blockerClosed":["Esa pregunta ya se respondió.","That question was already answered."],
+    "plan.blockerCancelled":["Esa solicitud ya se canceló.","That request was already cancelled."],
+    "plan.blockerNotFound":["Esa pregunta ya no existe.","That question no longer exists."],
     "plan.notDraft":["Ese plan ya no es un borrador (se aprobó, se descartó o lo reemplazó otro).","That plan is no longer a draft (it was approved, discarded or replaced)."],
     "plan.layoutChanged":["Cambiaste las etapas del flujo después de hacer el plan. Pide al coordinador que lo revise con las etapas actuales.","You changed the flow stages after the plan was made. Ask the coordinator to revise it with the current stages."],
     "plan.agentNotInDepartment":["Ese agente no está en este departamento.","That agent is not in this department."],
@@ -180,7 +185,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     /** A chain in this order (one agent per stage). */
     async saveOrder(agentIds:string[]){await saveStages(agentIds.map(id=>[id]))},
     /** Throws the engine's error (the chat shows it where the message was typed). */
-    async start(body:{conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:Language}){if(!current.current)throw Error("flow.invalidRequest");const r=await startFlow({departmentId:current.current,...body});apply(r.flow);void refresh();return r.flow},
+    async start(body:{conversationId:string;text:string;references:string[];mode:"simulated"|"live";language:Language;separateFrom?:string[]}){if(!current.current)throw Error("flow.invalidRequest");const r=await startFlow({departmentId:current.current,...body});apply(r.flow);void refresh();return r.flow},
     /** Planning with the coordinator. `coordinator` is null until the engine answers. */
     coordinator,planError,setPlanError,
     /** A message without @mention goes to the coordinator (the engine answers at once; the reply and the plan arrive by polling). Throws the engine's error, like `start`. */
@@ -196,6 +201,8 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async approvePlan(planId:string,checkout?:import("./api").CheckoutRequest):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId,checkout);if(checkout)window.dispatchEvent(new Event("sheansuke-worktrees-changed"));apply(r.flow);await refresh();return true}))??false},
     async editPlan(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits,criteria);await refresh();return true}))??false},
     async discardPlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{await discardPlan(planId);await refresh();return true}))??false},
+    /** Drops the request that waits for an answer (never starts anything). */
+    async cancelBlocker(blockerId:string):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{try{await cancelBlocker(id,blockerId)}finally{await refresh()}return true}))??false},
     /** position: one failed step of a parallel stage; without it, every failed step. */
     async command(kind:"stop"|"retry"|"skip"|"accept"|"cancelResume",position?:number){if(!flow)return;const id=flow.id;await run(async()=>{const r=await flowCommand(kind,id,position);apply(r.flow)});void refresh()},
   };
@@ -389,7 +396,8 @@ export function FlowHint({state,language,coordinatorName}:{state:FlowState;langu
   let text:string;
   if(flow&&flow.status==="running")text=c.hintBusy;
   else if(flow&&(flow.status==="failed"||flow.status==="interrupted"))text=c.hintPaused;
-  else if(state.coordinator?.enabled&&state.coordinator.agentId)text=state.coordinator.busy?c.hintPlanning:state.coordinator.plan?.status==="draft"?c.hintDraft:c.hintCoordinator(coordinatorName??"…");
+  else if(state.coordinator?.enabled&&state.coordinator.agentId)text=state.coordinator.busy?c.hintPlanning:state.coordinator.blockers?.length?c.hintQuestion:state.coordinator.plan?.status==="draft"?c.hintDraft:c.hintCoordinator(coordinatorName??"…");
+  else if(state.coordinator?.blockers?.length)text=c.hintChoose;
   else if(state.active.length===0)text=c.hintNone;
   else if(state.active.length===1)text=c.hintSolo(state.active[0].name);
   else if(state.stages.length===1)text=c.hintAllAtOnce(state.stages[0].map(nameOf).join(" + "));

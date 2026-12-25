@@ -358,7 +358,9 @@ pub(super) fn remove_in(db: &mut Connection, department: &str, entry_id: &str, r
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     let entry = entry_in(&tx, department, entry_id)?;
     if entry.state == "removed" { tx.commit().map_err(db_err)?; return Ok(entry); }
-    if entry.state != "pending" { return Err(code("notPending")); }
+    // An answered entry whose plan already exists is decided on that plan.
+    if entry.state != "pending" || entry.plan_id.is_some() { return Err(code("notPending")); }
+    super::blocker_store::drop_entry_in(&tx, entry_id)?;
     tx.execute("UPDATE task_queue SET state='removed', finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, position=0 WHERE id=?1 AND state='pending'", [entry_id]).map_err(db_err)?;
     backlog::set_status_in(&tx, &entry.backlog_id, "draft")?;
     renumber_in(&tx, department)?;
@@ -373,7 +375,9 @@ pub(super) fn remove_in(db: &mut Connection, department: &str, entry_id: &str, r
 pub(super) fn refresh_in(db: &mut Connection, department: &str, entry_id: &str, root: Option<&Path>) -> io::Result<Entry> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     let entry = entry_in(&tx, department, entry_id)?;
-    if entry.state != "pending" { return Err(code("notPending")); }
+    if entry.state != "pending" || entry.plan_id.is_some() { return Err(code("notPending")); }
+    // The coordinator already read this version and asked about it.
+    if super::blocker_store::of_entry_in(&tx, entry_id)?.is_some() { return Err(code("asked")); }
     let draft = backlog::get_in(&tx, department, &entry.backlog_id)?;
     let request = frozen_text(&entry.id, &draft)?;
     // The images are copied again from the draft as it is now, into a NEW folder; the old copies are deleted only after the entry points at the new ones,
@@ -414,7 +418,7 @@ impl Default for Env { fn default() -> Self { Self { planning_busy: false, now: 
 pub(super) enum Next { Nothing, Start(Entry) }
 
 fn finish_in(db: &Connection, department: &str, entry: &Entry, state: &str, reason: Option<&str>) -> io::Result<()> {
-    db.execute("UPDATE task_queue SET state=?2, reason=?3, finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, position=0 WHERE id=?1 AND state='active'", params![entry.id, state, reason]).map_err(db_err)?;
+    db.execute("UPDATE task_queue SET state=?2, reason=?3, finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, position=0 WHERE id=?1 AND state IN ('pending','active')", params![entry.id, state, reason]).map_err(db_err)?;
     backlog::set_status_in(db, &entry.backlog_id, if state == "done" { "completed" } else { "draft" })?;
     event_in(db, department, Some(&entry.id), state, reason.unwrap_or_default());
     // Keep the finished history bounded.
@@ -422,10 +426,60 @@ fn finish_in(db: &Connection, department: &str, entry: &Entry, state: &str, reas
     Ok(())
 }
 
+/// The person's criteria replace the ones the coordinator proposed, once; they can still edit the draft.
+fn apply_criteria_in(db: &mut Connection, entry: &Entry, plan: &str) -> io::Result<()> {
+    if entry.criteria_applied || entry.criteria.is_empty() { return Ok(()); }
+    let items: Vec<task_acceptance::CriterionEdit> = entry.criteria.iter().map(|text| task_acceptance::CriterionEdit { id: None, text: text.clone() }).collect();
+    if task_acceptance::edit_in(db, plan, &items).is_ok() { db.execute("UPDATE task_queue SET criteria_applied=1 WHERE id=?1", [&entry.id]).map_err(db_err)?; }
+    Ok(())
+}
+
+fn older_plan_in(db: &Connection, current: Option<&str>, plan: &str) -> io::Result<bool> {
+    let Some(current) = current else { return Ok(true) };
+    db.query_row("SELECT EXISTS(SELECT 1 FROM plans c, plans n WHERE c.id=?1 AND n.id=?2 AND c.rowid < n.rowid)", [current, plan], |r| r.get(0)).map_err(db_err)
+}
+/// Entries the coordinator asked something indispensable about (blocker_store.rs). Such an entry holds only itself: it leaves the running place
+/// and waits among the pending ones, never handed over again, while the entries behind it go on. When the user answers, the plan that closed the
+/// question becomes the entry's; when they cancel the request, the entry ends and the queue goes on. Safe to repeat at any moment.
+pub(super) fn settle_questions_in(db: &mut Connection, department: &str, planning_busy: bool) -> io::Result<()> {
+    let live: Vec<Entry> = active_in(db, department)?.into_iter().chain(pending_in(db, department)?).collect();
+    for entry in live {
+        let Some(asked) = super::blocker_store::of_entry_in(db, &entry.id)? else { continue };
+        match (asked.status.as_str(), &asked.plan_id) {
+            // While the turn runs the entry keeps its place: the turn may still be writing.
+            ("pending", _) if entry.state == "active" && planning_busy => {}
+            ("pending", _) if entry.state == "active" || entry.plan_id.is_some() => {
+                db.execute("UPDATE task_queue SET state='pending', plan_id=NULL, flow_id=NULL, criteria_applied=0, started_unix=NULL, conversation_id=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![entry.id, asked.conversation_id]).map_err(db_err)?;
+                renumber_front_in(db, department, &entry.id)?;
+                event_in(db, department, Some(&entry.id), "asked", "");
+            }
+            // Also an active one that was asked and answered before anything looked at it; a later plan of the entry is never replaced by this one.
+            ("resolved", Some(plan)) if entry.flow_id.is_none() && older_plan_in(db, entry.plan_id.as_deref(), plan)? => {
+                db.execute("UPDATE task_queue SET plan_id=?2, criteria_applied=0, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![entry.id, plan]).map_err(db_err)?;
+                event_in(db, department, Some(&entry.id), "planned", "");
+                apply_criteria_in(db, &Entry { criteria_applied: false, ..entry }, plan)?;
+            }
+            ("cancelled", _) => {
+                finish_in(db, department, &entry, "cancelled", Some("requestCancelled"))?;
+                renumber_in(db, department)?;
+            }
+            _ => {}
+        }
+    }
+    // An answered entry takes the running place as soon as it is free, also with the queue paused: its plan already exists.
+    if active_in(db, department)?.is_none() {
+        if let Some(entry) = pending_in(db, department)?.into_iter().find(|e| e.plan_id.is_some()) {
+            db.execute("UPDATE task_queue SET state='active', position=0, started_unix=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND state='pending'", params![entry.id, unix_now()]).map_err(db_err)?;
+            renumber_in(db, department)?;
+        }
+    }
+    Ok(())
+}
 
 /// Brings the active entry in line with the plan and flow tables, and claims the next waiting entry when the department is free.
 /// Safe to call any number of times, at any moment, from any entry point.
 pub(super) fn reconcile_in(db: &mut Connection, department: &str, env: &Env) -> io::Result<Next> {
+    settle_questions_in(db, department, env.planning_busy)?;
     if let Some(entry) = active_in(db, department)? {
         // 1. The plan the coordinator drafted for this request: linked by the engine, by id, when the planning turn ended (`link_plan_in`).
         let Some(mut plan_id) = entry.plan_id.clone() else {
@@ -466,11 +520,7 @@ pub(super) fn reconcile_in(db: &mut Connection, department: &str, env: &Env) -> 
         }
         match plan_status.as_str() {
             "draft" => {
-                // The person's criteria replace the ones the coordinator proposed, once; they can still edit the draft.
-                if !entry.criteria_applied && !entry.criteria.is_empty() {
-                    let items: Vec<task_acceptance::CriterionEdit> = entry.criteria.iter().map(|text| task_acceptance::CriterionEdit { id: None, text: text.clone() }).collect();
-                    if task_acceptance::edit_in(db, &plan_id, &items).is_ok() { db.execute("UPDATE task_queue SET criteria_applied=1 WHERE id=?1", [&entry.id]).map_err(db_err)?; }
-                }
+                apply_criteria_in(db, &entry, &plan_id)?;
                 return Ok(Next::Nothing);
             }
             "discarded" | "superseded" => {
@@ -501,11 +551,15 @@ pub(super) fn reconcile_in(db: &mut Connection, department: &str, env: &Env) -> 
             }
         } else { return Ok(Next::Nothing); }
     }
-    // 2. Claim the next waiting entry.
+    // 2. Claim the next waiting entry; one that waits for an answer is passed over.
     if control_in(db, department)?.paused || env.planning_busy || !plan_store::db_idle_in(db, department)? { return Ok(Next::Nothing); }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
     if active_in(&tx, department)?.is_some() { return Ok(Next::Nothing); }
-    let Some(next) = pending_in(&tx, department)?.into_iter().next() else { return Ok(Next::Nothing) };
+    let mut next = None;
+    for entry in pending_in(&tx, department)? {
+        if entry.plan_id.is_none() && super::blocker_store::of_entry_in(&tx, &entry.id)?.is_none() { next = Some(entry); break; }
+    }
+    let Some(next) = next else { return Ok(Next::Nothing) };
     let conversation: Option<String> = tx.query_row("SELECT id FROM conversations WHERE department_id=?1 AND kind='general' AND deleted_at IS NULL ORDER BY created_at, rowid LIMIT 1", [department], |r| r.get(0)).optional().map_err(db_err)?;
     let Some(conversation) = conversation else {
         pause_in(&tx, department, "noChat")?;
@@ -558,12 +612,13 @@ pub(super) fn release_in(db: &Connection, entry: &Entry, reason: &str, pause: bo
 // The view
 
 /// What the entry is doing now, for the screen. Derived (never stored): "waiting", "planning", "planDraft", "running", "approval",
-/// "needsYou" (a failed flow), "acceptance" (finished, waiting for the person's verdicts), or the final state.
+/// "needsAnswer" (the coordinator asked something indispensable), "needsYou" (a failed flow), "acceptance" (finished, waiting for the person's verdicts), or the final state.
 fn stage_of(db: &Connection, entry: &Entry, waiting_approval: bool, env: &Env) -> io::Result<&'static str> {
     Ok(match entry.state.as_str() {
-        "pending" => "waiting",
-        "active" => {
-            let Some(plan) = &entry.plan_id else { return Ok("planning") };
+        "pending" if entry.plan_id.is_none() => if super::blocker_store::of_entry_in(db, &entry.id)?.is_some() { "needsAnswer" } else { "waiting" },
+        // A waiting entry with a plan is an answered one whose turn has not come (see `settle_questions_in`).
+        "pending" | "active" => {
+            let Some(plan) = &entry.plan_id else { return Ok(if super::blocker_store::of_entry_in(db, &entry.id)?.is_some_and(|b| b.status == "pending") { "needsAnswer" } else { "planning" }) };
             let plan_status: Option<String> = db.query_row("SELECT status FROM plans WHERE id=?1", [plan], |r| r.get(0)).optional().map_err(db_err)?;
             match plan_status.as_deref() {
                 Some("draft") => "planDraft",
@@ -701,7 +756,7 @@ fn fail(e: io::Error) -> (axum::http::StatusCode, String) {
     let known = text.starts_with("queue.") || text.starts_with("backlog.") || text.starts_with("artifact.") || text.starts_with("refs.") || text.starts_with("plan.");
     let status = match text.as_str() {
         "backlog.notFound" | "queue.notFound" => axum::http::StatusCode::NOT_FOUND,
-        "backlog.stale" | "backlog.queued" | "queue.notPending" | "queue.keyInUse" | "queue.alreadyDone" => axum::http::StatusCode::CONFLICT,
+        "backlog.stale" | "backlog.queued" | "queue.notPending" | "queue.asked" | "queue.keyInUse" | "queue.alreadyDone" => axum::http::StatusCode::CONFLICT,
         _ if known => axum::http::StatusCode::BAD_REQUEST,
         _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -1139,6 +1194,77 @@ mod tests {
         assert_eq!(state_of(&db, &claimed.id), "active", "still planning");
         reconcile_in(&mut db, "d1", &idle(3)).unwrap();
         assert_eq!((state_of(&db, &claimed.id).as_str(), control_in(&db, "d1").unwrap().reason.as_deref()), ("failed", Some("noPlan")));
+    }
+
+    /// A queue entry handed to the coordinator, which asked `question` about it.
+    fn asked(db: &mut Connection, now: i64, question: &str) -> Entry {
+        let entry = started(reconcile_in(db, "d1", &idle(now)).unwrap());
+        db.execute("INSERT INTO messages(id, conversation_id, body) VALUES(?1,?2,'x')", params![message_id(&entry.id), entry.conversation_id]).unwrap();
+        db.execute("INSERT INTO plan_blockers(id, department_id, conversation_id, status, reason, question, needed, request, mode, language, agent_id, agent_name, turn_id, queue_entry) VALUES(?3,'d1',?1,'pending','r','¿?','n','A','simulated','es','k','coord','t1',?2)", params![entry.conversation_id, entry.id, question]).unwrap();
+        entry
+    }
+    #[test]
+    fn a_question_holds_only_its_entry_and_a_cancelled_request_ends_it() {
+        let mut db = database();
+        super::super::blocker_store::ensure(&db).unwrap();
+        for t in ["A", "B", "C"] { let d = draft(&mut db, "d1", t, &[]); enqueue_in(&mut db, "d1", &d.id, &how()).unwrap(); }
+        let first = asked(&mut db, 1, "q");
+        assert!(matches!(reconcile_in(&mut db, "d1", &Env { planning_busy: true, ..idle(2) }).unwrap(), Next::Nothing));
+        // The next entry takes the running place; the held one waits and is never handed over again, also after a restart.
+        let second = started(reconcile_in(&mut db, "d1", &Env { recovering: true, ..idle(3) }).unwrap());
+        assert_eq!((second.title.as_str(), state_of(&db, &first.id).as_str(), control_in(&db, "d1").unwrap().paused), ("B", "pending", false));
+        let view = view_in(&db, "d1", false, &idle(4)).unwrap();
+        assert_eq!((view["pending"][0]["stage"].as_str(), view["pending"][1]["stage"].as_str()), (Some("needsAnswer"), Some("waiting")));
+        assert_eq!(err(refresh_in(&mut db, "d1", &first.id, None)), "queue.asked");
+        db.execute("UPDATE plan_blockers SET status='cancelled'", []).unwrap();
+        assert!(matches!(reconcile_in(&mut db, "d1", &Env { planning_busy: true, ..idle(5) }).unwrap(), Next::Nothing), "cancelling starts nothing of the request");
+        assert_eq!((state_of(&db, &first.id).as_str(), control_in(&db, "d1").unwrap().paused), ("cancelled", false));
+    }
+    #[test]
+    fn many_questions_do_not_stop_the_next_independent_entry() {
+        let mut db = database();
+        super::super::blocker_store::ensure(&db).unwrap();
+        for n in 0..11 {
+            let d = draft(&mut db, "d1", &format!("Task {n}"), &[]);
+            enqueue_in(&mut db, "d1", &d.id, &how()).unwrap();
+        }
+        let mut held = Vec::new();
+        for n in 0..10 { held.push(asked(&mut db, n + 1, &format!("question-{n}"))); }
+        let next = started(reconcile_in(&mut db, "d1", &idle(11)).unwrap());
+        assert_eq!(next.title, "Task 10");
+        assert_eq!(super::super::blocker_store::pending_in(&db, "d1").unwrap().len(), 10);
+        for entry in held { assert_eq!(state_of(&db, &entry.id), "pending"); }
+    }
+    #[test]
+    fn the_plan_that_follows_an_answer_belongs_to_the_entry_that_asked_even_with_another_one_running() {
+        let mut db = database();
+        super::super::blocker_store::ensure(&db).unwrap();
+        for t in ["A", "B"] { let d = draft(&mut db, "d1", t, &["Mine"]); enqueue_in(&mut db, "d1", &d.id, &how()).unwrap(); }
+        let first = asked(&mut db, 1, "q");
+        let second = started(reconcile_in(&mut db, "d1", &idle(2)).unwrap());
+        drafted(&db, &second, "p2"); approve(&db, "p2", "f2");
+        reconcile_in(&mut db, "d1", &idle(3)).unwrap();
+        // The answer's plan arrives while the second one still runs.
+        db.execute("INSERT INTO plans(id, department_id, conversation_id, status, request) VALUES('p1','d1','c1','draft','A')", []).unwrap();
+        db.execute("UPDATE plan_blockers SET status='resolved', plan_id='p1'", []).unwrap();
+        reconcile_in(&mut db, "d1", &idle(4)).unwrap();
+        let entry = entry_in(&db, "d1", &first.id).unwrap();
+        assert_eq!((entry.state.as_str(), entry.plan_id.as_deref(), entry.criteria_applied), ("pending", Some("p1"), true));
+        assert_eq!(view_in(&db, "d1", false, &idle(4)).unwrap()["pending"][0]["stage"], "planDraft");
+        assert_eq!(err(remove_in(&mut db, "d1", &first.id, None)), "queue.notPending");
+        end_flow(&db, "f2", "done");
+        reconcile_in(&mut db, "d1", &idle(5)).unwrap(); reconcile_in(&mut db, "d1", &idle(6)).unwrap();
+        assert_eq!((state_of(&db, &second.id).as_str(), state_of(&db, &first.id).as_str()), ("done", "active"));
+    }
+    #[test]
+    fn taking_a_held_entry_out_drops_its_question() {
+        let mut db = database();
+        super::super::blocker_store::ensure(&db).unwrap();
+        let d = draft(&mut db, "d1", "A", &[]); enqueue_in(&mut db, "d1", &d.id, &how()).unwrap();
+        let first = asked(&mut db, 1, "q");
+        assert!(matches!(reconcile_in(&mut db, "d1", &idle(2)).unwrap(), Next::Nothing));
+        assert_eq!(remove_in(&mut db, "d1", &first.id, None).unwrap().state, "removed");
+        assert_eq!(super::super::blocker_store::of_entry_in(&db, &first.id).unwrap().unwrap().status, "cancelled");
     }
 
     #[test]

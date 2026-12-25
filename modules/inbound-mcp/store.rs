@@ -685,9 +685,10 @@ pub(super) fn ensure_followups(db: &Connection) -> io::Result<()> {
 }
 /// Longest coordinator answer kept for an item (characters).
 pub(super) const MAX_REPLY_CHARS: usize = 4000;
-/// B1: the plan a planning turn drafted for an accepted item (set once, by the engine, from the turn itself; never from text matching).
+/// B1: the plan a planning turn drafted for an accepted item (set once, by the engine, from the turn itself; never from text matching). Only the plan
+/// that followed the answer to a coordinator's question takes the place of the draft that question voided.
 pub(super) fn set_plan_in(db: &Connection, item: &str, department: &str, plan: &str) -> io::Result<()> {
-    db.execute("UPDATE inbound_items SET plan_id=?3 WHERE id=?1 AND department_id=?2 AND kind='task' AND status='accepted' AND plan_id IS NULL", params![item, department, plan]).map(|_| ()).map_err(db_err)
+    db.execute("UPDATE inbound_items SET plan_id=?3 WHERE id=?1 AND department_id=?2 AND kind='task' AND status='accepted' AND (plan_id IS NULL OR (plan_id IN (SELECT id FROM plans WHERE status='superseded') AND EXISTS(SELECT 1 FROM plan_blockers WHERE plan_id=?3 AND status='resolved')))", params![item, department, plan]).map(|_| ()).map_err(db_err)
 }
 /// B3: the coordinator's text answer to an accepted item, bounded and without control characters. The latest one wins.
 pub(super) fn set_reply_in(db: &Connection, item: &str, department: &str, text: &str) -> io::Result<()> {

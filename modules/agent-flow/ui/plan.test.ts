@@ -24,6 +24,11 @@ test("the key changes with anything the chat or the cards have to show",()=>{
   for(const change of [{busy:true},{turns:1},{error:"x"},{enabled:false},{agentId:"z"},{plan:plan()}])assert.notEqual(coordinatorKey(state(change)),base);
   assert.notEqual(coordinatorKey(state({plan:plan({revision:2})})),coordinatorKey(state({plan:plan()})));
   assert.notEqual(coordinatorKey(state({plan:plan({status:"running"})})),coordinatorKey(state({plan:plan()})));
+  const blocker={id:"b",revision:1} as any;
+  assert.notEqual(coordinatorKey(state({blockers:[blocker]})),base);
+  assert.notEqual(coordinatorKey(state({blockers:[blocker]})),coordinatorKey(state({blockers:[{...blocker,revision:2}]})));
+  assert.notEqual(coordinatorKey(state({blockers:[blocker]})),coordinatorKey(state({blockers:[blocker,{...blocker,id:"c"}]})));
+  assert.equal(coordinatorKey(state({blockers:[]})),base,"none is the same as absent (older engine)");
   assert.equal(coordinatorKey(undefined),"");
 });
 

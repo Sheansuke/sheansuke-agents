@@ -1,0 +1,45 @@
+/* The coordinator's questions, between the messages and the message box: each stays in view until it is answered or cancelled. Several scroll together. */
+.list {
+  display:grid;
+  gap:var(--ui-space-2);
+  flex:0 0 auto;
+  min-width:0;
+  max-height:min(42dvh,22rem);
+  overflow:auto;
+  margin:6px 0;
+}
+.dock {
+  display:grid;
+  gap:var(--ui-space-2);
+  min-width:0;
+  padding:var(--ui-space-3);
+  border:1px solid var(--border,#c8d4d8);
+  border-inline-start:4px solid #d97706;
+  border-radius:var(--ui-radius);
+  background:var(--surface);
+  color:var(--text);
+}
+.dock:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.head { display:flex; flex-wrap:wrap; align-items:center; gap:var(--ui-space-1) var(--ui-space-2); margin:0; font-size:var(--ui-secondary); color:var(--muted); }
+.mark {
+  display:inline-grid;
+  flex:none;
+  place-items:center;
+  width:1.5em;
+  height:1.5em;
+  border-radius:50%;
+  background:#ffe3a8;
+  color:#5c3b00;
+  font-weight:700;
+}
+:global(:root[data-theme="dark"]) .mark { background:#5a4211; color:#ffe3a8; }
+.question { margin:0; font-size:var(--ui-heading); font-weight:700; line-height:1.35; overflow-wrap:anywhere; white-space:pre-wrap; color:var(--text); }
+.note { margin:0; color:var(--muted); font-size:var(--ui-secondary); line-height:1.4; overflow-wrap:anywhere; }
+.details { font-size:var(--ui-secondary); }
+.details summary { width:fit-content; cursor:pointer; color:var(--muted); }
+.details summary:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+.details dl { display:grid; gap:var(--ui-space-1); margin:var(--ui-space-2) 0 0; }
+.details dt { font-weight:650; }
+.details dd { margin:0; color:var(--muted); overflow-wrap:anywhere; white-space:pre-wrap; }
+.actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--ui-space-2); }
+.actions p { flex:1 1 100%; margin:0; font-size:var(--ui-secondary); }

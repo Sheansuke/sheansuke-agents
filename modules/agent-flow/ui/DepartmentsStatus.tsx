@@ -9,12 +9,12 @@ import {backgroundPollAllowed} from "../../notifications/ui/notify";
 const POLL_MS=2000;
 const SEEN_KEY="department-flow-seen";
 const copy={
-  es:{running:(done:number,total:number)=>`trabajando ${done}/${total}`,approval:(n:number)=>n===1?"espera aprobación":`${n} aprobaciones`,failed:"se detuvo",done:"terminó",plan:"plan listo",
+  es:{running:(done:number,total:number)=>`trabajando ${done}/${total}`,approval:(n:number)=>n===1?"espera aprobación":`${n} aprobaciones`,failed:"se detuvo",done:"terminó",plan:"plan listo",question:"espera tu respuesta",
     others:"Otros departamentos",open:(name:string)=>`Abrir ${name}`,attention:"Hay departamentos que te necesitan"},
-  en:{running:(done:number,total:number)=>`working ${done}/${total}`,approval:(n:number)=>n===1?"needs approval":`${n} approvals`,failed:"stopped",done:"finished",plan:"plan ready",
+  en:{running:(done:number,total:number)=>`working ${done}/${total}`,approval:(n:number)=>n===1?"needs approval":`${n} approvals`,failed:"stopped",done:"finished",plan:"plan ready",question:"needs your answer",
     others:"Other departments",open:(name:string)=>`Open ${name}`,attention:"Some departments need you"},
 };
-const ICONS:Record<DepartmentSignal,string>={running:"◐",approval:"🔐",plan:"📋",failed:"✕",done:"✓"};
+const ICONS:Record<DepartmentSignal,string>={running:"◐",approval:"🔐",question:"?",plan:"📋",failed:"✕",done:"✓"};
 
 function loadSeen():SeenFlows|null{try{const saved=JSON.parse(localStorage.getItem(SEEN_KEY)??"null");return saved&&typeof saved==="object"?saved:null}catch{return null}}
 function saveSeen(seen:SeenFlows){try{localStorage.setItem(SEEN_KEY,JSON.stringify(seen))}catch{/* kept for this session only */}}
@@ -47,11 +47,14 @@ export function useDepartmentsStatus(activeDepartment:string){
 }
 export type DepartmentsStatus=ReturnType<typeof useDepartmentsStatus>;
 
+/** The style of a signal: a question uses the "needs you" colors of an approval; its icon and words are its own. */
+const look=(signal:DepartmentSignal)=>`is-${signal==="question"?"approval":signal}`;
 function signalText(signal:DepartmentSignal,summary:DepartmentSummary|undefined,language:Language){
   const c=copy[language];
   if(signal==="running")return c.running(summary?.flow?.done??0,summary?.flow?.total??0);
   if(signal==="approval")return c.approval(summary?.approvals.length??1);
   if(signal==="plan")return c.plan;
+  if(signal==="question")return c.question;
   return signal==="failed"?c.failed:c.done;
 }
 
@@ -59,7 +62,7 @@ function signalText(signal:DepartmentSignal,summary:DepartmentSummary|undefined,
 export function DepartmentSignalBadge({status,departmentId,language}:{status:DepartmentsStatus;departmentId:string;language:Language}){
   const signal=status.signal(departmentId);
   if(!signal)return null;
-  return <span className={`department-signal is-${signal}`}><span aria-hidden="true">{ICONS[signal]}</span> {signalText(signal,status.summary(departmentId),language)}</span>;
+  return <span className={`department-signal ${look(signal)}`}><span aria-hidden="true">{ICONS[signal]}</span> {signalText(signal,status.summary(departmentId),language)}</span>;
 }
 /** Dot on the closed switcher when another department needs the user. */
 export function DepartmentAttentionDot({status,language}:{status:DepartmentsStatus;language:Language}){
@@ -74,7 +77,7 @@ export function OtherDepartmentsSign({status,departments,activeDepartment,langua
   if(!items.length)return null;
   return <nav className="other-departments-sign" aria-label={c.others}>
     <small>{c.others}</small>
-    <ul>{items.map(({department,signal})=><li key={department.id}><button type="button" className={`is-${signal}`} disabled={disabled} title={c.open(department.name)} aria-label={`${c.open(department.name)}: ${signalText(signal,status.summary(department.id),language)}`} onClick={()=>onOpen(department.id)}>
+    <ul>{items.map(({department,signal})=><li key={department.id}><button type="button" className={look(signal)} disabled={disabled} title={c.open(department.name)} aria-label={`${c.open(department.name)}: ${signalText(signal,status.summary(department.id),language)}`} onClick={()=>onOpen(department.id)}>
       <span aria-hidden="true">{ICONS[signal]}</span> <b>{department.name}</b> · {signalText(signal,status.summary(department.id),language)}
     </button></li>)}</ul>
   </nav>;

@@ -672,7 +672,7 @@ fn flow_failure(e: io::Error) -> Failure {
     else if matches!(message.as_str(), "acceptance.notStarted" | "acceptance.locked" | "acceptance.planClosed" | "acceptance.evidenceChanged" | "artifact.limit" | "artifact.altered" | "artifact.sourceChanged" | "impactAi.contextChanged" | "impactAi.busy") { failure(StatusCode::CONFLICT, message) }
     else if message == "artifact.notFound" { failure(StatusCode::NOT_FOUND, message) }
     else if message.starts_with("acceptance.") || (message.starts_with("artifact.") && message != "artifact.disk") || message.starts_with("impactAi.") { failure(StatusCode::BAD_REQUEST, message) }
-    else if matches!(message.as_str(), "flow.locked" | "flow.busy" | "flow.notPaused") { failure(StatusCode::CONFLICT, message) }
+    else if matches!(message.as_str(), "flow.locked" | "flow.busy" | "flow.notPaused" | "plan.blocked" | "plan.needsChoice") { failure(StatusCode::CONFLICT, message) }
     else if message.starts_with("flow.") || message.starts_with("task.") { failure(StatusCode::BAD_REQUEST, message) }
     else { eprintln!("[sheansuke] Error del flujo: {e}"); failure(StatusCode::INTERNAL_SERVER_ERROR, "flow.disk") }
 }
@@ -829,7 +829,7 @@ async fn blocking_store<T: Send + 'static>(f: impl FnOnce() -> io::Result<T> + S
 }
 
 /// Everything about flows: "state" {departmentId} -> {order, flow}; "summary" {} -> {departments: [{departmentId, flow, approvals}]}; "setOrder" {departmentId, stages | agentIds};
-/// "start" {departmentId, conversationId, text, references, mode, language}; "stop" {flowId}; "retry" | "skip" {flowId, position?};
+/// "start" {departmentId, conversationId, text, references, mode, language, separateFrom?: the pending questions the user says it is separate from}; "stop" {flowId}; "retry" | "skip" {flowId, position?};
 /// "openReference" {departmentId, ref}; "board" {perColumn?, doneLimit?} (read only, every department).
 pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
     match action {
@@ -845,10 +845,16 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             // The coordinator's planning turns (name, turns finished since launch, last error), so the UI can notify a plain
             // answer or a failure of a turn that left no plan.
             let planning: HashMap<String, Value> = blocking_store(|| { let db = flow_store::db()?; Ok(coordinator::planning_summary_in(&db)?) }).await?;
+            // Questions of the coordinator that wait for the user (blocker_store.rs): `id:revision` is what a notice is shown once for.
+            let blockers: HashMap<String, Vec<Value>> = blocking_store(|| {
+                let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+                for b in super::blocker_store::all_pending_in(&flow_store::db()?)? { out.entry(b.department_id).or_default().push(json!({"id": b.id, "revision": b.revision, "agentName": b.agent_name, "question": b.question})); }
+                Ok(out)
+            }).await?;
             let departments: Vec<Value> = all.into_iter().map(|(id, flow)| {
                 let approvals = serde_json::to_value(file_gate::pending(&id)).unwrap_or(json!([]));
                 let plan_draft = drafts.contains(&id);
-                json!({"departmentId": id, "flow": flow.map(brief), "approvals": approvals, "planDraft": plan_draft, "planning": planning.get(&id).cloned().unwrap_or(Value::Null)})
+                json!({"departmentId": id, "flow": flow.map(brief), "approvals": approvals, "planDraft": plan_draft, "blockers": blockers.get(&id).cloned().unwrap_or_default(), "planning": planning.get(&id).cloned().unwrap_or(Value::Null)})
             }).collect();
             Ok(json!({"departments": departments}))
         }
@@ -1066,13 +1072,14 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
             let language = body.get("language").and_then(Value::as_str).unwrap_or("es").to_owned();
             let references: Vec<String> = serde_json::from_value(body.get("references").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "flow.invalidRequest"))?;
             if references.len() > chat_refs::MAX_CHECKS || references.iter().any(|r| r.chars().count() > chat_refs::MAX_REF_CHARS) { return Err(failure(StatusCode::BAD_REQUEST, "refs.tooMany")); }
+            let separate_from: Vec<String> = serde_json::from_value(body.get("separateFrom").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "flow.invalidRequest"))?;
             // References are checked now so a wrong one is reported before any agent works.
             if !references.is_empty() {
                 let (d, refs) = (department.clone(), references.clone());
                 tokio::task::spawn_blocking(move || chat_refs::department_roots(&d).map_err(|_| "refs.departmentNotFound").and_then(|roots| chat_refs::attach(&roots, &refs).map(|_| ())))
                     .await.map_err(|_| disk())?.map_err(|code| failure(StatusCode::BAD_REQUEST, code))?;
             }
-            let flow = blocking_store(move || { let _context=chat_steering::worktree_context_guard(); flow_store::create(&flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &text, references: &references, plan: None }) }).await?;
+            let flow = blocking_store(move || { let _context=chat_steering::worktree_context_guard(); flow_store::create(&flow_store::NewFlow { department: &department, conversation: &conversation, mode: &mode, language: &language, request: &text, references: &references, plan: None }, &separate_from) }).await?;
             if flow.mode == "live" {
                 // Report a disabled provider now rather than as a failed step later.
                 if let Some(step) = flow.steps.iter().find(|s| !chat_storage::agent_provider_enabled(&s.agent_id, &s.provider).unwrap_or(false)) {
@@ -1144,7 +1151,7 @@ pub(super) async fn flow_action(action: &str, body: Value) -> Api<Value> {
         // The backlog of drafts and the task queue (task_backlog / task_queue, modules/tasks): drafts never start anything; the queue hands the next
         // entry to the coordinator only when the department is free (see queue.rs).
         "backlogCounts" | "backlogList" | "backlogGet" | "backlogSave" | "backlogDelete" | "backlogImageAdd" | "backlogImageRemove" | "backlogImageContent" | "queueState" | "queueEnqueue" | "queueMove" | "queueRemove" | "queueRefresh" | "queuePause" | "queueResume" | "queuePolicy" => super::task_queue::action(action, body).await,
-        "policyGet" | "policySave" | "policyRestore" | "policyPreview" | "setCoordinator" | "setCoordinatorEnabled" | "setAutoRun" | "planMessage" | "planApprove" | "planEdit" | "planDiscard" | "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" | "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configResume" | "configUndoPartial" | "configLeave" | "configDevPropose" => coordinator::action(action, body).await,
+        "policyGet" | "policySave" | "policyRestore" | "policyPreview" | "setCoordinator" | "setCoordinatorEnabled" | "setAutoRun" | "planMessage" | "planApprove" | "planEdit" | "planDiscard" | "blockerCancel" | "advicePreview" | "adviceApply" | "adviceUndo" | "adviceDismiss" | "setConfigWrites" | "configApply" | "configUndo" | "configAccept" | "configDismiss" | "configEdit" | "configRestore" | "configResume" | "configUndoPartial" | "configLeave" | "configDevPropose" => coordinator::action(action, body).await,
         _ => Err(failure(StatusCode::NOT_FOUND, "flow.unknownAction")),
     }
 }

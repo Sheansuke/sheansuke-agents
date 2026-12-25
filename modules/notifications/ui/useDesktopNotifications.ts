@@ -5,7 +5,7 @@ import {notificationPrefs,notify,plainExcerpt,primeDesktopPermission} from "./no
 /** Shapes read from the department status and chat hooks (structural, so this module imports none of them). */
 type FlowBriefLike={id:string;status:string;updatedAt?:string;failed:{position:number;agentName:string}|null;current:{position:number;agentName:string}|null;delivery:{agentName:string;excerpt:string}|null};
 type ApprovalLike={id:string;agentName:string;op:string;path:string};
-type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[];planDraft?:boolean;planning?:{agentName:string|null;turns:number;error:string|null}|null};
+type SummaryLike={departmentId:string;flow:FlowBriefLike|null;approvals:ApprovalLike[];planDraft?:boolean;blockers?:{id:string;revision:number;question:string}[];planning?:{agentName:string|null;turns:number;error:string|null}|null};
 type DirectLike={seq:number;departmentId:string;agentName:string;ok:boolean;text:string};
 
 const copy={
@@ -15,6 +15,7 @@ const copy={
     flowFailed:(dept:string)=>dept?`El flujo se detuvo · ${dept}`:"El flujo se detuvo",failedStep:(n:number,agent:string)=>`Falló el paso ${n} (${agent}).`,interruptedStep:(n:number,agent:string)=>`El motor se cerró durante el paso ${n} (${agent}).`,
     flowFailedHint:"Reintenta, pasa al siguiente o detenlo.",
     planReady:(dept:string)=>dept?`Plan listo para revisar · ${dept}`:"Plan listo para revisar",planBody:"El coordinador dejó un plan: apruébalo, edítalo o pide cambios en la app.",
+    question:(dept:string)=>dept?`El coordinador necesita una respuesta · ${dept}`:"El coordinador necesita una respuesta",questionBody:"Falta información indispensable. Esa solicitud no empezará hasta que respondas en el chat.",
     approval:(agent:string)=>`${agent} espera tu aprobación`,approvals:(n:number)=>`${n} operaciones esperan tu aprobación`,approvalBody:"Acéptala o recházala en la app.",
     ops:{list:"Ver el contenido de",read:"Leer",find:"Buscar en",write:"Escribir",edit:"Editar",createFolder:"Crear la carpeta",move:"Mover",delete:"Borrar (a la papelera)",restore:"Restaurar",mcp:"Usar la herramienta MCP",ask:"Pide permiso para",agentDelete:"Eliminar el agente",agentRestore:"Restaurar el agente",chatDelete:"Eliminar el chat",chatRestore:"Restaurar el chat"} as Record<string,string>,
   },
@@ -24,6 +25,7 @@ const copy={
     flowFailed:(dept:string)=>dept?`The flow stopped · ${dept}`:"The flow stopped",failedStep:(n:number,agent:string)=>`Step ${n} (${agent}) failed.`,interruptedStep:(n:number,agent:string)=>`The engine closed during step ${n} (${agent}).`,
     flowFailedHint:"Retry, pass to the next or stop it.",
     planReady:(dept:string)=>dept?`Plan ready to review · ${dept}`:"Plan ready to review",planBody:"The coordinator left a plan: approve it, edit it or ask for changes in the app.",
+    question:(dept:string)=>dept?`The coordinator needs an answer · ${dept}`:"The coordinator needs an answer",questionBody:"Indispensable information is missing. That request will not start until you answer in the chat.",
     approval:(agent:string)=>`${agent} is waiting for your approval`,approvals:(n:number)=>`${n} operations are waiting for your approval`,approvalBody:"Accept or reject it in the app.",
     ops:{list:"See the content of",read:"Read",find:"Search in",write:"Write",edit:"Edit",createFolder:"Create the folder",move:"Move",delete:"Delete (to the trash)",restore:"Restore",mcp:"Use the MCP tool",ask:"Asks to",agentDelete:"Delete the agent",agentRestore:"Restore the agent",chatDelete:"Delete the chat",chatRestore:"Restore the chat"} as Record<string,string>,
   },
@@ -59,6 +61,8 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
   const before=useRef<SummaryLike[]|null>(null);
   const started=useRef(Date.now());
   const notifiedFlows=useRef(new Set<string>());
+  /** Departments with a question already notified whose turn has not ended yet: the reply that carries the question is not notified again. */
+  const announced=useRef(new Set<string>());
   useEffect(()=>{
     if(!summaries)return;
     const old=before.current;before.current=summaries;
@@ -88,10 +92,17 @@ export function useDesktopNotifications({language,departmentName,activeDepartmen
       }
       // The coordinator left a plan for the user (same priority as an approval).
       if(now.planDraft&&!was.planDraft)notify("approval",c.planReady(where),c.planBody,{tag:"plan-"+now.departmentId,otherDepartment:other(now.departmentId)});
+      // The coordinator asked something indispensable: once per question (the same one is not announced again when the window comes back).
+      const asked=new Set((was.blockers??[]).map(b=>`${b.id}:${b.revision}`));
+      for(const question of now.blockers??[]){
+        if(asked.has(`${question.id}:${question.revision}`))continue;
+        announced.current.add(now.departmentId);
+        notify("approval",c.question(where),excerpt?plainExcerpt(question.question,language)||c.questionBody:c.questionBody,{tag:"question-"+question.id,otherDepartment:other(now.departmentId)});
+      }
       // A planning turn of the coordinator ended (counted by the engine, so a fast turn between two polls is not lost). A turn
-      // that left a plan is already notified above; a plain answer, a question or a failure is notified here.
+      // that left a plan or an indispensable question is already notified above; a plain answer or a failure is notified here.
       const turned=(now.planning?.turns??0)>(was.planning?.turns??0);
-      if(turned&&!(now.planDraft&&!was.planDraft)){
+      if(turned&&!announced.current.delete(now.departmentId)&&!(now.planDraft&&!was.planDraft)){
         const who=now.planning?.agentName||c.coordinator;
         if(now.planning?.error)notify("flowFailed",withDepartment(c.replyFailed(who),where),"",{tag:"reply-"+now.departmentId,otherDepartment:other(now.departmentId)});
         else notify("reply",withDepartment(c.reply(who),where),c.replyBody,{tag:"reply-"+now.departmentId,otherDepartment:other(now.departmentId)});

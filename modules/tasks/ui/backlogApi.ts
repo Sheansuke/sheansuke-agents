@@ -7,7 +7,7 @@ export type DraftStatus="draft"|"queued"|"completed";
 export type DraftImage={id:string;name:string;format:string;mime:string;sha256:string;bytes:number;width:number;height:number;addedAt:string};
 export type QueueState="pending"|"active"|"done"|"failed"|"cancelled"|"removed";
 /** What an entry is doing now (derived by the engine, never stored). */
-export type QueueStage="waiting"|"planning"|"planDraft"|"running"|"approval"|"needsYou"|"acceptance"|"interrupted"|"done"|"failed"|"cancelled"|"removed";
+export type QueueStage="waiting"|"planning"|"needsAnswer"|"planDraft"|"running"|"approval"|"needsYou"|"acceptance"|"interrupted"|"done"|"failed"|"cancelled"|"removed";
 export type QueueEntry={id:string;backlogId:string;state:QueueState;stage:QueueStage;position:number;title:string;criteriaCount:number;mode:"simulated"|"live";language:"es"|"en";origin:string;tokenName:string|null;
   contentRevision:number;currentRevision:number|null;changed:boolean;reason:string|null;taskId:string|null;planId:string|null;flowId:string|null;createdAt:string;updatedAt:string;finishedAt:string|null;duplicate?:boolean};
 export type Draft={id:string;departmentId:string;title:string;description:string;criteria:string[];refs:string[];status:DraftStatus;revision:number;origin:"app"|"mcp";tokenName:string|null;createdAt:string;updatedAt:string;images:DraftImage[];queue:QueueEntry|null;duplicate?:boolean};

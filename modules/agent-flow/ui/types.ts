@@ -61,7 +61,16 @@ export type ConfigApplied={id:string;appliedAt:number|null;labels:string[];undoa
 export type ConfigInterrupted={id:string;createdAt:number;interruptedAt:number|null;applied:string[];todo:string[];uncertain:string[]};
 export type ConfigBatchesState={enabled:boolean;pending:ConfigPending|null;applied:ConfigApplied[];locked:boolean;interrupted?:ConfigInterrupted|null};
 /** What the coordinator is doing in its running turn (from its last tool call). `detail`: the Skill or agent it reads. */
-export type CoordinatorStep={kind:"thinking"|"team"|"agent"|"files"|"skill"|"instructions"|"plan"|"config";detail:string|null};
+export type CoordinatorStep={kind:"thinking"|"team"|"agent"|"files"|"skill"|"instructions"|"plan"|"question"|"config";detail:string|null};
+/** A question of the coordinator about something indispensable (blocker_store.rs). While it is pending no agent can start on ITS request (others go on):
+ * it is not an approval, a warning or a failure. */
+export type PlanBlocker={id:string;status:"pending"|"resolved"|"cancelled";
+  /** Goes up when the coordinator asks something different. */
+  revision:number;conversationId:string;reason:string;question:string;needed:string;
+  /** The request that waits. */
+  request:string;mode:"simulated"|"live";agentName:string;
+  /** The user's answer is recorded but no plan followed it yet (the turn ended before). */
+  answered:boolean;createdAt:string;updatedAt:string};
 /** What the engine says about planning in a department. */
 export type CoordinatorState={
   /** The coordinator agent (an agent of the department with the role), or null: the scene shows the empty slot. */
@@ -78,6 +87,8 @@ export type CoordinatorState={
   turns:number;
   /** The draft waiting for the user, else the plan whose flow runs, else the latest finished one. */
   plan:Plan|null;
+  /** The questions that wait for the user, oldest first (also while planning is off). */
+  blockers?:PlanBlocker[];
   /** The flow has no active agent (the coordinator has nobody to plan with) and the department's inactive agents (never the coordinator) that could be activated. */
   noActiveAgents?:boolean;inactiveAgents?:{agentId:string;name:string}[];
   /** Autonomous mode 2 (off by default): the coordinator's draft starts without the user's click. Needs planning on. */

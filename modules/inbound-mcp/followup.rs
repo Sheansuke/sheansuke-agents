@@ -275,12 +275,82 @@ mod tests {
         let second = draft(&mut db);
         store::set_plan_in(&db, &item.id, "d1", &second.id).unwrap();
         assert_eq!(store::item_in(&db, &item.id).unwrap().plan_id.as_deref(), Some(plan.id.as_str()));
+        // Except the plan that followed the answer to a question of the coordinator: the question had voided the first draft.
+        let asked = accepted(&db, &ana);
+        store::set_plan_in(&db, &asked.id, "d1", &plan.id).unwrap();
+        db.execute("INSERT INTO plan_blockers(id, department_id, conversation_id, status, reason, question, needed, request, mode, language, refs, agent_id, agent_name, turn_id, asked_after, inbound_item, plan_id)
+            VALUES('q','d1','g1','resolved','x','x','x','x','simulated','es','[]','k','coord','t',0,?1,?2)", params![asked.id, second.id]).unwrap();
+        store::set_plan_in(&db, &asked.id, "d1", &second.id).unwrap();
+        assert_eq!(store::item_in(&db, &asked.id).unwrap().plan_id.as_deref(), Some(second.id.as_str()));
         let pending = store::submit_in(&db, &ana, "d1", None, "otra", &[]).unwrap();
         store::set_reply_in(&db, &pending.id, "d1", "no debe guardarse").unwrap();
         assert!(store::item_in(&db, &pending.id).unwrap().reply.is_none());
         // Token isolation: only the owner finds it, by item id or plan id.
         assert!(store::own_item_by_ref_in(&db, &ana.token_id, &item.id).unwrap().is_some() && store::own_item_by_ref_in(&db, &ana.token_id, &plan.id).unwrap().is_some());
         assert!(store::own_item_by_ref_in(&db, &bob.token_id, &item.id).unwrap().is_none() && store::own_item_by_ref_in(&db, &bob.token_id, &plan.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_question_raised_by_a_followup_holds_the_whole_request_and_a_cancelled_one_only_comes_back_by_hand() {
+        use super::super::blocker_store::{self, Ask, Declare, TurnRef};
+        let mut db = database();
+        let ana = who(&db, "ana");
+        let item = accepted(&db, &ana);
+        let followup = |db: &Connection, text: &str| {
+            let id = send(db, &ana, &item.id, text).unwrap()["inboxId"].as_str().unwrap().to_owned();
+            db.execute("UPDATE inbound_items SET status='accepted' WHERE id=?1", [&id]).unwrap();
+            TurnRef { id: format!("turn-{id}"), inbound_item: Some(id), ..Default::default() }
+        };
+        let propose = |db: &mut Connection, turn: &TurnRef| {
+            let p = Proposal { goal: "Informe".into(), summary: "r".into(), tasks: vec![raw("a"), raw("b")], ..Default::default() };
+            plan_store::propose_turn_in(db, &Draft { department: "d1", conversation: "g1", request: "haz el informe", mode: "simulated", language: "es", references: &[], proposal: &p }, turn, "sigue", false)
+        };
+        let first = followup(&db, "añade gráficos");
+        let ask = Ask { reason: "falta".into(), question: "¿Qué datos?".into(), needed: "los datos".into(), ..Default::default() };
+        let (asked, _) = blocker_store::declare_in(&mut db, &Declare { department: "d1", conversation: "g1", request: "añade gráficos", mode: "simulated", language: "es", references: &[], turn: &first, ask: &ask }).unwrap();
+        assert_eq!(asked.inbound_item.as_deref(), Some(item.id.as_str()), "linked to the original request");
+        let second = followup(&db, "date prisa");
+        assert!(blocker_store::holds_origin_in(&db, "d1", &second).unwrap());
+        assert_eq!(err(propose(&mut db, &second)), "plan.blocked");
+        blocker_store::cancel_in(&mut db, "d1", &asked.id).unwrap();
+        // The user accepted a new follow-up of the request they had cancelled: it can be planned, and only their click starts it.
+        let third = followup(&db, "inténtalo otra vez");
+        let plan = propose(&mut db, &third).unwrap();
+        assert_eq!(blocker_store::manual_in(&db, &plan.id).unwrap().as_deref(), Some("reopened"));
+        // A new request has nothing to do with it.
+        let other = accepted(&db, &ana);
+        let plan = propose(&mut db, &TurnRef { id: "other".into(), inbound_item: Some(other.id), ..Default::default() }).unwrap();
+        assert_eq!(blocker_store::manual_in(&db, &plan.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_question_raised_by_a_followup_only_withdraws_a_draft_of_its_own_request() {
+        use super::super::blocker_store::{self, Ask, Declare, TurnRef};
+        let mut db = database();
+        let ana = who(&db, "ana");
+        let (mine, other) = (accepted(&db, &ana), accepted(&db, &ana));
+        let id = send(&db, &ana, &mine.id, "añade gráficos").unwrap()["inboxId"].as_str().unwrap().to_owned();
+        db.execute("UPDATE inbound_items SET status='accepted' WHERE id=?1", [&id]).unwrap();
+        let plan = draft(&mut db);
+        let ask = |db: &mut Connection, turn: &str| {
+            let turn = TurnRef { id: turn.into(), inbound_item: Some(id.clone()), before: Some((plan.id.clone(), plan.revision)), ..Default::default() };
+            // The coordinator says the waiting draft is about this same request.
+            let ask = Ask { reason: "falta".into(), question: "¿Qué datos?".into(), needed: "los datos".into(), about_draft: Some(true), ..Default::default() };
+            blocker_store::declare_in(db, &Declare { department: "d1", conversation: "g1", request: "añade gráficos", mode: "simulated", language: "es", references: &[], turn: &turn, ask: &ask }).unwrap()
+        };
+        // A draft of nobody's Inbox item, then one of another item: both stay, and the question belongs to the request the follow-up follows.
+        for (turn, owner) in [("t1", None), ("t2", Some(&other.id))] {
+            if let Some(owner) = owner { store::set_plan_in(&db, owner, "d1", &plan.id).unwrap(); }
+            let (asked, dropped) = ask(&mut db, turn);
+            assert!(dropped.is_empty() && plan_store::load_in(&db, &plan.id).unwrap().status == "draft");
+            assert_eq!(asked.inbound_item.as_deref(), Some(mine.id.as_str()));
+            blocker_store::cancel_in(&mut db, "d1", &asked.id).unwrap();
+        }
+        // Its own draft, made by an earlier follow-up of the same request, is withdrawn.
+        db.execute("UPDATE inbound_items SET plan_id=NULL WHERE id=?1", [&other.id]).unwrap();
+        db.execute("UPDATE inbound_items SET plan_id=?2 WHERE id=?1", params![id, plan.id]).unwrap();
+        let (asked, dropped) = ask(&mut db, "t3");
+        assert_eq!((dropped, asked.inbound_item.as_deref()), (vec![plan.id.clone()], Some(mine.id.as_str())));
     }
 
     #[test]

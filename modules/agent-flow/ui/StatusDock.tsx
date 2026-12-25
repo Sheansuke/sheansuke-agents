@@ -101,7 +101,7 @@ export function StatusDock({state,language,departmentId,isDeletedAgent,approvalC
     </section>
     <div className="status-dock-bar">
       <button ref={toggle} type="button" className="status-dock-toggle" aria-expanded={open} aria-controls={panelId} title={open?c.hide:c.open}
-        aria-label={`${text}${summary.extra>0?`, ${c.more(summary.extra)}`:""}. ${c.tone[summary.tone]}. ${open?c.hide:c.open}`} onClick={()=>setOpen(!open)}>
+        aria-label={`${text}${summary.extra>0?`, ${c.more(summary.extra)}`:""}. ${summary.tone==="calm"&&state.coordinator?.blockers?.length?"":`${c.tone[summary.tone]}. `}${open?c.hide:c.open}`} onClick={()=>setOpen(!open)}>
         <span className="status-dock-glyph" aria-hidden="true">{GLYPH[summary.tone]}</span>
         <span className="status-dock-text" aria-hidden="true">{text}</span>
         {/* Outside the live region below: a clock that ticks every second must not be announced every second. */}

@@ -213,6 +213,7 @@ pub(super) fn auto_started_since_in(db: &Connection, department: &str, since: i6
 /// Nothing is planning, drafted or running in the department's side of the database (the planning turn itself is memory-only: coordinator.rs).
 pub(super) fn db_idle_in(db: &Connection, department: &str) -> io::Result<bool> {
     if super::flow_store::unfinished_in(db, department)?.is_some() { return Ok(false); }
+    // The questions that wait for the user do not count, however many there are: each holds only its own request.
     let waiting: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM plans WHERE department_id=?1 AND status IN ('draft','approved'))", [department], |r| r.get(0)).map_err(db_err)?;
     Ok(!waiting)
 }
@@ -361,13 +362,18 @@ pub(super) struct Draft<'a> { pub department: &'a str, pub conversation: &'a str
 
 /// Saves the coordinator's proposal as the department's draft; a draft that was waiting becomes `superseded` and the new
 /// one is its next revision. Refused when the proposal is invalid ("plan.invalid: …", worded for the coordinator).
-pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> {
+///
+/// Every plan passes the barrier of the questions that wait for the user (`blocker_store::admit_in`): "plan.blocked" for one of a request that waits.
+/// `turn`, `message`, `independent`: the planning turn, what the user wrote in it and whether the coordinator called it an independent request.
+pub(super) fn propose_turn_in(db: &mut Connection, d: &Draft, turn: &super::blocker_store::TurnRef, message: &str, independent: bool) -> io::Result<Plan> {
+    use super::blocker_store::{self, Admission};
     if !matches!(d.mode, "simulated" | "live") || !matches!(d.language, "es" | "en") || d.request.trim().is_empty() { return Err(code("invalidRequest")); }
     let request = if clean(&d.proposal.request).is_empty() { d.request.trim().to_owned() } else { clean(&d.proposal.request) };
     if request.len() > super::flow_store::MAX_REQUEST_BYTES { return Err(invalid(format!("\"request\" is longer than {} bytes", super::flow_store::MAX_REQUEST_BYTES))); }
     let tx = db.transaction().map_err(db_err)?;
     let general: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND department_id=?2 AND kind='general' AND deleted_at IS NULL)", params![d.conversation, d.department], |r| r.get(0)).map_err(db_err)?;
     if !general { return Err(io::Error::other("flow.invalidConversation")); }
+    let admission = blocker_store::admit_in(&tx, d.department, turn, message, independent)?;
     let layout = layout_in(&tx, d.department)?;
     let tasks = validate(d.proposal, &layout).map_err(invalid)?;
     let notes = |label: &str, items: &[String]| clean_notes(label, items).map_err(invalid);
@@ -381,10 +387,24 @@ pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> {
         params![id, d.department, d.conversation, previous + 1, request, clean(&d.proposal.goal), clean(&d.proposal.summary), json_text(&layout), json_text(&tasks), json_text(&assumptions), json_text(&risks), json_text(&suggestions),
             d.proposal.direct as i64, d.mode, d.language, json_text(&d.references)]).map_err(db_err)?;
     super::task_acceptance::create_in(&tx, &id, &criteria)?;
+    // The plan of an answered request, and one of a request called independent, wait for the user's click whatever Auto-start says; so does the
+    // revision of such a plan.
+    let mut manual = match &admission {
+        Admission::Resumes(blocker) => { blocker_store::close_in(&tx, blocker, &id)?; Some("clarified".to_owned()) }
+        Admission::Independent => Some("independent".to_owned()),
+        Admission::Reopened => Some("reopened".to_owned()),
+        Admission::Free => None,
+    };
+    if manual.is_none() && !blocker_store::separate_in(&tx, turn)? { for old in &replaced { manual = manual.or(blocker_store::manual_in(&tx, old)?); } }
+    if let Some(reason) = &manual { blocker_store::set_manual_in(&tx, &id, reason)?; }
     let plan = Plan { replaced, ..load_in(&tx, &id)? };
     tx.commit().map_err(db_err)?;
     Ok(plan)
 }
+
+/// The same outside a planning turn.
+#[cfg(test)]
+pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> { propose_turn_in(db, d, &Default::default(), d.request, false) }
 
 /// A change the user makes to a task of a draft ("Edit tasks").
 #[derive(Debug, Clone, Deserialize)]
@@ -425,8 +445,8 @@ pub(super) fn discard_in(db: &Connection, id: &str) -> io::Result<Plan> {
 }
 
 /// Approval, part one: the draft becomes `approved` (only one click can win) after checking that the department's stages are
-/// still the ones the plan was made for ("plan.layoutChanged"). Returns what the flow needs. `give_back` undoes it when the
-/// flow could not start.
+/// still the ones the plan was made for ("plan.layoutChanged"). Returns what the flow needs. `give_back` undoes it when the flow could not start.
+/// A draft is never of a request that waits for an answer: asking voids it (blocker_store.rs).
 pub(super) fn approve_in(db: &Connection, id: &str) -> io::Result<(Plan, super::flow_store::PlanStart)> {
     let plan = load_in(db, id)?;
     if plan.status != "draft" { return Err(code("notDraft")); }
