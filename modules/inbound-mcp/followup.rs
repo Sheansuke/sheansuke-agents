@@ -324,6 +324,36 @@ mod tests {
     }
 
     #[test]
+    fn a_question_raised_by_a_followup_only_withdraws_a_draft_of_its_own_request() {
+        use super::super::blocker_store::{self, Ask, Declare, TurnRef};
+        let mut db = database();
+        let ana = who(&db, "ana");
+        let (mine, other) = (accepted(&db, &ana), accepted(&db, &ana));
+        let id = send(&db, &ana, &mine.id, "añade gráficos").unwrap()["inboxId"].as_str().unwrap().to_owned();
+        db.execute("UPDATE inbound_items SET status='accepted' WHERE id=?1", [&id]).unwrap();
+        let plan = draft(&mut db);
+        let ask = |db: &mut Connection, turn: &str| {
+            let turn = TurnRef { id: turn.into(), inbound_item: Some(id.clone()), before: Some((plan.id.clone(), plan.revision)), ..Default::default() };
+            // The coordinator says the waiting draft is about this same request.
+            let ask = Ask { reason: "falta".into(), question: "¿Qué datos?".into(), needed: "los datos".into(), about_draft: Some(true), ..Default::default() };
+            blocker_store::declare_in(db, &Declare { department: "d1", conversation: "g1", request: "añade gráficos", mode: "simulated", language: "es", references: &[], turn: &turn, ask: &ask }).unwrap()
+        };
+        // A draft of nobody's Inbox item, then one of another item: both stay, and the question belongs to the request the follow-up follows.
+        for (turn, owner) in [("t1", None), ("t2", Some(&other.id))] {
+            if let Some(owner) = owner { store::set_plan_in(&db, owner, "d1", &plan.id).unwrap(); }
+            let (asked, dropped) = ask(&mut db, turn);
+            assert!(dropped.is_empty() && plan_store::load_in(&db, &plan.id).unwrap().status == "draft");
+            assert_eq!(asked.inbound_item.as_deref(), Some(mine.id.as_str()));
+            blocker_store::cancel_in(&mut db, "d1", &asked.id).unwrap();
+        }
+        // Its own draft, made by an earlier follow-up of the same request, is withdrawn.
+        db.execute("UPDATE inbound_items SET plan_id=NULL WHERE id=?1", [&other.id]).unwrap();
+        db.execute("UPDATE inbound_items SET plan_id=?2 WHERE id=?1", params![id, plan.id]).unwrap();
+        let (asked, dropped) = ask(&mut db, "t3");
+        assert_eq!((dropped, asked.inbound_item.as_deref()), (vec![plan.id.clone()], Some(mine.id.as_str())));
+    }
+
+    #[test]
     fn a_followup_waits_for_the_user_is_deduplicated_and_only_about_accepted_requests_of_its_own_token() {
         let mut db = database();
         let (ana, bob) = (who(&db, "ana"), who(&db, "bob"));

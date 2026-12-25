@@ -318,6 +318,10 @@ fn origin_of_plan(db: &Connection, plan: &str) -> io::Result<(Option<String>, Op
 /// Saves the question, which holds its request. Asking again about the same request updates the question (one per request). The blocked request
 /// is left without a plan: a draft THIS turn made before asking, and the draft that waited when the question is about it, become `superseded`;
 /// their ids are returned (their files are rewritten). Any other draft stays as it is. Refused when the user cancelled the request meanwhile.
+/// The original Inbox item a plan belongs to, also when a follow-up of it drafted the plan.
+fn root_of_plan_in(db: &Connection, plan: &str) -> io::Result<Option<String>> {
+    match origin_of_plan(db, plan)?.1 { Some(item) => root_item_in(db, &TurnRef { inbound_item: Some(item), ..Default::default() }), None => Ok(None) }
+}
 pub(super) fn declare_in(db: &mut Connection, d: &Declare) -> io::Result<(Blocker, Vec<String>)> {
     let (reason, question, needed) = (field("reason", &d.ask.reason, MAX_TEXT_CHARS)?, field("question", &d.ask.question, MAX_TEXT_CHARS)?, field("needed", &d.ask.needed, MAX_TEXT_CHARS)?);
     if d.turn.id.is_empty() || !matches!(d.mode, "simulated" | "live") || !matches!(d.language, "es" | "en") { return Err(code("invalidRequest")); }
@@ -349,8 +353,13 @@ pub(super) fn declare_in(db: &mut Connection, d: &Declare) -> io::Result<(Blocke
             old.id
         }
         None => {
-            // A queue entry or an Inbox item is a request of its own; for a typed message or a follow-up only the coordinator can tell whose the draft is.
-            let separate = separate_in(&tx, d.turn)?;
+            // A queue entry or an Inbox item is a request of its own, and a follow-up may only withdraw a draft of the request it follows, whatever the
+            // coordinator says: its text comes from an outside tool. For a typed message only the coordinator can tell whose the draft is.
+            let foreign = match earlier.first() {
+                Some(draft) if followed_in(&tx, d.turn)?.is_some() => { let owner = root_of_plan_in(&tx, &draft.0)?; owner.is_none() || owner != root_item_in(&tx, d.turn)? },
+                _ => false,
+            };
+            let separate = separate_in(&tx, d.turn)? || foreign;
             let about = match earlier.first() {
                 None => None,
                 Some(_) if separate => None,
@@ -360,7 +369,7 @@ pub(super) fn declare_in(db: &mut Connection, d: &Declare) -> io::Result<(Blocke
                     None => return Err(invalid("a draft plan is waiting for the user: set \"about_draft\" to true when the question is about that same request (the draft is withdrawn and a new plan follows the answer) or to false when it is about a different one (the draft stays)")),
                 },
             };
-            let (queue_entry, inbound_item) = match about { Some(draft) => { let (entry, item) = origin_of_plan(&tx, &draft.0)?; (entry, item.or(root_item_in(&tx, d.turn)?)) } None => (d.turn.queue_entry.clone(), root_item_in(&tx, d.turn)?) };
+            let (queue_entry, inbound_item) = match about { Some(draft) => { (origin_of_plan(&tx, &draft.0)?.0, root_of_plan_in(&tx, &draft.0)?.or(root_item_in(&tx, d.turn)?)) } None => (d.turn.queue_entry.clone(), root_item_in(&tx, d.turn)?) };
             let request = fits(match about {
                 _ if !own.is_empty() => own,
                 Some(draft) => format!("{}\n\n{}", draft.2, clean(d.request)),
