@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The Microsoft Store version now asks the Store for updates when it opens, when you bring it back from the tray and from Settings → Check for updates. Installing waits for active work and asks for confirmation in the Store's own dialogs. The notice appears from the first version published after the one that includes this change.
+
 ## [0.2.0-beta.9]
 
 - The coordinator can hold a request when something indispensable is missing. Its question stays above the message box, in Tasks and in the queue, and you get a notification. That request does not start until you answer in the chat or cancel it, while other tasks of the department can go on. With planning off, you choose whether a message answers the question or starts a separate request. The question survives a restart, and the plan that follows your answer always waits for your approval, even with automatic start.
