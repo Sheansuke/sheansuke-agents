@@ -320,7 +320,6 @@ fn delete_department(id:String,mode:String) -> Result<String,String> { engine::d
 #[tauri::command]
 fn create_department(name:String) -> Result<serde_json::Value,String> { engine::create_department(name) }
 #[tauri::command]
-#[tauri::command]
 fn rename_department(id:String,name:String) -> Result<serde_json::Value,String> { engine::rename_department(id,name) }
 #[tauri::command]
 fn open_department_folder(id:String) -> Result<(),String> { engine::open_department_folder(id) }

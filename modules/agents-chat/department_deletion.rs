@@ -112,45 +112,46 @@ pub(super) fn delete(id:&str,mode:&str) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> (Connection,PathBuf) {
+    fn fixture() -> (Connection,PathBuf,String) {
         let mut db=Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         super::super::chat_storage::prepare(&mut db).unwrap();
+        let agent=uuid::Uuid::new_v4().to_string();
         db.execute_batch("INSERT INTO departments(id,name) VALUES('lab','Lab');
-            INSERT INTO agents(id,department_id,name,provider) VALUES('a','lab','Alice','codex');
-            INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES
-            ('g','lab','general',NULL,'General'),('p','lab','private','a','Private');
             INSERT INTO app_state(key,value) VALUES('active_department','lab') ON CONFLICT(key) DO UPDATE SET value='lab';").unwrap();
+        db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES(?1,'lab','Alice','codex')",[&agent]).unwrap();
+        db.execute("INSERT INTO conversations(id,department_id,kind,agent_id,title) VALUES
+            ('g','lab','general',NULL,'General'),('p','lab','private',?1,'Private')",[&agent]).unwrap();
         let root=std::env::temp_dir().join(format!("department-delete-test-{}",uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("departments/lab")).unwrap();
-        std::fs::create_dir_all(root.join("agents/a")).unwrap();
-        (db,root)
+        std::fs::create_dir_all(root.join("agents").join(&agent)).unwrap();
+        (db,root,agent)
     }
     #[test]
     fn lobby_preserves_agent_and_private_chat() {
-        let (mut db,root)=fixture();
+        let (mut db,root,agent)=fixture();
         assert_eq!(delete_in(&mut db,&root,"lab","lobby").unwrap(),"default");
-        let agent:Option<String>=db.query_row("SELECT department_id FROM agents WHERE id='a'",[],|r|r.get(0)).unwrap();
-        assert!(agent.is_none());
+        let department:Option<String>=db.query_row("SELECT department_id FROM agents WHERE id=?1",[&agent],|r|r.get(0)).unwrap();
+        assert!(department.is_none());
         let chat:String=db.query_row("SELECT department_id FROM conversations WHERE id='p'",[],|r|r.get(0)).unwrap();
         assert_eq!(chat,"default");
-        assert!(root.join("agents/a").exists());
+        assert!(root.join("agents").join(&agent).exists());
         assert!(!root.join("departments/lab").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn delete_removes_agents_and_department_data() {
-        let (mut db,root)=fixture();
+        let (mut db,root,agent)=fixture();
         delete_in(&mut db,&root,"lab","delete").unwrap();
-        let count:i64=db.query_row("SELECT COUNT(*) FROM agents WHERE id='a'",[],|r|r.get(0)).unwrap();
+        let count:i64=db.query_row("SELECT COUNT(*) FROM agents WHERE id=?1",[&agent],|r|r.get(0)).unwrap();
         assert_eq!(count,0);
-        assert!(!root.join("agents/a").exists());
+        assert!(!root.join("agents").join(&agent).exists());
         assert!(delete_in(&mut db,&root,"default","delete").is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn conflict_leaves_everything_unchanged() {
-        let (mut db,root)=fixture();
+        let (mut db,root,_agent)=fixture();
         db.execute("INSERT INTO agents(id,department_id,name,provider) VALUES('b',NULL,'Alice','codex')",[]).unwrap();
         assert!(delete_in(&mut db,&root,"lab","lobby").is_err());
         assert!(root.join("departments/lab").exists());

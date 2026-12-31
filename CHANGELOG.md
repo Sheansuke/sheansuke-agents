@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Delete a department from Settings → Agents, choosing whether to keep its agents in the lobby or delete them too. The confirmation shows what will be removed and blocks deletion during active work.
+
 ## [0.2.0-beta.10]
 
 - The Microsoft Store version now asks the Store for updates when it opens, when you bring it back from the tray and from Settings → Check for updates. Installing waits for active work and asks for confirmation in the Store's own dialogs. The notice appears from the first version published after the one that includes this change.

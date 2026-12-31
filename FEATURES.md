@@ -17,6 +17,8 @@ Windows and macOS have been tested; Linux has not. Not every provider/feature co
 
 ### Departments and reusable agents
 
+- Delete a department from Settings → Agents. Choose to move its agents and private chats to the lobby or delete the agents too. Type the department name to confirm. Deletion is blocked while work is active, and linked external folders are kept.
+
 - Open an agent’s menu in Settings or the office to edit instructions. Coordinator policy is a separate action for planning rules.
 
 - Organize agents, conversations, history, and project folders into departments.
