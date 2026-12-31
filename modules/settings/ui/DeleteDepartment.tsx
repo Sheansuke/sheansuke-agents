@@ -87,7 +87,7 @@ export function DeleteDepartmentDialog({id, language, onClose, onDelete}: {
           {mode === "lobby" && preview.lobbyConflicts.length > 0 && <p className={styles.notice} role="alert">{es ? "Nombres duplicados en el lobby" : "Duplicate lobby names"} · {preview.lobbyConflicts.join(", ")}</p>}
           <div className={styles.confirm}>
             <label htmlFor="delete-department-name">{es ? `Escribe ${preview.name} para confirmar` : `Type ${preview.name} to confirm`}</label>
-            <input id="delete-department-name" value={typed} disabled={working || blocked}
+            <input id="delete-department-name" type="text" value={typed} placeholder={preview.name} disabled={working || blocked}
               onChange={e => setTyped(e.target.value)} autoComplete="off" spellCheck={false} />
           </div>
         </>}
