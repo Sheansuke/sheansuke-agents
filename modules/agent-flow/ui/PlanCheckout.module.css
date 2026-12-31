@@ -139,3 +139,14 @@ section.review:global(.plan-card.is-draft) {
   background:var(--surface);
   padding-block:10px;
 }
+
+.review .headControls {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+  margin-inline-start:auto;
+  order:2;
+}
+.review .headControls .fold { order:initial; }
+.review[data-minimized=true] .headControls { flex:none; }

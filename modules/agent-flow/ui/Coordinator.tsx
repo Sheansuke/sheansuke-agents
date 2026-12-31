@@ -370,10 +370,16 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
     {settled&&co?.busy&&<p className="plan-busy" role="status"><span aria-hidden="true">◐</span> {c.planning}</p>}
     {settled&&error&&!co?.busy&&<p className="plan-error" role="alert"><b>{c.planFailed}.</b> {planErrorText(error,language)} <button type="button" className="alt compact" onClick={()=>state.setPlanError("")}>{c.close}</button></p>}
     {plan&&<>
-      <div className="plan-head panel-head">{collapsible&&!expanded&&<button type="button" className={worktreeStyles.fold} aria-expanded={!minimized}
-        onClick={()=>onMinimize?onMinimize():setFolded(minimized?null:revision)}>
-        <span aria-hidden="true">{minimized?"▸":"▾"}</span> {minimized?(es?"Ver plan":"Show plan"):(es?"Minimizar":"Minimize")}
-      </button>}<strong title={plan.goal}>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span>{plan.status==="draft"&&<button ref={expandButton} type="button" className="alt compact" onClick={()=>setExpanded(!expanded)}>{expanded?(es?"Cerrar vista amplia":"Close expanded view"):(es?"Ampliar":"Expand")}</button>}</div>
+      <div className="plan-head panel-head">
+        <strong title={plan.goal}>{c.plan}: {plan.goal}</strong>
+        <span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span>
+        <div className={worktreeStyles.headControls}>
+          {plan.status==="draft"&&<button ref={expandButton} type="button" className={worktreeStyles.fold} aria-haspopup={expanded?undefined:"dialog"} onClick={()=>setExpanded(!expanded)}>{expanded?(es?"Cerrar vista amplia":"Close expanded view"):(es?"Ampliar":"Expand")}</button>}
+          {collapsible&&!expanded&&<button type="button" className={worktreeStyles.fold} aria-expanded={!minimized} onClick={()=>onMinimize?onMinimize():setFolded(minimized?null:revision)}>
+            <span aria-hidden="true">{minimized?"▸":"▾"}</span> {minimized?(es?"Ver plan":"Show plan"):(es?"Minimizar":"Minimize")}
+          </button>}
+        </div>
+      </div>
       <div className={onMinimize?worktreeStyles.dockContent:worktreeStyles.contents}>
       <Fold on={settled} title={c.planDetails}>
       {plan.summary&&<p className="plan-summary">{plan.summary}</p>}
