@@ -38,6 +38,32 @@ pub(super) struct LayoutAgent { pub agent_id: String, pub name: String }
 /// The department's stages when the plan was made (agents of one stage work at the same time).
 pub(super) type Layout = Vec<Vec<LayoutAgent>>;
 
+/// A short requirement with a plan-local identifier. IDs survive draft edits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Spec { pub id: String, pub text: String }
+
+fn clean_specs(items: &[Spec]) -> Result<Vec<Spec>, String> {
+    if items.len() > 12 { return Err("at most 12 specs".into()); }
+    let mut ids = std::collections::HashSet::new();
+    items.iter().map(|s| {
+        let id = s.id.trim();
+        let n = id.strip_prefix('S').and_then(|n| n.parse::<u32>().ok()).filter(|n| *n > 0);
+        if n.is_none_or(|n| format!("S{n}") != id) || !ids.insert(id.to_owned()) { return Err("spec IDs must be unique S1, S2, ...".into()); }
+        let text = clean(&s.text);
+        if text.is_empty() || too_long(&text, 240) { return Err("each spec needs 1–240 characters".into()); }
+        Ok(Spec { id: id.to_owned(), text })
+    }).collect()
+}
+fn check_spec_refs(tasks: &[Task], specs: &[Spec]) -> Result<(), String> {
+    for t in tasks {
+        let mut seen = std::collections::HashSet::new();
+        if t.spec_ids.iter().any(|id| !seen.insert(id) || !specs.iter().any(|s| &s.id == id)) {
+            return Err(format!("unknown or duplicate spec reference for {}", t.agent_name));
+        }
+    }
+    Ok(())
+}
+
 /// What one agent does in the plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +83,7 @@ pub(super) struct Task {
     #[serde(default)] pub produces_files: bool,
     /// The checklist of this task, in order (numbered from 1 when the flow starts). Plans saved before this field have none.
     #[serde(default)] pub subtasks: Vec<String>,
+    #[serde(default)] pub spec_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,10 +97,13 @@ pub(super) struct Plan {
     pub revision: i64,
     /// The user's message the plan answers (it stays the "original request" of every agent).
     pub request: String,
+    /// User-provided request before coordinator rewriting. Older plans fall back to request.
+    pub source_request: String,
     pub goal: String,
     pub summary: String,
     pub layout: Layout,
     pub tasks: Vec<Task>,
+    pub specs: Vec<Spec>,
     pub assumptions: Vec<String>,
     pub risks: Vec<String>,
     pub suggestions: Vec<String>,
@@ -159,6 +189,10 @@ pub(super) fn set_enabled(department: &str, enabled: bool) -> io::Result<()> { s
 pub(super) const AUTO_FLOWS_PER_HOUR: i64 = 5;
 
 pub(super) fn ensure_autonomy(db: &Connection) -> io::Result<()> {
+    let source: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('plans') WHERE name='source_request')", [], |r| r.get(0)).map_err(db_err)?;
+    if !source { db.execute_batch("ALTER TABLE plans ADD COLUMN source_request TEXT NOT NULL DEFAULT ''").map_err(db_err)?; }
+    let specs: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('plans') WHERE name='specs')", [], |r| r.get(0)).map_err(db_err)?;
+    if !specs { db.execute_batch("ALTER TABLE plans ADD COLUMN specs TEXT NOT NULL DEFAULT '[]'").map_err(db_err)?; }
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('departments') WHERE name='auto_run')", [], |r| r.get(0)).map_err(db_err)?;
     if !has { db.execute_batch("ALTER TABLE departments ADD COLUMN auto_run INTEGER NOT NULL DEFAULT 0 CHECK(auto_run IN (0,1));").map_err(db_err)?; }
     db.execute_batch("CREATE TABLE IF NOT EXISTS autonomous_log (
@@ -253,6 +287,7 @@ pub(super) struct RawTask {
     /// Required for every task that takes part: true when the task creates or changes files, false when its answer is text.
     #[serde(alias = "producesFiles")] pub produces_files: Option<bool>,
     /// Optional short checklist for the agent (at most MAX_SUBTASKS items).
+    #[serde(alias = "specIds")] pub spec_ids: Vec<String>,
     pub subtasks: Vec<String>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -264,6 +299,7 @@ pub(super) struct Proposal {
     pub goal: String,
     pub summary: String,
     pub tasks: Vec<RawTask>,
+    pub specs: Vec<Spec>,
     pub assumptions: Vec<String>,
     pub risks: Vec<String>,
     pub suggestions: Vec<String>,
@@ -316,12 +352,14 @@ pub(super) fn validate(p: &Proposal, layout: &Layout) -> Result<Vec<Task>, Strin
         let uses = clean_notes("uses", &raw.uses)?;
         if uses.len() > MAX_USES { return Err(format!("\"uses\" of \"{}\" has more than {MAX_USES} items", agents[at].name)); }
         if raw.stage.is_some_and(|n| n == 0 || n > agents.len()) { return Err("stage must be between 1 and the team size".into()); }
-        tasks[at] = Some(Task { isolate: raw.isolate && !raw.skip, stage: raw.stage, agent_id: agents[at].agent_id.clone(), agent_name: agents[at].name.clone(), task, expected_output: output, uses, skip: raw.skip, skip_reason: raw.skip.then_some(reason), produces_files: raw.produces_files.unwrap_or(false) && !raw.skip, subtasks });
+        tasks[at] = Some(Task { isolate: raw.isolate && !raw.skip, stage: raw.stage, agent_id: agents[at].agent_id.clone(), agent_name: agents[at].name.clone(), task, expected_output: output, uses, skip: raw.skip, skip_reason: raw.skip.then_some(reason), produces_files: raw.produces_files.unwrap_or(false) && !raw.skip, subtasks, spec_ids: if raw.skip { Vec::new() } else { raw.spec_ids.clone() } });
     }
     let missing: Vec<&str> = agents.iter().zip(&tasks).filter(|(_, t)| t.is_none()).map(|(a, _)| a.name.as_str()).collect();
     if !missing.is_empty() { return Err(format!("missing tasks for: {}; every active agent needs a task or a skip with a reason", missing.join(", "))); }
     let tasks: Vec<Task> = tasks.into_iter().flatten().collect();
     if tasks.iter().all(|t| t.skip) { return Err("every agent is skipped: at least one agent has to work".into()); }
+    let specs = clean_specs(&p.specs)?;
+    check_spec_refs(&tasks, &specs)?;
     clean_notes("assumptions", &p.assumptions)?; clean_notes("risks", &p.risks)?; clean_notes("suggestions", &p.suggestions)?;
     Ok(tasks)
 }
@@ -332,15 +370,20 @@ pub(super) fn validate(p: &Proposal, layout: &Layout) -> Result<Vec<Task>, Strin
 const PLAN_COLUMNS: &str = "id, department_id, conversation_id, status, revision, request, goal, summary, layout, tasks, assumptions, risks, suggestions, direct, mode, language, refs, flow_id, file, created_at, updated_at";
 fn plan_row(r: &rusqlite::Row) -> rusqlite::Result<Plan> {
     fn json<T: for<'de> Deserialize<'de> + Default>(r: &rusqlite::Row, i: usize) -> rusqlite::Result<T> { let text: String = r.get(i)?; Ok(serde_json::from_str(&text).unwrap_or_default()) }
-    Ok(Plan { id: r.get(0)?, department_id: r.get(1)?, conversation_id: r.get(2)?, status: r.get(3)?, revision: r.get(4)?, request: r.get(5)?, goal: r.get(6)?, summary: r.get(7)?,
-        layout: json(r, 8)?, tasks: json(r, 9)?, assumptions: json(r, 10)?, risks: json(r, 11)?, suggestions: json(r, 12)?, direct: r.get::<_, i64>(13)? == 1, mode: r.get(14)?, language: r.get(15)?,
+    Ok(Plan { id: r.get(0)?, department_id: r.get(1)?, conversation_id: r.get(2)?, status: r.get(3)?, revision: r.get(4)?, request: r.get(5)?, source_request: String::new(), goal: r.get(6)?, summary: r.get(7)?,
+        layout: json(r, 8)?, tasks: json(r, 9)?, specs: Vec::new(), assumptions: json(r, 10)?, risks: json(r, 11)?, suggestions: json(r, 12)?, direct: r.get::<_, i64>(13)? == 1, mode: r.get(14)?, language: r.get(15)?,
         references: json(r, 16)?, criteria: Vec::new(), flow_id: r.get(17)?, file: r.get(18)?, created_at: r.get(19)?, updated_at: r.get(20)?, replaced: Vec::new() })
 }
 pub(super) fn load_in(db: &Connection, id: &str) -> io::Result<Plan> {
     let plan = db.query_row(&format!("SELECT {PLAN_COLUMNS} FROM plans WHERE id=?1"), [id], plan_row).optional().map_err(db_err)?.ok_or_else(|| code("notFound"))?;
     with_criteria(db, plan)
 }
-fn with_criteria(db: &Connection, mut plan: Plan) -> io::Result<Plan> { plan.criteria = super::task_acceptance::criteria_in(db, &plan.id)?; Ok(plan) }
+fn with_criteria(db: &Connection, mut plan: Plan) -> io::Result<Plan> {
+    plan.source_request = db.query_row("SELECT source_request FROM plans WHERE id=?1", [&plan.id], |r| r.get(0)).map_err(db_err)?;
+    if plan.source_request.is_empty() { plan.source_request = plan.request.clone(); }
+    let raw: String = db.query_row("SELECT specs FROM plans WHERE id=?1", [&plan.id], |r| r.get(0)).map_err(db_err)?;
+    plan.specs = serde_json::from_str(&raw).map_err(io::Error::other)?;
+    plan.criteria = super::task_acceptance::criteria_in(db, &plan.id)?; Ok(plan) }
 
 /// The plan the department shows: the draft waiting for the user, else the plan whose flow runs, else the latest one that
 /// ended (superseded and discarded plans are not shown).
@@ -376,6 +419,7 @@ pub(super) fn propose_turn_in(db: &mut Connection, d: &Draft, turn: &super::bloc
     let admission = blocker_store::admit_in(&tx, d.department, turn, message, independent)?;
     let layout = layout_in(&tx, d.department)?;
     let tasks = validate(d.proposal, &layout).map_err(invalid)?;
+    let specs = clean_specs(&d.proposal.specs).map_err(invalid)?;
     let notes = |label: &str, items: &[String]| clean_notes(label, items).map_err(invalid);
     let (assumptions, risks, suggestions) = (notes("assumptions", &d.proposal.assumptions)?, notes("risks", &d.proposal.risks)?, notes("suggestions", &d.proposal.suggestions)?);
     let criteria = super::task_acceptance::clean_texts(&d.proposal.acceptance_criteria).map_err(invalid)?;
@@ -386,6 +430,8 @@ pub(super) fn propose_turn_in(db: &mut Connection, d: &Draft, turn: &super::bloc
     tx.execute(&format!("INSERT INTO plans(id, department_id, conversation_id, status, revision, request, goal, summary, layout, tasks, assumptions, risks, suggestions, direct, mode, language, refs) VALUES(?1,?2,?3,'draft',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
         params![id, d.department, d.conversation, previous + 1, request, clean(&d.proposal.goal), clean(&d.proposal.summary), json_text(&layout), json_text(&tasks), json_text(&assumptions), json_text(&risks), json_text(&suggestions),
             d.proposal.direct as i64, d.mode, d.language, json_text(&d.references)]).map_err(db_err)?;
+    tx.execute("UPDATE plans SET source_request=?2 WHERE id=?1", params![id, d.request]).map_err(db_err)?;
+    tx.execute("UPDATE plans SET specs=?2 WHERE id=?1", params![id, json_text(&specs)]).map_err(db_err)?;
     super::task_acceptance::create_in(&tx, &id, &criteria)?;
     // The plan of an answered request, and one of a request called independent, wait for the user's click whatever Auto-start says; so does the
     // revision of such a plan.
@@ -411,11 +457,14 @@ pub(super) fn propose_in(db: &mut Connection, d: &Draft) -> io::Result<Plan> { p
 #[serde(rename_all = "camelCase")]
 pub(super) struct TaskEdit { pub stage: Option<usize>, pub agent_id: String, #[serde(default)] pub task: Option<String>, #[serde(default)] pub expected_output: Option<String>, #[serde(default)] pub skip: Option<bool>, #[serde(default)] pub skip_reason: Option<String>,
     /// The whole new checklist of the task, in order (replaces the old one; an empty list removes them all).
-    #[serde(default)] pub subtasks: Option<Vec<String>> }
+    #[serde(default)] pub subtasks: Option<Vec<String>>, #[serde(default)] pub spec_ids: Option<Vec<String>> }
 
 /// Applies the user's edits to a draft. The same rules as a proposal apply, so a draft is always runnable.
 /// "plan.notDraft" when it is no longer a draft.
 pub(super) fn edit_in(db: &mut Connection, id: &str, edits: &[TaskEdit]) -> io::Result<Plan> {
+    edit_specs_in(db, id, edits, None)
+}
+pub(super) fn edit_specs_in(db: &mut Connection, id: &str, edits: &[TaskEdit], specs: Option<&[Spec]>) -> io::Result<Plan> {
     let tx = db.transaction().map_err(db_err)?;
     let mut plan = load_in(&tx, id)?;
     if plan.status != "draft" { return Err(code("notDraft")); }
@@ -425,13 +474,15 @@ pub(super) fn edit_in(db: &mut Connection, id: &str, edits: &[TaskEdit]) -> io::
         if let Some(text) = &e.task { task.task = clean(text); }
         if let Some(text) = &e.expected_output { task.expected_output = clean(text); }
         if let Some(list) = &e.subtasks { task.subtasks = list.clone(); }
+        if let Some(ids) = &e.spec_ids { task.spec_ids = ids.clone(); }
         if let Some(skip) = e.skip { task.skip = skip; if !skip { task.skip_reason = None; } }
         if task.skip { task.skip_reason = Some(clean(e.skip_reason.as_deref().or(task.skip_reason.as_deref()).unwrap_or(""))); }
     }
     // Validate through the same path as a proposal.
-    let proposal = Proposal { request: plan.request.clone(), goal: plan.goal.clone(), summary: plan.summary.clone(), tasks: plan.tasks.iter().map(|t| RawTask { isolate: t.isolate, stage: t.stage, agent: t.agent_id.clone(), task: t.task.clone(), expected_output: t.expected_output.clone(), uses: t.uses.clone(), skip: t.skip, skip_reason: t.skip_reason.clone().unwrap_or_default(), produces_files: Some(t.produces_files), subtasks: t.subtasks.clone() }).collect(), ..Default::default() };
+    let specs = clean_specs(specs.unwrap_or(&plan.specs)).map_err(invalid)?;
+    let proposal = Proposal { specs: specs.clone(), request: plan.request.clone(), goal: plan.goal.clone(), summary: plan.summary.clone(), tasks: plan.tasks.iter().map(|t| RawTask { isolate: t.isolate, stage: t.stage, agent: t.agent_id.clone(), task: t.task.clone(), expected_output: t.expected_output.clone(), uses: t.uses.clone(), skip: t.skip, skip_reason: t.skip_reason.clone().unwrap_or_default(), produces_files: Some(t.produces_files), spec_ids: t.spec_ids.clone(), subtasks: t.subtasks.clone() }).collect(), ..Default::default() };
     let tasks = validate(&proposal, &plan.layout).map_err(invalid)?;
-    tx.execute("UPDATE plans SET tasks=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![id, json_text(&tasks)]).map_err(db_err)?;
+    tx.execute("UPDATE plans SET tasks=?2, specs=?3, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![id, json_text(&tasks), json_text(&specs)]).map_err(db_err)?;
     let plan = load_in(&tx, id)?;
     tx.commit().map_err(db_err)?;
     Ok(plan)
@@ -457,6 +508,7 @@ pub(super) fn approve_in(db: &Connection, id: &str) -> io::Result<(Plan, super::
     let tasks = plan.tasks.iter().filter(|t| !t.skip).map(|t| {
         let mut task = json!({"task": t.task, "expectedOutput": t.expected_output, "uses": t.uses, "producesFiles": t.produces_files, "subtasks": t.subtasks.iter().enumerate().map(|(i, text)| json!({"id": i + 1, "text": text})).collect::<Vec<_>>()});
         if let Some(stage) = t.stage { task["stage"] = json!(stage); }
+        if !t.spec_ids.is_empty() { task["specIds"] = json!(t.spec_ids); }
         if !plan.criteria.is_empty() { task["acceptance"] = super::task_acceptance::frozen(&plan.criteria); }
         (t.agent_id.clone(), task)
     }).collect();
@@ -505,8 +557,16 @@ pub(super) fn render_markdown(plan: &Plan, flow: Option<&super::flow_store::Flow
     };
     let mut out = format!("# {}: {}\n\n", l("Plan", "Plan"), plan.goal);
     out.push_str(&format!("- {}: {status}\n- {}: {}\n- {}: {}\n- {}: {}\n\n", l("Estado", "Status"), l("Revisión", "Revision"), plan.revision, l("Modo", "Mode"), if plan.mode == "live" { l("real", "live") } else { l("simulado", "simulated") }, l("Creado", "Created"), plan.created_at));
-    out.push_str(&format!("## {}\n\n{}\n\n", l("Petición original", "Original request"), plan.request.trim().lines().map(|x| format!("> {x}")).collect::<Vec<_>>().join("\n")));
+    out.push_str(&format!("## {}\n\n{}\n\n", l("Petición original", "Original request"), plan.source_request.lines().map(|x| format!("> {x}")).collect::<Vec<_>>().join("\n")));
+    if plan.request.trim() != plan.source_request.trim() {
+        out.push_str(&format!("## {}\n\n{}\n\n", l("Petición acordada", "Agreed request"), plan.request.trim()));
+    }
     if !plan.summary.trim().is_empty() { out.push_str(&format!("## {}\n\n{}\n\n", l("Resumen", "Summary"), plan.summary.trim())); }
+    if !plan.specs.is_empty() {
+        out.push_str(&format!("## {}\n\n", l("Especificaciones", "Specs")));
+        for spec in &plan.specs { out.push_str(&format!("- {} · {}\n", spec.id, block(&spec.text))); }
+        out.push('\n');
+    }
     out.push_str(&format!("## {}\n\n", l("Etapas y tareas", "Stages and tasks")));
     let mut groups = std::collections::BTreeMap::new();
     for (i, stage) in plan.layout.iter().enumerate() {
@@ -528,6 +588,7 @@ pub(super) fn render_markdown(plan: &Plan, flow: Option<&super::flow_store::Flow
                 for (i, text) in task.subtasks.iter().enumerate() { out.push_str(&format!("    {}. {}
 ", i + 1, block(text))); }
             }
+            if !task.spec_ids.is_empty() { out.push_str(&format!("  - Specs: {}\n", task.spec_ids.join(", "))); }
             if !task.uses.is_empty() { out.push_str(&format!("  - {}: {}\n", l("Usa", "Uses"), task.uses.join(", "))); }
         }
         out.push('\n');
@@ -697,6 +758,18 @@ mod tests {
     }
 
     #[test]
+    fn original_request_is_preserved_when_the_coordinator_rephrases_it() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"]])).unwrap();
+        let mut p = proposal(vec![task("ana", "Investiga")]);
+        p.request = "Crear un minijuego Godot cenital".into();
+        let plan = propose_in(&mut db, &draft(&p)).unwrap();
+        let markdown = render_markdown(&load_in(&db, &plan.id).unwrap(), None);
+        assert!(markdown.contains("## Petición original\n\n> haz el informe"));
+        assert!(markdown.contains("## Petición acordada\n\nCrear un minijuego Godot cenital"));
+    }
+
+    #[test]
     fn drafts_replace_each_other_are_editable_and_discardable() {
         let mut db = database();
         flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"], &["b"]])).unwrap();
@@ -712,13 +785,13 @@ mod tests {
         assert_eq!(current_in(&db, "d1").unwrap().map(|x| x.id), Some(second.id.clone()));
         assert_eq!(departments_with_draft_in(&db).unwrap(), vec!["d1".to_string()]);
         // The user edits a task and skips an agent; an edit that leaves nobody working is refused.
-        let edited = edit_in(&mut db, &second.id, &[TaskEdit { stage: None, agent_id: "a".into(), task: Some("  Investiga a fondo ".into()), expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap();
+        let edited = edit_in(&mut db, &second.id, &[TaskEdit { spec_ids: None, stage: None, agent_id: "a".into(), task: Some("  Investiga a fondo ".into()), expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap();
         assert_eq!(edited.tasks[0].task, "Investiga a fondo");
-        let skip = |agent: &str| TaskEdit { stage: None, agent_id: agent.into(), task: None, expected_output: None, skip: Some(true), skip_reason: Some("ya está".into()), subtasks: None };
+        let skip = |agent: &str| TaskEdit { spec_ids: None, stage: None, agent_id: agent.into(), task: None, expected_output: None, skip: Some(true), skip_reason: Some("ya está".into()), subtasks: None };
         assert!(edit_in(&mut db, &second.id, &[skip("a")]).is_ok());
         assert!(edit_in(&mut db, &second.id, &[skip("b")]).unwrap_err().to_string().contains("at least one agent has to work"));
         assert_eq!(load_in(&db, &second.id).unwrap().tasks[1].skip, false, "a refused edit changes nothing");
-        assert_eq!(edit_in(&mut db, &second.id, &[TaskEdit { stage: None, agent_id: "z".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap_err().to_string(), "plan.agentNotInPlan");
+        assert_eq!(edit_in(&mut db, &second.id, &[TaskEdit { spec_ids: None, stage: None, agent_id: "z".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks: None }]).unwrap_err().to_string(), "plan.agentNotInPlan");
         assert_eq!(discard_in(&db, &second.id).unwrap().status, "discarded");
         assert_eq!(discard_in(&db, &second.id).unwrap_err().to_string(), "plan.notDraft");
         assert_eq!(edit_in(&mut db, &second.id, &[]).unwrap_err().to_string(), "plan.notDraft");
@@ -816,7 +889,7 @@ mod tests {
         let plan = propose_in(&mut db, &draft(&p)).unwrap();
         assert_eq!((plan.tasks[0].subtasks.clone(), plan.tasks[1].subtasks.len()), (vec!["uno".to_owned(), "dos".to_owned()], 0));
         // The user edits the whole list (add, remove, reorder, edit); None leaves it alone; an empty list removes them all.
-        let edit = |subtasks: Option<Vec<String>>| TaskEdit { stage: None, agent_id: "a".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks };
+        let edit = |subtasks: Option<Vec<String>>| TaskEdit { spec_ids: None, stage: None, agent_id: "a".into(), task: None, expected_output: None, skip: None, skip_reason: None, subtasks };
         let edited = edit_in(&mut db, &plan.id, &[edit(Some(vec!["dos".into(), "tres".into(), "uno!".into()]))]).unwrap();
         assert_eq!(edited.tasks[0].subtasks, vec!["dos", "tres", "uno!"]);
         assert_eq!(edit_in(&mut db, &plan.id, &[edit(None)]).unwrap().tasks[0].subtasks.len(), 3);
@@ -830,6 +903,28 @@ mod tests {
         assert_eq!(flow.steps[0].task.as_ref().unwrap()["subtasks"], json!([{"id": 1, "text": "dos"}, {"id": 2, "text": "tres"}, {"id": 3, "text": "uno!"}]));
         assert_eq!(edit_in(&mut db, &plan.id, &[edit(Some(vec![]))]).unwrap_err().to_string(), "plan.notDraft", "no edits after approval");
         assert!(serde_json::from_str::<Task>(r#"{"agentId":"a","agentName":"ana","task":"t"}"#).unwrap().subtasks.is_empty(), "plans saved before have none");
+    }
+
+    #[test]
+    fn specs_are_reviewable_and_references_survive_approval() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"], &["b"]])).unwrap();
+        let mut p = proposal(vec![task("ana", "Crear movimiento"), task("beto", "Validar")]);
+        p.specs = vec![Spec { id: "S1".into(), text: "  Salto variable  ".into() }];
+        p.tasks[0].spec_ids = vec!["S1".into()];
+        p.tasks[1].spec_ids = vec!["S9".into()];
+        assert!(propose_in(&mut db, &draft(&p)).is_err(), "unknown references are refused");
+        p.tasks[1].spec_ids.clear();
+        let plan = propose_in(&mut db, &draft(&p)).unwrap();
+        assert_eq!(plan.specs[0].text, "Salto variable");
+        assert!(render_markdown(&plan, None).contains("S1 · Salto variable"));
+        assert!(edit_specs_in(&mut db, &plan.id, &[], Some(&[])).is_err(), "cannot remove a referenced spec");
+        assert_eq!(load_in(&db, &plan.id).unwrap().specs, plan.specs, "failed edit is atomic");
+        let changed = vec![Spec { id: "S1".into(), text: "Salto con teclado".into() }];
+        let edited = edit_specs_in(&mut db, &plan.id, &[], Some(&changed)).unwrap();
+        let (_, start) = approve_in(&db, &edited.id).unwrap();
+        assert_eq!(start.tasks[0].1["specIds"], serde_json::json!(["S1"]));
+        assert!(edit_specs_in(&mut db, &plan.id, &[], Some(&changed)).is_err(), "approved plans cannot be edited as drafts");
     }
 
     #[test]

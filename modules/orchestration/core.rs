@@ -471,6 +471,7 @@ pub(super) fn handoff(flow: &Flow, position: i64, attachments: &[chat_refs::Atta
     if let (Some(plan), Some(task)) = (&flow.plan, &step.task) {
         let others: Vec<Value> = flow.steps.iter().filter(|s| s.position != position).filter_map(|s| s.task.as_ref().map(|t| json!({"agent": s.agent_name, "stage": s.stage, "task": one_line(t["task"].as_str().unwrap_or_default(), 200)}))).collect();
         out["plan"] = json!({"goal": plan["goal"], "summary": plan["summary"], "yourTask": task, "others": others});
+        if plan["specs"].as_array().is_some_and(|s| !s.is_empty()) { out["plan"]["specs"] = plan["specs"].clone(); }
     }
     out
 }
