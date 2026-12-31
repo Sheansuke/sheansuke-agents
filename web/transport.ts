@@ -164,6 +164,15 @@ export async function createDepartment(name:string):Promise<DepartmentInfo> {
  if(isTauri())return invoke("create_department",{name});
  const r=await fetch("/api/departments",{method:"POST",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({name})});if(!r.ok)throw Error(await r.text());return r.json();
 }
+export type DepartmentDeletePreview={id:string;name:string;agents:number;conversations:number;lastDepartment:boolean;busy:boolean;lobbyConflicts:string[]};
+export async function departmentDeletePreview(id:string):Promise<DepartmentDeletePreview> {
+ if(isTauri())return invoke("department_delete_preview",{id});
+ const r=await fetch("/api/departments/"+encodeURIComponent(id)+"/delete-preview");if(!r.ok)throw Error(await r.text());return r.json();
+}
+export async function deleteDepartment(id:string,mode:"lobby"|"delete"):Promise<string> {
+ if(isTauri())return invoke("delete_department",{id,mode});
+ const r=await fetch("/api/departments/"+encodeURIComponent(id),{method:"DELETE",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({mode})});if(!r.ok)throw Error(await r.text());return (await r.json()).fallback;
+}
 export async function renameDepartment(id:string,name:string):Promise<DepartmentInfo> {
  if(isTauri())return invoke("rename_department",{id,name});
  const r=await fetch("/api/departments/"+encodeURIComponent(id),{method:"PUT",headers:{"Content-Type":"application/json","X-Sheansuke-UI":"v1"},body:JSON.stringify({name})});if(!r.ok)throw Error(await r.text());return r.json();

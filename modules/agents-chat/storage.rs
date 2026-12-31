@@ -1,5 +1,5 @@
 use std::{io, path::{Path, PathBuf}};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use super::database::open_at;
 
 /// The app's own folder (%USERPROFILE%\.sheansukeagents on Windows). It holds the database and the department folders.
@@ -927,7 +927,7 @@ pub(super) fn list_conversations_in(db:&mut Connection) -> io::Result<Vec<Conver
         ensure_default_conversations_in(&tx, &department)?;
         tx.commit().map_err(io::Error::other)?;
     }
-    let mut q = db.prepare(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE c.department_id=?1 AND c.deleted_at IS NULL ORDER BY 5 DESC, c.rowid DESC")).map_err(io::Error::other)?;
+    let mut q = db.prepare(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations c WHERE c.department_id=?1 AND c.deleted_at IS NULL AND (c.kind='general' OR EXISTS(SELECT 1 FROM agents a WHERE a.id=c.agent_id AND a.department_id=c.department_id)) ORDER BY 5 DESC, c.rowid DESC")).map_err(io::Error::other)?;
     let rows = q.query_map([department], conversation_row).map_err(io::Error::other)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)
 }
@@ -1106,7 +1106,8 @@ fn active_department_in(db:&Connection) -> io::Result<String> {
     if !has_state { return Ok(DEFAULT_DEPARTMENT.to_owned()); }
     let stored:Option<String>=db.query_row("SELECT value FROM app_state WHERE key=?1 AND value IN (SELECT id FROM departments)",[ACTIVE_DEPARTMENT_KEY],|r|r.get(0))
         .map(Some).or_else(|e| if matches!(e,rusqlite::Error::QueryReturnedNoRows) {Ok(None)} else {Err(e)}).map_err(io::Error::other)?;
-    Ok(stored.unwrap_or_else(||DEFAULT_DEPARTMENT.to_owned()))
+    if let Some(id)=stored { return Ok(id); }
+    Ok(db.query_row("SELECT id FROM departments ORDER BY id<>'default', rowid LIMIT 1", [], |r| r.get(0)).optional().map_err(io::Error::other)?.unwrap_or_else(||DEFAULT_DEPARTMENT.to_owned()))
 }
 pub(super) fn set_active_department(id:&str) -> io::Result<String> { set_active_department_in(&open()?, id) }
 fn set_active_department_in(db:&Connection, id:&str) -> io::Result<String> {

@@ -73,6 +73,7 @@ use uuid::Uuid;
 #[path = "../modules/file-explorer/backend.rs"] mod file_explorer;
 #[path = "../modules/git/backend.rs"] mod git_review;
 #[path = "../modules/agents-chat/deletion.rs"] mod agent_deletion;
+#[path = "../modules/agents-chat/department_deletion.rs"] mod department_deletion;
 #[path = "../modules/agents-chat/chat_trash.rs"] mod chat_trash;
 #[path = "../modules/agents-chat/attachments.rs"] mod chat_attachments;
 #[path = "../modules/about/diagnostics.rs"] mod diagnostics;
@@ -505,6 +506,8 @@ async fn duplicate_agent_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Jso
 fn deletion_failure(e:io::Error) -> Failure {
     let message = e.to_string();
     let status = match message.as_str() {
+        "departmentDelete.busy" | "departmentDelete.lastDepartment" | "departmentDelete.lobbyConflict" => StatusCode::CONFLICT,
+        "departmentDelete.notFound" => StatusCode::NOT_FOUND,
         "agentDelete.chatting" | "agentDelete.inFlow" | "agentDelete.approvals" | "agentDelete.alreadyExists" | "agentDelete.nameTaken" => StatusCode::CONFLICT,
         "agentDelete.notFound" | "agentDelete.trashNotFound" => StatusCode::NOT_FOUND,
         m if m.starts_with("agentDelete.") => StatusCode::INTERNAL_SERVER_ERROR,
@@ -547,6 +550,16 @@ async fn list_departments_api() -> Api<Json<Vec<chat_storage::Department>>> { ch
 async fn create_department_api(headers:HeaderMap, Json(body):Json<NewDepartment>) -> Api<Json<chat_storage::Department>> {
     ui_write(&headers)?;
     chat_storage::create_department(&body.name).map(Json).map_err(|_| failure(StatusCode::BAD_REQUEST,"No se pudo crear el departamento."))
+}
+async fn department_deletion_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<DepartmentDeleteRequest>) -> Api<Json<Value>> {
+    ui_write(&headers)?;
+    tokio::task::spawn_blocking(move || department_deletion::delete(&id,&body.mode)).await.map_err(|_|disk())?
+        .map(|fallback|Json(json!({"fallback":fallback}))).map_err(deletion_failure)
+}
+#[derive(Deserialize)]
+struct DepartmentDeleteRequest { mode:String }
+async fn department_delete_preview_api(UrlPath(id):UrlPath<String>) -> Api<Json<department_deletion::Preview>> {
+    tokio::task::spawn_blocking(move || department_deletion::preview(&id)).await.map_err(|_|disk())?.map(Json).map_err(deletion_failure)
 }
 async fn rename_department_api(UrlPath(id):UrlPath<String>, headers:HeaderMap, Json(body):Json<NewDepartment>) -> Api<Json<chat_storage::Department>> {
     ui_write(&headers)?;
@@ -1101,7 +1114,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/agents/{id}/open-folder", post(open_agent_folder_api))
         .route("/api/departments", get(list_departments_api).post(create_department_api))
         .route("/api/departments/active", get(active_department_api).put(set_active_department_api))
-        .route("/api/departments/{id}", axum::routing::put(rename_department_api))
+        .route("/api/departments/{id}", axum::routing::put(rename_department_api).delete(department_deletion_api))
+        .route("/api/departments/{id}/delete-preview", get(department_delete_preview_api))
         .route("/api/departments/{id}/open-folder", post(open_department_folder_api))
         .route("/api/folders/pick", post(pick_folder_api))
         .route("/api/departments/{id}/folders", get(list_department_folders_api).post(add_department_folder_api))
