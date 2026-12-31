@@ -107,3 +107,46 @@ section.review:global(.plan-card.is-draft) {
   padding:2px 2px 0;
 }
 .review .dockContent :global(.plan-actions) { bottom:0; }
+
+/* Expanded review uses the same editor and actions in a modal dialog. */
+.expanded {
+  width:min(1100px, 96vw);
+  max-width:96vw;
+  max-height:94dvh;
+  padding:clamp(12px, 2vw, 28px);
+  border:1px solid var(--border, transparent);
+  border-radius:var(--ui-radius, 16px);
+  background:var(--surface);
+  color:var(--text);
+  overflow:auto;
+}
+.expanded::backdrop { background:rgba(0,0,0,.55); }
+.expanded :global(.plan-card) {
+  width:100%;
+  max-width:none;
+  max-height:none;
+  margin:0;
+  box-shadow:none;
+}
+.expanded .dockContent {
+  overflow:visible;
+  max-height:none;
+}
+.expanded :global(.plan-head) { position:static; }
+.expanded :global(.plan-actions) {
+  position:sticky;
+  bottom:0;
+  background:var(--surface);
+  padding-block:10px;
+}
+
+.review .headControls {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+  margin-inline-start:auto;
+  order:2;
+}
+.review .headControls .fold { order:initial; }
+.review[data-minimized=true] .headControls { flex:none; }
