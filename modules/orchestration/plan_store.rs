@@ -97,6 +97,8 @@ pub(super) struct Plan {
     pub revision: i64,
     /// The user's message the plan answers (it stays the "original request" of every agent).
     pub request: String,
+    /// User-provided request before coordinator rewriting. Older plans fall back to request.
+    pub source_request: String,
     pub goal: String,
     pub summary: String,
     pub layout: Layout,
@@ -187,6 +189,8 @@ pub(super) fn set_enabled(department: &str, enabled: bool) -> io::Result<()> { s
 pub(super) const AUTO_FLOWS_PER_HOUR: i64 = 5;
 
 pub(super) fn ensure_autonomy(db: &Connection) -> io::Result<()> {
+    let source: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('plans') WHERE name='source_request')", [], |r| r.get(0)).map_err(db_err)?;
+    if !source { db.execute_batch("ALTER TABLE plans ADD COLUMN source_request TEXT NOT NULL DEFAULT ''").map_err(db_err)?; }
     let specs: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('plans') WHERE name='specs')", [], |r| r.get(0)).map_err(db_err)?;
     if !specs { db.execute_batch("ALTER TABLE plans ADD COLUMN specs TEXT NOT NULL DEFAULT '[]'").map_err(db_err)?; }
     let has: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('departments') WHERE name='auto_run')", [], |r| r.get(0)).map_err(db_err)?;
@@ -366,7 +370,7 @@ pub(super) fn validate(p: &Proposal, layout: &Layout) -> Result<Vec<Task>, Strin
 const PLAN_COLUMNS: &str = "id, department_id, conversation_id, status, revision, request, goal, summary, layout, tasks, assumptions, risks, suggestions, direct, mode, language, refs, flow_id, file, created_at, updated_at";
 fn plan_row(r: &rusqlite::Row) -> rusqlite::Result<Plan> {
     fn json<T: for<'de> Deserialize<'de> + Default>(r: &rusqlite::Row, i: usize) -> rusqlite::Result<T> { let text: String = r.get(i)?; Ok(serde_json::from_str(&text).unwrap_or_default()) }
-    Ok(Plan { id: r.get(0)?, department_id: r.get(1)?, conversation_id: r.get(2)?, status: r.get(3)?, revision: r.get(4)?, request: r.get(5)?, goal: r.get(6)?, summary: r.get(7)?,
+    Ok(Plan { id: r.get(0)?, department_id: r.get(1)?, conversation_id: r.get(2)?, status: r.get(3)?, revision: r.get(4)?, request: r.get(5)?, source_request: String::new(), goal: r.get(6)?, summary: r.get(7)?,
         layout: json(r, 8)?, tasks: json(r, 9)?, specs: Vec::new(), assumptions: json(r, 10)?, risks: json(r, 11)?, suggestions: json(r, 12)?, direct: r.get::<_, i64>(13)? == 1, mode: r.get(14)?, language: r.get(15)?,
         references: json(r, 16)?, criteria: Vec::new(), flow_id: r.get(17)?, file: r.get(18)?, created_at: r.get(19)?, updated_at: r.get(20)?, replaced: Vec::new() })
 }
@@ -375,6 +379,8 @@ pub(super) fn load_in(db: &Connection, id: &str) -> io::Result<Plan> {
     with_criteria(db, plan)
 }
 fn with_criteria(db: &Connection, mut plan: Plan) -> io::Result<Plan> {
+    plan.source_request = db.query_row("SELECT source_request FROM plans WHERE id=?1", [&plan.id], |r| r.get(0)).map_err(db_err)?;
+    if plan.source_request.is_empty() { plan.source_request = plan.request.clone(); }
     let raw: String = db.query_row("SELECT specs FROM plans WHERE id=?1", [&plan.id], |r| r.get(0)).map_err(db_err)?;
     plan.specs = serde_json::from_str(&raw).map_err(io::Error::other)?;
     plan.criteria = super::task_acceptance::criteria_in(db, &plan.id)?; Ok(plan) }
@@ -424,6 +430,7 @@ pub(super) fn propose_turn_in(db: &mut Connection, d: &Draft, turn: &super::bloc
     tx.execute(&format!("INSERT INTO plans(id, department_id, conversation_id, status, revision, request, goal, summary, layout, tasks, assumptions, risks, suggestions, direct, mode, language, refs) VALUES(?1,?2,?3,'draft',?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
         params![id, d.department, d.conversation, previous + 1, request, clean(&d.proposal.goal), clean(&d.proposal.summary), json_text(&layout), json_text(&tasks), json_text(&assumptions), json_text(&risks), json_text(&suggestions),
             d.proposal.direct as i64, d.mode, d.language, json_text(&d.references)]).map_err(db_err)?;
+    tx.execute("UPDATE plans SET source_request=?2 WHERE id=?1", params![id, d.request]).map_err(db_err)?;
     tx.execute("UPDATE plans SET specs=?2 WHERE id=?1", params![id, json_text(&specs)]).map_err(db_err)?;
     super::task_acceptance::create_in(&tx, &id, &criteria)?;
     // The plan of an answered request, and one of a request called independent, wait for the user's click whatever Auto-start says; so does the
@@ -550,7 +557,10 @@ pub(super) fn render_markdown(plan: &Plan, flow: Option<&super::flow_store::Flow
     };
     let mut out = format!("# {}: {}\n\n", l("Plan", "Plan"), plan.goal);
     out.push_str(&format!("- {}: {status}\n- {}: {}\n- {}: {}\n- {}: {}\n\n", l("Estado", "Status"), l("Revisión", "Revision"), plan.revision, l("Modo", "Mode"), if plan.mode == "live" { l("real", "live") } else { l("simulado", "simulated") }, l("Creado", "Created"), plan.created_at));
-    out.push_str(&format!("## {}\n\n{}\n\n", l("Petición original", "Original request"), plan.request.trim().lines().map(|x| format!("> {x}")).collect::<Vec<_>>().join("\n")));
+    out.push_str(&format!("## {}\n\n{}\n\n", l("Petición original", "Original request"), plan.source_request.lines().map(|x| format!("> {x}")).collect::<Vec<_>>().join("\n")));
+    if plan.request.trim() != plan.source_request.trim() {
+        out.push_str(&format!("## {}\n\n{}\n\n", l("Petición acordada", "Agreed request"), plan.request.trim()));
+    }
     if !plan.summary.trim().is_empty() { out.push_str(&format!("## {}\n\n{}\n\n", l("Resumen", "Summary"), plan.summary.trim())); }
     if !plan.specs.is_empty() {
         out.push_str(&format!("## {}\n\n", l("Especificaciones", "Specs")));
@@ -745,6 +755,18 @@ mod tests {
         long.tasks[0].task = "x".into(); long.goal = "g".repeat(MAX_GOAL_CHARS + 1);
         assert!(validate(&long, &layout).unwrap_err().contains("goal"));
         assert!(validate(&ok, &Vec::new()).unwrap_err().contains("no active agents"));
+    }
+
+    #[test]
+    fn original_request_is_preserved_when_the_coordinator_rephrases_it() {
+        let mut db = database();
+        flow_store::set_stages_in(&mut db, "d1", &ids(&[&["a"]])).unwrap();
+        let mut p = proposal(vec![task("ana", "Investiga")]);
+        p.request = "Crear un minijuego Godot cenital".into();
+        let plan = propose_in(&mut db, &draft(&p)).unwrap();
+        let markdown = render_markdown(&load_in(&db, &plan.id).unwrap(), None);
+        assert!(markdown.contains("## Petición original\n\n> haz el informe"));
+        assert!(markdown.contains("## Petición acordada\n\nCrear un minijuego Godot cenital"));
     }
 
     #[test]
