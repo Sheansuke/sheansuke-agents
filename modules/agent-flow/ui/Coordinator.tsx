@@ -323,6 +323,11 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const [base,setBase]=useState("");
   const es=language==="es";
   const canCreate=!!repo&&!scope.worktreeId&&repo.state==="ok"&&!repo.limited&&!!repo.localBranches.length;
+  const [expanded,setExpanded]=useState(false);
+  const modal=useRef<HTMLDialogElement>(null);
+  const expandButton=useRef<HTMLButtonElement>(null);
+  const wasExpanded=useRef(false);
+  useEffect(()=>{if(expanded){wasExpanded.current=true;const d=modal.current;if(d&&!d.open)d.showModal();return()=>{if(d?.open)d.close()}}if(wasExpanded.current){wasExpanded.current=false;expandButton.current?.focus()}},[expanded]);
   const [editing,setEditing]=useState(false);
   const [drafts,setDrafts]=useState<Record<string,TaskDraft>>({});
   const [specs,setSpecs]=useState<PlanSpec[]>([]);
@@ -331,7 +336,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const [note,setNote]=useState("");
   const planKey=plan?`${plan.id}:${plan.revision}:${plan.status}`:"";
   useEffect(()=>{setChoice("manual");setBase("")},[planKey,scope.projectId,scope.worktreeId]);
-  useEffect(()=>{setEditing(false);setConfirmDiscard(false);setNote("")},[planKey]);
+  useEffect(()=>{setEditing(false);setConfirmDiscard(false);setNote("");setExpanded(false)},[planKey]);
   // A failure of the draft itself (approving it failed) stays on the draft card; the dock reports the rest.
   const coordinatorError=isStaleAutoPlanConflict(co?.error,co)?"":co?.error;
   const localError=isStaleAutoPlanConflict(state.planError,co)?"":state.planError;
@@ -358,17 +363,17 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   function startEditing(){if(!plan)return;setSpecs((plan.specs??[]).map(s=>({...s})));setDrafts(draftsOf(plan));setCriteriaDraft(criteriaDraftOf(plan));setEditing(true);setConfirmDiscard(false)}
   async function save(){if(!plan||problem||specProblem)return;const edits=planEdits(plan,drafts),criteria=criteriaEdits(plan,criteriaDraft);const changedSpecs=JSON.stringify(specs)!==JSON.stringify(plan.specs??[])?specs:undefined;if(edits.length===0&&!criteria&&!changedSpecs){setEditing(false);return}if(await state.editPlan(plan.id,edits,criteria,changedSpecs)){setEditing(false);onChanged?.()}}
   async function revise(){if(!plan||busy||co?.busy)return;try{await state.sendToCoordinator({conversationId:plan.conversationId,text:c.reviseText,references:plan.references,mode:plan.mode,language});onChanged?.()}catch(e){setNote(planErrorText(e instanceof Error?e.message:String(e),language))}}
-  function changes(){if(onAskChanges){onAskChanges();return}const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
+  function changes(){if(expanded){setExpanded(false);requestAnimationFrame(()=>{if(onAskChanges)onAskChanges();else{const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}});return}if(onAskChanges){onAskChanges();return}const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
   function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
   const patch=(agentId:string,change:Partial<TaskDraft>)=>setDrafts(current=>({...current,[agentId]:{...current[agentId],...change}}));
-  return <section data-minimized={minimized} onFocus={e=>{if(e.target===e.currentTarget)setFolded(null)}} className={`plan-card ${worktreeStyles.review}${plan?` is-${plan.status}`:""}${surface==="tasks"?" is-tasks":""}`} aria-label={c.plan} aria-live="polite">
+  const card=<section data-minimized={expanded?false:minimized} onFocus={e=>{if(e.target===e.currentTarget)setFolded(null)}} className={`plan-card ${worktreeStyles.review}${plan?` is-${plan.status}`:""}${surface==="tasks"?" is-tasks":""}`} aria-label={c.plan} aria-live="polite">
     {settled&&co?.busy&&<p className="plan-busy" role="status"><span aria-hidden="true">◐</span> {c.planning}</p>}
     {settled&&error&&!co?.busy&&<p className="plan-error" role="alert"><b>{c.planFailed}.</b> {planErrorText(error,language)} <button type="button" className="alt compact" onClick={()=>state.setPlanError("")}>{c.close}</button></p>}
     {plan&&<>
-      <div className="plan-head panel-head">{collapsible&&<button type="button" className={worktreeStyles.fold} aria-expanded={!minimized}
+      <div className="plan-head panel-head">{collapsible&&!expanded&&<button type="button" className={worktreeStyles.fold} aria-expanded={!minimized}
         onClick={()=>onMinimize?onMinimize():setFolded(minimized?null:revision)}>
         <span aria-hidden="true">{minimized?"▸":"▾"}</span> {minimized?(es?"Ver plan":"Show plan"):(es?"Minimizar":"Minimize")}
-      </button>}<strong title={plan.goal}>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span></div>
+      </button>}<strong title={plan.goal}>{c.plan}: {plan.goal}</strong><span className={`flow-badge plan-badge is-${plan.status}`}>{c.status[plan.status]} · {c.revision(plan.revision)}{plan.direct?` · ${c.direct}`:""}</span>{plan.status==="draft"&&<button ref={expandButton} type="button" className="alt compact" onClick={()=>setExpanded(!expanded)}>{expanded?(es?"Cerrar vista amplia":"Close expanded view"):(es?"Ampliar":"Expand")}</button>}</div>
       <div className={onMinimize?worktreeStyles.dockContent:worktreeStyles.contents}>
       <Fold on={settled} title={c.planDetails}>
       {plan.summary&&<p className="plan-summary">{plan.summary}</p>}
@@ -449,4 +454,5 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
       </div>
     </>}
   </section>;
+  return expanded?createPortal(<dialog ref={modal} className={worktreeStyles.expanded} aria-label={c.plan} onCancel={e=>{e.preventDefault();setExpanded(false)}}>{card}</dialog>,document.body):card;
 }
