@@ -4,6 +4,7 @@ import {PROVIDERS,providerKey,providerLabel,type Language,type Provider,type Run
 import {OllamaChoice,newAgentDraft,canCreateLocal,rememberOllamaModel} from "../../ollama";
 import {departmentDisplayName,type UIStrings} from "../../../web/i18n";
 import type {ChatRestored} from "../../../web/transport";
+import {DeleteDepartmentDialog} from "./DeleteDepartment";
 import {usePopover,moveMenuFocus} from "../../../web/popover";
 import {DepartmentFolders} from "./DepartmentFolders";
 import {AgentInstructionsEditor} from "./AgentInstructions";
@@ -28,6 +29,7 @@ export type AgentsManagerProps={
   onSaveInstructions:(id:string,instructions:string)=>Promise<void>;
   onCreateDepartment:(name:string)=>Promise<DepartmentInfo|null>;
   onRenameDepartment:(id:string,name:string)=>Promise<boolean>;
+  onDeleteDepartment:(id:string,mode:"lobby"|"delete")=>Promise<boolean>;
   onActivateDepartment:(id:string)=>Promise<boolean>;
   /** Active agents and their order in the department's flow (phase D.2; rendered by agent-flow). */
   flowOrder?:(departmentId:string)=>React.ReactNode;
@@ -106,7 +108,7 @@ function AgentCard({agent,everyone,departments,destinations,c,t,language,busy,on
   </li>;
 }
 
-export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agents,departments,activeDepartmentId,onAddAgent,onMoveAgent,onDuplicateAgent,onRestoreAgent,onRenameAgent,onSaveInstructions,onCreateDepartment,onRenameDepartment,onActivateDepartment,flowOrder,onAgentDeleted,onAgentRestored,onChatRestored,chatTrashVersion}:AgentsManagerProps&{language:Language;t:UIStrings;busy:boolean}){
+export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agents,departments,activeDepartmentId,onAddAgent,onMoveAgent,onDuplicateAgent,onRestoreAgent,onRenameAgent,onSaveInstructions,onCreateDepartment,onRenameDepartment,onDeleteDepartment,onActivateDepartment,flowOrder,onAgentDeleted,onAgentRestored,onChatRestored,chatTrashVersion}:AgentsManagerProps&{language:Language;t:UIStrings;busy:boolean}){
   const c=copy[language];
   const [pending,setPending]=useState(false);
   // Bumped after a deletion so the list of deleted agents reloads.
@@ -127,6 +129,7 @@ export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agen
   const [departmentName,setDepartmentName]=useState("");
   async function submitDepartment(e:React.FormEvent){e.preventDefault();const clean=departmentName.trim();if(!clean||clean.length>40)return;const created=await run(()=>onCreateDepartment(clean));if(created){setDepartmentName("");setCreatingDepartment(false);setSelected(created.id)}}
 
+  const [deletingDepartment,setDeletingDepartment]=useState<string|null>(null);
   const [renaming,setRenaming]=useState(false);
   const [renameDraft,setRenameDraft]=useState("");
   useEffect(()=>setRenaming(false),[space]);
@@ -146,6 +149,7 @@ export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agen
   }
   const title=space===LOBBY?c.lobbyFull:department?departmentDisplayName(department,language):"";
   return <div className="settings-section agents-manager-section">
+    {deletingDepartment&&<DeleteDepartmentDialog id={deletingDepartment} language={language} onClose={()=>setDeletingDepartment(null)} onDelete={mode=>run(()=>onDeleteDepartment(deletingDepartment,mode))}/>}
     <div className="agents-manager">
       <nav className="spaces-list" aria-label={c.spaces}>
         <h2 id="spaces-heading">{c.spaces}</h2>
@@ -171,7 +175,8 @@ export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agen
             <small id="rename-department-hint">{c.departmentNameHint}</small>
           </form>:<div className="space-title-row">
             <h2 id="space-title">{title}</h2>
-            {department&&<button type="button" className="alt compact" disabled={disabled} onClick={()=>{setRenameDraft(departmentDisplayName(department,language));setRenaming(true)}}>{c.rename}</button>}
+            {department&&<><button type="button" className={`compact ${styles.departmentAction}`} disabled={disabled} onClick={()=>{setRenameDraft(departmentDisplayName(department,language));setRenaming(true)}}>{c.rename}</button>
+            <button type="button" className={`compact ${styles.departmentAction} ${styles.deleteAction}`} disabled={disabled} onClick={()=>setDeletingDepartment(department.id)}>{language==="es"?"Eliminar…":"Delete…"}</button></>}
           </div>}
           <div className="space-meta">
             <span>{c.agentCount(members.length)}</span>

@@ -46,9 +46,9 @@ pub(super) fn enter_turn(agent: &str) -> Option<TurnGuard> {
 pub(super) fn in_turn(agent: &str) -> bool { chatting(agent) }
 fn chatting(agent: &str) -> bool { TURNS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).is_some_and(|n| *n > 0) }
 /// Marks the agent as being deleted; None if a chat turn runs (or another deletion does).
-struct DeletingMark(String);
+pub(super) struct DeletingMark(String);
 impl Drop for DeletingMark { fn drop(&mut self) { if let Some(m) = TURNS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { m.remove(&self.0); } } }
-fn mark_deleting(agent: &str) -> Option<DeletingMark> {
+pub(super) fn mark_deleting(agent: &str) -> Option<DeletingMark> {
     let mut map = TURNS.lock().unwrap_or_else(|e| e.into_inner());
     let map = map.get_or_insert_with(HashMap::new);
     if map.get(agent).is_some_and(|n| *n > 0) { return None; }

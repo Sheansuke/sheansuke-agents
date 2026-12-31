@@ -2,3 +2,28 @@
 .menu button.target { padding-inline-start: 24px; border-radius: 0; border-inline-start: 3px solid var(--accent); }
 .card:global(.agent-card) > :global(.agent-instructions) { gap: 12px; padding-block: 16px 6px; }
 .card:global(.agent-card) :global(.agent-instructions-header.panel-head) { position: static; margin: 0; padding: 0; background: transparent; align-items: center; }
+
+.departmentAction {
+  --action-text: var(--text);
+  border: 1px solid var(--border-strong, var(--muted));
+  background: transparent;
+  color: var(--action-text);
+}
+.departmentAction:not(:disabled):hover {
+  background: var(--hover-surface, var(--muted-surface));
+  color: var(--action-text);
+}
+.departmentAction.deleteAction {
+  --delete-tone: var(--danger-text, #a33b3b);
+  --action-text: var(--delete-tone);
+  border-color: color-mix(in srgb, var(--delete-tone) 65%, transparent);
+  color: var(--delete-tone);
+  background: color-mix(in srgb, var(--delete-tone) 7%, transparent);
+}
+:global(:root[data-theme="dark"]) button.departmentAction {
+  color: var(--action-text);
+}
+.departmentAction.deleteAction:not(:disabled):hover {
+  background: color-mix(in srgb, var(--delete-tone) 15%, var(--surface));
+  color: var(--delete-tone);
+}
