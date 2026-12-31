@@ -175,8 +175,8 @@ export function AgentsManager({ollamaEnabled,ollamaPlatform,language,t,busy,agen
             <small id="rename-department-hint">{c.departmentNameHint}</small>
           </form>:<div className="space-title-row">
             <h2 id="space-title">{title}</h2>
-            {department&&<><button type="button" className="alt compact" disabled={disabled} onClick={()=>{setRenameDraft(departmentDisplayName(department,language));setRenaming(true)}}>{c.rename}</button>
-            <button type="button" className="alt compact" disabled={disabled} onClick={()=>setDeletingDepartment(department.id)}>{language==="es"?"Eliminar…":"Delete…"}</button></>}
+            {department&&<><button type="button" className={`compact ${styles.departmentAction}`} disabled={disabled} onClick={()=>{setRenameDraft(departmentDisplayName(department,language));setRenaming(true)}}>{c.rename}</button>
+            <button type="button" className={`compact ${styles.departmentAction} ${styles.deleteAction}`} disabled={disabled} onClick={()=>setDeletingDepartment(department.id)}>{language==="es"?"Eliminar…":"Delete…"}</button></>}
           </div>}
           <div className="space-meta">
             <span>{c.agentCount(members.length)}</span>

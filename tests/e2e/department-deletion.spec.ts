@@ -32,7 +32,19 @@ test("department deletion preserves lobby agents or removes department agents", 
       const settings = page.getByRole("dialog", {name: "Settings"});
       await settings.getByRole("navigation", {name: "Settings"}).getByRole("button", {name: "Agents"}).click();
       await settings.getByRole("button", {name: new RegExp(name)}).click();
-      await settings.getByRole("button", {name: "Delete…"}).click();
+      const rename = settings.getByRole("button", {name: "Rename", exact: true});
+      const remove = settings.getByRole("button", {name: "Delete…"});
+      await expect(rename).toHaveCSS("border-top-style", "solid");
+      await expect(rename).toHaveCSS("border-top-width", "1px");
+      await expect(remove).toHaveCSS("border-top-style", "solid");
+      await expect.poll(async () =>
+        (await remove.evaluate(el => getComputedStyle(el).color)) !==
+        (await rename.evaluate(el => getComputedStyle(el).color))
+      ).toBeTruthy();
+      await rename.focus();
+      await page.keyboard.press("Tab");
+      await expect(remove).toBeFocused();
+      await remove.click();
       const dialog = page.getByRole("dialog", {name: "Delete department"});
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("button", {name: "Cancel"})).toBeFocused();
