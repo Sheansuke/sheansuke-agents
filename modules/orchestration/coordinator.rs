@@ -860,6 +860,7 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
                 .transpose().map_err(|_| failure(StatusCode::BAD_REQUEST,"plan.checkout"))?, true).await,
         "planEdit" => {
             let id = text(&body, "planId")?.to_owned();
+            let specs: Option<Vec<plan_store::Spec>> = body.get("specs").filter(|v| !v.is_null()).map(|v| serde_json::from_value(v.clone())).transpose().map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
             let edits: Vec<plan_store::TaskEdit> = serde_json::from_value(body.get("edits").cloned().unwrap_or(json!([]))).map_err(|_| failure(StatusCode::BAD_REQUEST, "plan.invalidRequest"))?;
             // "criteria" (optional): the user's whole new list of acceptance criteria, [{id?, text}]. A draft may change it freely; after approval only the
             // wording of the existing ones (task_acceptance::edit_in).
@@ -867,7 +868,7 @@ pub(super) async fn action(action: &str, body: Value) -> Api<Value> {
             let plan = blocking(move || {
                 let mut db = flow_store::db()?;
                 // Tasks are saved first, then the criteria; the engine validates each list on its own.
-                let tx_plan = if edits.is_empty() && criteria.is_some() { plan_store::load_in(&db, &id)? } else { plan_store::edit_in(&mut db, &id, &edits)? };
+                let tx_plan = if edits.is_empty() && specs.is_none() && criteria.is_some() { plan_store::load_in(&db, &id)? } else { plan_store::edit_specs_in(&mut db, &id, &edits, specs.as_deref())? };
                 if let Some(list) = &criteria { super::task_acceptance::edit_in(&mut db, &tx_plan.id, list)?; }
                 let plan = plan_store::load_in(&db, &tx_plan.id)?;
                 plan_store::write_file(&db, &plan, None);

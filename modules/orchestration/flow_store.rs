@@ -194,6 +194,10 @@ pub(super) fn load_in(db: &Connection, id: &str) -> io::Result<Flow> {
     flow.consolidation = db.query_row("SELECT coordinator_id, coordinator_name, status, result, error, attempts FROM flow_consolidations WHERE flow_id=?1", [id], |r| Ok(Consolidation { coordinator_id: r.get(0)?, coordinator_name: r.get(1)?, status: r.get(2)?, result: r.get(3)?, error: r.get(4)?, attempts: r.get(5)? })).optional().map_err(db_err)?;
     if let Some(plan) = &flow.plan_id {
         flow.plan = db.query_row("SELECT goal, summary, revision FROM plans WHERE id=?1", [plan], |r| Ok(serde_json::json!({"goal": r.get::<_, String>(0)?, "summary": r.get::<_, String>(1)?, "revision": r.get::<_, i64>(2)?}))).optional().map_err(db_err)?;
+        if let Some(view) = flow.plan.as_mut() {
+            let raw: String = db.query_row("SELECT specs FROM plans WHERE id=?1", [plan], |r| r.get(0)).map_err(db_err)?;
+            view["specs"] = serde_json::from_str(&raw).map_err(io::Error::other)?;
+        }
     }
     Ok(flow)
 }

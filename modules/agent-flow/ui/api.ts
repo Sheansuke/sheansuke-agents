@@ -1,5 +1,5 @@
 import {invoke,isTauri} from "@tauri-apps/api/core";
-import type {AdvicePreview,CoordinatorState,Flow,FlowOrderEntry,FlowStages,Plan,PlanCriterionEdit,PlanTaskEdit} from "./types";
+import type {AdvicePreview,CoordinatorState,Flow,FlowOrderEntry,FlowStages,Plan,PlanCriterionEdit,PlanTaskEdit,PlanSpec} from "./types";
 
 /** Engine calls for the ordered flows (phase D.1). Errors carry a "flow.*" (or "refs.*") code. */
 const headers={"Content-Type":"application/json","X-Sheansuke-UI":"v1"};
@@ -39,7 +39,7 @@ export const setAutoRun=(departmentId:string,enabled:boolean)=>action<{ok:boolea
 export type CheckoutRequest={projectId:string;baseBranch:string;automatic:boolean};
 export const approvePlan=(planId:string,checkout?:CheckoutRequest)=>action<{plan:Plan;flow:Flow}>("planApprove",{planId,checkout});
 /** `criteria`: the whole new list of acceptance criteria (omit it to leave them as they are). */
-export const editPlan=(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[])=>action<{plan:Plan}>("planEdit",criteria?{planId,edits,criteria}:{planId,edits});
+export const editPlan=(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[],specs?:PlanSpec[])=>action<{plan:Plan}>("planEdit",{planId,edits,criteria,specs});
 export const discardPlan=(planId:string)=>action<{plan:Plan}>("planDiscard",{planId});
 /** Drops the request that waits for an answer; it never starts anything. Answering is an ordinary `planMessage`. */
 export const cancelBlocker=(departmentId:string,blockerId:string)=>action<{blocker:import("./types").PlanBlocker}>("blockerCancel",{departmentId,blockerId});

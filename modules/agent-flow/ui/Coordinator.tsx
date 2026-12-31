@@ -6,7 +6,7 @@ import {usePopover,moveMenuFocus} from "../../../web/popover";
 import type {FlowState} from "./Flow";
 import {flowErrorText} from "./Flow";
 import {openReference} from "./api";
-import type {Plan,PlanStatus} from "./types";
+import type {Plan,PlanStatus,PlanSpec} from "./types";
 import {isStaleAutoPlanConflict} from "./dock";
 import {AdviceNotices} from "./Advice";
 import {sameStages} from "./turns";
@@ -325,6 +325,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const canCreate=!!repo&&!scope.worktreeId&&repo.state==="ok"&&!repo.limited&&!!repo.localBranches.length;
   const [editing,setEditing]=useState(false);
   const [drafts,setDrafts]=useState<Record<string,TaskDraft>>({});
+  const [specs,setSpecs]=useState<PlanSpec[]>([]);
   const [criteriaDraft,setCriteriaDraft]=useState<CriterionDraft[]>([]);
   const [confirmDiscard,setConfirmDiscard]=useState(false);
   const [note,setNote]=useState("");
@@ -342,6 +343,11 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const settled=view==="settled";
   if(!plan&&!(settled&&(co?.busy||error)))return null;
   const problem=editing?(draftProblem(drafts)??(criteriaProblem(criteriaDraft)?"tooManyCriteria":null)):null;
+  const specProblem=editing&&(specs.some(s=>!s.text.trim())||Object.values(drafts).some(d=>{
+    if(d.skip)return false;
+    const ids=d.specIds.split(",").map(s=>s.trim()).filter(Boolean);
+    return new Set(ids).size!==ids.length||ids.some(id=>!specs.some(s=>s.id===id));
+  }));
   const rows=plan?planRows(plan):[];
   const stale=!!plan&&plan.status==="draft"&&state.order.length>0&&!sameStages(state.stages,plan.layout.map(stage=>stage.map(a=>a.agentId)));
   const approvable=canApprove(plan,state.unfinished)&&!stale&&(choice==="manual"||(canCreate&&!!repo?.localBranches.includes(base)));
@@ -349,8 +355,8 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
   const busy=state.busy;
   async function approve(){if(plan&&approvable&&!busy&&await state.approvePlan(plan.id,choice!=="manual"&&repo?{projectId:repo.id,baseBranch:base,automatic:choice==="auto"}:undefined))onChanged?.()}
   async function discard(){if(plan&&await state.discardPlan(plan.id))onChanged?.()}
-  function startEditing(){if(!plan)return;setDrafts(draftsOf(plan));setCriteriaDraft(criteriaDraftOf(plan));setEditing(true);setConfirmDiscard(false)}
-  async function save(){if(!plan||problem)return;const edits=planEdits(plan,drafts),criteria=criteriaEdits(plan,criteriaDraft);if(edits.length===0&&!criteria){setEditing(false);return}if(await state.editPlan(plan.id,edits,criteria)){setEditing(false);onChanged?.()}}
+  function startEditing(){if(!plan)return;setSpecs((plan.specs??[]).map(s=>({...s})));setDrafts(draftsOf(plan));setCriteriaDraft(criteriaDraftOf(plan));setEditing(true);setConfirmDiscard(false)}
+  async function save(){if(!plan||problem||specProblem)return;const edits=planEdits(plan,drafts),criteria=criteriaEdits(plan,criteriaDraft);const changedSpecs=JSON.stringify(specs)!==JSON.stringify(plan.specs??[])?specs:undefined;if(edits.length===0&&!criteria&&!changedSpecs){setEditing(false);return}if(await state.editPlan(plan.id,edits,criteria,changedSpecs)){setEditing(false);onChanged?.()}}
   async function revise(){if(!plan||busy||co?.busy)return;try{await state.sendToCoordinator({conversationId:plan.conversationId,text:c.reviseText,references:plan.references,mode:plan.mode,language});onChanged?.()}catch(e){setNote(planErrorText(e instanceof Error?e.message:String(e),language))}}
   function changes(){if(onAskChanges){onAskChanges();return}const box=document.querySelector<HTMLTextAreaElement>(".composer-input textarea");box?.focus();box?.scrollIntoView({block:"nearest"})}
   function openFile(p:Plan){if(!p.file)return;setNote("");openReference(departmentId,`plans/${p.file}`).catch(e=>setNote(planErrorText(e instanceof Error?e.message:String(e),language)||c.openFailed))}
@@ -366,10 +372,11 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
       <div className={onMinimize?worktreeStyles.dockContent:worktreeStyles.contents}>
       <Fold on={settled} title={c.planDetails}>
       {plan.summary&&<p className="plan-summary">{plan.summary}</p>}
+      {!editing&&!!plan.specs?.length&&<details className="plan-notes" open={plan.status==="draft"}><summary>{es?"Especificaciones":"Specs"}</summary><ul>{plan.specs.map(s=><li key={s.id}><b>{s.id}</b> · {s.text}</li>)}</ul></details>}
       {!editing&&<ol className="plan-stages">{rows.map(row=><li key={row.stage} className={row.parallel?"is-parallel":undefined}>
         <small className="plan-stage-title">{c.stage(row.stage)}{row.stage>1&&<> · {language==="es"?"después de":"after"} {c.stage(row.stage-1)}</>}{row.parallel&&<> · ‖ {c.parallel}</>}</small>
         <ul>{row.agents.map(a=><li key={a.agentId} className={a.task?.skip?"is-skipped":undefined}>
-          <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task} <small className="plan-expected">{a.task?.producesFiles?c.makesFiles:c.noFiles}</small>{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}{a.task?.subtasks&&a.task.subtasks.length>0&&<details className="plan-subtasks"><summary>{c.subtasksCount(a.task.subtasks.length)}</summary><ol>{a.task.subtasks.map((text,i)=><li key={i}>{text}</li>)}</ol></details>}</>}
+          <b>{a.name}</b>{a.task?.skip?<> <small>· {c.skipped}: {a.task.skipReason}</small></>:<>: {a.task?.task} <small className="plan-expected">{a.task?.producesFiles?c.makesFiles:c.noFiles}</small>{a.task?.expectedOutput&&<small className="plan-expected"> {c.expected}: {a.task.expectedOutput}</small>}{a.task?.specIds?.length? <small className="plan-expected">Specs: {a.task.specIds.join(", ")}</small>:null}{a.task&&a.task.uses.length>0&&<small className="plan-expected"> {c.uses}: {a.task.uses.join(", ")}</small>}{a.task?.subtasks&&a.task.subtasks.length>0&&<details className="plan-subtasks"><summary>{c.subtasksCount(a.task.subtasks.length)}</summary><ol>{a.task.subtasks.map((text,i)=><li key={i}>{text}</li>)}</ol></details>}</>}
         </li>)}</ul>
       </li>)}</ol>}
       {editing&&<div className="plan-editor">{rows.flatMap(row=>row.agents).map(a=>{const d=drafts[a.agentId];if(!d)return null;return <fieldset key={a.agentId} className="plan-editor-agent"><legend>{a.name}</legend>
@@ -382,9 +389,16 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
         {d.skip?<label>{c.editReason}<input value={d.skipReason} maxLength={300} onChange={e=>patch(a.agentId,{skipReason:e.target.value})}/></label>:<>
           <label>{c.editTask(a.name)}<textarea value={d.task} rows={3} maxLength={3000} onChange={e=>patch(a.agentId,{task:e.target.value})}/></label>
           <label>{c.editOutput(a.name)}<input value={d.expectedOutput} maxLength={800} onChange={e=>patch(a.agentId,{expectedOutput:e.target.value})}/></label>
+          <label>{es?"Referencias de especificación (S1, S2)":"Spec references (S1, S2)"}<input value={d.specIds} maxLength={100} onChange={e=>patch(a.agentId,{specIds:e.target.value})}/></label>
           <SubtaskEditor name={a.name} items={d.subtasks} c={c} onChange={subtasks=>patch(a.agentId,{subtasks})}/></>}
       </fieldset>})}
+        <fieldset className="plan-editor-agent"><legend>{es?"Especificaciones":"Specs"}</legend>
+          {specs.map(s=><label key={s.id}>{s.id}<input value={s.text} maxLength={240} onChange={e=>setSpecs(list=>list.map(x=>x.id===s.id?{...x,text:e.target.value}:x))}/></label>)}
+          <button type="button" className="alt compact" disabled={specs.length>=12} onClick={()=>setSpecs(list=>[...list,{id:"S"+(Math.max(0,...list.map(s=>Number(s.id.slice(1))))+1),text:""}])}>{es?"Agregar especificación":"Add spec"}</button>
+          {specs.length>0&&<button type="button" className="alt compact" onClick={()=>setSpecs(list=>list.slice(0,-1))}>{es?"Quitar la última":"Remove last"}</button>}
+        </fieldset>
         <CriteriaEditor items={criteriaDraft} c={c} onChange={setCriteriaDraft}/>
+        {specProblem&&<small role="alert" className="error">{es?"Completa las especificaciones y usa referencias válidas sin repetir.":"Complete specs and use valid, unique references."}</small>}
         {problem&&<small role="alert" className="error">{c.problems[problem]}</small>}
       </div>}
       {!editing&&criteriaOf(plan).length>0&&<details className={"plan-notes "+worktreeStyles.criteria} open={plan.status==="draft"}><summary>{c.criteria} <small>({criteriaOf(plan).length})</small></summary>{plan.status==="draft"&&<small>{c.criteriaNote}</small>}<ol>{criteriaOf(plan).map(item=><li key={item.id}>{item.text}</li>)}</ol></details>}
@@ -428,7 +442,7 @@ export function PlanCard({state,language,departmentId,view="draft",closedId,onCl
           <button type="button" className={worktreeStyles.discard} disabled={busy} onClick={()=>setConfirmDiscard(true)}>{c.discard}</button>
           {state.unfinished&&<small>{c.approveBlocked}</small>}
         </>}
-        {editing&&<><button type="button" className="compact" disabled={!!problem||busy} onClick={()=>void save()}>{c.save}</button><button type="button" className="alt compact" onClick={()=>setEditing(false)}>{c.cancel}</button></>}
+        {editing&&<><button type="button" className="compact" disabled={!!problem||specProblem||busy} onClick={()=>void save()}>{c.save}</button><button type="button" className="alt compact" onClick={()=>setEditing(false)}>{c.cancel}</button></>}
         {confirmDiscard&&<span role="alertdialog" aria-label={c.discardConfirm}>{c.discardConfirm} <button type="button" className="compact danger" disabled={busy} onClick={()=>void discard()}>{c.discardYes}</button> <button type="button" className="alt compact" onClick={()=>setConfirmDiscard(false)}>{c.cancel}</button></span>}
       </div>}
       {plan.status==="done"&&<div className="plan-actions"><button type="button" className="alt compact" onClick={()=>setClosed(plan.id)}>{c.close}</button></div>}

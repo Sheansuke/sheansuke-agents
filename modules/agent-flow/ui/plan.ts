@@ -73,7 +73,7 @@ export function planRows(plan:Plan):PlanRow[]{
 /** Same limits as the engine (plan_store.rs): at most 8 subtasks of 200 characters each. */
 export const MAX_SUBTASKS=8,MAX_SUBTASK_CHARS=200;
 const taskStage=(plan:Plan,t:PlanTask)=>t.stage??plan.layout.findIndex(group=>group.some(a=>a.agentId===t.agentId))+1;
-export type TaskDraft={stage?:number;task:string;expectedOutput:string;skip:boolean;skipReason:string;subtasks:string[]};
+export type TaskDraft={stage?:number;task:string;expectedOutput:string;skip:boolean;skipReason:string;subtasks:string[];specIds:string};
 /** The checklist as the engine keeps it: trimmed, without blank items. */
 export const cleanSubtasks=(list:string[]|undefined)=>(list??[]).map(s=>s.trim()).filter(Boolean);
 /** Moves one item up (-1) or down (+1); out of range changes nothing. */
@@ -82,13 +82,15 @@ export function moveSubtask(list:string[],index:number,by:-1|1):string[]{
   if(index<0||index>=list.length||to<0||to>=list.length)return list;
   const next=[...list];[next[index],next[to]]=[next[to],next[index]];return next;
 }
-export const draftsOf=(plan:Plan):Record<string,TaskDraft>=>Object.fromEntries(plan.tasks.map(t=>[t.agentId,{stage:taskStage(plan,t),task:t.task,expectedOutput:t.expectedOutput,skip:t.skip,skipReason:t.skipReason??"",subtasks:[...(t.subtasks??[])]}]));
+export const draftsOf=(plan:Plan):Record<string,TaskDraft>=>Object.fromEntries(plan.tasks.map(t=>[t.agentId,{stage:taskStage(plan,t),task:t.task,expectedOutput:t.expectedOutput,skip:t.skip,skipReason:t.skipReason??"",subtasks:[...(t.subtasks??[])],specIds:(t.specIds??[]).join(", ")}]));
 /** Only the tasks that changed, as the engine's edit list. */
 export function planEdits(plan:Plan,drafts:Record<string,TaskDraft>):PlanTaskEdit[]{
   const edits:PlanTaskEdit[]=[];
   for(const t of plan.tasks){
     const d=drafts[t.agentId];if(!d)continue;
     const edit:PlanTaskEdit={agentId:t.agentId};let changed=false;
+    const specIds=d.skip?[]:d.specIds.split(",").map(s=>s.trim()).filter(Boolean);
+    if(JSON.stringify(specIds)!==JSON.stringify(t.specIds??[])){edit.specIds=specIds;changed=true}
     if(d.stage&&d.stage!==taskStage(plan,t)){edit.stage=d.stage;changed=true}
     if(d.task.trim()!==t.task.trim()){edit.task=d.task;changed=true}
     if(d.expectedOutput.trim()!==t.expectedOutput.trim()){edit.expectedOutput=d.expectedOutput;changed=true}

@@ -4,7 +4,7 @@ import {providerKey,providerLabel} from "../../../web/types";
 import type {Language} from "../../../web/types";
 import * as transport from "../../../web/transport";
 import {findReferences} from "../../agents-chat";
-import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanCriterionEdit,PlanTaskEdit} from "./types";
+import type {CoordinatorState,Flow,FlowOrderEntry,FlowStages,FlowStep,FlowStepStatus,PlanCriterionEdit,PlanTaskEdit,PlanSpec} from "./types";
 import {approvePlan,cancelBlocker,discardPlan,editPlan,flowCommand,flowState,openReference,planMessage,setCoordinator as setCoordinatorRole,setCoordinatorEnabled,setAutoRun,setConfigWrites,setFlowStages,startFlow} from "./api";
 import {coordinatorKey} from "./plan";
 import {activateStage,allAtOnce,chain,deactivateStage,flatten,flowStages,joinStage,moveAgent,newStageAt,sameStages,stageIndexOf,stageOfStep,stagesOf,stagesText} from "./turns";
@@ -199,7 +199,7 @@ export function useFlow(departmentId:string|null,onChange?:()=>void){
     async setAutoRun(enabled:boolean):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{await setAutoRun(id,enabled);await refresh();return true}))??false},
     /** Approves the draft: the normal flow starts with one task per agent. */
     async approvePlan(planId:string,checkout?:import("./api").CheckoutRequest):Promise<boolean>{return (await runPlan(async()=>{const r=await approvePlan(planId,checkout);if(checkout)window.dispatchEvent(new Event("sheansuke-worktrees-changed"));apply(r.flow);await refresh();return true}))??false},
-    async editPlan(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits,criteria);await refresh();return true}))??false},
+    async editPlan(planId:string,edits:PlanTaskEdit[],criteria?:PlanCriterionEdit[],specs?:PlanSpec[]):Promise<boolean>{return (await runPlan(async()=>{await editPlan(planId,edits,criteria,specs);await refresh();return true}))??false},
     async discardPlan(planId:string):Promise<boolean>{return (await runPlan(async()=>{await discardPlan(planId);await refresh();return true}))??false},
     /** Drops the request that waits for an answer (never starts anything). */
     async cancelBlocker(blockerId:string):Promise<boolean>{const id=current.current;if(!id)return false;return (await runPlan(async()=>{try{await cancelBlocker(id,blockerId)}finally{await refresh()}return true}))??false},
